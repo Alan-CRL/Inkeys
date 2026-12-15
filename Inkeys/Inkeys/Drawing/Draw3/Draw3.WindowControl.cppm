@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 #include "Draw3.TouchpadNavigation.h"
 #include "Draw3.RtsStartup.h"
@@ -121,6 +122,35 @@ export namespace Inkeys::Drawing::Draw3
 		Inkeys::Business::PenWidth::Context penWidthContext;
 		draw3::shapes::ToolSpec shapeTool;
 		draw3::shapes::ShapeStyle shapeStyle;
+		// 多屏 5：笔宽选择与族别（产品已知时），落笔时可按落笔屏的上下文重新解析预设宽度。
+		Inkeys::Business::PenWidth::Selection penWidthSelection;
+		Inkeys::Business::PenWidth::Family penWidthFamily = Inkeys::Business::PenWidth::Family::Brush;
+		bool penWidthSelectionKnown = false;
+	};
+
+	// 多屏 5：跨屏画布窗口覆盖的每块屏的屏幕矩形与本屏标尺、笔宽上下文；落笔时按落点所在屏锁存。
+	struct MonitorDrawingScale
+	{
+		RECT bounds{};
+		SpeedEraser::DisplayScale scale;
+		Inkeys::Business::PenWidth::Context penContext;
+	};
+
+	// 多屏 8：桌面画布窗口的显示布局（虚拟桌面物理像素）。保存时按屏拆分、读回与拓扑变化时按身份合并；
+	// 单屏时也发布（一块屏），known 为 false 表示尚未取得可信快照。
+	struct DesktopDisplayEntry
+	{
+		std::string identity;
+		RECT bounds{};
+		float scaleFactor = 1.0f; // 有效 DPI / 96
+		bool primary = false;
+	};
+	struct DesktopDisplayLayout
+	{
+		bool known = false;
+		uint64_t revision = 0;
+		POINT origin{}; // 画布窗口客户区左上角
+		std::vector<DesktopDisplayEntry> displays; // 与客户区相交的显示器
 	};
 
 	using SetExtendedStyleFlagsCallback = bool(*)(
@@ -147,6 +177,21 @@ export namespace Inkeys::Drawing::Draw3
 		~WindowController() override;
 		// 产品路径只附着 Window Service 已创建的 HWND，不取得窗口生命周期所有权。
 		bool AttachExternal(HWND window, ExternalWindowCallbacks callbacks = {});
+		// 多屏 5：附属画布窗口（其他屏一对中的 Drawpad）的输入绑定。每个 HWND 一组生产者状态（WM_POINTER、鼠标兼容），
+		// 产出的接触快照 target = 该序号（从 1 起），坐标为该窗口客户区物理像素；鼠标在落下窗口持有捕获，越界继续上报。
+		// 只在 Host 的输入 owner 线程调用；Detach 取消该窗口未结束的接触。
+		// 附属窗口必须与主窗口同属一个窗口 owner 线程（Window Service 的 overlay 线程），否则 Attach 返回 false。
+		// 生产者跟随主窗口后端：主窗口已选 Pointer/鼠标兼容时 Attach 向该窗口 owner 投递启动（同线程直接执行）；
+		// 之后主窗口的启停/排空成组带上全部附属窗口。Detach 等待 owner 停产握手（最多 5 秒），不得在持有产品调用锁时调用。
+		// RTS 后端下附属窗口只处理光标与窗口卫生消息，接触由 Host 为该窗口另建的 RealTimeStylusInput 产生。
+		bool AttachSecondaryWindow(HWND window, uint32_t target) noexcept;
+		// 返回 true：该 HWND 未登记（从未附着/已解除/已销毁并清理），或其生产者已证明停产（接触终态、捕获释放）且路由已移除。
+		// 返回 false：owner 未在 5 秒内确认，或在 owner 线程的输入回调内调用（停产已改投递）。此时路由保留为“已退休”
+		// （拒收新 Down、不随主窗口重启），排队的 Stop 仍会完成清理并移除路由；调用方应保留绑定，稍后重调直到返回 true。
+		bool DetachSecondaryWindow(HWND window) noexcept;
+		// 附属 RTS 实例的光标事件接收者：只转发 Touch 生命周期（计数平衡），丢弃 Pen 光标样本与反馈
+		// （样本坐标属于附属窗口客户区，主画布光标层不能直接使用）。生命周期与本对象相同。
+		DrawingCursorEventSink* SecondaryRtsCursorSink() noexcept { return &secondaryRtsCursorSink_; }
 		// 旧窗口 owner 在停产后串行交接；命令与存储回执仍属于同一 Host。
 		bool RetargetExternal(HWND window);
 		bool RequestExternalRetarget(HWND window);
@@ -263,6 +308,14 @@ export namespace Inkeys::Drawing::Draw3
 		bool EraserDiagnosticsEnabled() const noexcept { return eraserDiagnosticsEnabled_.load(); }
 		void SetSpeedEraserDisplayScale(const SpeedEraser::DisplayScale& scale);
 		SpeedEraser::DisplayScale SpeedEraserDisplayScaleSnapshot() const;
+		// 多屏 5：画布窗口只覆盖一块屏时为空（沿用 SpeedEraserDisplayScale 与产品笔宽上下文）。
+		void SetMonitorDrawingScales(std::vector<MonitorDrawingScale> scales);
+		std::vector<MonitorDrawingScale> MonitorDrawingScalesSnapshot() const;
+		// 多屏 8：只在布局变化时由 Host 发布（revision 递增）；绘制线程按需取快照。
+		void SetDesktopDisplayLayout(DesktopDisplayLayout layout);
+		DesktopDisplayLayout DesktopDisplayLayoutSnapshot() const;
+		void SetProductPenWidthSelection(const Inkeys::Business::PenWidth::Selection& selection,
+			Inkeys::Business::PenWidth::Family family, bool known) noexcept;
 		void SetSpeedEraserDeviceMode(SpeedEraser::DeviceMode mode);
 		SpeedEraser::DeviceMode SpeedEraserDeviceModeSnapshot() const;
 		// 同一锁截面的事实快照；不拼接两次独立读取，也不携带橡皮响应配置。
@@ -396,14 +449,19 @@ export namespace Inkeys::Drawing::Draw3
 			uint64_t performanceCount = 0, penToken = 0;
 			int64_t downQpc = 0;
 		};
+		// 多屏 5：附属画布窗口的生产者状态（定义见下方）；以下 secondary 参数为空时作用于主窗口。
+		struct SecondaryWindowInput;
 		PointerDevice& PointerDeviceFor(HANDLE handle, InputDeviceType type);
 		void DescribePointerContactArea(PointerDevice& item, const POINTER_DEVICE_INFO& info);
 		void FinishPointerContact(std::size_t index, ContactPhase phase, int64_t qpc,
-			uint64_t performance = 0, UINT32 mask = 0, bool windowCancel = false) noexcept;
+			uint64_t performance = 0, UINT32 mask = 0, bool windowCancel = false,
+			SecondaryWindowInput* secondary = nullptr) noexcept;
 		// windowCleanup：窗口消息（取消模式 / 销毁 / 关闭）导致的整体取消，终态标记为窗口级（E3）。
-		void CancelPointerContacts(HANDLE device = nullptr, bool windowCleanup = false) noexcept;
+		void CancelPointerContacts(HANDLE device = nullptr, bool windowCleanup = false,
+			SecondaryWindowInput* secondary = nullptr) noexcept;
 		bool HandlePointerContact(HWND window, UINT message, UINT32 id, bool cancelled,
-			const POINTER_PEN_INFO* pen, const POINTER_TOUCH_INFO* touch, UINT32 cursorId, int64_t qpc);
+			const POINTER_PEN_INFO* pen, const POINTER_TOUCH_INFO* touch, UINT32 cursorId, int64_t qpc,
+			SecondaryWindowInput* secondary = nullptr);
 		bool pointerInputSelected_ = false; // 仅 HWND owner 在鼠标启停屏障中切换。
 		std::uint32_t pointerFeedbackSuppressed_ = 0; // 已关闭的系统反馈项位掩码，仅 HWND owner 改写。
 		std::atomic_bool pointerStartRequested_ = false;
@@ -450,6 +508,65 @@ export namespace Inkeys::Drawing::Draw3
 
 		Detail::MouseInputState<ContactInputCoordinator, ContactSnapshot,
 			InputDeviceType, ContactPhase> mouseInput_;
+
+		// 多屏 5：附属画布窗口的生产者状态。标注“owner”的字段只在窗口 owner 线程（与主窗口同一线程）读写；
+		// Attach/Detach 在 Host 输入 owner 线程创建/退休，经 owner 消息握手交接。
+		struct SecondaryWindowInput
+		{
+			HWND window = nullptr;
+			uint32_t target = 0;
+			std::vector<PointerContact> pointerContacts; // owner
+			Detail::MouseInputState<ContactInputCoordinator, ContactSnapshot,
+				InputDeviceType, ContactPhase> mouseInput; // owner（CloseAdmission 可跨线程）
+			DWORD mouseStartTick = 0; // owner
+			std::uint32_t pointerFeedbackSuppressed = 0; // owner
+			bool pointerSelected = false, compatibilitySelected = false; // owner
+			std::atomic_bool retired = false; // Detach 后不再随主窗口启动
+			std::atomic_bool producersIdle = true; // owner 写：未启动或已证明停产（无活动接触、未持捕获）
+			std::atomic_bool destroying = false; // owner 在 WM_DESTROY 开头置位：此后发往该窗口的消息可能被丢弃
+			std::atomic<HANDLE> previousTabletProperty = nullptr;
+			std::atomic_bool tabletPropertyInstalled = false;
+			// owner 握手：每个请求带进程内单调的序号（消息 lParam），回执按 (序号 << 1 | 成功) 只增不减地发布。
+			// 序号不大于 baseSequence 的消息属于同一 HWND 先前的状态，一律忽略，不能停掉重新附着的新生产者。
+			std::uintptr_t baseSequence = 0;
+			HANDLE ownerEvents[3] = {};
+			std::atomic<std::uint64_t> ownerAcks[3] = {};
+			SecondaryWindowInput() = default;
+			SecondaryWindowInput(const SecondaryWindowInput&) = delete;
+			SecondaryWindowInput& operator=(const SecondaryWindowInput&) = delete;
+			~SecondaryWindowInput()
+			{
+				for (HANDLE& event : ownerEvents)
+					if (event) CloseHandle(event);
+			}
+		};
+		// 附属 RTS 实例的事件转发：Touch 生命周期作用于全局光标抑制与计数，Pen 光标样本丢弃。
+		class SecondaryRtsSinkAdapter final : public DrawingCursorEventSink
+		{
+		public:
+			explicit SecondaryRtsSinkAdapter(WindowController& owner) noexcept : owner_(owner) {}
+			void NotifyTouchContactBegin() noexcept override;
+			void NotifyTouchContactEnd() noexcept override;
+			void PublishPenCursorSample(const DrawingCursorSample&) noexcept override {}
+			void ClearPenCursorSample() noexcept override {}
+		private:
+			WindowController& owner_;
+		};
+		LRESULT HandleSecondaryWindowMessage(SecondaryWindowInput& state, HWND window,
+			UINT message, WPARAM wParam, LPARAM lParam);
+		// operation 取 Detail::kMouseInputStart/Stop/Drain；Start 只在主窗口已选 Pointer/鼠标兼容时启动生产者。
+		bool SyncSecondaryInput(SecondaryWindowInput& state, WPARAM operation) noexcept;
+		// 主窗口 owner 操作成组带上全部附属窗口；返回 false 表示某个附属窗口未能证明停产或排空。
+		bool SyncSecondaryInputs(WPARAM operation) noexcept;
+		// Confirmed/Rejected 来自 owner 回执；WindowGone 表示窗口已销毁（其 WM_DESTROY 未经本对象时由调用方补发终态）。
+		Detail::OwnerAckResult SendSecondaryOwnerOperation(SecondaryWindowInput& state, WPARAM operation) noexcept;
+		void HandleSecondaryCompatibilityMouse(SecondaryWindowInput& state, HWND window,
+			UINT message, WPARAM wParam, LPARAM lParam);
+		void CancelSecondaryMouse(SecondaryWindowInput& state, bool captureLost) noexcept;
+		void ReleaseSecondaryCapture(SecondaryWindowInput& state) noexcept;
+		void RestoreSecondaryTabletProperty(SecondaryWindowInput& state) noexcept;
+		Detail::WindowTargetRegistry<SecondaryWindowInput> secondaryWindows_;
+		SecondaryRtsSinkAdapter secondaryRtsCursorSink_{ *this };
 		std::atomic_bool mouseCompatibilitySelected_ = false;
 		std::atomic_bool mouseOwnerStopped_ = true;
 		std::atomic_bool mouseStartAllowed_ = false;
@@ -562,6 +679,8 @@ export namespace Inkeys::Drawing::Draw3
 		std::atomic<bool> eraserDiagnosticsEnabled_ = false;
 		mutable std::mutex speedEraserConfigMutex_;
 		SpeedEraser::DisplayScale speedEraserDisplayScale_;
+		std::vector<MonitorDrawingScale> monitorDrawingScales_;
+		DesktopDisplayLayout desktopDisplayLayout_;
 		SpeedEraser::InputSettings eraserInputs_;
 		std::atomic<SpeedEraser::EraserToolPolicy> eraserToolPolicy_ = SpeedEraser::EraserToolPolicy::ByEntry;
 		SpeedEraser::DeviceMode speedEraserDeviceMode_ = SpeedEraser::DeviceMode::Laptop;

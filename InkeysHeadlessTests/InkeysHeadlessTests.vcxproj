@@ -217,6 +217,7 @@
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cpp" />
 	<ClCompile Include="draw3_environment_tests.cpp" />
+	<ClCompile Include="draw3_cross_monitor_split_tests.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkHistory.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkHistory.cppm" />
 	<ClCompile Include="..\inkStrokeModelerTest\draw3\shape_core.cpp" />

@@ -247,9 +247,138 @@ namespace
 	}
 }
 
+// 本机探针：真实枚举一次并打印每块屏的身份与几何，用于在真实多屏环境核对身份稳定性（不进入常规测试）。
+int RunDisplayProbe()
+{
+	using namespace Inkeys::Display;
+	const auto utf8 = [](std::wstring_view text)
+	{
+		std::string result(static_cast<std::size_t>(WideCharToMultiByte(CP_UTF8, 0, text.data(),
+			static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr)), '\0');
+		if (!result.empty()) WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+			result.data(), static_cast<int>(result.size()), nullptr, nullptr);
+		return result;
+	};
+	if (!Initialize()) std::cerr << "display probe: enumeration failed\n";
+	const auto snapshot = GetSnapshot();
+	if (!snapshot) { Shutdown(); return 1; }
+	std::cout << "generation=" << snapshot->generation << " fallback=" << snapshot->fallback
+		<< " monitors=" << snapshot->monitors.size() << '\n';
+	for (const auto& monitor : snapshot->monitors)
+		std::cout << utf8(monitor.identity) << (monitor.identityWeak ? " (weak)" : "")
+			<< " bounds=(" << monitor.bounds.left << ',' << monitor.bounds.top << ',' << monitor.bounds.right
+			<< ',' << monitor.bounds.bottom << ") dpi=" << monitor.effectiveDpiX
+			<< (monitor.primary ? " primary" : "") << '\n';
+	Shutdown();
+	return 0;
+}
+
 int RunDisplayTests()
 {
 	using namespace Inkeys::Display;
+
+	// 多屏 1：EDID 硬件身份字段与跨运行稳定的显示器身份。
+	{
+		auto edid = MakeEdid(53, 30);
+		edid[8] = 0x10; edid[9] = 0xAC; // "DEL"：D=4、E=5、L=12，大端 3×5 位。
+		edid[10] = 0x28; edid[11] = 0x41; // 产品码 0x4128（小端）。
+		edid[12] = 0x78; edid[13] = 0x56; edid[14] = 0x34; edid[15] = 0x12;
+		const std::array<std::uint8_t, 18> serialDescriptor{ 0, 0, 0, 0xFF, 0,
+			'A', 'B', 'C', '1', '2', '3', 0x0A, ' ', ' ', ' ', ' ', ' ', ' ' };
+		std::copy(serialDescriptor.begin(), serialDescriptor.end(), edid.begin() + 72);
+		FinalizeEdidChecksum(edid);
+		const auto parsed = ParseEdid(edid);
+		Check(parsed.valid && parsed.manufacturerId == L"DEL" && parsed.productCode == 0x4128
+			&& parsed.serialNumber == 0x12345678u && parsed.serialText == L"ABC123",
+			"EDID parses manufacturer, product code, numeric and text serial");
+
+		auto numeric = edid;
+		std::fill(numeric.begin() + 72, numeric.begin() + 90, std::uint8_t{ 0 });
+		FinalizeEdidChecksum(numeric);
+		auto modelOnly = numeric;
+		std::fill(modelOnly.begin() + 12, modelOnly.begin() + 16, std::uint8_t{ 0 });
+		FinalizeEdidChecksum(modelOnly);
+		auto badMaker = modelOnly;
+		badMaker[8] = 0; badMaker[9] = 0;
+		FinalizeEdidChecksum(badMaker);
+		const auto numericInfo = ParseEdid(numeric);
+		const auto modelInfo = ParseEdid(modelOnly);
+		const auto badMakerInfo = ParseEdid(badMaker);
+		Check(numericInfo.serialText.empty() && modelInfo.serialNumber == 0 && badMakerInfo.manufacturerId.empty(),
+			"EDID without descriptor, serial or valid maker leaves those identity fields empty");
+
+		const std::array<MonitorIdentityInput, 7> inputs{ {
+			{ &parsed, L"\\\\?\\DISPLAY#A", L"\\\\.\\DISPLAY1", { 0, 0, 1920, 1080 } },
+			{ &numericInfo, {}, L"\\\\.\\DISPLAY2", { 1920, 0, 3840, 1080 } },
+			{ &modelInfo, {}, L"\\\\.\\DISPLAY3", { 3840, 0, 5760, 1080 } },
+			{ &modelInfo, {}, L"\\\\.\\DISPLAY4", { -1920, -200, 0, 880 } },
+			{ &badMakerInfo, L"\\\\?\\DISPLAY#GSM5B7F#UID1", L"\\\\.\\DISPLAY5", { 0, 1080, 1920, 2160 } },
+			{ nullptr, {}, L"\\\\.\\DISPLAY6", { 0, 2160, 1920, 3240 } },
+			{ nullptr, {}, L"\\\\.\\DISPLAY6", { 1920, 2160, 3840, 3240 } },
+		} };
+		const auto identities = ResolveMonitorIdentities(inputs);
+		Check(identities.size() == inputs.size()
+			&& identities[0].value == L"edid:DEL-4128-ABC123" && !identities[0].weak
+			&& identities[1].value == L"edid:DEL-4128-12345678",
+			"identity prefers text serial and falls back to hex numeric serial");
+		// 同型号无序列号：先上后左排序，(-1920,-200) 在前不加序号，(3840,0) 得 #2。
+		Check(identities[3].value == L"edid:DEL-4128" && identities[2].value == L"edid:DEL-4128|2",
+			"duplicate model identities are ordered by top then left");
+		Check(identities[4].value == L"path:\\\\?\\display#gsm5b7f#uid1" && !identities[4].weak,
+			"identity without usable EDID uses the lower-case device path");
+		Check(identities[5].value == L"name:\\\\.\\DISPLAY6" && identities[5].weak
+			&& identities[6].value == L"name:\\\\.\\DISPLAY6|2" && identities[6].weak,
+			"identity without EDID or path is a weak device-name identity, deduplicated by position");
+
+		Snapshot snapshot;
+		MonitorInfo left, right;
+		left.bounds = { -1920, 0, 0, 1080 }; left.effectiveDpiX = 96; left.identity = L"edid:A";
+		right.bounds = { 0, 0, 2560, 1440 }; right.effectiveDpiX = 144; right.primary = true; right.identity = L"edid:B";
+		snapshot.monitors = { left, right };
+		Check(snapshot.FindByIdentity(L"edid:B") == &snapshot.monitors[1]
+			&& !snapshot.FindByIdentity(L"edid:C") && !snapshot.FindByIdentity(L""),
+			"snapshot finds monitors by identity only");
+		const std::array<TopologySample, 2> same{ {
+			{ { 0, 0, 2560, 1440 }, 144, true }, { { -1920, 0, 0, 1080 }, 96, false } } };
+		const std::array<TopologySample, 2> dpiChanged{ {
+			{ { 0, 0, 2560, 1440 }, 192, true }, { { -1920, 0, 0, 1080 }, 96, false } } };
+		const std::array<TopologySample, 2> primarySwapped{ {
+			{ { 0, 0, 2560, 1440 }, 144, false }, { { -1920, 0, 0, 1080 }, 96, true } } };
+		const std::array<TopologySample, 1> removed{ { { { 0, 0, 2560, 1440 }, 144, true } } };
+		Check(TopologyMatches(same, snapshot) && !TopologyMatches(dpiChanged, snapshot)
+			&& !TopologyMatches(primarySwapped, snapshot) && !TopologyMatches(removed, snapshot),
+			"topology check ignores order but detects DPI, primary and count changes");
+		// 两块同尺寸同 DPI 的副屏互换位置：只比几何看不出，按设备名逐屏对应能察觉。
+		snapshot.monitors[0].deviceName = L"\\\\.\\DISPLAY2";
+		snapshot.monitors[1].deviceName = L"\\\\.\\DISPLAY1";
+		const std::array<TopologySample, 2> named{ {
+			{ { 0, 0, 2560, 1440 }, 144, true, L"\\\\.\\display1" }, { { -1920, 0, 0, 1080 }, 96, false, L"\\\\.\\DISPLAY2" } } };
+		const std::array<TopologySample, 2> swapped{ {
+			{ { 0, 0, 2560, 1440 }, 144, true, L"\\\\.\\DISPLAY2" }, { { -1920, 0, 0, 1080 }, 96, false, L"\\\\.\\DISPLAY1" } } };
+		Check(TopologyMatches(named, snapshot) && !TopologyMatches(swapped, snapshot),
+			"topology check pairs monitors by device name (case-insensitive) and detects swaps");
+
+		// 文本序列号含 '|'、'#' 时：'|' 替换为 '_'，消歧序号 "|n" 不会与原值混淆。
+		auto pipeSerial = edid;
+		const std::array<std::uint8_t, 6> pipeText{ 'A', '|', '2', '#', '2', 0x0A };
+		std::copy(pipeText.begin(), pipeText.end(), pipeSerial.begin() + 77);
+		FinalizeEdidChecksum(pipeSerial);
+		const auto pipeInfo = ParseEdid(pipeSerial);
+		const std::array<MonitorIdentityInput, 2> pipeInputs{ {
+			{ &pipeInfo, {}, L"a", { 0, 0, 10, 10 } }, { &pipeInfo, {}, L"b", { 10, 0, 20, 10 } } } };
+		const auto pipeIdentities = ResolveMonitorIdentities(pipeInputs);
+		Check(pipeIdentities[0].value == L"edid:DEL-4128-A%7C2#2" && pipeIdentities[1].value == L"edid:DEL-4128-A%7C2#2|2",
+			"serial text separators are escaped reversibly before ordinal suffixes are appended");
+		auto underscoreSerial = pipeSerial;
+		underscoreSerial[78] = '_';
+		FinalizeEdidChecksum(underscoreSerial);
+		const auto underscoreInfo = ParseEdid(underscoreSerial);
+		const std::array<MonitorIdentityInput, 2> distinctInputs{ {
+			{ &pipeInfo, {}, L"a", { 0, 0, 10, 10 } }, { &underscoreInfo, {}, L"b", { 10, 0, 20, 10 } } } };
+		const auto distinct = ResolveMonitorIdentities(distinctInputs);
+		Check(distinct[0].value != distinct[1].value && distinct[1].value == L"edid:DEL-4128-A_2#2",
+			"serials differing only by an escaped character keep distinct identities");
+	}
 
 	const RECT taskbarMonitor{ -1920, -200, 0, 880 };
 	Check(ResolveTaskbarThickness(taskbarMonitor, { -1920, 832, 0, 880 }, ABE_BOTTOM) == 48

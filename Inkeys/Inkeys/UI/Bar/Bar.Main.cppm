@@ -2288,6 +2288,8 @@ namespace Inkeys::UI::Bar
 	export HWND PptPresentationWindow() noexcept;
 	export HMONITOR PptSceneMonitor() noexcept;
 	export void UpdateSceneMonitor(HMONITOR monitor) noexcept;
+	// 桌面主栏的呈现屏：放映场景屏或用户拖到的屏（按身份找回）；所在屏移除或已成为主屏时改为跟随主屏。
+	export const Inkeys::Display::MonitorInfo* ResolveSceneMonitor(const Inkeys::Display::Snapshot& snapshot) noexcept;
 	export void UpdatePptSceneMonitor(HWND window) noexcept;
 	export double SceneBottomDockInsetDip(bool folded) noexcept;
 	export void SetBusinessFocusCallback(std::function<void()> callback);

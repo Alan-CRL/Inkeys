@@ -1,11 +1,13 @@
-#pragma once
+﻿#pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace Inkeys::UI::Freeze::MagnifierInternal
@@ -152,6 +154,20 @@ namespace Inkeys::UI::Freeze::MagnifierInternal
 			return { latest_, processedRevision_, appliedRevision_, visible_, stopped_ };
 		}
 
+		// 多屏 9：撤下未确认时的有限等待：有更新的请求或已停止返回 true（交还调用方），超时返回 false 以便重试。
+		[[nodiscard]] bool WaitNewerOrStop(std::uint64_t revision, std::chrono::milliseconds timeout) noexcept
+		{
+			std::unique_lock lock(mutex_);
+			return condition_.wait_for(lock, timeout, [&] { return stopped_ || latest_.revision > revision; });
+		}
+
+		// 多屏 9：全部请求已处理且没有放大镜在显示；产品据此才增删、移动副屏窗口。
+		[[nodiscard]] bool IdleAndConcealed() const noexcept
+		{
+			std::scoped_lock lock(mutex_);
+			return processedRevision_ >= latest_.revision && !visible_;
+		}
+
 	private:
 		mutable std::mutex mutex_;
 		std::condition_variable condition_;
@@ -200,4 +216,55 @@ namespace Inkeys::UI::Freeze::MagnifierInternal
 		if (!operations.TargetsCurrent()) return cancel(Stage::InvalidTarget);
 		return { Stage::Applied, false };
 	}
+
+	// 多屏 9：每屏一组放大镜宿主作为一个整体执行同一事务（与 ExecutePresent 配合）。
+	// 每一步依次作用于全部成员，任一成员失败即整步失败，由 ExecutePresent 统一撤下全部成员；
+	// groupCurrent 核对组成员（显示器拓扑与各屏宿主）自事务开始后未变，变化即按 InvalidTarget 撤回。
+	template <typename Member, typename GroupCurrent>
+	class GroupOperations
+	{
+	public:
+		GroupOperations(std::vector<Member> members, GroupCurrent groupCurrent)
+			: members_(std::move(members)), groupCurrent_(std::move(groupCurrent))
+		{
+		}
+
+		[[nodiscard]] bool TargetsCurrent() const
+		{
+			if (members_.empty() || !groupCurrent_()) return false;
+			return std::all_of(members_.begin(), members_.end(),
+				[](const Member& member) { return member.TargetsCurrent(); });
+		}
+		[[nodiscard]] bool PrepareHidden() { return Each([](Member& member) { return member.PrepareHidden(); }); }
+		[[nodiscard]] bool SubmitFilter() { return Each([](Member& member) { return member.SubmitFilter(); }); }
+		[[nodiscard]] bool SubmitSource() { return Each([](Member& member) { return member.SubmitSource(); }); }
+		[[nodiscard]] bool Invalidate() { return Each([](Member& member) { return member.Invalidate(); }); }
+		[[nodiscard]] bool Redraw() { return Each([](Member& member) { return member.Redraw(); }); }
+		[[nodiscard]] bool Reveal() { return Each([](Member& member) { return member.Reveal(); }); }
+		// 撤下不短路：某个成员失败时仍要撤下其余成员，结果为“全部已撤下”。
+		[[nodiscard]] bool Conceal()
+		{
+			bool concealed = true;
+			for (auto& member : members_) concealed = member.Conceal() && concealed;
+			return concealed;
+		}
+		[[nodiscard]] bool CleanupComplete() const
+		{
+			return std::all_of(members_.begin(), members_.end(),
+				[](const Member& member) { return member.CleanupComplete(); });
+		}
+		[[nodiscard]] const std::vector<Member>& Members() const noexcept { return members_; }
+
+	private:
+		template <typename Step>
+		[[nodiscard]] bool Each(Step step)
+		{
+			for (auto& member : members_)
+				if (!step(member)) return false;
+			return true;
+		}
+
+		std::vector<Member> members_;
+		GroupCurrent groupCurrent_;
+	};
 }

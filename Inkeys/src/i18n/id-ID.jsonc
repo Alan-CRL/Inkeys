@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Menggambar",
+      "MultiMonitorDrawing":
       {
-        "N": "Menggambar di beberapa layar belum didukung",
-        "E": "Saat beberapa layar terhubung, menggambar belum dapat dilakukan lintas layar. Versi mendatang akan menyempurnakannya."
+        "N": "Aktifkan menggambar di banyak layar",
+        "E": "Menggambar dan menampilkan papan tulis di setiap layar, serta terus menulis dengan mouse melintasi layar. Jika dinonaktifkan, menggambar hanya di layar utama (atau di layar tempat tayangan slide)."
       },
       "Section": "Informasi layar",
       "Title": "Layar {}",

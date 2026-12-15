@@ -37,6 +37,7 @@ import :Theme;
 import Inkeys.UI.UI3.FramePacing;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Display;
+import Inkeys.UI.Bar.DisplayTransition;
 import Inkeys.Window;
 
 import <ranges>;
@@ -249,6 +250,9 @@ namespace
 	std::atomic_bool pptDockSceneActive = false;
 	std::atomic<HWND> pptPresentationWindow = nullptr;
 	std::atomic<HMONITOR> pptSceneMonitor = nullptr;
+	// 多屏 3：桌面主栏所在屏的身份；空表示“跟随主屏”（启动、位于主屏或原屏已移除），句柄可能随拓扑变化失效。
+	std::mutex sceneMonitorIdentityMutex;
+	std::wstring sceneMonitorIdentity;
 	std::mutex pptSceneMutex;
 	Inkeys::UI::Bar::BarPptSceneState pptSceneState;
 	std::mutex pptBusinessFocusMutex;
@@ -757,8 +761,39 @@ namespace Inkeys::UI::Bar
 	}
 	void UpdateSceneMonitor(HMONITOR monitor) noexcept
 	{
-		pptSceneMonitor.store(monitor, std::memory_order_release);
-		desktopBar.PublishDisplaySnapshot(Inkeys::Display::GetSnapshot());
+		const auto snapshot = Inkeys::Display::GetSnapshot();
+		const auto* info = snapshot && monitor ? snapshot->Find(monitor) : nullptr;
+		// 落在主屏（或无法识别）记为跟随主屏：主屏变化时主栏随新主屏，满足“仍在原主屏则迁到新主屏”。
+		const bool followPrimary = !info || info->primary;
+		try
+		{
+			// 句柄与身份在同一把锁下成对写入，解析方不会读到两次更新拼出的组合。
+			std::scoped_lock lock(sceneMonitorIdentityMutex);
+			if (followPrimary) sceneMonitorIdentity.clear();
+			else sceneMonitorIdentity = info->identity;
+			pptSceneMonitor.store(followPrimary ? nullptr : monitor, std::memory_order_release);
+		}
+		catch (...) {}
+		desktopBar.PublishDisplaySnapshot(snapshot);
+	}
+	const Inkeys::Display::MonitorInfo* ResolveSceneMonitor(const Inkeys::Display::Snapshot& snapshot) noexcept
+	{
+		try
+		{
+			std::scoped_lock lock(sceneMonitorIdentityMutex);
+			const HMONITOR handle = pptSceneMonitor.load(std::memory_order_acquire);
+			const auto resolved = ResolveBarSceneMonitor(snapshot, handle, sceneMonitorIdentity);
+			if (!resolved.followPrimary)
+			{
+				if (resolved.handle != handle) pptSceneMonitor.store(resolved.handle, std::memory_order_release);
+				return resolved.monitor;
+			}
+			// 所在屏已移除，或所在屏已成为主屏：改为跟随主屏，之后主屏变化时随新主屏迁移。
+			pptSceneMonitor.store(nullptr, std::memory_order_release);
+			sceneMonitorIdentity.clear();
+			return resolved.monitor;
+		}
+		catch (...) { return snapshot.Primary(); }
 	}
 	void UpdatePptSceneMonitor(HWND window) noexcept
 	{

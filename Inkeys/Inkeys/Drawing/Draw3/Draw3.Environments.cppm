@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 #include "Draw3.CanvasFrameView.h"
+#include "Draw3.DeviceJournal.h"
 #include "Draw3.DiagnosticOutput.h"
 #include "Draw3.EnvironmentTarget.h"
 #include "Draw3.HapticRequest.h"
@@ -68,7 +69,41 @@ export namespace Inkeys::Drawing::Draw3
 		// 只在跨最近 Clear 撤销后保留后继 CPU 分支，不保存 GPU 后像。
 		std::shared_ptr<ClearRedoContinuation> clearRedoContinuation;
 		std::shared_ptr<ClearRedoContinuation> clearUndoHistory; // 最近 Clear 的完整操作历史；只保留一层。
+		// 多屏 4：本运行态所属的设备；同页其他屏的运行态暂存在 inactiveDevices（按屏切换，见 SwitchPageDevice）。
+		// 页级跨屏撤回顺序与分组由 pageJournal 共享，切换设备时不随之交换。单屏时设备恒为默认设备键、暂存为空。
+		std::uint64_t device = 0;
+		std::vector<std::pair<std::uint64_t, CanvasPageRuntimeState>> inactiveDevices;
+		std::shared_ptr<PageDeviceJournal> pageJournal;
 	};
+
+	// 把同页运行态切换到设备 target：当前运行态进暂存，target 的暂存运行态（没有则新建空运行态）换到原位。
+	// 暂存与页级 journal 留在“当前”运行态上；调用方须保证切换期间没有引用指向运行态内部。
+	inline bool SwitchPageDevice(CanvasPageRuntimeState& runtime, DeviceKey target)
+	{
+		if (runtime.device == target.Value()) return false;
+		// 目标设备尚未暂存时先预留一个位置：移走暂存后的交换不再扩容；交换仍失败时把暂存放回，不丢其他屏的运行态。
+		// 目标已在暂存里（含回滚切回原设备）时是原位交换，不预留，回滚路径不会因分配失败中断。
+		if (std::none_of(runtime.inactiveDevices.begin(), runtime.inactiveDevices.end(),
+			[&](const auto& entry) { return entry.first == target.Value(); }))
+			runtime.inactiveDevices.reserve(runtime.inactiveDevices.size() + 1);
+		auto stash = std::move(runtime.inactiveDevices);
+		runtime.inactiveDevices.clear();
+		auto journal = runtime.pageJournal;
+		std::uint64_t device = runtime.device;
+		try
+		{
+			(void)SwitchDeviceState(runtime, device, stash, target.Value(), [] { return CanvasPageRuntimeState{}; });
+		}
+		catch (...)
+		{
+			runtime.inactiveDevices = std::move(stash);
+			throw;
+		}
+		runtime.device = device;
+		runtime.inactiveDevices = std::move(stash);
+		runtime.pageJournal = std::move(journal);
+		return true;
+	}
 
 	struct ClearRedoContinuation
 	{
@@ -98,6 +133,8 @@ export namespace Inkeys::Drawing::Draw3
 		std::optional<uint64_t> fullQueuedRevision, confirmedFullRevision;
 		PageUnloadResult lastUnloadResult = PageUnloadResult::KeepUnconfirmed;
 		bool cold = false, failed = false, degraded = false;
+		// 多屏 8：读回的副屏设备画布没能完整装回：之后不做整页写入（否则会把盘上的副屏画布写空），页保持原样待重读。
+		bool devicesIncomplete = false;
 
 		bool Dirty() const noexcept { return revision != confirmedRevision.value_or(0); }
 	};
@@ -113,6 +150,10 @@ export namespace Inkeys::Drawing::Draw3
 		std::uint64_t clearGeneration = 0;
 		std::uint64_t loadHistoryRevision = 0;
 		std::size_t loadUndoFloor = 0;
+		// 多屏 8：Clear 时一并清掉的隐藏页，撤回 Clear 时随页恢复。
+		std::vector<DesktopInkHiddenDisplay> hidden;
+		// 多屏 8：保存 Clear 留档时的布局；旧格式（单画布）留档读回时据此重排到当前布局。
+		std::shared_ptr<const DesktopInkDisplayLayout> archiveLayout;
 	};
 
 	enum class PresentationPageResidency { Resident, Cold, Loading, Failed };
@@ -530,6 +571,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::optional<std::uint64_t> unloadRevision, fullQueuedRevision;
 		bool unloadRequested = false, unloadFailed = false, cold = false;
 		bool coldHasInk = false;
+		bool devicesIncomplete = false; // 多屏 8：读回或恢复的副屏设备画布没能完整装回：不做整页写入
 		draw3::uink::UInkGuid unloadGuid;
 		PageUnloadResult unloadResult = PageUnloadResult::KeepCurrent;
 		std::uint64_t loadGeneration = 0;
@@ -549,6 +591,8 @@ export namespace Inkeys::Drawing::Draw3
 			std::optional<DesktopClearRecovery> clearRecovery;
 			std::wstring clearArchivePath;
 			std::optional<DesktopRecoveryDurable> recoveryDurable;
+			// 多屏 8：不在场显示器的设备页，不渲染；保存留档时作为额外设备画布写入，拓扑变化时参与合并，Clear 时清掉。
+			std::vector<DesktopInkHiddenDisplay> hiddenDisplays;
 		} desktop;
 		struct Whiteboard
 		{
@@ -586,6 +630,9 @@ export namespace Inkeys::Drawing::Draw3
 		std::optional<InkCanvasCollection> document;
 		std::size_t currentPageIndex = 0;
 		std::vector<CanvasPageRuntimeState> pageRuntimeStates;
+		// 多屏 4：当前处理的设备（每屏目标的画布）；单屏与开关关闭时恒为默认设备键。
+		DeviceKey activeDevice = kDefaultDeviceKey;
+		DeviceKey ActiveDevice() const noexcept { return activeDevice; }
 
 		InkPage* ActivePage() noexcept
 		{
@@ -595,7 +642,32 @@ export namespace Inkeys::Drawing::Draw3
 		InkCanvas* ActiveCanvas() noexcept
 		{
 			auto* page = ActivePage();
-			return page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			return page ? page->FindCanvas(activeDevice) : nullptr;
+		}
+
+		// 把当前环境全部已加载页的运行态与当前页画布切到设备 device；现有按“当前运行态/当前画布”编写的路径随之作用于该屏。
+		void SetActiveDevice(DeviceKey device)
+		{
+			// 强保证：建画布或切换中途抛出时，已切换的页退回原设备，调用方看到的状态不变。
+			const DeviceKey previous = activeDevice;
+			size_t switched = 0;
+			try
+			{
+				if (auto* page = ActivePage(); page && !page->FindCanvas(device))
+				{
+					const auto* base = page->FindCanvas(kDefaultDeviceKey);
+					(void)page->GetOrCreateCanvas(device, base ? base->Viewport() : InkViewport{});
+				}
+				for (; switched < pageRuntimeStates.size(); ++switched)
+					(void)SwitchPageDevice(pageRuntimeStates[switched], device);
+			}
+			catch (...)
+			{
+				for (size_t index = 0; index < switched; ++index)
+					(void)SwitchPageDevice(pageRuntimeStates[index], previous); // 目标暂存已存在：原位交换
+				throw;
+			}
+			activeDevice = device;
 		}
 
 		// 按 Run 原局部量的逆序释放。worker 关闭时，它们的唤醒上下文仍然存活。
@@ -937,7 +1009,8 @@ export namespace Inkeys::Drawing::Draw3
 	{
 		auto& view = target.canvasViews.front();
 		auto* page = environments.ActivePage();
-		auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+		// 多屏 5：视图绑定当前处理目标的设备画布（附属目标作用域内为该屏的设备画布）。
+		auto* canvas = page ? page->FindCanvas(environments.activeDevice) : nullptr;
 		CanvasContentIdentity identity;
 		identity.workspace = environments.activeWorkspace;
 		identity.pageIndex = environments.currentPageIndex;
@@ -945,7 +1018,7 @@ export namespace Inkeys::Drawing::Draw3
 		{
 			identity.workspaceGuid = environments.document->WorkspaceGuid().Bytes();
 			identity.pageGuid = page->PageGuid().Bytes();
-			identity.deviceKey = kDefaultDeviceKey.Value();
+			identity.deviceKey = environments.activeDevice.Value(); // 与查找画布用同一设备键
 			identity.canvasAvailable = canvas != nullptr;
 		}
 		const auto viewport = canvas ? canvas->Viewport() : InkViewport{};

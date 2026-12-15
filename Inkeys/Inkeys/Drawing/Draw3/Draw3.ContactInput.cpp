@@ -255,6 +255,7 @@ namespace Inkeys::Drawing::Draw3
 			record.tabletContextId_.Store(tabletContextId);
 			record.contactId_.Store(contactId);
 			record.deviceType_.Store(static_cast<uint32_t>(deviceType));
+			record.target_.Store(snapshot.target);
 			snapshot.phase = ContactPhase::Down;
 			snapshot.sequence = 2;
 			record.downSnapshot_ = snapshot;
@@ -284,10 +285,18 @@ namespace Inkeys::Drawing::Draw3
 			record.navigationSequence_ = ordinal;
 		}
 
-		static bool Matches(const ContactRecord& record, uint32_t tabletContextId, uint32_t contactId) noexcept
+		// 多屏 5：路由键为 (窗口序号, tablet context, contact)。各窗口的 RTS 实例独立分配 context/contact，
+		// 只有带上窗口序号才不会让一个窗口的 Move/Up 落到另一个窗口的接触上；单屏恒为 0，与原键等价。
+		static bool Matches(const ContactRecord& record, uint32_t tabletContextId, uint32_t contactId,
+			uint32_t target) noexcept
 		{
 			return record.tabletContextId_.Load() == tabletContextId &&
-				record.contactId_.Load() == contactId;
+				record.contactId_.Load() == contactId && record.target_.Load() == target;
+		}
+
+		static uint32_t Target(const ContactRecord& record) noexcept
+		{
+			return record.target_.Load();
 		}
 
 		static uint64_t CursorObservedGeneration(const ContactRecord& record) noexcept
@@ -362,6 +371,7 @@ namespace Inkeys::Drawing::Draw3
 				ContactSnapshot candidate;
 				// 来源在 Down 锁存；RTS 映射换代会关闭旧 contact，不在 Move 中拼接另一设备。
 				candidate.source = record.downSnapshot_.source;
+				candidate.target = record.downSnapshot_.target; // 窗口序号同样在 Down 锁存，后续样本不变。
 				candidate.admissionRevision = record.downSnapshot_.admissionRevision;
 				candidate.routedCancelEpoch = record.downSnapshot_.routedCancelEpoch;
 				candidate.position.x = record.x_.Load();
@@ -547,7 +557,7 @@ namespace Inkeys::Drawing::Draw3
 			ingressEnqueueLatch.clear(std::memory_order_release);
 		}
 
-		LocatedContact FindProducing(uint32_t tabletContextId, uint32_t contactId) const noexcept
+		LocatedContact FindProducing(uint32_t tabletContextId, uint32_t contactId, uint32_t target) const noexcept
 		{
 			for (ContactBlock* block = blockHead.load(std::memory_order_acquire); block;
 				block = block->next.load(std::memory_order_acquire))
@@ -562,7 +572,7 @@ namespace Inkeys::Drawing::Draw3
 					if ((ContactRecordAccess::HasRoute(record, generation, ProducerState::Producing) ||
 						ContactRecordAccess::HasRoute(record, generation, ProducerState::Routed) ||
 						ContactRecordAccess::HasRoute(record, generation, ProducerState::Quarantined)) &&
-						ContactRecordAccess::Matches(record, tabletContextId, contactId))
+						ContactRecordAccess::Matches(record, tabletContextId, contactId, target))
 						return LocatedContact{ &record, generation };
 				}
 			}
@@ -660,8 +670,10 @@ namespace Inkeys::Drawing::Draw3
 			uint32_t tabletContextId, uint32_t contactId,
 			ContactSnapshot snapshot, ContactPhase phase) noexcept
 		{
-			if (!ContactRecordAccess::Matches(record, tabletContextId, contactId)) return false;
-			const auto terminalCancelEpoch = RoutedCancelEpoch(record.DeviceType());
+			// 终态样本可能在下方被替换为最后有效位置；路由键的窗口序号取调用方传入的原值。
+			const uint32_t target = snapshot.target;
+			if (!ContactRecordAccess::Matches(record, tabletContextId, contactId, target)) return false;
+			const auto terminalCancelEpoch = RoutedCancelEpoch(record.DeviceType(), target);
 			bool quarantined = false;
 			if (!ContactRecordAccess::TrySetExactState(record, expectedGeneration,
 				ProducerState::Producing, ProducerState::Closing) &&
@@ -686,7 +698,7 @@ namespace Inkeys::Drawing::Draw3
 			if (RouteGeneration(routeAfterWriter) != expectedGeneration ||
 				(stateAfterWriter != ProducerState::Closing &&
 					stateAfterWriter != ProducerState::ClosingDiscarded) ||
-				!ContactRecordAccess::Matches(record, tabletContextId, contactId))
+				!ContactRecordAccess::Matches(record, tabletContextId, contactId, target))
 			{
 				ContactRecordAccess::UnlockWriter(record);
 				return false;
@@ -794,11 +806,19 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic<bool> idleMoveWakeArmed = false;
 		std::atomic<uint64_t> admissionRevision = 0;
 		// 白板根窗口失去鼠标捕获时，其余同时按住的笔和触摸仍有各自的 owner。
-		std::atomic<uint64_t> routedCancelEpoch = 0, mouseCancelEpoch = 0;
-		uint64_t RoutedCancelEpoch(InputDeviceType device) const noexcept
+		// 多屏 5：取消代次按画布窗口序号分开，一个窗口失焦/取消模式不波及其他屏正在画的接触。
+		// 序号超出槽数时共用末槽（只会多取消，不会漏取消）。
+		static constexpr size_t kCancelEpochTargets = 16;
+		std::array<std::atomic<uint64_t>, kCancelEpochTargets> routedCancelEpochs{}, mouseCancelEpochs{};
+		static size_t CancelEpochSlot(uint32_t target) noexcept
 		{
+			return target < kCancelEpochTargets ? target : kCancelEpochTargets - 1;
+		}
+		uint64_t RoutedCancelEpoch(InputDeviceType device, uint32_t target) const noexcept
+		{
+			const size_t slot = CancelEpochSlot(target);
 			return (device == InputDeviceType::MouseLeft || device == InputDeviceType::MouseRight
-				? mouseCancelEpoch : routedCancelEpoch).load(std::memory_order_acquire);
+				? mouseCancelEpochs[slot] : routedCancelEpochs[slot]).load(std::memory_order_acquire);
 		}
 		uint64_t nextContactGeneration = 0; // navigationMutex 内递增，使跨槽复用的物理 ID 也有唯一代次。
 		std::atomic_bool targetAdmissionBlocked = false;
@@ -879,7 +899,7 @@ namespace Inkeys::Drawing::Draw3
 
 		uint64_t generation;
 		ContactSnapshot admitted = snapshot;
-		admitted.routedCancelEpoch = impl_->RoutedCancelEpoch(deviceType);
+		admitted.routedCancelEpoch = impl_->RoutedCancelEpoch(deviceType, snapshot.target);
 		admitted.admissionRevision = impl_->admissionRevision.load(std::memory_order_acquire);
 		{
 			// Down 从公开 Producing 到导航事件发布共用一个截面；Move/Up 不能抢在 Down 前面。
@@ -937,7 +957,7 @@ namespace Inkeys::Drawing::Draw3
 			if (auto* injection = whiteboardContactInjection) injection->Note("move-invalid-position");
 			return false;
 		}
-		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId);
+		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId, snapshot.target);
 		if (!located || !ContactRecordAccess::TryLockWriter(*located.record))
 		{
 			impl_->Count(impl_->moveContended);
@@ -965,7 +985,7 @@ namespace Inkeys::Drawing::Draw3
 			ContactRecordAccess::HasRoute(*located.record, located.generation, ProducerState::Quarantined) &&
 			ContactRecordAccess::CursorObservedGeneration(*located.record) == located.generation;
 		if ((!producing && !routed && !observedQuarantine) ||
-			!ContactRecordAccess::Matches(*located.record, tabletContextId, contactId))
+			!ContactRecordAccess::Matches(*located.record, tabletContextId, contactId, snapshot.target))
 		{
 			ContactRecordAccess::UnlockWriter(*located.record);
 			impl_->Count(impl_->moveContended);
@@ -1024,7 +1044,7 @@ namespace Inkeys::Drawing::Draw3
 	bool ContactInputCoordinator::PublishUp(uint32_t tabletContextId, uint32_t contactId,
 		const ContactSnapshot& snapshot) noexcept
 	{
-		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId);
+		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId, snapshot.target);
 		const bool closed = located && impl_->Close(*located.record, located.generation,
 			tabletContextId, contactId, snapshot, ContactPhase::Up);
 		if (!closed && whiteboardContactInjection)
@@ -1035,7 +1055,7 @@ namespace Inkeys::Drawing::Draw3
 	bool ContactInputCoordinator::PublishCancelled(uint32_t tabletContextId, uint32_t contactId,
 		const ContactSnapshot& snapshot) noexcept
 	{
-		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId);
+		const LocatedContact located = impl_->FindProducing(tabletContextId, contactId, snapshot.target);
 		const bool closed = located && impl_->Close(*located.record, located.generation,
 			tabletContextId, contactId, snapshot, ContactPhase::Cancelled);
 		if (!closed && whiteboardContactInjection)
@@ -1110,7 +1130,8 @@ namespace Inkeys::Drawing::Draw3
 	bool ContactInputCoordinator::RoutedCancelPrecedesTerminal(ContactHandle handle) const noexcept
 	{
 		const auto epoch = handle.record->DownSnapshot().routedCancelEpoch;
-		if (epoch == impl_->RoutedCancelEpoch(handle.record->DeviceType())) return false;
+		if (epoch == impl_->RoutedCancelEpoch(handle.record->DeviceType(),
+			ContactRecordAccess::Target(*handle.record))) return false;
 		const auto route = ContactRecordAccess::Route(*handle.record);
 		if (RouteState(route) == ProducerState::Closing) return false; // 待 writer 发布终态代次后裁决。
 		if (RouteState(route) == ProducerState::ConsumerOwned)
@@ -1118,16 +1139,17 @@ namespace Inkeys::Drawing::Draw3
 		return true;
 	}
 
-	void ContactInputCoordinator::RequestRoutedCancel(bool mouseOnly) noexcept
+	void ContactInputCoordinator::RequestRoutedCancel(bool mouseOnly, uint32_t target) noexcept
 	{
-		impl_->mouseCancelEpoch.fetch_add(1, std::memory_order_acq_rel);
-		if (!mouseOnly) impl_->routedCancelEpoch.fetch_add(1, std::memory_order_acq_rel);
+		const size_t slot = ContactInputCoordinatorImpl::CancelEpochSlot(target);
+		impl_->mouseCancelEpochs[slot].fetch_add(1, std::memory_order_acq_rel);
+		if (!mouseOnly) impl_->routedCancelEpochs[slot].fetch_add(1, std::memory_order_acq_rel);
 		(void)PublishControlWake();
 	}
 
 
 	uint64_t ContactInputCoordinator::RoutedCancelEpoch() const noexcept
-	{ return impl_->routedCancelEpoch.load(std::memory_order_acquire); }
+	{ return impl_->routedCancelEpochs[0].load(std::memory_order_acquire); }
 
 	ContactNavigationHistoryStatus ContactInputCoordinator::NavigationHistoryStatus() const noexcept
 	{
@@ -1322,35 +1344,51 @@ namespace Inkeys::Drawing::Draw3
 		return impl_->quarantinedContacts.load(std::memory_order_acquire) != 0;
 	}
 
-	void ContactInputCoordinator::CloseAllProducerContacts(int64_t qpc) noexcept
+	namespace
 	{
-		for (ContactBlock* block = impl_->blockHead.load(std::memory_order_acquire); block;
-			block = block->next.load(std::memory_order_acquire))
+		// target 为空时取消全部生产者 contact；否则只取消该窗口序号的 contact（多屏 5：各 RTS 实例独立停止）。
+		void CloseProducerContactsMatching(ContactInputCoordinatorImpl& impl, int64_t qpc,
+			const uint32_t* target) noexcept
 		{
-			uint32_t occupied = ~block->freeMask.load(std::memory_order_acquire);
-			while (occupied != 0)
+			for (ContactBlock* block = impl.blockHead.load(std::memory_order_acquire); block;
+				block = block->next.load(std::memory_order_acquire))
 			{
-				const uint32_t slotIndex = static_cast<uint32_t>(std::countr_zero(occupied));
-				occupied &= occupied - 1;
-				ContactRecord& record = block->records[slotIndex];
-				const uint64_t generation = ContactRecordAccess::Generation(record);
-				while (ContactRecordAccess::HasRoute(record, generation, ProducerState::Producing) ||
-					ContactRecordAccess::HasRoute(record, generation, ProducerState::Routed) ||
-					ContactRecordAccess::HasRoute(record, generation, ProducerState::Quarantined))
+				uint32_t occupied = ~block->freeMask.load(std::memory_order_acquire);
+				while (occupied != 0)
 				{
-					ContactSnapshot snapshot;
-					if (!ContactRecordAccess::ReadSnapshot(record, snapshot))
+					const uint32_t slotIndex = static_cast<uint32_t>(std::countr_zero(occupied));
+					occupied &= occupied - 1;
+					ContactRecord& record = block->records[slotIndex];
+					const uint64_t generation = ContactRecordAccess::Generation(record);
+					while (ContactRecordAccess::HasRoute(record, generation, ProducerState::Producing) ||
+						ContactRecordAccess::HasRoute(record, generation, ProducerState::Routed) ||
+						ContactRecordAccess::HasRoute(record, generation, ProducerState::Quarantined))
 					{
-						YieldProcessor();
-						continue;
+						if (target && ContactRecordAccess::Target(record) != *target) break;
+						ContactSnapshot snapshot;
+						if (!ContactRecordAccess::ReadSnapshot(record, snapshot))
+						{
+							YieldProcessor();
+							continue;
+						}
+						snapshot.qpc = qpc;
+						impl.Close(record, generation, record.TabletContextId(), record.ContactId(),
+							snapshot, ContactPhase::Cancelled);
+						break;
 					}
-					snapshot.qpc = qpc;
-					impl_->Close(record, generation, record.TabletContextId(), record.ContactId(),
-						snapshot, ContactPhase::Cancelled);
-					break;
 				}
 			}
 		}
+	}
+
+	void ContactInputCoordinator::CloseAllProducerContacts(int64_t qpc) noexcept
+	{
+		CloseProducerContactsMatching(*impl_, qpc, nullptr);
+	}
+
+	void ContactInputCoordinator::CloseProducerContactsForTarget(uint32_t target, int64_t qpc) noexcept
+	{
+		CloseProducerContactsMatching(*impl_, qpc, &target);
 	}
 
 	bool ContactInputCoordinator::TryDequeue(ContactRecord*& record) noexcept

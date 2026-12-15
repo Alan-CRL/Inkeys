@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Zeichnen",
+      "MultiMonitorDrawing":
       {
-        "N": "Zeichnen auf mehreren Bildschirmen wird noch nicht unterstützt",
-        "E": "Wenn mehrere Bildschirme angeschlossen sind, kann noch nicht bildschirmübergreifend gezeichnet werden. Künftige Versionen werden dies verbessern."
+        "N": "Zeichnen auf mehreren Bildschirmen aktivieren",
+        "E": "Auf jedem Bildschirm zeichnen und das Whiteboard anzeigen; mit der Maus lässt sich über Bildschirmgrenzen hinweg weiterschreiben. Wenn deaktiviert, wird nur auf dem Hauptbildschirm gezeichnet (während einer Präsentation auf dem Bildschirm der Bildschirmpräsentation)."
       },
       "Section": "Bildschirminformationen",
       "Title": "Bildschirm {}",

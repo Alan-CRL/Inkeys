@@ -352,6 +352,10 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		draw3::shapes::ToolSpec shapeTool;
 		draw3::shapes::ShapeStyle shapeStyle; // width 是 DIP，在 Down 时转换一次。
 		Inkeys::Business::PenWidth::Context penWidthContext;
+		// 多屏 5：笔宽选择（预设/显式 DIP）与族别，供 Draw3 按落笔屏的上下文重新解析；未知时沿用 widthDip。
+		Inkeys::Business::PenWidth::Selection penWidthSelection;
+		Inkeys::Business::PenWidth::Family penWidthFamily = Inkeys::Business::PenWidth::Family::Brush;
+		bool penWidthSelectionKnown = false;
 		int paintDevice = 1; // 0 大屏，1 笔电；沿用已有绘图设备选项。
 		SpeedEraser::InputSettings eraserInputs;
 		CursorSettings cursorSettings;

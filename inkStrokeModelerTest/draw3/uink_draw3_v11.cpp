@@ -63,9 +63,25 @@ namespace draw3::uink
 			return std::isfinite(scale) && scale > 0.0f;
 		}
 
+		// 多屏 8：显式显示器须 GUID 非零且互不相同、尺寸非零、缩放有效。
+		bool ValidDisplays(const std::vector<Draw3UInkDisplayDevice>& displays) noexcept
+		{
+			if (displays.empty()) return false;
+			for (std::size_t index = 0; index < displays.size(); ++index)
+			{
+				const auto& display = displays[index];
+				if (display.guid.IsZero() || display.width == 0 || display.height == 0 ||
+					!std::isfinite(display.scaleFactor) || display.scaleFactor <= 0.0f) return false;
+				for (std::size_t other = 0; other < index; ++other)
+					if (displays[other].guid == display.guid) return false;
+			}
+			return true;
+		}
+
 		bool ValidPageContext(const Draw3UInkV11PageContext& context) noexcept
 		{
-			if (!context.implicitDevice || !ValidScale(context.dpiScale)) return false;
+			if (context.implicitDevice ? !context.displays.empty() : !ValidDisplays(context.displays)) return false;
+			if (!ValidScale(context.dpiScale)) return false;
 			if (!context.workspaceType) return !context.workspaceGuid;
 			return (context.workspaceType == 1 || context.workspaceType == 2) &&
 				context.workspaceGuid && !context.workspaceGuid->IsZero();
@@ -103,6 +119,8 @@ namespace draw3::uink
 			ink.opacity = style.opacity;
 			ink.color.fallbackRgb = style.fallbackRgb;
 			ink.renderOnlyWhenLatest = source.renderOnlyWhenLatest;
+			ink.inkeysGroup = source.group; // 多屏 8：页内操作序号与段序（私有字段）。
+			ink.inkeysPart = source.part;
 			switch (style.kind)
 			{
 			case Draw3UInkStrokeKind::Pen:
@@ -210,7 +228,7 @@ namespace draw3::uink
 			return result;
 		}
 
-		bool AppendV11Stroke(const Draw3UInkStrokeSnapshot& stroke, UInkCanvas& canvas,
+		bool AppendV11StrokeParts(const Draw3UInkStrokeSnapshot& stroke, UInkCanvas& canvas,
 			uint32_t undoId, const shapes::BuildOptions& options, V11GeometryWork& geometryWork,
 			Draw3UInkV11FallbackCounts& counts, std::string& error)
 		{
@@ -247,6 +265,32 @@ namespace draw3::uink
 				stroke.points[0].width, stroke.style.fallbackRgb, stroke.style.opacity, id->Bytes());
 			return shape && AppendV11Shape(canvas.content, *shape, undoId,
 				stroke.renderOnlyWhenLatest, options, geometryWork, counts, error);
+		}
+
+		bool AppendV11Stroke(const Draw3UInkStrokeSnapshot& stroke, UInkCanvas& canvas,
+			uint32_t undoId, const shapes::BuildOptions& options, V11GeometryWork& geometryWork,
+			Draw3UInkV11FallbackCounts& counts, std::string& error)
+		{
+			const size_t first = canvas.content.size();
+			if (!AppendV11StrokeParts(stroke, canvas, undoId, options, geometryWork, counts, error)) return false;
+			// 多屏 8：图形的页内操作序号写在首部件（带 object 的部件）；没有 object 的单部件标准图形写在该部件上。
+			if (stroke.group)
+			{
+				UInkShape* firstShape = nullptr;
+				bool tagged = false;
+				for (size_t index = first; index < canvas.content.size() && !tagged; ++index)
+					if (auto* shape = std::get_if<UInkShape>(&canvas.content[index]))
+					{
+						if (!firstShape) firstShape = shape;
+						if (shape->object && std::holds_alternative<UInkShapeObject>(*shape->object))
+						{
+							shape->inkeysGroup = stroke.group;
+							tagged = true;
+						}
+					}
+				if (!tagged && firstShape) firstShape->inkeysGroup = stroke.group;
+			}
+			return true;
 		}
 
 		// 与 Draw3.InkHistory 的安装足迹一致。这里仅计候选访问次数和包围盒瓦片数，不生成瓦片。
@@ -635,6 +679,7 @@ namespace draw3::uink
 					{
 						stroke = ReadV11Ink(*ink, counts);
 						if (!stroke) ++counts.invalidInkSkipped;
+						else { stroke->group = ink->inkeysGroup; stroke->part = ink->inkeysPart; }
 					}
 				}
 				else if (std::holds_alternative<UInkShape>(content))
@@ -665,7 +710,11 @@ namespace draw3::uink
 								{ bounds.right, bounds.bottom, style.width } };
 						}
 						stroke->shape = std::move(imported.shape);
-						if (const auto* shape = std::get_if<UInkShape>(&content)) stroke->renderOnlyWhenLatest = shape->renderOnlyWhenLatest;
+						if (const auto* shape = std::get_if<UInkShape>(&content))
+						{
+							stroke->renderOnlyWhenLatest = shape->renderOnlyWhenLatest;
+							stroke->group = shape->inkeysGroup; // 多屏 8：首部件携带页内操作序号。
+						}
 					}
 					else
 						++counts.invalidShapeSkipped;
@@ -673,7 +722,8 @@ namespace draw3::uink
 				else if (std::holds_alternative<UInkClear>(content))
 				{
 					const uint32_t undoId = numbering.Add(sourceUndoId, true);
-					page.operations.emplace_back(Draw3UInkClearSnapshot{ undoId });
+					page.operations.emplace_back(Draw3UInkClearSnapshot{ undoId,
+						std::get<UInkClear>(content).inkeysGroup });
 					++page.intervalOrdinal;
 				}
 				else
@@ -848,6 +898,22 @@ namespace draw3::uink
 				workspace.currentPageIndex = currentPageIndex;
 				result.headerExtension.emplace().workspaces.push_back(std::move(workspace));
 			}
+			if (!context.implicitDevice)
+			{
+				// 多屏 8：按顺序登记显示器（Display，deviceType 0），身份与缩放写进 hardware。
+				auto& extension = result.headerExtension ? *result.headerExtension : result.headerExtension.emplace();
+				for (const auto& display : context.displays)
+				{
+					UInkDevice device;
+					device.guid = display.guid;
+					device.deviceType = 0;
+					auto& hardware = device.hardware.emplace();
+					if (!display.identity.empty()) hardware.id = display.identity;
+					hardware.scaleFactor = display.scaleFactor;
+					device.geometry = UInkDisplayDevice{ display.x, display.y, display.width, display.height };
+					extension.devices.push_back(std::move(device));
+				}
+			}
 			result.status = Draw3UInkExportStatus::Success;
 		}
 		catch (...)
@@ -875,6 +941,18 @@ namespace draw3::uink
 			}
 			UInkCanvas canvas;
 			canvas.workspaceGuid = context.workspaceGuid;
+			if (!context.implicitDevice)
+			{
+				// 多屏 8：设备页须属于登记的显示器之一。
+				if (!page.deviceGuid || std::none_of(context.displays.begin(), context.displays.end(),
+					[&](const Draw3UInkDisplayDevice& display) { return display.guid == *page.deviceGuid; }))
+				{
+					Diagnose(result.diagnostics, UInkDiagnosticCode::InvalidFieldValue,
+						UInkDiagnosticSeverity::Error, "draw3.v11.canvas.device");
+					return result;
+				}
+				canvas.deviceGuid = page.deviceGuid;
+			}
 			canvas.pageGuid = page.pageGuid;
 			canvas.pageIndex = page.pageIndex;
 			canvas.pageNumber = page.pageNumber;
@@ -947,7 +1025,7 @@ namespace draw3::uink
 				const auto& clear = std::get<Draw3UInkClearSnapshot>(page.operations[index]);
 				const auto undoId = numbering.Add(clear.undoId, true);
 				canvas.content.emplace_back(UInkClear{
-					static_cast<uint32_t>(canvas.content.size()), undoId });
+					static_cast<uint32_t>(canvas.content.size()), undoId, clear.group });
 			}
 			if (result.counts.invalidShapeSkipped > 0)
 			{
@@ -1162,4 +1240,483 @@ namespace draw3::uink
 		return result;
 	}
 
+	// ---- 多屏 8：按显示器拆分与合并 ----
+	namespace
+	{
+		[[nodiscard]] std::size_t DisplayIndexForPoint(std::span<const Draw3UInkDisplayDevice> devices, double x, double y) noexcept
+		{
+			std::size_t nearest = 0;
+			double best = std::numeric_limits<double>::infinity();
+			for (std::size_t index = 0; index < devices.size(); ++index)
+			{
+				const auto& device = devices[index];
+				const double left = device.x, top = device.y;
+				const double right = left + device.width, bottom = top + device.height;
+				if (x >= left && x < right && y >= top && y < bottom) return index;
+				const double dx = x < left ? left - x : x >= right ? x - right : 0.0;
+				const double dy = y < top ? top - y : y >= bottom ? y - bottom : 0.0;
+				const double distance = dx * dx + dy * dy;
+				if (distance < best) { best = distance; nearest = index; }
+			}
+			return nearest;
+		}
+
+		// 线段 (ax, ay)→(bx, by) 进入屏矩形的参数 t（Liang–Barsky）；不相交或只擦过边角（长度为 0）时为空。
+		[[nodiscard]] std::optional<double> SegmentEntry(const Draw3UInkDisplayDevice& device,
+			double ax, double ay, double bx, double by) noexcept
+		{
+			const double left = device.x, top = device.y;
+			const double right = left + device.width, bottom = top + device.height;
+			const double dx = bx - ax, dy = by - ay;
+			const double p[4] = { -dx, dx, -dy, dy };
+			const double q[4] = { ax - left, right - ax, ay - top, bottom - ay };
+			double t0 = 0.0, t1 = 1.0;
+			for (int side = 0; side < 4; ++side)
+			{
+				if (p[side] == 0.0)
+				{
+					if (q[side] < 0.0) return std::nullopt;
+					continue;
+				}
+				const double t = q[side] / p[side];
+				if (p[side] < 0.0) t0 = (std::max)(t0, t);
+				else t1 = (std::min)(t1, t);
+				if (t0 >= t1) return std::nullopt;
+			}
+			return t0;
+		}
+
+		void OffsetStroke(Draw3UInkStrokeSnapshot& stroke, float dx, float dy) noexcept
+		{
+			for (auto& point : stroke.points) { point.x += dx; point.y += dy; }
+			// 图形平移与编辑器拖动一致：只改对象变换，部件与构造参数随之。
+			if (stroke.shape) { stroke.shape->transform.dx += dx; stroke.shape->transform.dy += dy; }
+		}
+
+		[[nodiscard]] std::optional<uint64_t> OperationGroup(const Draw3UInkOperationSnapshot& operation) noexcept
+		{
+			return std::visit([](const auto& value) { return value.group; }, operation);
+		}
+
+		// 日志页的当前投影：strokes 为最后一个 Clear 之后的笔迹，intervalOrdinal 为 Clear 个数。
+		void RebuildCurrentInterval(Draw3UInkCanvasSnapshot& page)
+		{
+			if (page.operations.empty()) return;
+			page.strokes.clear();
+			page.intervalOrdinal = 0;
+			for (const auto& operation : page.operations)
+			{
+				if (const auto* stroke = std::get_if<Draw3UInkStrokeSnapshot>(&operation)) page.strokes.push_back(*stroke);
+				else { page.strokes.clear(); ++page.intervalOrdinal; }
+			}
+		}
+	}
+
+	std::vector<Draw3UInkDisplayDevice> ReadDraw3UInkDisplayDevices(const std::optional<UInkHeaderExtension>& extension)
+	{
+		std::vector<Draw3UInkDisplayDevice> result;
+		if (!extension) return result;
+		for (const auto& device : extension->devices)
+		{
+			const auto* display = std::get_if<UInkDisplayDevice>(&device.geometry);
+			if (device.deviceType != 0 || !display || !device.usable || device.guid.IsZero() ||
+				display->width == 0 || display->height == 0) continue;
+			Draw3UInkDisplayDevice value;
+			value.guid = device.guid;
+			if (device.hardware && device.hardware->id) value.identity = *device.hardware->id;
+			value.x = display->x; value.y = display->y;
+			value.width = display->width; value.height = display->height;
+			if (device.hardware && device.hardware->scaleFactor && std::isfinite(*device.hardware->scaleFactor) &&
+				*device.hardware->scaleFactor > 0.0f) value.scaleFactor = *device.hardware->scaleFactor;
+			result.push_back(std::move(value));
+		}
+		return result;
+	}
+
+	std::vector<Draw3UInkCanvasSnapshot> SplitDraw3PageByDisplay(const Draw3UInkCanvasSnapshot& page,
+		std::span<const Draw3UInkDisplayDevice> devices, int32_t originX, int32_t originY)
+	{
+		std::vector<Draw3UInkCanvasSnapshot> result;
+		if (devices.empty()) return result;
+		result.reserve(devices.size());
+		for (const auto& device : devices)
+		{
+			Draw3UInkCanvasSnapshot target = page;
+			target.deviceGuid = device.guid;
+			target.strokes.clear();
+			target.operations.clear();
+			result.push_back(std::move(target));
+		}
+		std::vector<uint32_t> nextUndo(devices.size(), 0);
+		std::vector<bool> usedInOperation(devices.size(), false);
+		const bool logged = !page.operations.empty();
+		const std::size_t count = logged ? page.operations.size() : page.strokes.size();
+		// 每块屏的设备页按各自 Canvas 的撤回组编号；同一操作在同一块屏上的多段共用一个组。
+		const auto undoFor = [&](std::size_t device) noexcept
+		{
+			if (!usedInOperation[device]) { usedInOperation[device] = true; ++nextUndo[device]; }
+			return nextUndo[device] - 1;
+		};
+		const auto push = [&](std::size_t device, Draw3UInkOperationSnapshot operation)
+		{
+			auto& target = result[device];
+			if (logged) target.operations.push_back(std::move(operation));
+			else target.strokes.push_back(std::get<Draw3UInkStrokeSnapshot>(std::move(operation)));
+		};
+		struct Piece { std::size_t device, first, last; };
+		std::vector<Piece> pieces;
+		std::vector<std::pair<double, std::size_t>> crossed;
+		for (std::size_t index = 0; index < count; ++index)
+		{
+			std::fill(usedInOperation.begin(), usedInOperation.end(), false);
+			const uint64_t group = index;
+			const Draw3UInkOperationSnapshot& operation = logged ? page.operations[index]
+				: Draw3UInkOperationSnapshot{ page.strokes[index] };
+			if (const auto* clear = std::get_if<Draw3UInkClearSnapshot>(&operation))
+			{
+				for (std::size_t device = 0; device < devices.size(); ++device)
+				{
+					Draw3UInkClearSnapshot copy = *clear;
+					copy.group = group;
+					copy.undoId = undoFor(device);
+					push(device, copy);
+				}
+				continue;
+			}
+			const auto& stroke = std::get<Draw3UInkStrokeSnapshot>(operation);
+			const auto toLocal = [&](Draw3UInkStrokeSnapshot piece, std::size_t device, std::optional<uint32_t> part)
+			{
+				OffsetStroke(piece, static_cast<float>(originX - devices[device].x), static_cast<float>(originY - devices[device].y));
+				piece.group = group;
+				piece.part = part;
+				piece.undoId = undoFor(device);
+				push(device, std::move(piece));
+			};
+			if (stroke.shape || stroke.points.size() < 2)
+			{
+				// 图形（及单点）整体归一块屏：取点包围盒中心，没有点时取图形变换原点。
+				double cx = 0.0, cy = 0.0;
+				if (!stroke.points.empty())
+				{
+					float left = stroke.points.front().x, right = left, top = stroke.points.front().y, bottom = top;
+					for (const auto& point : stroke.points)
+					{
+						left = (std::min)(left, point.x); right = (std::max)(right, point.x);
+						top = (std::min)(top, point.y); bottom = (std::max)(bottom, point.y);
+					}
+					cx = (left + right) * 0.5; cy = (top + bottom) * 0.5;
+				}
+				else if (stroke.shape) { cx = stroke.shape->transform.dx; cy = stroke.shape->transform.dy; }
+				toLocal(stroke, DisplayIndexForPoint(devices, cx + originX, cy + originY), std::nullopt);
+				continue;
+			}
+			const auto virtualX = [&](std::size_t point) { return static_cast<double>(stroke.points[point].x) + originX; };
+			const auto virtualY = [&](std::size_t point) { return static_cast<double>(stroke.points[point].y) + originY; };
+			// 按原笔顺序切段：段 [first, last] 属于 device；切换处前一段多带越界的下一个点，后一段从越界前的点开始（重叠一段）。
+			pieces.clear();
+			std::size_t start = 0;
+			std::size_t previousOwner = DisplayIndexForPoint(devices, virtualX(0), virtualY(0));
+			for (std::size_t point = 1; point < stroke.points.size(); ++point)
+			{
+				const std::size_t owner = DisplayIndexForPoint(devices, virtualX(point), virtualY(point));
+				if (owner == previousOwner) continue;
+				pieces.push_back({ previousOwner, start, point });
+				// 两个采样点之间直接穿过的屏（如三屏横排时一步从左屏到右屏）按进入先后各得这一段。
+				crossed.clear();
+				for (std::size_t device = 0; device < devices.size(); ++device)
+				{
+					if (device == previousOwner || device == owner) continue;
+					if (const auto entry = SegmentEntry(devices[device], virtualX(point - 1), virtualY(point - 1),
+						virtualX(point), virtualY(point))) crossed.emplace_back(*entry, device);
+				}
+				std::stable_sort(crossed.begin(), crossed.end(),
+					[](const auto& a, const auto& b) { return a.first < b.first; });
+				for (const auto& [entry, device] : crossed) pieces.push_back({ device, point - 1, point });
+				start = point - 1;
+				previousOwner = owner;
+			}
+			pieces.push_back({ previousOwner, start, stroke.points.size() - 1 });
+			if (pieces.size() == 1)
+			{
+				toLocal(stroke, pieces.front().device, std::nullopt);
+				continue;
+			}
+			Draw3UInkStrokeSnapshot base = stroke;
+			base.points = {};
+			for (std::size_t part = 0; part < pieces.size(); ++part)
+			{
+				Draw3UInkStrokeSnapshot piece = base;
+				piece.points.assign(stroke.points.begin() + static_cast<std::ptrdiff_t>(pieces[part].first),
+					stroke.points.begin() + static_cast<std::ptrdiff_t>(pieces[part].last + 1));
+				toLocal(std::move(piece), pieces[part].device, static_cast<uint32_t>(part));
+			}
+		}
+		for (auto& target : result) RebuildCurrentInterval(target);
+		return result;
+	}
+
+	std::vector<std::optional<std::size_t>> MatchDraw3UInkDisplays(std::span<const Draw3UInkDisplayDevice> saved,
+		std::span<const Draw3UInkCurrentDisplay> current)
+	{
+		std::vector<std::optional<std::size_t>> result(saved.size());
+		std::vector<bool> taken(current.size(), false);
+		const auto byPosition = [](auto& indices, auto positions)
+		{
+			std::stable_sort(indices.begin(), indices.end(), [&](std::size_t a, std::size_t b)
+			{
+				const auto pa = positions(a), pb = positions(b);
+				return pa.second != pb.second ? pa.second < pb.second : pa.first < pb.first;
+			});
+		};
+		// 同身份按位置顺序成组配对。
+		std::vector<bool> handled(saved.size(), false);
+		for (std::size_t index = 0; index < saved.size(); ++index)
+		{
+			if (handled[index] || saved[index].identity.empty()) continue;
+			std::vector<std::size_t> savedGroup, currentGroup;
+			for (std::size_t other = index; other < saved.size(); ++other)
+				if (!handled[other] && saved[other].identity == saved[index].identity) { savedGroup.push_back(other); handled[other] = true; }
+			for (std::size_t other = 0; other < current.size(); ++other)
+				if (!taken[other] && current[other].identity == saved[index].identity) currentGroup.push_back(other);
+			byPosition(savedGroup, [&](std::size_t i) { return std::pair{ saved[i].x, saved[i].y }; });
+			byPosition(currentGroup, [&](std::size_t i) { return std::pair{ current[i].x, current[i].y }; });
+			for (std::size_t pair = 0; pair < savedGroup.size() && pair < currentGroup.size(); ++pair)
+			{
+				result[savedGroup[pair]] = currentGroup[pair];
+				taken[currentGroup[pair]] = true;
+			}
+		}
+		// 主屏兜底：保存时的主屏未匹配，且当前主屏未被占用。
+		for (std::size_t index = 0; index < saved.size(); ++index)
+		{
+			if (result[index] || saved[index].x != 0 || saved[index].y != 0) continue;
+			for (std::size_t other = 0; other < current.size(); ++other)
+				if (current[other].primary && !taken[other]) { result[index] = other; taken[other] = true; break; }
+		}
+		return result;
+	}
+
+	Draw3UInkCanvasSnapshot MergeDraw3PageDisplays(std::span<const Draw3UInkCanvasSnapshot> pages,
+		std::span<const Draw3UInkDisplayDevice> saved, std::span<const std::optional<std::size_t>> match,
+		std::span<const Draw3UInkCurrentDisplay> current, int32_t originX, int32_t originY)
+	{
+		Draw3UInkCanvasSnapshot result;
+		bool baseSet = false;
+		if (!pages.empty())
+		{
+			// 页身份取第一个设备页（各设备页同属一页）；全部不在场时得到无内容的同一页。
+			result = pages.front();
+			result.deviceGuid.reset();
+			result.strokes.clear();
+			result.operations.clear();
+			result.intervalOrdinal = 0;
+			baseSet = true;
+		}
+		// 目标屏在画布窗口客户区中的矩形：未能拼接的段把越过本屏边界的接缝点裁到边界上，免得画进别的屏。
+		struct ClipRect { double left = 0, top = 0, right = 0, bottom = 0; };
+		struct Entry { uint64_t group; uint32_t part; std::size_t page; std::size_t order; Draw3UInkOperationSnapshot operation; ClipRect clip; };
+		std::vector<Entry> entries;
+		bool anyLogged = false;
+		for (std::size_t index = 0; index < pages.size() && index < saved.size() && index < match.size(); ++index)
+		{
+			if (!match[index] || *match[index] >= current.size()) continue;
+			const auto& page = pages[index];
+			const auto& from = saved[index];
+			const auto& to = current[*match[index]];
+			if (!baseSet)
+			{
+				result = page;
+				result.deviceGuid.reset();
+				result.strokes.clear();
+				result.operations.clear();
+				baseSet = true;
+			}
+			// 位置随分辨率（可非等比）、线宽随缩放；几何不变时只平移。
+			const double sx = from.width && to.width ? static_cast<double>(to.width) / from.width : 1.0;
+			const double sy = from.height && to.height ? static_cast<double>(to.height) / from.height : 1.0;
+			const double sw = from.scaleFactor > 0.0f && to.scaleFactor > 0.0f ?
+				static_cast<double>(to.scaleFactor) / from.scaleFactor : 1.0;
+			const double dx = static_cast<double>(to.x) - originX, dy = static_cast<double>(to.y) - originY;
+			const bool logged = !page.operations.empty();
+			anyLogged = anyLogged || logged;
+			const std::size_t count = logged ? page.operations.size() : page.strokes.size();
+			for (std::size_t order = 0; order < count; ++order)
+			{
+				Draw3UInkOperationSnapshot operation = logged ? page.operations[order]
+					: Draw3UInkOperationSnapshot{ page.strokes[order] };
+				uint32_t part = 0;
+				if (auto* stroke = std::get_if<Draw3UInkStrokeSnapshot>(&operation))
+				{
+					part = stroke->part.value_or(0);
+					if (stroke->shape)
+					{
+						// 图形：中心随分辨率移动，大小按两轴比例的几何平均等比缩放（非等比会使圆、正多边形失效）；
+						// 渲染线宽 = 样式线宽 × √|det|，故样式线宽再乘 sw / s 使最终线宽只随缩放。
+						auto& shape = *stroke->shape;
+						double cx = shape.transform.dx, cy = shape.transform.dy;
+						if (!stroke->points.empty())
+						{
+							double left = stroke->points.front().x, right = left, top = stroke->points.front().y, bottom = top;
+							for (const auto& point : stroke->points)
+							{
+								left = (std::min)(left, double(point.x)); right = (std::max)(right, double(point.x));
+								top = (std::min)(top, double(point.y)); bottom = (std::max)(bottom, double(point.y));
+							}
+							cx = (left + right) * 0.5; cy = (top + bottom) * 0.5;
+						}
+						const double s = std::sqrt(sx * sy);
+						const double targetX = cx * sx + dx, targetY = cy * sy + dy;
+						auto& t = shape.transform;
+						t.m11 = static_cast<float>(t.m11 * s); t.m12 = static_cast<float>(t.m12 * s);
+						t.m21 = static_cast<float>(t.m21 * s); t.m22 = static_cast<float>(t.m22 * s);
+						t.dx = static_cast<float>((t.dx - cx) * s + targetX);
+						t.dy = static_cast<float>((t.dy - cy) * s + targetY);
+						const double widthScale = sw / s;
+						if (widthScale != 1.0)
+						{
+							shape.style.width = static_cast<float>(shape.style.width * widthScale);
+							for (auto& shapePart : shape.parts)
+								if (shapePart.style) shapePart.style->width = static_cast<float>(shapePart.style->width * widthScale);
+						}
+						// 承载范围的两点按同一变换（中心对齐、等比）更新。
+						for (auto& point : stroke->points)
+						{
+							point.x = static_cast<float>((point.x - cx) * s + targetX);
+							point.y = static_cast<float>((point.y - cy) * s + targetY);
+							point.width = static_cast<float>(point.width * sw);
+						}
+					}
+					else
+					{
+						for (auto& point : stroke->points)
+						{
+							point.x = static_cast<float>(point.x * sx + dx);
+							point.y = static_cast<float>(point.y * sy + dy);
+							point.width = static_cast<float>(point.width * sw);
+						}
+					}
+				}
+				const auto group = OperationGroup(operation);
+				const ClipRect clip{ static_cast<double>(to.x) - originX, static_cast<double>(to.y) - originY,
+					static_cast<double>(to.x) - originX + to.width, static_cast<double>(to.y) - originY + to.height };
+				entries.push_back({ group.value_or(order), part, index, order, std::move(operation), clip });
+			}
+		}
+		std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b)
+		{
+			if (a.group != b.group) return a.group < b.group;
+			if (a.part != b.part) return a.part < b.part;
+			return a.page != b.page ? a.page < b.page : a.order < b.order;
+		});
+		// 接缝：后一段开头两点与前一段末尾两点在 0.5 px 内重合（坐标往返有浮点误差，不能精确比较）。
+		const auto seamMatches = [](const std::vector<Draw3UInkPoint>& a, const std::vector<Draw3UInkPoint>& b)
+		{
+			constexpr float tolerance = 0.5f;
+			const auto coincide = [](const Draw3UInkPoint& p, const Draw3UInkPoint& q)
+			{ return std::abs(p.x - q.x) <= tolerance && std::abs(p.y - q.y) <= tolerance; };
+			return a.size() >= 2 && b.size() >= 2 && coincide(b[0], a[a.size() - 2]) && coincide(b[1], a.back());
+		};
+		// 线段 a→c 与矩形相交部分的参数区间 [t0, t1]（Liang–Barsky）；只在边界上一点相交时 t0 == t1，不相交时为空。
+		const auto segmentSpan = [](const ClipRect& rect, const Draw3UInkPoint& a, const Draw3UInkPoint& c)
+			-> std::optional<std::pair<double, double>>
+		{
+			const double dx = double(c.x) - a.x, dy = double(c.y) - a.y;
+			const double p[4] = { -dx, dx, -dy, dy };
+			const double q[4] = { a.x - rect.left, rect.right - a.x, a.y - rect.top, rect.bottom - a.y };
+			double t0 = 0.0, t1 = 1.0;
+			for (int side = 0; side < 4; ++side)
+			{
+				if (p[side] == 0.0) { if (q[side] < 0.0) return std::nullopt; continue; }
+				const double t = q[side] / p[side];
+				if (p[side] < 0.0) t0 = (std::max)(t0, t);
+				else t1 = (std::min)(t1, t);
+			}
+			if (t0 > t1) return std::nullopt;
+			return std::pair{ t0, t1 };
+		};
+		const auto pointAt = [](const Draw3UInkPoint& a, const Draw3UInkPoint& c, double t)
+		{
+			// 坐标与笔宽按同一比例插值。
+			return Draw3UInkPoint{ static_cast<float>(a.x + (double(c.x) - a.x) * t),
+				static_cast<float>(a.y + (double(c.y) - a.y) * t), static_cast<float>(a.width + (double(c.width) - a.width) * t) };
+		};
+		// 首点移到首段进入本屏处，尾点移到末段离开本屏处；不相交时不改。
+		const auto clipHead = [&](const ClipRect& rect, std::vector<Draw3UInkPoint>& points)
+		{
+			if (const auto span = segmentSpan(rect, points[0], points[1]); span && span->first > 0.0)
+				points[0] = pointAt(points[0], points[1], span->first);
+		};
+		const auto clipTail = [&](const ClipRect& rect, std::vector<Draw3UInkPoint>& points)
+		{
+			const std::size_t last = points.size() - 1;
+			if (const auto span = segmentSpan(rect, points[last - 1], points[last]); span && span->second < 1.0)
+				points[last] = pointAt(points[last - 1], points[last], span->second);
+		};
+		std::vector<Draw3UInkOperationSnapshot> merged;
+		// 拆分段（带 part）在合并结果中的首段/末段所属屏。裁剪放到全部拼接之后：先裁会改掉后续段比较接缝用的点。
+		std::vector<std::optional<ClipRect>> headClip, tailClip;
+		std::optional<uint64_t> openGroup;
+		uint32_t openPart = 0;
+		std::optional<std::size_t> openIndex;
+		for (auto& entry : entries)
+		{
+			const auto group = OperationGroup(entry.operation);
+			if (std::holds_alternative<Draw3UInkClearSnapshot>(entry.operation))
+			{
+				// 同一次清空在各设备页的 Clear 只保留一个。
+				if (group && !merged.empty() && std::holds_alternative<Draw3UInkClearSnapshot>(merged.back()) &&
+					OperationGroup(merged.back()) == group) continue;
+				merged.push_back(std::move(entry.operation));
+				headClip.emplace_back();
+				tailClip.emplace_back();
+				openIndex.reset();
+				continue;
+			}
+			auto& next = std::get<Draw3UInkStrokeSnapshot>(entry.operation);
+			if (group && openIndex && openGroup == group && entry.part == openPart + 1 && !next.shape)
+			{
+				auto& last = std::get<Draw3UInkStrokeSnapshot>(merged[*openIndex]);
+				if (seamMatches(last.points, next.points))
+				{
+					last.points.insert(last.points.end(), next.points.begin() + 2, next.points.end());
+					openPart = entry.part;
+					tailClip[*openIndex] = entry.clip;
+					continue;
+				}
+			}
+			const bool joinable = group && !next.shape;
+			const bool piece = next.part.has_value() && !next.shape;
+			merged.push_back(std::move(entry.operation));
+			// 没有拼上前一段的后续段：开头的接缝点属于前一块屏，合并结束后裁到本屏边界。
+			headClip.push_back(piece && entry.part > 0 ? std::optional<ClipRect>(entry.clip) : std::nullopt);
+			tailClip.push_back(piece ? std::optional<ClipRect>(entry.clip) : std::nullopt);
+			if (joinable) { openGroup = group; openPart = entry.part; openIndex = merged.size() - 1; }
+			else openIndex.reset();
+		}
+		// 没有前驱/后继拼接的拆分段：首尾的接缝点属于相邻屏，裁到本屏边界；只穿过本屏的两点段裁成屏内那一截。
+		for (std::size_t index = 0; index < merged.size() && index < tailClip.size(); ++index)
+		{
+			auto* stroke = std::get_if<Draw3UInkStrokeSnapshot>(&merged[index]);
+			if (!stroke || stroke->points.size() < 2) continue;
+			if (headClip[index]) clipHead(*headClip[index], stroke->points);
+			if (tailClip[index]) clipTail(*tailClip[index], stroke->points);
+		}
+		// 撤回组按合并后的顺序重新编号（每个操作一组）；运行时页不带 group/part，单屏保存时字节同旧版。
+		uint32_t undo = 0;
+		for (auto& operation : merged)
+			std::visit([&](auto& value) { value.undoId = undo++; value.group.reset(); }, operation);
+		for (auto& operation : merged)
+			if (auto* stroke = std::get_if<Draw3UInkStrokeSnapshot>(&operation)) stroke->part.reset();
+		if (anyLogged)
+		{
+			result.operations = std::move(merged);
+			RebuildCurrentInterval(result);
+		}
+		else
+		{
+			for (auto& operation : merged)
+				if (auto* stroke = std::get_if<Draw3UInkStrokeSnapshot>(&operation)) result.strokes.push_back(std::move(*stroke));
+		}
+		return result;
+	}
 }

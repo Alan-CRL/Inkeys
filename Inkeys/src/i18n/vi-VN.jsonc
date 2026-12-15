@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Vẽ",
+      "MultiMonitorDrawing":
       {
-        "N": "Chưa hỗ trợ vẽ trên nhiều màn hình",
-        "E": "Khi kết nối nhiều màn hình, hiện chưa thể vẽ xuyên qua các màn hình. Các phiên bản sau sẽ dần hoàn thiện."
+        "N": "Bật vẽ trên nhiều màn hình",
+        "E": "Vẽ và hiển thị bảng trắng trên mọi màn hình, đồng thời viết liền mạch bằng chuột khi di chuyển giữa các màn hình. Khi tắt, chỉ vẽ được trên màn hình chính (hoặc màn hình đang trình chiếu)."
       },
       "Section": "Thông tin màn hình",
       "Title": "Màn hình {}",

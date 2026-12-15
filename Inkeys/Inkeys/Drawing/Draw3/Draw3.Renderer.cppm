@@ -310,6 +310,16 @@ export namespace Inkeys::Drawing::Draw3
 
 		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> backBufferRTV;
 		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> layerL2RTV;
+
+		// 多屏 5：一个画布目标（每屏一对窗口）的按尺寸/按 DPI 资源组（后备缓冲、L2/L1/L0、激光与形状临时层、
+		// 内容记账、L2 环形原点、清空快照、形状圆角与激光样式常量）。渲染器成员始终是“当前绑定组”，
+		// BindSurfaceGroup 用成员交换换入另一组；单屏从不调用，行为与以前一致。定义见类末尾。
+		struct SurfaceGroup;
+		static std::unique_ptr<SurfaceGroup> CreateSurfaceGroup();
+		// group 为空表示换回初始组（主屏目标）。切换前解绑管线上的目标与资源，切换后按新组重设视口并作废已上传的激光样式；
+		// 调用方须保证切换时没有仍引用旧组资源的未完成绘制。
+		void BindSurfaceGroup(SurfaceGroup* group) noexcept;
+		SurfaceGroup* BoundSurfaceGroup() const noexcept { return boundSurfaceGroup_; }
 		POINT L2Origin() const noexcept { return l2Origin_; }
 		void AdvanceL2Origin(LONG dx, LONG dy) noexcept;
 		L2RectMapping MapL2Rect(RECT screen) const noexcept;
@@ -807,6 +817,47 @@ export namespace Inkeys::Drawing::Draw3
 		std::vector<ShapePrimitive> whiteboardPatternPrimitives_;
 		// 最近一次 pass 的图元数，仅供性能记录和验证读取。
 		std::size_t whiteboardPatternLastPrimitiveCount_ = 0;
+		SurfaceGroup* boundSurfaceGroup_ = nullptr; // 多屏 5：当前换入的组（空 = 初始组）
+		void SwapSurfaceGroup(SurfaceGroup& group) noexcept;
+
+	public:
+		// 多屏 5：与 BindSurfaceGroup 交换的成员一一对应；新增按目标尺寸或 DPI 的成员时须同时加入此处与 SwapSurfaceGroup。
+		struct SurfaceGroup
+		{
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> backBufferTexture;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> layerL2Texture;
+			OperatorLayerResources layerL1;
+			OperatorLayerResources layerL0;
+			LaserCoverageResources laserCompositedColor;
+			LaserCoverageResources laserStrokeCoverage;
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> backBufferRTV;
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> layerL2RTV;
+			float viewportWidth = 0.0f;
+			float viewportHeight = 0.0f;
+			OperatorLayerResources shapeMaterialLayer, shapeCompositeLayer;
+			ShapeScratchContent shapeMaterialContent, shapeCompositeContent;
+			OperatorContentTracking l0Content, l1Content;
+			uint64_t stableLayerEpoch = 0;
+			uint64_t stableLayerOwnedEpoch = ~uint64_t{ 0 };
+			bool backBufferFromSwapChain = false;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> backBufferTargetSource;
+			D2DTargetBitmap backBufferTarget;
+			SIZE l2Size = {};
+			POINT l2Origin = {};
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> l2HorizontalBand;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> l2VerticalBand;
+			float shapeRoundedCornerRadiusPixels = kShapeRoundedCornerRadiusAt96Dpi;
+			LaserStyleConstants laserStyleConstants = {};
+			uint64_t laserStyleGeneration = 1;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> canvasClearSnapshot;
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> canvasClearSnapshotSRV;
+			LaserCoverageResources laserLiveCoverage;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> laserBakeScratchColor;
+			RECT laserBakeBackupRect = {};
+			LaserCoverageResources laserUndoSavedCoverage;
+			bool laserIncrementalCoverageEnabled = false;
+			bool laserIncrementalCoverageUnavailable = false;
+		};
 	};
 }
 

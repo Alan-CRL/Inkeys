@@ -684,6 +684,9 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<draw3::uink::Draw3UInkCanvasSnapshot> pendingDesktopRecovery;
 		// 上一区间（desktop\ 下最近一次 Clear 的快照）：随当前区间一起交给绘制线程，恢复后可撤回到这一区间。
 		std::optional<draw3::uink::Draw3UInkCanvasSnapshot> pendingDesktopPrevious;
+		std::vector<draw3::uink::Draw3UInkCanvasSnapshot> pendingDesktopDevices; // 多屏 8：同页副屏设备画布
+		std::vector<draw3::uink::Draw3UInkDisplayDevice> pendingDesktopDisplays;   // 多屏 8：文件头登记的显示器设备
+		std::vector<draw3::uink::Draw3UInkDisplayDevice> pendingWhiteboardDisplays;
 		// 本次运行最近一次桌面 Clear 快照的请求 ID：其保存成功后登记为会话的上一区间。
 		std::mutex desktopClearRequestMutex;
 		std::optional<std::array<std::uint8_t, 16>> desktopClearRequestId;
@@ -698,13 +701,13 @@ namespace Inkeys::Drawing::Draw3
 		std::map<std::string, PresentationAdopt> pendingPresentationAdopt;
 		bool presentationScanDone = true;
 		// 白板：未进入白板时装入白板槽。
-		std::optional<std::vector<draw3::uink::Draw3UInkCanvasSnapshot>> pendingWhiteboardRecovery;
+		std::optional<std::vector<PagedInkRecoveredPage>> pendingWhiteboardRecovery; // 多屏 8：每页带副屏设备画布
 		std::size_t pendingWhiteboardPage = 0;
 		std::atomic<bool> whiteboardRecoveryPending{ false };
 		std::optional<bool> whiteboardRecoveryResult;
 
-		static bool TakeWhiteboardRecovery(void* context, std::vector<draw3::uink::Draw3UInkCanvasSnapshot>& pages,
-			std::size_t& currentPage) noexcept
+		static bool TakeWhiteboardRecovery(void* context, std::vector<PagedInkRecoveredPage>& pages,
+			std::size_t& currentPage, std::vector<draw3::uink::Draw3UInkDisplayDevice>& displays) noexcept
 		{
 			auto& self = *static_cast<Impl*>(context);
 			if (!self.whiteboardRecoveryPending.load(std::memory_order_acquire) ||
@@ -715,6 +718,8 @@ namespace Inkeys::Drawing::Draw3
 				if (!self.pendingWhiteboardRecovery) return false;
 				pages = std::move(*self.pendingWhiteboardRecovery);
 				currentPage = self.pendingWhiteboardPage;
+				displays = std::move(self.pendingWhiteboardDisplays);
+				self.pendingWhiteboardDisplays.clear();
 				self.pendingWhiteboardRecovery.reset();
 				self.whiteboardRecoveryPending.store(false, std::memory_order_release);
 				return true;
@@ -733,7 +738,9 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		static bool TakeDesktopRecovery(void* context, draw3::uink::Draw3UInkCanvasSnapshot& output,
-			std::optional<draw3::uink::Draw3UInkCanvasSnapshot>& previous) noexcept
+			std::optional<draw3::uink::Draw3UInkCanvasSnapshot>& previous,
+			std::vector<draw3::uink::Draw3UInkCanvasSnapshot>& devices,
+			std::vector<draw3::uink::Draw3UInkDisplayDevice>& displays) noexcept
 		{
 			auto& self = *static_cast<Impl*>(context);
 			if (!self.desktopRecoveryPending.load(std::memory_order_acquire) ||
@@ -744,8 +751,12 @@ namespace Inkeys::Drawing::Draw3
 				if (!self.pendingDesktopRecovery) return false;
 				output = std::move(*self.pendingDesktopRecovery);
 				previous = std::move(self.pendingDesktopPrevious);
+				devices = std::move(self.pendingDesktopDevices);
+				displays = std::move(self.pendingDesktopDisplays);
+				self.pendingDesktopDisplays.clear();
 				self.pendingDesktopRecovery.reset();
 				self.pendingDesktopPrevious.reset();
+				self.pendingDesktopDevices.clear();
 				self.desktopRecoveryPending.store(false, std::memory_order_release);
 				return true;
 			}
@@ -813,14 +824,50 @@ namespace Inkeys::Drawing::Draw3
 
 		// desktop\ 下的单页 Clear 快照（隐式 Workspace、单 Canvas）。读不出或无墨迹时返回空。
 		static std::optional<draw3::uink::Draw3UInkCanvasSnapshot> ReadDesktopSnapshot(const std::wstring& path,
-			float dpiScale) noexcept
+			float dpiScale, const std::shared_ptr<const DesktopInkDisplayLayout>& layout = {}) noexcept
 		{
 			try
 			{
 				const auto read = draw3::uink::ReadUInkStoreFile(path);
-				if (!read.document || read.document->canvases.size() != 1) return std::nullopt;
+				if (!read.document || read.document->canvases.empty()) return std::nullopt;
 				draw3::uink::Draw3UInkV11ImportOptions importOptions;
 				importOptions.dpiScale = dpiScale;
+				if (!read.document->usesImplicitDevice)
+				{
+					// 多屏 8：多设备 Clear 留档按当前桌面布局合并（布局未知时按保存时的布局原样拼回）；不在场的设备页
+					// 不进崩溃恢复的撤回点（仍在留档文件里）。每个登记设备须恰好一个画布。
+					const auto devices = draw3::uink::ReadDraw3UInkDisplayDevices(read.document->headerExtension);
+					if (devices.size() != read.document->canvases.size()) return std::nullopt;
+					std::vector<draw3::uink::Draw3UInkCanvasSnapshot> pages;
+					std::vector<draw3::uink::Draw3UInkDisplayDevice> pageDevices;
+					for (const auto& canvas : read.document->canvases)
+					{
+						const auto device = std::find_if(devices.begin(), devices.end(),
+							[&](const draw3::uink::Draw3UInkDisplayDevice& item) { return canvas.deviceGuid && item.guid == *canvas.deviceGuid; });
+						if (device == devices.end()) return std::nullopt;
+						auto imported = draw3::uink::ImportUInkV11Page(canvas, importOptions);
+						if (!imported.page) return std::nullopt;
+						pages.push_back(std::move(*imported.page));
+						pageDevices.push_back(*device);
+					}
+					DesktopInkDisplayLayout fallback;
+					if (!layout)
+					{
+						fallback.displays = pageDevices;
+						fallback.primary.assign(pageDevices.size(), false);
+						fallback.originX = pageDevices.front().x;
+						fallback.originY = pageDevices.front().y;
+						for (const auto& device : pageDevices)
+						{
+							fallback.originX = (std::min)(fallback.originX, device.x);
+							fallback.originY = (std::min)(fallback.originY, device.y);
+						}
+					}
+					auto merged = MergeDesktopInkPages(pages, pageDevices, layout ? *layout : fallback);
+					if (merged.page.strokes.empty()) return std::nullopt;
+					return std::move(merged.page);
+				}
+				if (read.document->canvases.size() != 1) return std::nullopt;
 				auto imported = draw3::uink::ImportUInkV11Page(read.document->canvases.front(), importOptions);
 				if (!imported.page || imported.page->strokes.empty()) return std::nullopt;
 				return std::move(imported.page);
@@ -988,13 +1035,14 @@ namespace Inkeys::Drawing::Draw3
 						{
 							draw3::uink::Draw3UInkV11ImportOptions importOptions;
 							importOptions.dpiScale = dpiScale;
-							std::vector<draw3::uink::Draw3UInkCanvasSnapshot> pages;
-							for (const auto& canvas : read->document->canvases)
-								if (auto imported = draw3::uink::ImportUInkV11Page(canvas, importOptions); imported.page)
-									pages.push_back(std::move(*imported.page));
+							// 多屏 8：按页分组导入（主画布 + 同页副屏设备画布），不再把副屏画布当成多出来的页。
+							auto pages = ImportPagedInkRecoveredPages(*read, importOptions);
+							auto displays = read->document ? draw3::uink::ReadDraw3UInkDisplayDevices(read->document->headerExtension)
+								: std::vector<draw3::uink::Draw3UInkDisplayDevice>{};
 							{
 								const std::scoped_lock lock(recoveryMutex);
 								pendingWhiteboardRecovery = std::move(pages);
+								pendingWhiteboardDisplays = std::move(displays);
 								pendingWhiteboardPage = record.whiteboardPageIndex.value_or(0);
 								whiteboardRecoveryResult.reset();
 								whiteboardRecoveryDurable.reset(); // 发布前清空：落盘结果可能紧跟装入结果到达
@@ -1033,10 +1081,21 @@ namespace Inkeys::Drawing::Draw3
 					desktopPath != CandidatePath::Unknown && !recoveryClosing.load(std::memory_order_acquire))
 				{
 					auto read = record.desktop ? ReadRecoveredFile(*record.desktop) : std::nullopt;
-					const draw3::uink::UInkCanvas* canvas = read ? &read->document->canvases.front() : nullptr;
-					const bool hasCurrent = canvas && !canvas->content.empty();
+					// 多屏 8：活动区间文件可有多个设备画布（主屏 + 副屏）：按页分组导入，主画布与副屏画布一起交接。
+					std::optional<PagedInkRecoveredPage> group;
+					if (read)
+					{
+						draw3::uink::Draw3UInkV11ImportOptions groupOptions;
+						groupOptions.dpiScale = dpiScale;
+						auto groups = ImportPagedInkRecoveredPages(*read, groupOptions);
+						if (!groups.empty()) group = std::move(groups.front());
+					}
+					const bool hasCurrent = group && (!group->snapshot.strokes.empty() ||
+						std::any_of(group->deviceSnapshots.begin(), group->deviceSnapshots.end(),
+							[](const draw3::uink::Draw3UInkCanvasSnapshot& device) { return !device.strokes.empty(); }));
 					std::optional<draw3::uink::Draw3UInkCanvasSnapshot> previous;
-					if (previousValid) previous = ReadDesktopSnapshot(*record.desktopPreviousInterval, dpiScale);
+					if (previousValid) previous = ReadDesktopSnapshot(*record.desktopPreviousInterval, dpiScale,
+						MakeDesktopInkDisplayLayout(window.DesktopDisplayLayoutSnapshot(), {}));
 					// 区分“无条目 / 读到空页 / 读失败”：读失败沿用 3 次重试预算，不用另一段内容顶替后结算。
 					const bool currentFailed = record.desktop && !read;
 					const bool previousFailed = previousValid && !previous;
@@ -1061,7 +1120,14 @@ namespace Inkeys::Drawing::Draw3
 							draw3::uink::Draw3UInkV11ImportOptions importOptions;
 							importOptions.dpiScale = dpiScale;
 							std::optional<draw3::uink::Draw3UInkCanvasSnapshot> current;
-							if (hasCurrent) current = draw3::uink::ImportUInkV11Page(*canvas, importOptions).page;
+							std::vector<draw3::uink::Draw3UInkCanvasSnapshot> devices;
+							std::vector<draw3::uink::Draw3UInkDisplayDevice> displays;
+							if (hasCurrent)
+							{
+								current = std::move(group->snapshot);
+								devices = std::move(group->deviceSnapshots);
+								if (read && read->document) displays = draw3::uink::ReadDraw3UInkDisplayDevices(read->document->headerExtension);
+							}
 							else if (previous)
 							{
 								current.emplace();
@@ -1075,6 +1141,8 @@ namespace Inkeys::Drawing::Draw3
 									const std::scoped_lock lock(recoveryMutex);
 									pendingDesktopRecovery = std::move(current);
 									pendingDesktopPrevious = std::move(previous);
+									pendingDesktopDevices = std::move(devices);
+									pendingDesktopDisplays = std::move(displays);
 									desktopRecoveryResult.reset();
 									desktopRecoveryDurable.reset();
 									desktopRecoveryPending.store(true, std::memory_order_release);
@@ -1106,6 +1174,8 @@ namespace Inkeys::Drawing::Draw3
 								{
 									pendingDesktopRecovery.reset();
 									pendingDesktopPrevious.reset();
+									pendingDesktopDevices.clear();
+									pendingDesktopDisplays.clear();
 									desktopRecoveryPending.store(false, std::memory_order_release);
 									DiagnosticOutput::Text(DiagnosticOutput::OutWarn,
 										"[Draw3.Recovery] action=desktop_install result=deferred reason=not_installed\n");
@@ -1255,6 +1325,10 @@ namespace Inkeys::Drawing::Draw3
 		Inkeys::Display::Subscription displaySubscription;
 		std::atomic_bool displayScaleDirty = false;
 		RECT appliedDisplayClientBounds{};
+		// 多屏 8：桌面画布窗口（Start 时登记）与最近一次据以发布桌面显示布局的快照、客户区。
+		std::atomic<HWND> desktopCanvasWindow = nullptr;
+		Inkeys::Display::SnapshotPtr desktopLayoutSnapshot;
+		RECT desktopLayoutClient{};
 		Inkeys::Business::PenWidth::Context appliedPenWidthContext;
 		std::uintptr_t appliedPenWidthMonitor = 0;
 		bool penWidthContextPrepared = false;
@@ -1352,6 +1426,68 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic_bool ulwMultiStepCommitPublished = false;
 		std::optional<bool> appliedUlwMultiStepCommitEnabled;
 		RealTimeStylusInput stylus;
+		// 多屏 5：附属画布目标（其他屏的一对窗口）。任意线程整体发布 pending，绘制线程在 PumpBridgeState 接管：
+		// 每个目标一个呈现会话与渲染资源组（复用同一 D3D 设备），设备变化时按新设备重建。
+		struct SecondaryTarget
+		{
+			SecondaryCanvasTarget source;
+			std::uint32_t ordinal = 0;
+			TransparentPresentationController session;
+			std::unique_ptr<InkRenderer::SurfaceGroup> surfaces = InkRenderer::CreateSurfaceGroup();
+			ID3D11Device* device = nullptr; // 建立会话时的设备，仅比较身份
+			TransparentPresentMode mode = TransparentPresentMode::UlwDirtyRect; // 建立会话时采用的桌面呈现后端
+			SIZE size{};                     // 建立会话时的客户区尺寸
+			bool ready = false;
+			bool releasePending = false;     // 会话退休未完成（DComp 退休超时等）：保留资源组，稍后重试
+			std::uint64_t generation = 0;    // 每次（重）建立会话递增，绘制循环据此整页重绘
+			std::uint32_t initFailures = 0;  // 连续初始化失败次数；达到上限后停止重试，直到该目标的窗口或设备变化
+			ID3D11Device* failedDevice = nullptr; // 最近一次初始化失败时的设备（仅比较身份）
+		};
+		static constexpr std::uint32_t kSecondaryInitFailureLimit = 3;
+		std::mutex secondaryTargetsMutex;
+		std::optional<std::vector<SecondaryCanvasTarget>> pendingSecondaryTargets;
+		// 多屏：发布版本（每次 SetSecondaryCanvasTargets 递增）与已生效版本（该次发布已被绘制线程接管，
+		// 撤下的目标会话都已释放、绘制线程不再引用其窗口）。产品据此在销毁窗口前等待确认。
+		std::uint64_t pendingSecondaryRevision = 0;            // secondaryTargetsMutex
+		std::atomic<std::uint64_t> secondaryPublishedRevision = 0;
+		std::atomic<std::uint64_t> secondaryAppliedRevision = 0;
+		std::uint64_t secondaryConsumedRevision = 0;           // 绘制线程
+		std::vector<std::unique_ptr<SecondaryTarget>> secondaryTargets; // 绘制线程
+		std::uint32_t nextSecondaryOrdinal = 1;
+		// 多屏 5：附属画布窗口的输入在输入 owner 线程挂接（WindowController 的每窗口生产者与每窗口 RTS）。
+		// 绘制线程发布期望集合，owner 线程在 ServiceInputOwner 开头对齐；停产/退出时一并拆除。
+		struct SecondaryInputEntry
+		{
+			HWND window = nullptr;
+			std::uint32_t ordinal = 0;
+		};
+		struct AppliedSecondaryInput
+		{
+			HWND window = nullptr;
+			std::uint32_t ordinal = 0;
+			std::unique_ptr<RealTimeStylusInput> rts;
+		};
+		std::mutex secondaryInputMutex;
+		std::vector<SecondaryInputEntry> desiredSecondaryInput;
+		bool secondaryInputDirty = false;
+		std::vector<AppliedSecondaryInput> appliedSecondaryInput; // 输入 owner 线程
+		// 解除挂接尚未证明停产的附属窗口（DetachSecondaryWindow 返回 false）：保留到确认，期间不重新挂接同一窗口。
+		std::vector<HWND> pendingSecondaryDetach; // 输入 owner 线程
+
+		// 返回 true：已证明停产。false：未确认（已登记待重试；登记本身失败时同样返回 false，调用方按未确认处理）。
+		bool DetachSecondaryInputWindow(HWND hwnd) noexcept
+		{
+			if (window.DetachSecondaryWindow(hwnd)) return true;
+			try
+			{
+				if (std::find(pendingSecondaryDetach.begin(), pendingSecondaryDetach.end(), hwnd) == pendingSecondaryDetach.end())
+					pendingSecondaryDetach.push_back(hwnd);
+			}
+			catch (...) {}
+			std::scoped_lock lock(secondaryInputMutex);
+			secondaryInputDirty = true; // 下次服务时重试
+			return false;
+		}
 		std::unique_ptr<DrawingController> drawing;
 		std::atomic_bool interruptedStrokeReconnectEnabled = true;
 		std::atomic_uint32_t interruptedStrokeReconnectDevices = 3; // bit0 触摸，bit1 笔尾
@@ -1594,6 +1730,105 @@ namespace Inkeys::Drawing::Draw3
 			return std::nullopt;
 		}
 
+		// 多屏 5：停掉并拆除全部附属窗口的输入（输入 owner 线程）。RTS 先停，再解除窗口绑定。
+		// 返回 false：有附属窗口的解除挂接尚未证明停产（已登记为待确认，下次服务继续重试）。
+		bool StopSecondaryInput(Shutdown::FailedCleanupSignal failedCleanup = {}) noexcept
+		{
+			bool allDetached = true;
+			for (auto& applied : appliedSecondaryInput)
+			{
+				if (applied.rts) applied.rts->Shutdown(failedCleanup);
+				allDetached = DetachSecondaryInputWindow(applied.window) && allDetached;
+			}
+			appliedSecondaryInput.clear();
+			std::erase_if(pendingSecondaryDetach, [&](HWND hwnd) { return window.DetachSecondaryWindow(hwnd); });
+			// 本次未确认的窗口若登记失败不会出现在待确认表里，所以两者都要看。
+			const bool confirmed = pendingSecondaryDetach.empty() && allDetached;
+			std::scoped_lock lock(secondaryInputMutex);
+			secondaryInputDirty = true; // 重新开始产出后按期望集合重新挂接
+			return confirmed;
+		}
+
+		// 多屏 5：按期望集合对齐附属窗口的输入（输入 owner 线程）。主窗口用 RTS 时每个附属窗口各建一个 RTS 实例；
+		// 用 Pointer/鼠标兼容时由 WindowController 随主窗口的产出一起启动。
+		void ReconcileSecondaryInput() noexcept
+		{
+			std::vector<SecondaryInputEntry> desired;
+			{
+				std::scoped_lock lock(secondaryInputMutex);
+				if (!secondaryInputDirty) return;
+				secondaryInputDirty = false;
+				try { desired = desiredSecondaryInput; }
+				catch (...) { secondaryInputDirty = true; return; }
+			}
+			// 先重试未确认的解除挂接（产出停着时也要推进）；仍未确认的保留并稍后再试。
+			std::erase_if(pendingSecondaryDetach, [&](HWND hwnd) { return window.DetachSecondaryWindow(hwnd); });
+			const auto run = inputRun.load(std::memory_order_acquire);
+			if (run.actual == HostInputMode::Disabled)
+			{
+				// 产出停着（环境切换中）：不挂接，等恢复后再对齐。
+				std::scoped_lock lock(secondaryInputMutex);
+				secondaryInputDirty = true;
+				return;
+			}
+			bool retry = !pendingSecondaryDetach.empty();
+			for (auto it = appliedSecondaryInput.begin(); it != appliedSecondaryInput.end();)
+			{
+				const bool keep = std::any_of(desired.begin(), desired.end(), [&](const SecondaryInputEntry& entry)
+					{ return entry.window == it->window && entry.ordinal == it->ordinal; });
+				if (keep) { ++it; continue; }
+				if (it->rts) it->rts->Shutdown();
+				DetachSecondaryInputWindow(it->window);
+				it = appliedSecondaryInput.erase(it);
+			}
+			const bool rtsMode = run.actual == HostInputMode::RtsExtended || run.actual == HostInputMode::RtsBasicXY;
+			for (const auto& entry : desired)
+			{
+				if (std::any_of(appliedSecondaryInput.begin(), appliedSecondaryInput.end(), [&](const AppliedSecondaryInput& applied)
+					{ return applied.window == entry.window && applied.ordinal == entry.ordinal; })) continue;
+				if (!IsWindow(entry.window)) continue;
+				// 同一窗口的旧挂接还没证明停产：等它确认后再挂接。
+				if (std::find(pendingSecondaryDetach.begin(), pendingSecondaryDetach.end(), entry.window) != pendingSecondaryDetach.end())
+				{
+					retry = true;
+					continue;
+				}
+				if (!window.AttachSecondaryWindow(entry.window, entry.ordinal))
+				{
+					retry = true;
+					continue;
+				}
+				AppliedSecondaryInput applied{ entry.window, entry.ordinal, nullptr };
+				if (rtsMode)
+				{
+					try
+					{
+						auto rts = std::make_unique<RealTimeStylusInput>();
+						if (rts->Initialize(entry.window, input, window.SecondaryRtsCursorSink(), {}, entry.ordinal))
+						{
+							rts->EnableContactPublication();
+							applied.rts = std::move(rts);
+						}
+						else DiagnosticOutput::Printf(DiagnosticOutput::OutWarn,
+							"[Draw3.SecondaryTarget] action=rts result=failed ordinal=%u\n", entry.ordinal);
+					}
+					catch (...) {}
+				}
+				try { appliedSecondaryInput.push_back(std::move(applied)); }
+				catch (...)
+				{
+					if (applied.rts) applied.rts->Shutdown();
+					DetachSecondaryInputWindow(entry.window);
+					retry = true;
+				}
+			}
+			if (retry)
+			{
+				std::scoped_lock lock(secondaryInputMutex);
+				secondaryInputDirty = true;
+			}
+		}
+
 		void ServiceInputOwner(std::chrono::milliseconds timeout, bool (*closing)())
 		{
 			std::unique_lock execution(ownerExecutionMutex);
@@ -1603,6 +1838,12 @@ namespace Inkeys::Drawing::Draw3
 				lock.unlock();
 				std::this_thread::sleep_for(timeout);
 				return;
+			}
+			if (!ownerBusy && !ownerClosed)
+			{
+				lock.unlock();
+				ReconcileSecondaryInput();
+				lock.lock();
 			}
 			ownerExitRequested = closing;
 			ownerEvent.wait_for(lock, timeout, [&] { return ownerRequest.has_value(); });
@@ -3625,6 +3866,90 @@ namespace Inkeys::Drawing::Draw3
 				if (runtimeCallbacks.penWidthContextChanged)
 					runtimeCallbacks.penWidthContextChanged(runtimeCallbacks.context, penContext);
 			}
+			// 多屏 5：每块屏一对画布窗口时，为每块屏各算一份标尺与笔宽上下文；附属目标落笔时按其窗口所在屏锁存，
+			// 主目标沿用上面的整窗标尺与产品上下文。少于两块屏时清空（单屏行为不变）。
+			std::vector<MonitorDrawingScale> monitorScales;
+			if (snapshot && !snapshot->fallback && !syntheticDisplay && clientKnown && snapshot->monitors.size() >= 2)
+			{
+				for (const auto& candidate : snapshot->monitors)
+				{
+					MonitorDrawingScale entry;
+					entry.bounds = candidate.bounds;
+					auto& item = entry.scale;
+					item = scale;
+					item.monitor = reinterpret_cast<std::uintptr_t>(candidate.handle);
+					item.dipPerPixelX = 96.0f / (candidate.effectiveDpiX ? candidate.effectiveDpiX : 96u);
+					item.dipPerPixelY = 96.0f / (candidate.effectiveDpiY ? candidate.effectiveDpiY : 96u);
+					item.pixelWidth = candidate.pixelWidth; item.pixelHeight = candidate.pixelHeight;
+					item.desktopLeft = candidate.bounds.left; item.desktopTop = candidate.bounds.top;
+					item.orientation = candidate.orientation;
+					item.logicalOutputKnown = !candidate.fallback; // 每屏窗口覆盖整块屏
+					item.physicalAvailable = candidate.physicalSize.available && candidate.pixelWidth > 0 && candidate.pixelHeight > 0;
+					item.cmPerPixelX = item.physicalAvailable ? static_cast<float>(candidate.physicalSize.widthCm) / candidate.pixelWidth : 0.0f;
+					item.cmPerPixelY = item.physicalAvailable ? static_cast<float>(candidate.physicalSize.heightCm) / candidate.pixelHeight : 0.0f;
+					entry.penContext = penContext;
+					entry.penContext.effectiveDpi = candidate.effectiveDpiX ? candidate.effectiveDpiX : 96u;
+					entry.penContext.pixelWidth = candidate.pixelWidth;
+					entry.penContext.pixelHeight = candidate.pixelHeight;
+					monitorScales.push_back(entry);
+				}
+			}
+			window.SetMonitorDrawingScales(std::move(monitorScales));
+		}
+
+		// 多屏 8：桌面画布窗口的显示布局，与当前活动目标无关（停放在白板/PPT 时也跟随）。只在显示快照或窗口
+		// 客户区变化时重建，内容不同才递增 revision 发布。
+		void PumpDesktopDisplayLayout()
+		{
+			const HWND desktop = desktopCanvasWindow.load(std::memory_order_acquire);
+			if (!desktop) return;
+			Inkeys::Display::SnapshotPtr snapshot;
+			{
+				std::scoped_lock lock(displayMutex);
+				snapshot = pendingDisplaySnapshot;
+			}
+			RECT client{};
+			POINT origin{};
+			if (!snapshot || snapshot->fallback || !GetClientRect(desktop, &client) || !ClientToScreen(desktop, &origin)) return;
+			OffsetRect(&client, origin.x, origin.y);
+			if (snapshot == desktopLayoutSnapshot && EqualRect(&client, &desktopLayoutClient)) return;
+			desktopLayoutSnapshot = snapshot;
+			desktopLayoutClient = client;
+			DesktopDisplayLayout layout;
+			layout.known = true;
+			layout.origin = origin;
+			for (const auto& candidate : snapshot->monitors)
+			{
+				RECT overlap{};
+				if (!IntersectRect(&overlap, &candidate.bounds, &client)) continue;
+				DesktopDisplayEntry entry;
+				const int length = candidate.identity.empty() ? 0 : WideCharToMultiByte(CP_UTF8, 0, candidate.identity.data(),
+					static_cast<int>(candidate.identity.size()), nullptr, 0, nullptr, nullptr);
+				if (length > 0)
+				{
+					entry.identity.resize(static_cast<size_t>(length));
+					WideCharToMultiByte(CP_UTF8, 0, candidate.identity.data(), static_cast<int>(candidate.identity.size()),
+						entry.identity.data(), length, nullptr, nullptr);
+				}
+				entry.bounds = candidate.bounds;
+				entry.scaleFactor = (candidate.effectiveDpiX ? candidate.effectiveDpiX : 96u) / 96.0f;
+				entry.primary = candidate.primary;
+				layout.displays.push_back(std::move(entry));
+			}
+			if (layout.displays.empty()) return;
+			const auto previous = window.DesktopDisplayLayoutSnapshot();
+			bool same = previous.known && previous.origin.x == layout.origin.x && previous.origin.y == layout.origin.y &&
+				previous.displays.size() == layout.displays.size();
+			for (size_t index = 0; same && index < layout.displays.size(); ++index)
+			{
+				const auto& a = previous.displays[index];
+				const auto& c = layout.displays[index];
+				same = a.identity == c.identity && EqualRect(&a.bounds, &c.bounds) && a.scaleFactor == c.scaleFactor &&
+					a.primary == c.primary;
+			}
+			if (same) return;
+			layout.revision = previous.revision + 1;
+			window.SetDesktopDisplayLayout(std::move(layout));
 		}
 
 		void ApplyLaserOptions(DrawingController& controller, uint32_t general) noexcept
@@ -3639,8 +3964,255 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 
+		// 多屏 5：释放一个附属目标的会话与资源组（绘制线程）。会话退休未完成时保留会话与资源组（返回 false），稍后重试，
+		// 不能在 DComp 仍引用交换链时释放其缓冲。
+		bool ReleaseSecondaryTarget(SecondaryTarget& target) noexcept
+		{
+			if (target.ready || target.releasePending)
+			{
+				if (!target.session.ReleaseSession(false)) // 只释放自己的呈现资源，渲染器共享
+				{
+					target.ready = false;
+					target.releasePending = true;
+					return false;
+				}
+				auto* previous = renderer.BoundSurfaceGroup();
+				renderer.BindSurfaceGroup(target.surfaces.get());
+				renderer.ReleaseSizeDependentResources();
+				renderer.BindSurfaceGroup(previous == target.surfaces.get() ? nullptr : previous);
+				NotifySecondaryPresented(this, target.source.target.primary, target.source.target.generation, false);
+			}
+			target.ready = false;
+			target.releasePending = false;
+			target.device = nullptr;
+			return true;
+		}
+
+		// 多屏 5：附属目标首帧呈现/退休通知（产品据此显示或隐藏 BlurBehind 等后端的副屏窗口）。回调可被产品随时替换或清空。
+		// 回调在锁外调用（回调里替换或清空回调不会自锁）；清空时等在途调用结束，调用线程自己清空时不等。
+		std::mutex secondaryPresentedMutex;
+		std::condition_variable secondaryPresentedIdle;
+		std::function<void(HWND, std::uint64_t, bool)> secondaryPresentedCallback;
+		std::uint32_t secondaryPresentedInFlight = 0;
+		DWORD secondaryPresentedThread = 0;
+		static void NotifySecondaryPresented(void* context, HWND window, std::uint64_t windowGeneration, bool presented) noexcept
+		{
+			auto* self = static_cast<Impl*>(context);
+			if (!self || !window) return;
+			std::function<void(HWND, std::uint64_t, bool)> callback;
+			try
+			{
+				std::scoped_lock lock(self->secondaryPresentedMutex);
+				if (!self->secondaryPresentedCallback) return;
+				callback = self->secondaryPresentedCallback;
+				++self->secondaryPresentedInFlight;
+				self->secondaryPresentedThread = GetCurrentThreadId();
+			}
+			catch (...) { return; }
+			try { callback(window, windowGeneration, presented); }
+			catch (...) {}
+			{
+				std::scoped_lock lock(self->secondaryPresentedMutex);
+				if (--self->secondaryPresentedInFlight == 0) self->secondaryPresentedThread = 0;
+			}
+			self->secondaryPresentedIdle.notify_all();
+		}
+
+		// 退休未完成而移出集合的附属目标，直到释放成功才销毁。
+		std::vector<std::unique_ptr<SecondaryTarget>> retiringSecondaryTargets;
+
+		void ReleaseSecondaryTargets() noexcept
+		{
+			if (drawing) drawing->SetSecondaryTargets({});
+			for (auto& target : secondaryTargets) (void)ReleaseSecondaryTarget(*target);
+			for (auto& target : retiringSecondaryTargets) (void)ReleaseSecondaryTarget(*target);
+			secondaryTargets.clear();
+			retiringSecondaryTargets.clear();
+			// 绘制线程收尾：不再引用任何附属窗口，所有已发布版本都视为生效。
+			secondaryAppliedRevision.store(secondaryPublishedRevision.load(std::memory_order_acquire), std::memory_order_release);
+		}
+
+		// 多屏 5/6：附属目标能否建会话、须用哪个后端。只在主会话处于同一工作区时建：
+		// 桌面透明目标沿用主会话当前后端；白板不透明窗口不指定后端（按窗口样式选路，与主白板一致）。
+		struct SecondaryModeRequirement
+		{
+			bool allowed = false;
+			std::optional<TransparentPresentMode> required;
+		};
+		SecondaryModeRequirement SecondaryModeFor(const SecondaryCanvasTarget& source) const
+		{
+			const auto& primary = presentation.Target();
+			if (!primary.primary || primary.workspace != source.target.workspace || primary.kind != source.target.kind)
+				return {};
+			if (primary.workspace == Bridge::Workspace::Desktop && primary.kind == TargetPresentationKind::TransparentOverlay)
+				return { true, presentation.ActiveMode() };
+			if (primary.workspace == Bridge::Workspace::Whiteboard && primary.kind == TargetPresentationKind::OpaqueWindow)
+				return { true, std::nullopt };
+			return {};
+		}
+
+		// 多屏 5：按主会话当前的呈现后端为附属目标建立会话（绑定其资源组后初始化，只建按尺寸资源）。
+		bool InitializeSecondaryTarget(SecondaryTarget& target)
+		{
+			const auto requirement = SecondaryModeFor(target.source);
+			if (!renderer.device || !requirement.allowed || !IsWindow(target.source.target.primary)) return false;
+			RECT client{};
+			if (!GetClientRect(target.source.target.primary, &client) || client.right <= 0 || client.bottom <= 0) return false;
+			// 只保留样式回调：初始化信息与回退报告描述的是主画布，副屏不覆盖它们。
+			const TransparentPresentationCallbacks callbacks{ &this->styleCallbacks, &ApplyStyle, nullptr, nullptr, nullptr };
+			TransparentPresentationOptions options{};
+			options.requireMode = requirement.required.has_value();
+			if (requirement.required) options.requiredMode = *requirement.required;
+			options.allowDirectComposition = startOptions.allowDirectComposition;
+			options.enableHardwareAcceleration = startOptions.enableHardwareAcceleration;
+			options.allowWarpFallback = startOptions.allowWarpFallback;
+			options.adapterPreference = static_cast<GraphicsAdapterPreference>(startOptions.adapterPreference);
+			options.enableZhaoxinCompatibility = startOptions.enableZhaoxinCompatibility;
+			options.forceCompatibleUpload = startOptions.forceCompatibleUpload;
+			options.enableWaitableWait = startOptions.enableWaitableWait;
+			options.enableUlwAsyncReadback = startOptions.enableUlwAsyncReadback;
+			options.enableUlwCompositionAlign = startOptions.enableUlwCompositionAlign;
+			options.enableDcompCompositionAlign = startOptions.enableDcompCompositionAlign;
+			options.enableWin7DwmCompositionAlign = startOptions.enableWin7DwmCompositionAlign;
+			auto* previous = renderer.BoundSurfaceGroup();
+			renderer.BindSurfaceGroup(target.surfaces.get());
+			bool initialized = false;
+			try
+			{
+				initialized = target.session.Initialize(target.source.target, graphics, renderer,
+					static_cast<UINT>(client.right), static_cast<UINT>(client.bottom), callbacks, options, true);
+			}
+			catch (...) { initialized = false; }
+			if (!initialized)
+			{
+				// 只释放自己的呈现资源，渲染器共享；退休未确认时保留资源并挂起，等 ReleaseSecondaryTarget 确认后再重建。
+				if (target.session.ReleaseSession(false)) renderer.ReleaseSizeDependentResources();
+				else target.releasePending = true;
+			}
+			renderer.BindSurfaceGroup(previous);
+			target.ready = initialized;
+			target.initFailures = initialized ? 0 : target.initFailures + 1;
+			target.failedDevice = initialized ? nullptr : renderer.device.Get();
+			target.device = initialized ? renderer.device.Get() : nullptr;
+			target.mode = requirement.required ? *requirement.required
+				: (initialized ? target.session.ActiveMode() : target.mode);
+			target.size = { client.right, client.bottom };
+			if (initialized) ++target.generation;
+			if (!initialized)
+				DiagnosticOutput::Printf(DiagnosticOutput::OutWarn,
+					"[Draw3.SecondaryTarget] action=initialize result=failed ordinal=%u mode=%d\n",
+					target.ordinal, static_cast<int>(options.requiredMode));
+			return initialized;
+		}
+
+		// 多屏 5：接管产品发布的附属目标集合并对齐会话；设备换代后按新设备重建（绘制线程，空闲边界）。
+		void ApplySecondaryTargets()
+		{
+			std::optional<std::vector<SecondaryCanvasTarget>> desired;
+			{
+				std::scoped_lock lock(secondaryTargetsMutex);
+				desired = std::exchange(pendingSecondaryTargets, std::nullopt);
+				if (desired) secondaryConsumedRevision = pendingSecondaryRevision;
+			}
+			bool changed = false;
+			if (desired)
+			{
+				for (auto it = secondaryTargets.begin(); it != secondaryTargets.end();)
+				{
+					const bool keep = std::any_of(desired->begin(), desired->end(), [&](const SecondaryCanvasTarget& item)
+						{ return SameEnvironmentTarget(item.target, (*it)->source.target); });
+					if (keep) { ++it; continue; }
+					if (!ReleaseSecondaryTarget(**it)) retiringSecondaryTargets.push_back(std::move(*it));
+					it = secondaryTargets.erase(it);
+					changed = true;
+				}
+				for (auto& item : *desired)
+				{
+					const auto existing = std::find_if(secondaryTargets.begin(), secondaryTargets.end(),
+						[&](const std::unique_ptr<SecondaryTarget>& target) { return SameEnvironmentTarget(target->source.target, item.target); });
+					if (existing != secondaryTargets.end())
+					{
+						changed = changed || !EqualRect(&(*existing)->source.bounds, &item.bounds) || (*existing)->source.identity != item.identity;
+						if (!EqualRect(&(*existing)->source.bounds, &item.bounds)) (*existing)->initFailures = 0; // 移屏后重新尝试
+						(*existing)->source = std::move(item);
+						continue;
+					}
+					auto target = std::make_unique<SecondaryTarget>();
+					target->source = std::move(item);
+					target->ordinal = nextSecondaryOrdinal++;
+					secondaryTargets.push_back(std::move(target));
+					changed = true;
+				}
+			}
+			// 退休未完成的旧目标：重试释放，成功后销毁。
+			std::erase_if(retiringSecondaryTargets, [&](std::unique_ptr<SecondaryTarget>& target)
+				{ return ReleaseSecondaryTarget(*target); });
+			for (auto& target : secondaryTargets)
+			{
+				const auto requirement = SecondaryModeFor(target->source);
+				if (target->ready)
+				{
+					// 设备换代（设备丢失恢复）、桌面后端变化（回退）或窗口尺寸变化（移到不同分辨率的屏）：释放后重建。
+					RECT client{};
+					const bool sizeChanged = GetClientRect(target->source.target.primary, &client) &&
+						(client.right != target->size.cx || client.bottom != target->size.cy);
+					if (target->device != renderer.device.Get() || (requirement.required && *requirement.required != target->mode) ||
+						sizeChanged)
+					{
+						(void)ReleaseSecondaryTarget(*target);
+						changed = true;
+					}
+				}
+				if (target->releasePending && ReleaseSecondaryTarget(*target)) changed = true;
+				// 设备换代（设备丢失恢复）后允许重新尝试初始化。
+				if (!target->ready && target->initFailures >= kSecondaryInitFailureLimit && target->failedDevice != renderer.device.Get())
+					target->initFailures = 0;
+				if (!target->ready && !target->releasePending && renderer.device && requirement.allowed &&
+					target->initFailures < kSecondaryInitFailureLimit && InitializeSecondaryTarget(*target)) changed = true;
+			}
+			// 挂起的释放、待重试的初始化与退休中的旧目标：让绘制线程空闲时也定时醒来推进。
+			if (drawing)
+				drawing->SetSecondaryHostRetryPending(!retiringSecondaryTargets.empty() ||
+					std::any_of(secondaryTargets.begin(), secondaryTargets.end(), [&](const std::unique_ptr<SecondaryTarget>& target)
+						{ return target->releasePending || (!target->ready && renderer.device &&
+							target->initFailures < kSecondaryInitFailureLimit && SecondaryModeFor(target->source).allowed); }));
+			// 本次接管的发布里撤下的目标都已释放（没有退休中的旧会话）才算生效；绑定在下面同一调用里更新。
+			const auto markApplied = [&]() noexcept
+			{
+				if (retiringSecondaryTargets.empty())
+					secondaryAppliedRevision.store(secondaryConsumedRevision, std::memory_order_release);
+			};
+			if (!changed || !drawing)
+			{
+				markApplied();
+				return;
+			}
+			std::vector<SecondaryTargetBinding> bindings;
+			bindings.reserve(secondaryTargets.size());
+			for (auto& target : secondaryTargets)
+			{
+				if (!target->ready) continue;
+				bindings.push_back({ target->ordinal, target->source.identity, target->source.bounds,
+					target->source.target.primary, &target->session, target->surfaces.get(), target->generation,
+					&NotifySecondaryPresented, this, target->source.target.generation, target->source.target.workspace });
+			}
+			DiagnosticOutput::Printf(DiagnosticOutput::Stream::Output, "[Draw3.SecondaryTarget] targets=%zu ready=%zu\n",
+				secondaryTargets.size(), bindings.size());
+			{
+				// 输入按目标集合挂接（与会话是否已建立无关）；owner 线程下一次服务时对齐。
+				std::scoped_lock lock(secondaryInputMutex);
+				desiredSecondaryInput.clear();
+				for (const auto& target : secondaryTargets)
+					desiredSecondaryInput.push_back({ target->source.target.primary, target->ordinal });
+				secondaryInputDirty = true;
+			}
+			drawing->SetSecondaryTargets(std::move(bindings));
+			markApplied();
+		}
+
 		void PumpBridgeState()
 		{
+			ApplySecondaryTargets();
 			// 仅绘制 owner 访问 Controller；独立配置不受 bridge revision 去重影响。
 			// 呈现器按批次取值，活动接触期间也可以更新。
 			const bool multiStepCommitEnabled = ulwMultiStepCommitEnabled.load(std::memory_order_acquire);
@@ -3712,6 +4284,7 @@ namespace Inkeys::Drawing::Draw3
 				drawing->SetDrawingHapticsEnabled(drawingHapticsEnabled.load(std::memory_order_acquire));
 			}
 			PumpDisplayScale();
+			PumpDesktopDisplayLayout();
 			{
 				std::scoped_lock lock(presentationTargetMutex);
 				RefreshPresentationInputGateLocked();
@@ -3770,6 +4343,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			window.SetEraserToolPolicy(state.tool==Bridge::Tool::FixedEraser?SpeedEraser::EraserToolPolicy::Fixed:
 				state.tool==Bridge::Tool::SpeedEraser?SpeedEraser::EraserToolPolicy::Speed:SpeedEraser::EraserToolPolicy::ByEntry);
+			window.SetProductPenWidthSelection(state.penWidthSelection, state.penWidthFamily, state.penWidthSelectionKnown);
 			window.SetProductVisualStyle(state.colorRgba, state.widthDip, state.penWidthContext,
 				state.shapeTool, state.shapeStyle);
 			const bool dispatchScene = PresentationSceneNeedsDispatch(state,
@@ -4167,6 +4741,7 @@ namespace Inkeys::Drawing::Draw3
 				ActiveEnvironmentTarget().primary || desktopTarget.workspace != Bridge::Workspace::Desktop ||
 				desktopTarget.kind != TargetPresentationKind::TransparentOverlay) return false;
 			UpdateCanvasInformation("正在初始化", nullptr, nullptr, true, &options.previousAttempt);
+			desktopCanvasWindow.store(hwnd, std::memory_order_release);
 			LogDraw3BuildIdentity();
 			LogDraw3WindowState("start-request", hwnd, presentationHwnd);
 			BeginRuntimeMetricsRun(options);
@@ -4584,6 +5159,8 @@ namespace Inkeys::Drawing::Draw3
 				if (drawing) drawing.reset();
 				hapticClicks.Stop();
 				haptics.Shutdown();
+				// 多屏 5：附属目标的会话与资源组先于渲染器设备资源释放。
+				ReleaseSecondaryTargets();
 				(void)sessions->RemoveRetiring();
 				(void)sessions->Remove(presentation.Target());
 				auxiliaryReadbackPayloadBytes.store(0, std::memory_order_release);
@@ -4858,12 +5435,14 @@ namespace Inkeys::Drawing::Draw3
 		{
 			// DM 对象与回调由窗口 owner 释放；未确认停产时不能继续拆除 HWND。
 			if (!window.StopTouchpadNavigation() || !window.StopPointerInput()) return false;
+			// 多屏 5：附属窗口的 RTS 与输入绑定一并拆除；解除挂接未证明停产时按停产未确认处理（主窗口的 RTS 照常拆除）。
+			const bool secondaryStopped = StopSecondaryInput(failedCleanup);
 			stylus.Shutdown(failedCleanup);
 			auto stopped = inputRun.load(std::memory_order_acquire);
 			stopped.actual = HostInputMode::Disabled;
 			stopped.touchpad = TouchpadAvailability::BackendDisabled;
 			inputRun.store(stopped, std::memory_order_release);
-			return true;
+			return secondaryStopped;
 		}
 
 		void CancelInkRecoveryPrompts() noexcept
@@ -5120,6 +5699,41 @@ namespace Inkeys::Drawing::Draw3
 		}
 		return true;
 	}
+	std::uint64_t Host::SecondaryCanvasTargetsPublishedRevision() const noexcept
+	{
+		return impl_->secondaryPublishedRevision.load(std::memory_order_acquire);
+	}
+
+	std::uint64_t Host::SecondaryCanvasTargetsAppliedRevision() const noexcept
+	{
+		// Host 未运行时绘制线程不引用任何附属窗口：按已全部生效报告。
+		if (!Running()) return impl_->secondaryPublishedRevision.load(std::memory_order_acquire);
+		return impl_->secondaryAppliedRevision.load(std::memory_order_acquire);
+	}
+
+	void Host::SetSecondaryCanvasPresentedCallback(std::function<void(HWND, std::uint64_t, bool)> callback) noexcept
+	{
+		// 返回后不再有在途回调（由回调自身所在线程调用时不等，避免自锁）。
+		std::unique_lock lock(impl_->secondaryPresentedMutex);
+		impl_->secondaryPresentedCallback = std::move(callback);
+		if (impl_->secondaryPresentedThread != GetCurrentThreadId())
+			impl_->secondaryPresentedIdle.wait(lock, [&] { return impl_->secondaryPresentedInFlight == 0; });
+	}
+
+	bool Host::SetSecondaryCanvasTargets(std::vector<SecondaryCanvasTarget> targets) noexcept
+	{
+		if (!Running()) return false;
+		try
+		{
+			std::scoped_lock lock(impl_->secondaryTargetsMutex);
+			impl_->pendingSecondaryTargets = std::move(targets);
+			impl_->pendingSecondaryRevision = impl_->secondaryPublishedRevision.fetch_add(1, std::memory_order_acq_rel) + 1;
+		}
+		catch (...) { return false; }
+		(void)impl_->input.PublishControlWake();
+		return true;
+	}
+
 	bool Host::UnregisterEnvironmentTarget(const EnvironmentTarget& target) noexcept
 	{
 		std::scoped_lock lock(impl_->presentationTargetMutex, impl_->environmentMutex);
@@ -5727,6 +6341,8 @@ namespace Inkeys::Drawing::Draw3
 			if (!window || (!candidate && window != target.primary && window != target.auxiliary))
 				return impl_->window.HandleExternalMessage(window, message, wParam, lParam);
 			impl_->displayScaleDirty.store(true, std::memory_order_release);
+			// WM_DPICHANGED 只发给跨越 DPI 的顶层窗口，不是广播：转交显示模块异步重枚举，其他订阅者随新快照更新。
+			if (message == WM_DPICHANGED) Inkeys::Display::RequestRefresh(Inkeys::Display::ChangeReason::Display);
 			// 旋转或分辨率变化：RTS 在下一次无活动接触的落下时重取宽高换算参数（公式 E 依赖屏幕方向）。
 			if (message == WM_DISPLAYCHANGE) NotifyRtsDisplayChanged();
 			(void)impl_->input.PublishControlWake();

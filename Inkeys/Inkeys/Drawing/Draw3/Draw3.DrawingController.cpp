@@ -2,6 +2,8 @@
 #include "Draw3.DiagnosticOutput.h"
 #include "Draw3.CompositionClock.h"
 #include "Draw3.LoopStallTrace.h"
+#include "Draw3.DeviceJournal.h"
+#include "Draw3.CrossMonitorSplit.h"
 #include "../../Helper/Helper.Fatal.h"
 #include "Assets/EraserGripVisual.h"
 
@@ -268,6 +270,11 @@ namespace Inkeys::Drawing::Draw3
 		constexpr size_t kPreheatedStrokeCount = 16;
 		// 颜色/宽度/目标上下文由 WindowController 同锁发布，绘制线程在帧边界采样。
 		thread_local ProductVisualStyle currentProductVisualStyle{};
+		// 多屏 6/8：绘制线程上附属设备键 → 显示器描述（含 GUID）；白板整页保存据此写出同页副屏设备画布。
+		thread_local const std::map<std::uint64_t, draw3::uink::Draw3UInkDisplayDevice>* currentSecondaryDeviceDescriptors = nullptr;
+		// 当前登记给分页存储的主显示器 GUID：与它同 GUID 的副屏设备画布不能再按副屏写出（会与主画布冲突）。
+		thread_local std::optional<draw3::uink::UInkGuid> currentPrimaryDisplayGuid;
+
 
 		LONG SaturatingFloorToLong(double value) noexcept
 		{
@@ -832,12 +839,44 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 
+		// 多屏 5：页里其他设备（附属屏）的画布是否还有笔画。逐出与整页替换的路径只处理默认设备，不能丢掉它们。
+		bool PageHasSecondaryInk(const InkPage* page) noexcept
+		{
+			if (!page) return false;
+			for (const auto& canvas : page->Canvases())
+				if (canvas.Device() != kDefaultDeviceKey && !canvas.Strokes().empty()) return true;
+			return false;
+		}
+
+		// 多屏 8：页里有拿不到设备 GUID、因而写不进分页存储的其他设备墨迹（有 GUID 的随整页保存一起落盘）。
+		bool PageHasUnpersistableSecondaryInk(const InkPage* page) noexcept
+		{
+			if (!page) return false;
+			for (const auto& canvas : page->Canvases())
+			{
+				if (canvas.Device() == kDefaultDeviceKey || canvas.Strokes().empty()) continue;
+				if (!currentSecondaryDeviceDescriptors) return true;
+				const auto descriptor = currentSecondaryDeviceDescriptors->find(canvas.Device().Value());
+				if (descriptor == currentSecondaryDeviceDescriptors->end() || descriptor->second.guid == draw3::uink::UInkGuid{} ||
+					(currentPrimaryDisplayGuid && descriptor->second.guid == *currentPrimaryDisplayGuid))
+					return true;
+			}
+			return false;
+		}
+
 		bool EvictWhiteboardPage(InkCanvasCollection& document,
 			std::vector<CanvasPageRuntimeState>& runtimes, size_t page, std::optional<size_t> current,
 			std::optional<size_t> loadTarget, WhiteboardPageState& state, PagedInkStore& store,
 			bool failEmptyRuntimeAllocationForTest = false)
 		{
 			if (state.cold || page >= runtimes.size()) return false;
+			// 多屏 6/8：其他设备（副屏）画布随整页保存一起落盘；只有拿不到设备 GUID、写不出去的副屏墨迹会让页常驻、不逐出。
+			if (const InkPage* inkPage = document.PageAt(page))
+				if (PageHasUnpersistableSecondaryInk(inkPage))
+				{
+					state.lastUnloadResult = PageUnloadResult::KeepUnconfirmed;
+					return false;
+				}
 			const auto file = store.FileState();
 			state.lastUnloadResult = EvaluateUnload({current == page, store.PersistenceEnabled(),
 				loadTarget == page || runtimes[page].intervalLoadPending, state.failed || state.degraded,
@@ -990,10 +1029,43 @@ namespace Inkeys::Drawing::Draw3
 			return true;
 		}
 
+
+		// 多屏 5：用新页（只含默认设备画布）替换桌面页前，把其他设备的画布逐笔复制进新页（不改动旧页）。失败返回 false，
+		// 调用方不提交替换。
+		bool CarrySecondaryCanvases(const InkPage& from, InkPage& to)
+		{
+			try
+			{
+				for (const auto& canvas : from.Canvases())
+				{
+					if (canvas.Device() == kDefaultDeviceKey) continue;
+					InkCanvas* target = to.GetOrCreateCanvas(canvas.Device(), canvas.Viewport());
+					// 已有同设备画布时 GetOrCreateCanvas 保留其旧视口：显式套用来源视口，失败则不换页。
+					if (!target || !target->SetViewport(canvas.Viewport())) return false;
+					target->ClearStrokes();
+					for (const auto& stroke : canvas.Strokes())
+						if (!target->AppendStroke(stroke)) return false;
+				}
+				return true;
+			}
+			catch (...) { return false; }
+		}
+
+		// 页替换提交后：把旧运行态上挂着的其他设备暂存与页级 journal 移到新运行态（新运行态仍属默认设备）。
+		void CarrySecondaryRuntime(CanvasPageRuntimeState& from, CanvasPageRuntimeState& to) noexcept
+		{
+			to.inactiveDevices = std::move(from.inactiveDevices);
+			from.inactiveDevices.clear();
+			to.pageJournal = from.pageJournal;
+		}
+
 		PageUnloadResult EvictDesktopPage(PagedInkStore* store, DrawingDocumentSlot& slot,
 			DesktopJournalState& state, bool current, const std::optional<DesktopClearRecovery>& boundary,
 			const std::wstring& archivePath)
 		{
+			// 多屏 5/8：附属屏设备画布随活动区间整页写入一起落盘；只有写不出去的（拿不到设备 GUID）让桌面页常驻、不逐出。
+			if (slot.document && PageHasUnpersistableSecondaryInk(slot.document->PageAt(slot.currentPageIndex)))
+				return PageUnloadResult::KeepUnconfirmed;
 			const auto file = store ? store->FileState() : PagedInkFileState{};
 			const bool archived = !boundary || (boundary->diskReady && !archivePath.empty());
 			const auto result = EvaluateUnload({current, store && store->PersistenceEnabled(),
@@ -1723,7 +1795,8 @@ namespace Inkeys::Drawing::Draw3
 			const CanvasPageRuntimeState& runtime, std::uint32_t pageIndex,
 			std::optional<std::int32_t> slideId = std::nullopt)
 		{
-			const InkCanvas* canvas = page.FindCanvas(kDefaultDeviceKey);
+			// 多屏 5/7：截取运行态所属设备的画布（主目标为默认设备，附属屏的运行态为其设备画布）。
+			const InkCanvas* canvas = page.FindCanvas(DeviceKey(runtime.device));
 			if (!canvas) return std::nullopt;
 			draw3::uink::Draw3UInkCanvasSnapshot output;
 			output.pageGuid = draw3::uink::UInkGuid(page.PageGuid().Bytes());
@@ -1785,6 +1858,40 @@ namespace Inkeys::Drawing::Draw3
 			return output;
 		}
 
+		// 多屏 8：把同页其他设备（副屏）画布截成快照（空画布也截，撤回到空同样落盘）。有墨迹却拿不到设备 GUID 的返回 false，
+		// 调用方不做这次整页写入（否则存储会把盘上该设备画布写空）；与主显示器同 GUID 的跳过并记日志（已知限制：主屏更换）。
+		bool CaptureDeviceSnapshots(const InkPage& page, const CanvasPageRuntimeState& runtime, uint32_t pageIndex,
+			std::vector<draw3::uink::Draw3UInkCanvasSnapshot>& output)
+		{
+			for (const auto& [device, deviceRuntime] : runtime.inactiveDevices)
+			{
+				const bool hasInk = deviceRuntime.history.LastVisibleItem().has_value();
+				const auto descriptor = currentSecondaryDeviceDescriptors
+					? currentSecondaryDeviceDescriptors->find(device) : decltype(currentSecondaryDeviceDescriptors->end()){};
+				if (!currentSecondaryDeviceDescriptors || descriptor == currentSecondaryDeviceDescriptors->end() ||
+					descriptor->second.guid == draw3::uink::UInkGuid{})
+				{
+					if (hasInk) return false;
+					continue;
+				}
+				if (currentPrimaryDisplayGuid && descriptor->second.guid == *currentPrimaryDisplayGuid)
+				{
+					// 与主画布同 GUID（两次启动之间换了主显示器）：写出会与主画布冲突。有墨迹时拒绝这次整页写入，页保持为脏。
+					if (!hasInk) continue;
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+						"[Draw3.SecondaryDevice] action=capture result=refused reason=primary_guid_conflict\n");
+					return false;
+				}
+				auto snapshot = CaptureCanvasTail(page, deviceRuntime, pageIndex);
+				if (!snapshot) return false;
+				snapshot->deviceGuid = descriptor->second.guid;
+				snapshot->intervalOrdinal = 0;
+				snapshot->viewport.scale = 1.0f;
+				output.push_back(std::move(*snapshot));
+			}
+			return true;
+		}
+
 		std::optional<PagedInkSaveRequest> BuildWhiteboardSaveRequest(const InkPage& page,
 			const CanvasPageRuntimeState& runtime, const WhiteboardPageState& state, WhiteboardTheme theme,
 			uint32_t pageIndex, PagedInkRequestKind kind, uint64_t revision)
@@ -1832,8 +1939,17 @@ namespace Inkeys::Drawing::Draw3
 			}
 			PagedInkRequestIdentity identity{snapshot->pageGuid, revision, kWhiteboardSlotGeneration, state.boundaryGeneration,
 				hasBoundary ? std::optional{state.boundaryGeneration} : std::nullopt, kind};
-			return PagedInkSaveRequest{identity, std::move(*snapshot),
+			const auto background = snapshot->background;
+			PagedInkSaveRequest request{identity, std::move(*snapshot),
 				hasBoundary && !previous ? state.previousIntervalOnDisk : std::nullopt};
+			// 多屏 6/8：整页保存同时写出同页其他设备（副屏）的画布（空画布也写，撤回到空同样落盘）。
+			// 设备 GUID 取自绘制线程的设备描述；没有描述的设备不写（其页因此不逐出，见 EvictWhiteboardPage）。
+			if (!clear)
+			{
+				if (!CaptureDeviceSnapshots(page, runtime, pageIndex, request.deviceSnapshots)) return std::nullopt; // 整页不写，保持为脏
+				for (auto& deviceSnapshot : request.deviceSnapshots) deviceSnapshot.background = background;
+			}
+			return request;
 		}
 
 		void SubmitWhiteboardPageSave(PagedInkStore* store, const InkPage* page,
@@ -1879,7 +1995,7 @@ namespace Inkeys::Drawing::Draw3
 			const CanvasPageRuntimeState* runtime, WhiteboardPageState& state, WhiteboardTheme theme, size_t index,
 			bool forUnload = false)
 		{
-			if (state.cold || !store || !store->PersistenceEnabled()) return;
+			if (state.cold || !store || !store->PersistenceEnabled() || state.devicesIncomplete) return;
 			// 修订零是从未写过的空白页；有损冷读的页不能用同修订的残缺内容覆盖原件。
 			if (forUnload && state.revision && (!state.degraded || state.Dirty()) && state.fullQueuedRevision != state.revision)
 				state.unloadSaveRequested = true;
@@ -3282,15 +3398,26 @@ namespace Inkeys::Drawing::Draw3
 			if (!page) return;
 			try
 			{
-				auto snapshot = CaptureCanvasTail(*page, slot.pageRuntimeStates[slot.currentPageIndex], 0);
+				const auto& runtime = slot.pageRuntimeStates[slot.currentPageIndex];
+				auto snapshot = CaptureCanvasTail(*page, runtime, 0);
 				if (!snapshot) { state.unloadFailed = forUnload; return; }
+				// 多屏 8：同页其他设备（副屏）的画布一并写入（空画布也写，撤回到空同样落盘）；没有设备 GUID 的不写。
+				std::vector<draw3::uink::Draw3UInkCanvasSnapshot> devices;
+				if (state.devicesIncomplete || !CaptureDeviceSnapshots(*page, runtime, 0, devices))
+				{
+					state.unloadFailed = forUnload;
+					return;
+				}
+				const bool devicesHaveInk = std::any_of(devices.begin(), devices.end(),
+					[](const draw3::uink::Draw3UInkCanvasSnapshot& device) { return !device.strokes.empty(); });
 				// 真正未用过的空桌面不建文件；Clear 或撤回至空的页仍须确认空尾后才能丢历史。
-				if (snapshot->strokes.empty() && !state.confirmedRevision &&
-					!(forUnload && (hasClearBoundary || !slot.pageRuntimeStates[slot.currentPageIndex].history.Items().empty()))) return;
+				if (snapshot->strokes.empty() && !devicesHaveInk && !state.confirmedRevision &&
+					!(forUnload && (hasClearBoundary || !runtime.history.Items().empty()))) return;
 				snapshot->intervalOrdinal = 0;
 				snapshot->viewport.scale = 1.0f;
 				PagedInkSaveRequest request{ {snapshot->pageGuid, state.revision, 1, state.epoch, std::nullopt,
 					PagedInkRequestKind::Full}, std::move(*snapshot), std::nullopt };
+				request.deviceSnapshots = std::move(devices);
 				if (store.Save(std::move(request)) == PagedInkAdmission::Accepted)
 				{
 					++state.pendingWrites;
@@ -3367,10 +3494,59 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 
+		// 多屏 8：桌面保存/读回用的显示布局。在场显示器 GUID 按身份确定（重复时加序号派生），附带隐藏页；
+		// 布局尚未取得时为空，保存沿用单画布旧格式。
+		std::shared_ptr<const DesktopInkDisplayLayout> MakeDesktopInkLayout(const DesktopDisplayLayout& display,
+			const std::vector<DesktopInkHiddenDisplay>& hidden) noexcept
+		{
+			if (!display.known || display.displays.empty()) return {};
+			try
+			{
+				auto layout = std::make_shared<DesktopInkDisplayLayout>();
+				layout->originX = display.origin.x;
+				layout->originY = display.origin.y;
+				for (const auto& entry : display.displays)
+				{
+					draw3::uink::Draw3UInkDisplayDevice device;
+					device.identity = entry.identity;
+					const std::string seed = entry.identity.empty() ? std::string("inkeys:display") : entry.identity;
+					device.guid = DesktopInkDisplayGuid(seed);
+					for (uint32_t salt = 1; std::any_of(layout->displays.begin(), layout->displays.end(),
+						[&](const draw3::uink::Draw3UInkDisplayDevice& other) { return other.guid == device.guid; }); ++salt)
+						device.guid = DesktopInkDisplayGuid(seed + "#" + std::to_string(salt));
+					device.x = entry.bounds.left;
+					device.y = entry.bounds.top;
+					device.width = static_cast<uint32_t>((std::max)(0L, entry.bounds.right - entry.bounds.left));
+					device.height = static_cast<uint32_t>((std::max)(0L, entry.bounds.bottom - entry.bounds.top));
+					device.scaleFactor = entry.scaleFactor > 0.0f ? entry.scaleFactor : 1.0f;
+					layout->displays.push_back(std::move(device));
+					layout->primary.push_back(entry.primary);
+				}
+				layout->hidden = hidden;
+				return layout;
+			}
+			catch (...) { return {}; }
+		}
+
+		// 多屏 8D：两个布局下桌面页坐标是否无需变换（原点相同、各屏身份与几何/缩放逐一相同）。
+		bool SameDesktopGeometry(const DesktopDisplayLayout& left, const DesktopDisplayLayout& right) noexcept
+		{
+			if (left.origin.x != right.origin.x || left.origin.y != right.origin.y ||
+				left.displays.size() != right.displays.size()) return false;
+			for (size_t index = 0; index < left.displays.size(); ++index)
+			{
+				const auto& a = left.displays[index];
+				const auto& c = right.displays[index];
+				if (a.identity != c.identity || !EqualRect(&a.bounds, &c.bounds) || a.scaleFactor != c.scaleFactor) return false;
+			}
+			return true;
+		}
+
 		std::optional<draw3::uink::UInkGuid> SubmitDesktopSnapshot(
 			const std::shared_ptr<const draw3::uink::Draw3UInkCanvasSnapshot>& snapshot,
 			DesktopSnapshotTrigger trigger, std::uint64_t clearGeneration,
-			const DrawingControllerRuntimeObserver& observer, DesktopInkRecoveryRegistration* registration = nullptr) noexcept
+			const DrawingControllerRuntimeObserver& observer, DesktopInkRecoveryRegistration* registration = nullptr,
+			std::shared_ptr<const DesktopInkDisplayLayout> layout = {}) noexcept
 		{
 			if (!snapshot || !observer.desktopAutoSaveRequested) return std::nullopt;
 			const auto requestId = draw3::uink::CreateUInkGuid();
@@ -3383,7 +3559,8 @@ namespace Inkeys::Drawing::Draw3
 			try
 			{
 				if (observer.desktopAutoSaveRequested(observer.context, trigger,
-					DesktopInkSaveRequest{ { *requestId, clearGeneration, snapshot->pageGuid }, snapshot, registration }))
+					DesktopInkSaveRequest{ { *requestId, clearGeneration, snapshot->pageGuid }, snapshot, registration,
+						std::move(layout) }))
 					return requestId;
 			}
 			catch (...)
@@ -3396,24 +3573,34 @@ namespace Inkeys::Drawing::Draw3
 
 		DesktopClearRecovery CommitDesktopClearSnapshot(
 			std::shared_ptr<const draw3::uink::Draw3UInkCanvasSnapshot> snapshot, std::uint64_t clearGeneration,
-			bool enabled, const DrawingControllerRuntimeObserver& observer) noexcept
+			bool enabled, const DrawingControllerRuntimeObserver& observer,
+			std::shared_ptr<const DesktopInkDisplayLayout> layout = {}) noexcept
 		{
 			DesktopClearRecovery recovery;
 			recovery.canvas = std::move(snapshot);
 			if (!recovery.canvas) return recovery;
+			// 多屏 8：Clear 一并清掉的隐藏页随恢复点保留，撤回 Clear 时放回；记下留档的保存布局供旧格式读回重排。
+			if (layout)
+			{
+				try { recovery.hidden = layout->hidden; }
+				catch (...) { recovery.hidden.clear(); }
+				recovery.archiveLayout = layout;
+			}
 			recovery.pageGuid = InkGuid(recovery.canvas->pageGuid.Bytes());
 			recovery.clearGeneration = clearGeneration;
 			if (enabled)
 			{
 				recovery.saveRequestId = SubmitDesktopSnapshot(
-					recovery.canvas, DesktopSnapshotTrigger::Clear, clearGeneration, observer, &recovery.registration);
+					recovery.canvas, DesktopSnapshotTrigger::Clear, clearGeneration, observer, &recovery.registration,
+					std::move(layout));
 				recovery.saveFailed = !recovery.saveRequestId;
 			}
 			return recovery;
 		}
 
 		bool RequestDesktopClearLoad(DesktopClearRecovery& recovery,
-			const CanvasPageRuntimeState& runtime, const DrawingControllerRuntimeObserver& observer) noexcept
+			const CanvasPageRuntimeState& runtime, const DrawingControllerRuntimeObserver& observer,
+			std::shared_ptr<const DesktopInkDisplayLayout> layout = {}) noexcept
 		{
 			if (!recovery.diskReady || !recovery.saveRequestId || recovery.loadRequestId ||
 				!observer.desktopLoadRequested) return false;
@@ -3428,7 +3615,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (!observer.desktopLoadRequested(observer.context,
 					DesktopInkLoadRequest{ { *requestId, recovery.clearGeneration,
-						draw3::uink::UInkGuid(recovery.pageGuid.Bytes()) }, *recovery.saveRequestId }))
+						draw3::uink::UInkGuid(recovery.pageGuid.Bytes()) }, *recovery.saveRequestId, {}, std::move(layout) }))
 					return false;
 			}
 			catch (...)
@@ -3447,7 +3634,8 @@ namespace Inkeys::Drawing::Draw3
 		bool CaptureDesktopAutoSaveForScene(
 			Bridge::Workspace activeWorkspace, DesktopSnapshotTrigger trigger,
 			const DesktopAutoSaveSource& active, const DesktopAutoSaveSource& parkedDesktop,
-			bool enabled, std::uint64_t clearGeneration, const DrawingControllerRuntimeObserver& observer) noexcept
+			bool enabled, std::uint64_t clearGeneration, const DrawingControllerRuntimeObserver& observer,
+			std::shared_ptr<const DesktopInkDisplayLayout> layout = {}) noexcept
 		{
 			const DesktopAutoSaveSource* source = SelectDesktopAutoSaveSource(
 				activeWorkspace, trigger, active, parkedDesktop);
@@ -3465,7 +3653,8 @@ namespace Inkeys::Drawing::Draw3
 					return false;
 				}
 				const auto captured = std::make_shared<const draw3::uink::Draw3UInkCanvasSnapshot>(std::move(*snapshot));
-				const bool accepted = SubmitDesktopSnapshot(captured, trigger, clearGeneration, observer).has_value();
+				const bool accepted = SubmitDesktopSnapshot(captured, trigger, clearGeneration, observer, nullptr,
+					std::move(layout)).has_value();
 				DiagnosticOutput::Printf(DiagnosticOutput::Stream::Output,
 					"[Draw3.DesktopInkSnapshots] action=capture trigger=%s strokes=%zu elapsed_ms=%.3f\n",
 					trigger == DesktopSnapshotTrigger::Exit ? "exit" : "clear", captured->strokes.size(),
@@ -4226,8 +4415,9 @@ namespace Inkeys::Drawing::Draw3
 			Bridge::Workspace workspace, AllocateToken&& allocateToken, std::shared_ptr<ClearRedoContinuation> continuation)
 		{
 			InkPage* page = document.PageAt(index);
+			// 多屏 5：清空运行态所属设备的画布（主目标为默认设备，附属目标作用域内为该屏设备）。
 			InkCanvas* canvas = page
-				? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				? page->FindCanvas(DeviceKey(runtime.device)) : nullptr;
 			if (!canvas) return false;
 
 			std::shared_ptr<ClearRedoContinuation> undoHistory;
@@ -4242,12 +4432,21 @@ namespace Inkeys::Drawing::Draw3
 				}
 				catch (const std::exception&) { return false; }
 			}
+			// 多屏 5：运行态上还挂着同页其他设备（附属屏）的暂存与页级 journal；只清本设备，替换运行态时原样保留它们。
+			const std::uint64_t ownDevice = runtime.device;
+			auto otherDevices = std::move(runtime.inactiveDevices);
+			auto pageJournal = runtime.pageJournal;
 			// 普通 Clear 截断当前页历史；Redo Clear 可安装已准备好的空态前向分支，viewport 保持。
 			if (continuation)
 			{
 				InkCanvas* nextCanvas = continuation->page.FindCanvas(kDefaultDeviceKey);
-				if (!nextCanvas || !nextCanvas->SetViewport(canvas->Viewport())
-					|| !document.ReplacePage(index, std::move(continuation->page))) return false;
+				// 多屏 5：续段页是捕获时的整页快照；其他设备（附属屏）画布以当前页为准（其运行态原样保留，由附属屏清空事务处理）。
+				if (!nextCanvas || !nextCanvas->SetViewport(canvas->Viewport()) || !CarrySecondaryCanvases(*page, continuation->page)
+					|| !document.ReplacePage(index, std::move(continuation->page)))
+				{
+					runtime.inactiveDevices = std::move(otherDevices);
+					return false;
+				}
 				continuation->runtime.intervalOrdinal = workspace == Bridge::Workspace::Presentation
 					? 1u : 0;
 				continuation->runtime.previousClearUndoAvailable = true;
@@ -4263,6 +4462,9 @@ namespace Inkeys::Drawing::Draw3
 				runtime = std::move(freshRuntime);
 			}
 
+			runtime.device = ownDevice;
+			runtime.inactiveDevices = std::move(otherDevices);
+			runtime.pageJournal = std::move(pageJournal);
 			runtime.clearUndoHistory = std::move(undoHistory);
 			RecordDocumentOperation(runtime, allocateToken(), std::nullopt);
 			return true;
@@ -4336,6 +4538,9 @@ namespace Inkeys::Drawing::Draw3
 			ActiveStroke stroke;
 			RuntimeShapeState shape;
 			InkViewport viewport = {};
+			// 多屏 5：落笔所在的画布目标（0 = 主目标，附属目标从 1 起）与其设备画布；点始终是该目标窗口的客户区像素。
+			std::uint32_t target = 0;
+			DeviceKey device = kDefaultDeviceKey;
 			InkGuid ownerWorkspaceGuid = {};
 			InkGuid ownerPageGuid = {};
 			size_t ownerPageIndex = 0;
@@ -5031,11 +5236,48 @@ namespace Inkeys::Drawing::Draw3
 			ContactSnapshot snapshot = {};
 		};
 
+		struct CanvasTouchAliases
+		{
+			SRWLOCK lock = SRWLOCK_INIT;
+			std::map<std::pair<uint32_t, uint64_t>, uint64_t> aliases;
+			uint64_t next = 1;
+		};
+		CanvasTouchAliases& CanvasTouchAliasTable() noexcept
+		{
+			static CanvasTouchAliases table;
+			return table;
+		}
+
 		uint64_t CanvasTouchKey(const ContactHandle& handle) noexcept
 		{
 			if (!handle.record) return 0;
-			return static_cast<uint64_t>(handle.record->TabletContextId()) << 32 |
-				handle.record->ContactId();
+			const uint64_t base = static_cast<uint64_t>(handle.record->TabletContextId()) << 32 | handle.record->ContactId();
+			const uint32_t target = handle.record->DownSnapshot().target;
+			if (target == 0) return base; // 主目标键不变
+			// 多屏 5：不同画布窗口的 RTS 实例可能分到相同的 tcid/cid。附属目标按 (目标, tcid, cid) 复合身份分配确定的别名键
+			// （保留高字节 0xFF，不与主目标的键相撞）；同一身份始终得到同一键。分配失败返回 0（只跟踪到终态、不建笔）。
+			auto& table = CanvasTouchAliasTable();
+			AcquireSRWLockExclusive(&table.lock);
+			uint64_t key = 0;
+			try
+			{
+				auto [found, inserted] = table.aliases.try_emplace({ target, base }, 0);
+				if (inserted) found->second = 0xFF00000000000000ull | table.next++;
+				key = found->second;
+			}
+			catch (...) { key = 0; }
+			ReleaseSRWLockExclusive(&table.lock);
+			return key;
+		}
+
+		// 附属目标撤下后回收其别名（目标序号不复用，旧别名不会再被查到）。
+		void ForgetCanvasTouchAliases(std::span<const std::uint32_t> liveTargets) noexcept
+		{
+			auto& table = CanvasTouchAliasTable();
+			AcquireSRWLockExclusive(&table.lock);
+			std::erase_if(table.aliases, [&](const auto& entry)
+				{ return std::find(liveTargets.begin(), liveTargets.end(), entry.first.first) == liveTargets.end(); });
+			ReleaseSRWLockExclusive(&table.lock);
 		}
 
 		// 绘制模式 Touch 的接触身份登记。原 180 ms 双指状态机在“导航被阻塞”时唯一保留的语义：
@@ -6457,6 +6699,58 @@ namespace Inkeys::Drawing::Draw3
 			bool solidifiedConditionalGroup = false;
 		};
 
+		// 多屏 7：把跨屏笔画落在本设备画布的分段作为一次追加入库，与落笔屏那一段共用操作序号（撤回/重做成组）。
+		// 只做 CPU 文档与历史；L2 由调用方请求按历史权威重建。返回画布中的笔画下标。
+		struct CrossMonitorPieceCommit
+		{
+			size_t strokeIndex = 0;
+			bool solidifiedConditionalGroup = false; // 追加时固化了末尾的识别条件组：崩溃日志不能只续接，须整页写入
+		};
+		template<class AllocateToken>
+		std::optional<CrossMonitorPieceCommit> AppendCrossMonitorPieceCpu(InkCanvas& canvas, CanvasPageRuntimeState& runtime,
+			InkStroke stroke, uint64_t sequence, AllocateToken&& allocateToken)
+		{
+			if (runtime.history.Items().size() != runtime.beforeStates.size() ||
+				runtime.beforeStates.size() != runtime.afterStates.size()) return std::nullopt;
+			std::optional<StrokeTileFootprint> footprint = BuildStrokeTileFootprint(stroke);
+			if (!footprint) return std::nullopt;
+			// 可能分配失败的准备都放在改动文档之前：之后的登记步骤不再分配。
+			const InkRasterStateToken afterState = allocateToken();
+			const size_t itemCount = runtime.beforeStates.size();
+			runtime.beforeStates.reserve(itemCount + 1);
+			runtime.afterStates.reserve(itemCount + 1);
+			if (runtime.operationsInitialized) runtime.operations.reserve(runtime.operationCursor + 1);
+			else runtime.appendOperationSequences.reserve(itemCount + 1);
+			const auto tailBefore = runtime.history.LastVisibleItem();
+			const RenderItemState* tailItem = tailBefore ? runtime.history.Find(*tailBefore) : nullptr;
+			const bool conditionalTail = tailItem && tailItem->renderOnlyWhenLatest;
+			const std::optional<size_t> index = canvas.AppendStroke(std::move(stroke));
+			if (!index) return std::nullopt;
+			bool solidified = false;
+			try { solidified = SolidifyLatestConditionalGroup(canvas, runtime.history); }
+			catch (...) {}
+			if (!solidified)
+			{
+				(void)canvas.RollbackLastStroke(*index);
+				return std::nullopt;
+			}
+			runtime.history.DiscardRedoBranch();
+			runtime.clearRedoAvailable = false;
+			runtime.clearRedoContinuation.reset();
+			runtime.intervalLoadPending = false;
+			const std::optional<RenderItemId> item = runtime.history.AppendStroke(*index, std::move(*footprint), true);
+			if (!item || item->index != itemCount)
+			{
+				(void)canvas.RollbackLastStroke(*index); // 不留没有历史项的孤立笔画
+				return std::nullopt;
+			}
+			runtime.beforeStates.push_back(runtime.rasterState);
+			runtime.afterStates.push_back(afterState);
+			RecordDocumentOperation(runtime, sequence, CanvasOperation{ CanvasOperationKind::Append, *item, {}, {} });
+			runtime.rasterState = afterState; // L2 随后按历史权威重建到这个状态
+			return CrossMonitorPieceCommit{ *index, conditionalTail };
+		}
+
 		template<class AllocateToken>
 		std::optional<StoredStrokeCpuCommit> CommitRuntimeStoredStrokeCpu(
 			RuntimeStroke& runtime, InkCanvasCollection& document,
@@ -6478,7 +6772,7 @@ namespace Inkeys::Drawing::Draw3
 				runtime.handle.record->Generation() != runtime.handle.generation)
 				return reject("owner_or_handle");
 			InkPage* page = document.PageAt(pageIndex);
-			InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			InkCanvas* canvas = page ? page->FindCanvas(runtime.device) /* 多屏 5：落笔目标的设备画布 */ : nullptr;
 			if (!canvas || runtime.ownerPageGuid != page->PageGuid())
 				return reject("page_identity");
 			CanvasPageRuntimeState& pageRuntime = pageRuntimeStates[pageIndex];
@@ -23718,6 +24012,89 @@ namespace Inkeys::Drawing::Draw3
 
 	#include "Draw3.HapticArbiter.inl"
 
+	void DrawingController::SetSecondaryTargets(std::vector<SecondaryTargetBinding> targets)
+	{
+		allSecondaryTargets_ = std::move(targets);
+		for (const auto& binding : allSecondaryTargets_) (void)DeviceForSecondary(binding);
+		std::vector<std::uint32_t> live;
+		live.reserve(allSecondaryTargets_.size());
+		for (const auto& binding : allSecondaryTargets_) live.push_back(binding.ordinal);
+		ForgetCanvasTouchAliases(live);
+		secondaryTargets_.clear();
+		for (const auto& binding : allSecondaryTargets_)
+			if (binding.workspace == secondaryWorkspace_) secondaryTargets_.push_back(binding);
+	}
+
+	void DrawingController::SyncSecondaryWorkspace(Bridge::Workspace workspace)
+	{
+		if (workspace == secondaryWorkspace_) return;
+		secondaryWorkspace_ = workspace;
+		secondaryTargets_.clear();
+		for (const auto& binding : allSecondaryTargets_)
+			if (binding.workspace == workspace) secondaryTargets_.push_back(binding);
+	}
+
+	namespace
+	{
+		std::wstring SecondaryDeviceTableIdentity(const draw3::uink::UInkGuid& guid)
+		{
+			static constexpr wchar_t kHex[] = L"0123456789abcdef";
+			std::wstring text = L"guid:";
+			for (const auto value : guid.Bytes()) { text.push_back(kHex[value >> 4]); text.push_back(kHex[value & 15]); }
+			return text;
+		}
+	}
+
+	std::optional<std::uint64_t> DrawingController::FindSecondaryDeviceKey(const std::wstring& identity) const noexcept
+	{
+		const auto found = secondaryIdentityKeys_.find(identity);
+		if (found == secondaryIdentityKeys_.end()) return std::nullopt;
+		return found->second;
+	}
+
+	std::uint64_t DrawingController::EnsureSecondaryDeviceForGuid(const draw3::uink::UInkGuid& guid,
+		const draw3::uink::Draw3UInkDisplayDevice* descriptor)
+	{
+		if (!secondaryDeviceKeys_.Find(L"inkeys:primary")) (void)secondaryDeviceKeys_.Ensure(L"inkeys:primary");
+		const std::uint64_t key = secondaryDeviceKeys_.Ensure(SecondaryDeviceTableIdentity(guid));
+		auto& entry = secondaryDeviceDescriptors_[key];
+		// 新设备记下描述；已有但几何未知（只按 GUID 登记过）的补上文件里的几何。在场屏的描述以运行时为准，不覆盖。
+		if (descriptor && (entry.width == 0 || entry.height == 0)) entry = *descriptor;
+		entry.guid = guid;
+		return key;
+	}
+
+	DeviceKey DrawingController::DeviceForSecondary(const SecondaryTargetBinding& binding)
+	{
+		// 记下该屏的显示器描述：身份（UTF-8）、虚拟桌面几何与缩放（取该屏的标尺）。
+		const int length = binding.identity.empty() ? 0 : WideCharToMultiByte(CP_UTF8, 0, binding.identity.data(),
+			static_cast<int>(binding.identity.size()), nullptr, 0, nullptr, nullptr);
+		std::string identity(static_cast<size_t>((std::max)(0, length)), '\0');
+		if (length > 0)
+			WideCharToMultiByte(CP_UTF8, 0, binding.identity.data(), static_cast<int>(binding.identity.size()),
+				identity.data(), length, nullptr, nullptr);
+		const auto guid = DesktopInkDisplayGuid(identity.empty() ? std::string("inkeys:display") : identity);
+		const std::uint64_t key = EnsureSecondaryDeviceForGuid(guid);
+		secondaryIdentityKeys_[binding.identity] = key;
+		auto& descriptor = secondaryDeviceDescriptors_[key];
+		descriptor.identity = identity;
+		descriptor.guid = guid;
+		descriptor.x = binding.bounds.left;
+		descriptor.y = binding.bounds.top;
+		descriptor.width = static_cast<uint32_t>((std::max)(0L, binding.bounds.right - binding.bounds.left));
+		descriptor.height = static_cast<uint32_t>((std::max)(0L, binding.bounds.bottom - binding.bounds.top));
+		for (const auto& entry : window_.MonitorDrawingScalesSnapshot())
+			if (EqualRect(&entry.bounds, &binding.bounds) && entry.scale.dipPerPixelX > 0.0f)
+				descriptor.scaleFactor = 1.0f / entry.scale.dipPerPixelX;
+		return DeviceKey(key);
+	}
+
+	std::shared_ptr<const DesktopInkDisplayLayout> MakeDesktopInkDisplayLayout(const DesktopDisplayLayout& display,
+		const std::vector<DesktopInkHiddenDisplay>& hidden) noexcept
+	{
+		return MakeDesktopInkLayout(display, hidden);
+	}
+
 	DrawingController::DrawingController(ContactInputCoordinator& input, WindowController& window, InkRenderer& renderer,
 		std::shared_ptr<TargetPresentationSessions> sessions, StrokeModelConfiguration configuration,
 		DrawingControllerRuntimeObserver observer,
@@ -24032,7 +24409,7 @@ namespace Inkeys::Drawing::Draw3
 	bool DrawingController::CompositeLayersToBackBuffer(std::span<const RECT> dirty, bool orderLiveOverStable,
 		const OverviewPlaceholderRequest* placeholder)
 	{
-		const WindowSize size = window_.Size();
+		const WindowSize size = TargetSize();
 		std::array<RECT, 16> clippedRects = {};
 		const bool useBounds = dirty.size() > clippedRects.size();
 		size_t count = 0;
@@ -24064,7 +24441,7 @@ namespace Inkeys::Drawing::Draw3
 		const auto& view = presentation_.SceneTarget().canvasViews.front();
 		const auto stack = view.content.background.Stack();
 		if (stack.count != 0)
-			return renderer_.DrawBackgroundStackUnder(stack, view.viewport, configuration_.dpiScale, rects);
+			return renderer_.DrawBackgroundStackUnder(stack, view.viewport, targetDpiScale_.value_or(configuration_.dpiScale), rects);
 		return true;
 	}
 
@@ -24073,7 +24450,7 @@ namespace Inkeys::Drawing::Draw3
 		const auto& window = presentation_.Target();
 		POINT origin{};
 		if (window.primary) ClientToScreen(window.primary, &origin);
-		const auto size = window_.Size();
+		const auto size = TargetSize();
 		auto& target = presentation_.SceneTarget();
 		auto& view = target.canvasViews.front();
 		if (view.revision != lastBoundViewRevision_)
@@ -24175,7 +24552,7 @@ namespace Inkeys::Drawing::Draw3
 			metricsState_->Mark(RuntimeMetricsFrameReason::Page);
 			metricsState_->InvalidateRaster();
 		}
-		const WindowSize size = window_.Size();
+		const WindowSize size = TargetSize();
 		const RECT fullCanvas = GetFullCanvasRect(size.width, size.height);
 		if (metricsState_)
 		{
@@ -24237,7 +24614,7 @@ namespace Inkeys::Drawing::Draw3
 			if (!metricsState_->runFrameActive) metricsState_->Begin(GetQpcTimeMilliseconds());
 			metricsState_->renderAttempt = true;
 		}
-		const WindowSize size = window_.Size();
+		const WindowSize size = TargetSize();
 		const RECT fullCanvas = GetFullCanvasRect(size.width, size.height);
 		if (!CompositeLayersToBackBuffer(fullCanvas))
 		{
@@ -24264,7 +24641,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		WindowSize requestedSize = {};
 		if (!window_.ConsumeResizeRequest(requestedSize)) return false; // 只有窗口过程投递过尺寸变化才处理。
-		const WindowSize oldSize = window_.Size();
+		const WindowSize oldSize = TargetSize();
 		if (requestedSize.width <= 0 || requestedSize.height <= 0 ||
 			(requestedSize.width == oldSize.width && requestedSize.height == oldSize.height)) return false;
 		if (metricsState_)
@@ -24300,6 +24677,17 @@ namespace Inkeys::Drawing::Draw3
 
 	void DrawingController::Run()
 	{
+		// 多屏 8：本控制器在绘制线程上的设备表（保存/逐出辅助函数据此取设备 GUID）；Run 结束时清除，避免悬空。
+		currentSecondaryDeviceDescriptors = &secondaryDeviceDescriptors_;
+		currentPrimaryDisplayGuid.reset();
+		struct SecondaryDescriptorScope
+		{
+			~SecondaryDescriptorScope()
+			{
+				currentSecondaryDeviceDescriptors = nullptr;
+				currentPrimaryDisplayGuid.reset();
+			}
+		} secondaryDescriptorScope;
 		lastBoundViewRevision_ = 0;
 		hapticArbiter_->OnRunStart(drawingHapticsEnabled_);
 		// 原 Run 局部触觉状态（含 Click 凭据）在 Run 退出时析构；仲裁器在同一作用域结束时释放。
@@ -24457,6 +24845,79 @@ namespace Inkeys::Drawing::Draw3
 		auto& whiteboardGeneration = environments_.whiteboard.generation;
 		auto& isolatedPresentationSlot = environments_.presentation.isolatedSlot;
 		auto& desktopClearRecovery = environments_.desktop.clearRecovery;
+		// 多屏 8：桌面页坐标所属的显示布局（已应用的布局；运行中变化在空闲的命令处理处变换后才更新）。
+		std::optional<DesktopDisplayLayout> appliedDesktopLayout;
+		std::uint64_t failedDesktopLayoutRevision = 0;
+		// 多屏 8：保存拆分、读回合并用的布局与隐藏页，坐标空间与桌面页一致。
+		auto desktopInkLayout = [&](const InkPage* page = nullptr, const CanvasPageRuntimeState* runtime = nullptr)
+		{
+			auto layout = MakeDesktopInkLayout(appliedDesktopLayout ? *appliedDesktopLayout : window_.DesktopDisplayLayoutSnapshot(),
+				environments_.desktop.hiddenDisplays);
+			// 多屏 5/7：每屏窗口下附属屏的设备画布坐标即该屏局部像素，作为附加设备页写入留档（与隐藏页同一写法）。
+			if (!layout || !page || !runtime || runtime->inactiveDevices.empty()) return layout;
+			try
+			{
+				auto extended = std::make_shared<DesktopInkDisplayLayout>(*layout);
+				for (const auto& [device, deviceRuntime] : runtime->inactiveDevices)
+				{
+					const auto descriptor = secondaryDeviceDescriptors_.find(device);
+					if (descriptor == secondaryDeviceDescriptors_.end() || !deviceRuntime.history.LastVisibleItem()) continue;
+					auto snapshot = CaptureCanvasTail(*page, deviceRuntime, 0);
+					if (!snapshot || snapshot->strokes.empty()) continue;
+					snapshot->deviceGuid = descriptor->second.guid;
+					// 同一显示器已有上次读回的隐藏页（本次尚未装回该屏）：两份笔画合并成一页，避免同一设备写出两份画布。
+					auto existing = std::find_if(extended->hidden.begin(), extended->hidden.end(),
+						[&](const DesktopInkHiddenDisplay& item) { return item.device.guid == descriptor->second.guid; });
+					if (existing != extended->hidden.end())
+					{
+						// 旧隐藏页按保存时的屏几何：先变换到当前几何，再追加本次笔画，设备描述随之更新。
+						existing->page = TransformDesktopInkDisplayPage(existing->page, existing->device, descriptor->second);
+						existing->device = descriptor->second;
+						for (auto& stroke : snapshot->strokes) existing->page.strokes.push_back(std::move(stroke));
+						continue;
+					}
+					extended->hidden.push_back({ descriptor->second, std::move(*snapshot) });
+				}
+				return std::shared_ptr<const DesktopInkDisplayLayout>(std::move(extended));
+			}
+			catch (...) { return layout; }
+		};
+		// 多屏 8：旧格式（单画布）Clear 留档的坐标属于保存时的布局；与已应用布局不同时按“旧布局拆分 + 当前布局合并”
+		// 重排，不在场的部分并入恢复点的隐藏页。
+		auto remapLegacyDesktopArchive = [&](draw3::uink::Draw3UInkCanvasSnapshot& snapshot, DesktopClearRecovery& recovery)
+		{
+			if (!recovery.archiveLayout || recovery.archiveLayout->displays.empty()) return;
+			const auto target = desktopInkLayout();
+			if (!target) return;
+			const auto& source = *recovery.archiveLayout;
+			bool same = source.originX == target->originX && source.originY == target->originY &&
+				source.displays.size() == target->displays.size();
+			for (size_t index = 0; same && index < source.displays.size(); ++index)
+			{
+				const auto& a = source.displays[index];
+				const auto& c = target->displays[index];
+				same = a.guid == c.guid && a.x == c.x && a.y == c.y && a.width == c.width && a.height == c.height &&
+					a.scaleFactor == c.scaleFactor;
+			}
+			if (same) return;
+			try
+			{
+				auto from = source;
+				from.hidden.clear();
+				auto to = *target;
+				to.hidden.clear();
+				std::vector<draw3::uink::Draw3UInkDisplayDevice> devices;
+				const auto pages = SplitDesktopInkPage(snapshot, from, devices);
+				auto merged = MergeDesktopInkPages(pages, devices, to);
+				snapshot = std::move(merged.page);
+				for (auto& item : merged.hidden) recovery.hidden.push_back(std::move(item));
+			}
+			catch (...)
+			{
+				DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+					"[Draw3.DesktopLayout] action=remap_archive result=failed reason=exception\n");
+			}
+		};
 		auto& presentationSlots = environments_.presentation.slots;
 		auto& presentationEvictionWake = environments_.presentation.evictionWake;
 		auto& nextPresentationSlotGeneration = environments_.presentation.nextSlotGeneration;
@@ -24493,6 +24954,7 @@ namespace Inkeys::Drawing::Draw3
 			view.pageIndex = bound.content.identity.pageIndex;
 			if (bound.content.document) view.workspaceGuid = bound.content.document->WorkspaceGuid();
 			view.page = bound.content.page;
+			view.deviceKey = DeviceKey(bound.content.identity.deviceKey); // 多屏 5：附属目标的页概览按其设备区分
 			view.canvas = bound.content.canvas;
 			view.viewport = bound.viewport;
 			return view;
@@ -24558,9 +25020,11 @@ namespace Inkeys::Drawing::Draw3
 			controlsHoverSequence = 0;
 			refreshNavigationHits();
 		};
+		std::uint32_t currentTargetOrdinal = 0;
 		const auto registerControlsInput = [&] {
+			// 多屏 6：白板控件只在主屏；副屏作用域内（processCommand 在其中执行）不注册。
 			if (controlsInputRegistered || !controlsHost || controlsFrozen || controlsTransitionPending || controlsParked ||
-				environmentInProgress() || activeWorkspace != Bridge::Workspace::Whiteboard ||
+				environmentInProgress() || activeWorkspace != Bridge::Workspace::Whiteboard || currentTargetOrdinal != 0 ||
 				presentation_.Target().kind != TargetPresentationKind::OpaqueWindow) return;
 			controlsHost->RegisterInput(&presentation_.SceneTarget());
 			controlsInputRegistered = true;
@@ -24701,6 +25165,8 @@ namespace Inkeys::Drawing::Draw3
 			}
 			return result;
 		};
+		// 多屏 5：附属目标呈现连续失败后的下次重试时刻（目标序号 → GetTickCount64）；空闲等待按它醒来。
+		std::map<std::uint32_t, std::uint64_t> secondaryRetryTicks;
 		const auto currentLoadRetryWait = [&]() noexcept -> std::optional<double>
 		{
 			const auto nowMs = GetTickCount64();
@@ -24714,6 +25180,17 @@ namespace Inkeys::Drawing::Draw3
 					wait = wait ? (std::min)(*wait, *loadWait) : *loadWait;
 			if (const auto delay = layerWait())
 				wait = wait ? (std::min)(*wait, *delay) : delay;
+			// 仍绑定的附属目标的重试时刻；已到期的立即醒来（与待做工作判定之间可能刚好到期）。
+			// 只在附属目标允许呈现时计入（离开桌面或切换中不呈现，否则会以 0 等待空转）。
+			if (activeWorkspace == Bridge::Workspace::Desktop && !environmentInProgress())
+				for (const auto& [ordinal, tick] : secondaryRetryTicks)
+					if (std::any_of(secondaryTargets_.begin(), secondaryTargets_.end(),
+						[&](const SecondaryTargetBinding& binding) { return binding.ordinal == ordinal; }))
+					{
+						const double delay = tick > nowMs ? static_cast<double>(tick - nowMs) : 0.0;
+						wait = wait ? (std::min)(*wait, delay) : delay;
+					}
+			if (secondaryHostRetryPending_) wait = wait ? (std::min)(*wait, 250.0) : 250.0;
 			if (shapeInputDeadline != ShapeEditorLayer::Clock::time_point::max())
 			{
 				const double remaining = std::chrono::duration<double,std::milli>(shapeInputDeadline - ShapeEditorLayer::Clock::now()).count();
@@ -24888,7 +25365,9 @@ namespace Inkeys::Drawing::Draw3
 		// 记下当前白板页的视角（会话内）。只读 canvas，不触碰 revision 或保存请求。
 		auto rememberWhiteboardViewport = [&]()
 		{
-			if (activeWorkspace != Bridge::Workspace::Whiteboard || !document_ || currentWhiteboardPageCold()) return;
+			// 多屏 6：记忆按页序号只存主屏视口；副屏页带墨迹时常驻、视口留在其设备画布上。
+			if (activeWorkspace != Bridge::Workspace::Whiteboard || !document_ || currentWhiteboardPageCold() ||
+				currentTargetOrdinal != 0) return;
 			const InkCanvas* canvas = environments_.ActiveCanvas();
 			if (canvas) whiteboardViewports.Remember(currentPageIndex_, canvas->Viewport());
 		};
@@ -24928,6 +25407,56 @@ namespace Inkeys::Drawing::Draw3
 			return currentPageIndex_ < pageRuntimeStates.size() &&
 				pageRuntimeStates[currentPageIndex_].history.LastVisibleItem().has_value();
 		};
+		// 多屏 5：当前页其他设备（附属目标的屏）的运行态暂存在当前运行态的 inactiveDevices 里（主目标作用域下）。
+		// 多屏 5：设备当前是否有已绑定的附属目标（只查已登记的键，不分配）。
+		const auto secondaryDeviceBound = [&](std::uint64_t device) noexcept
+		{
+			return std::any_of(secondaryTargets_.begin(), secondaryTargets_.end(), [&](const SecondaryTargetBinding& binding)
+				{
+					const auto key = FindSecondaryDeviceKey(binding.identity);
+					return key && *key == device;
+				});
+		};
+		// 只遍历当前有绑定目标的设备：可用性、撤回排序与执行用同一集合（不在场屏的墨迹保留到其回来，清空时一并清掉）。
+		const auto forEachInactiveDeviceRuntime = [&](const auto& visit)
+		{
+			if (currentPageIndex_ >= pageRuntimeStates.size()) return;
+			for (const auto& [device, runtime] : pageRuntimeStates[currentPageIndex_].inactiveDevices)
+				if (secondaryDeviceBound(device)) visit(DeviceKey(device), runtime);
+		};
+		// 主目标或任一附属目标的设备画布有可见内容（主栏清空/撤回可用性用；其余逻辑仍只看当前设备）。
+		auto anyDevicePageHasContent = [&]() noexcept
+		{
+			bool content = currentPageHasContent();
+			forEachInactiveDeviceRuntime([&](DeviceKey, const CanvasPageRuntimeState& runtime)
+				{ content = content || runtime.history.LastVisibleItem().has_value(); });
+			return content;
+		};
+		// 多屏 5：撤回发生在哪一页的哪个设备，重做按逆序回放。新的文档操作（锚点序号变化）或换页后作废；只在实际重做成功后弹出。
+		struct RedoTargetEntry
+		{
+			InkGuid page;
+			std::uint64_t device = 0;
+			std::uint64_t group = 0; // 多屏 7：跨屏笔画各分段共用的操作序号（0 = 不成组），同组的项一次重做
+		};
+		std::vector<RedoTargetEntry> redoTargets;
+		std::uint64_t redoAnchorSequence = 0; // 最近一次撤回/重做后，当前页各（已绑定）设备最新文档操作序号的最大值
+		// 多屏 5：桌面清空前附属屏各设备画布与运行态的留底（只在内存中，撤回清空时装回；跨重启不保留）。
+		struct SecondaryClearDevice
+		{
+			std::uint64_t device = 0;
+			std::vector<InkStroke> strokes;
+			CanvasPageRuntimeState runtime;
+		};
+		struct SecondaryClearStash
+		{
+			InkGuid page;
+			std::vector<SecondaryClearDevice> devices;
+		};
+		// 多屏 6/8：读回装入了附属设备画布，各附属目标下一次整页重放（serviceSecondaryRefresh 消费）。
+		bool secondaryRefreshAllPending = false;
+		// 按页 GUID 各保留最近一次清空的留底：清空另一页不会覆盖它，撤回只取当前页的那份。
+		std::map<std::array<std::uint8_t, 16>, SecondaryClearStash> secondaryClearStashes;
 		std::vector<BakedLaserStroke> bakedLaserStrokes;
 		bool publishedCanUndo = false;
 		bool publishedCanRedo = false;
@@ -24961,6 +25490,20 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			canUndo |= !bakedLaserStrokes.empty();
+			// 多屏 5：附属屏的清空留底可撤回；多目标时重做以目标栈为准（栈空 = 无可重做，见 Redo）。
+			if ((activeWorkspace == Bridge::Workspace::Desktop || activeWorkspace == Bridge::Workspace::Whiteboard) &&
+				!secondaryClearStashes.empty())
+				if (const InkPage* page = environments_.ActivePage(); page && secondaryClearStashes.contains(page->PageGuid().Bytes()))
+					canUndo = true;
+			// 多屏 5：附属目标的设备画布可撤回/重做的也计入。
+			forEachInactiveDeviceRuntime([&](DeviceKey, const CanvasPageRuntimeState& runtime)
+			{
+				const auto visible = runtime.history.LastVisibleItem();
+				canUndo = canUndo || (runtime.operationsInitialized ? runtime.operationCursor > runtime.operationFloor
+					: visible.has_value() && visible->index >= runtime.undoFloor);
+				canRedo = canRedo || (runtime.operationsInitialized ? runtime.operationCursor < runtime.operations.size()
+					: runtime.history.LastRedoItem().has_value());
+			});
 			// 命令分派优先操作当前构造，主栏可用性也必须读取同一会话，而不是后面的文档历史。
 			if (shapeUi.construction && shapeUi.construction->session.Status().active)
 			{
@@ -24977,7 +25520,7 @@ namespace Inkeys::Drawing::Draw3
 		};
 		auto publishContentState = [&]()
 		{
-			const bool hasContent = currentPageHasContent();
+			const bool hasContent = anyDevicePageHasContent(); // 多屏 5：含附属目标的设备画布
 			if (hasContent == publishedCurrentPageHasContent) return;
 			publishedCurrentPageHasContent = hasContent;
 			if (++currentContentRevision_ == 0) ++currentContentRevision_;
@@ -25005,6 +25548,7 @@ namespace Inkeys::Drawing::Draw3
 		// 底色、纹理修订或 DPI 变化时整帧重合成。视口位移本身不改变来源修订。
 		WhiteboardPatternKey appliedWhiteboardPatternKey;
 		std::array<std::uint64_t, 4> appliedBackgroundRevisions{};
+		std::uint64_t whiteboardBackgroundEpoch = 0; // 多屏 6：主屏白板背景（主题、图案）变化次数，附属目标据此整页重绑重绘
 		auto syncWhiteboardPattern = [&](bool& forceFullPresent)
 		{
 			auto& content = presentation_.SceneTarget().canvasViews.front().content;
@@ -25019,14 +25563,16 @@ namespace Inkeys::Drawing::Draw3
 			{
 				forceFullPresent = true;
 				appliedBackgroundRevisions = revisions;
+				++whiteboardBackgroundEpoch;
 			}
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			const WhiteboardPatternParams params = ResolveWhiteboardPatternForFrame(whiteboard, theme,
 				0.0, 0.0, size.width, size.height, configuration_.dpiScale);
 			const WhiteboardPatternKey key = MakeWhiteboardPatternKey(params);
 			if (key == appliedWhiteboardPatternKey) return;
 			appliedWhiteboardPatternKey = key;
 			forceFullPresent = true;
+			++whiteboardBackgroundEpoch;
 		};
 		auto publishCurrentPageContent = [&]()
 		{
@@ -25037,6 +25583,28 @@ namespace Inkeys::Drawing::Draw3
 			refreshShortcutContext();
 			publishContentState();
 			publishWhiteboard();
+			// 多屏隐藏自检（仅装了 hiddenTestControls 探针时）：采样当前页各设备未撤回的笔画数。
+			// 当前运行态挂着同页其他设备的暂存，附属目标作用域内调用时主目标（键 0）也在暂存里。
+			if (auto* probe = observer_.hiddenTestControls; probe && currentPageIndex_ < pageRuntimeStates.size())
+			{
+				const auto activeStrokes = [](const CanvasPageRuntimeState& runtime)
+				{
+					const auto items = runtime.history.Items();
+					return static_cast<std::size_t>(std::count_if(items.begin(), items.end(),
+						[](const RenderItemState& item) { return item.active; }));
+				};
+				const auto& runtime = pageRuntimeStates[currentPageIndex_];
+				try
+				{
+					std::scoped_lock lock(probe->mutex);
+					probe->deviceActiveStrokes.clear();
+					probe->deviceActiveStrokes[runtime.device] = activeStrokes(runtime);
+					for (const auto& [device, other] : runtime.inactiveDevices)
+						probe->deviceActiveStrokes[device] = activeStrokes(other);
+					++probe->deviceStrokeSamples;
+				}
+				catch (...) {}
+			}
 		};
 		// 诊断：一次翻页从命令到首次呈现的分段耗时（毫秒）。冷页跨越“请求读盘 → 后台读完 → 内部 SetPage”，
 		// 由同一份记录串起来；每次翻页输出一行 [Draw3Diag][page-load]。
@@ -25137,6 +25705,131 @@ namespace Inkeys::Drawing::Draw3
 				retryWhiteboardReturn();
 			publishWhiteboard();
 		};
+		// 多屏 6/8：把读回的副屏设备画布装进页（设备画布）与运行态（主作用域下挂在默认设备运行态的暂存里）。
+		// 设备按 GUID 取键，本次尚未出现的屏同样保留；装回失败的设备画布还原为空并记日志，不影响主画布。
+		// 返回 false：有设备画布没能装回。调用方据此禁止该页的整页写入（devicesIncomplete），以免把盘上的副屏画布写空。
+		const auto installDeviceSnapshots = [&](InkPage& page, CanvasPageRuntimeState& runtime,
+			std::vector<draw3::uink::Draw3UInkCanvasSnapshot>& snapshots) -> bool
+		{
+			// 先全部物化（不改页与运行态），任一失败整体放弃；再逐个提交。
+			struct Prepared
+			{
+				std::uint64_t key = 0;
+				std::pair<InkPage, CanvasPageRuntimeState> loaded;
+			};
+			std::vector<Prepared> prepared;
+			try
+			{
+				prepared.reserve(snapshots.size());
+				for (auto& snapshot : snapshots)
+				{
+					if (!snapshot.deviceGuid) continue;
+					const std::uint64_t key = EnsureSecondaryDeviceForGuid(*snapshot.deviceGuid);
+					if (key == kDefaultDeviceKey.Value()) continue;
+					auto loaded = MaterializeCanvasPage(snapshot, false, allocateRasterStateToken);
+					if (!loaded || !loaded->first.FindCanvas(kDefaultDeviceKey)) throw std::runtime_error("materialize");
+					loaded->second.device = key;
+					prepared.push_back({ key, std::move(*loaded) });
+				}
+				runtime.inactiveDevices.reserve(runtime.inactiveDevices.size() + prepared.size());
+			}
+			catch (...)
+			{
+				DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+					"[Draw3.SecondaryDevice] action=install_loaded result=failed stage=prepare\n");
+				return false;
+			}
+			bool complete = true;
+			for (auto& item : prepared)
+			{
+				const InkCanvas* source = item.loaded.first.FindCanvas(kDefaultDeviceKey);
+				InkCanvas* target = nullptr;
+				try
+				{
+					target = page.GetOrCreateCanvas(DeviceKey(item.key), source->Viewport());
+					if (!target || !target->SetViewport(source->Viewport())) throw std::runtime_error("canvas");
+					target->ClearStrokes();
+					for (const auto& stroke : source->Strokes())
+						if (!target->AppendStroke(stroke)) throw std::runtime_error("append");
+					const auto entry = std::find_if(runtime.inactiveDevices.begin(), runtime.inactiveDevices.end(),
+						[&](const auto& value) { return value.first == item.key; });
+					if (entry != runtime.inactiveDevices.end()) entry->second = std::move(item.loaded.second);
+					else runtime.inactiveDevices.emplace_back(item.key, std::move(item.loaded.second));
+				}
+				catch (...)
+				{
+					// 画布与运行态一起回到空，保持一致；该页随后不做整页写入。
+					complete = false;
+					if (target) target->ClearStrokes();
+					for (auto& [device, deviceRuntime] : runtime.inactiveDevices)
+						if (device == item.key)
+						{
+							CanvasPageRuntimeState empty;
+							empty.device = item.key;
+							empty.rasterState = allocateRasterStateToken();
+							deviceRuntime = std::move(empty);
+						}
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+						"[Draw3.SecondaryDevice] action=install_loaded result=failed stage=commit\n");
+				}
+			}
+			// 设备运行态换了内容：各附属目标下次整页重放（翻页检测只看页 GUID）。
+			secondaryRefreshAllPending = true;
+			return complete;
+		};
+		// 多屏 6/8：白板分页存储的显示器设备表（主屏在前，加上已知几何的附属屏）。显示器集合或几何变化、或存储重建时
+		// 更新，存储在下一个安全点整文件重写；显示布局未知时不登记（沿用旧的隐式设备）。
+		std::uint64_t registeredStoreDevicesSignature = 0;
+		const void* registeredStoreDevicesStore = nullptr;
+		std::uint64_t registeredDesktopDevicesSignature = 0;
+		const void* registeredDesktopDevicesStore = nullptr;
+		const auto syncStoreDisplayDevices = [&]()
+		{
+			if (!whiteboardStore && !desktopJournalStore) return;
+			const auto display = window_.DesktopDisplayLayoutSnapshot();
+			if (!display.known) return;
+			std::uint64_t signature = 1469598103934665603ull;
+			const auto mix = [&](std::uint64_t value) { signature = (signature ^ value) * 1099511628211ull; };
+			mix(display.revision);
+			for (const auto& [key, descriptor] : secondaryDeviceDescriptors_)
+			{
+				mix(key);
+				mix(static_cast<std::uint32_t>(descriptor.x));
+				mix(static_cast<std::uint32_t>(descriptor.y));
+				mix(descriptor.width);
+				mix(descriptor.height);
+			}
+			const void* store = whiteboardStore ? static_cast<const void*>(&*whiteboardStore) : nullptr;
+			const void* desktopStore = desktopJournalStore ? static_cast<const void*>(&*desktopJournalStore) : nullptr;
+			const bool whiteboardDue = store && (signature != registeredStoreDevicesSignature || store != registeredStoreDevicesStore);
+			const bool desktopDue = desktopStore && (signature != registeredDesktopDevicesSignature || desktopStore != registeredDesktopDevicesStore);
+			if (!whiteboardDue && !desktopDue) return;
+			// 无效设备表也不逐帧重试，等显示器变化。
+			if (whiteboardDue) { registeredStoreDevicesSignature = signature; registeredStoreDevicesStore = store; }
+			if (desktopDue) { registeredDesktopDevicesSignature = signature; registeredDesktopDevicesStore = desktopStore; }
+			try
+			{
+				const auto layout = MakeDesktopInkLayout(display, {});
+				if (!layout || layout->displays.empty()) return;
+				std::optional<draw3::uink::Draw3UInkDisplayDevice> primary;
+				for (size_t index = 0; index < layout->displays.size() && !primary; ++index)
+					if (index < layout->primary.size() && layout->primary[index]) primary = layout->displays[index];
+				if (!primary) primary = layout->displays.front();
+				currentPrimaryDisplayGuid = primary->guid;
+				std::vector<draw3::uink::Draw3UInkDisplayDevice> devices{ *primary };
+				for (const auto& [key, descriptor] : secondaryDeviceDescriptors_)
+					if (descriptor.width && descriptor.height && descriptor.guid != primary->guid &&
+						descriptor.guid != draw3::uink::UInkGuid{})
+						devices.push_back(descriptor);
+				if (whiteboardDue && !whiteboardStore->SetDisplayDevices(devices, primary->guid))
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+						"[Draw3.WhiteboardStore] action=set_display_devices result=rejected\n");
+				if (desktopDue && !desktopJournalStore->SetDisplayDevices(std::move(devices), primary->guid))
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+						"[Draw3.DesktopJournal] action=set_display_devices result=rejected\n");
+			}
+			catch (...) {}
+		};
 		auto consumeWhiteboardCompletions = [&](bool allowEviction = true)
 		{
 			if (!whiteboardStore) return;
@@ -25176,6 +25869,10 @@ namespace Inkeys::Drawing::Draw3
 							whiteboardViewports, result, {whiteboardLoading, whiteboardPageReady, whiteboardReadFailed,
 								whiteboardLoadingGeneration, whiteboardGeneration, whiteboardLoadingCommand, currentPageIndex_},
 							window_, observer_, allocateRasterStateToken, &pageLoadTrace, emitPageLoadTrace)) continue;
+					// 多屏 6/8：同页副屏设备画布一并装回（设备按 GUID 取键，本次尚未出现的屏同样保留）。
+					if (!state.cold && !result.deviceSnapshots.empty())
+						if (InkPage* loadedPage = doc->PageAt(index))
+							state.devicesIncomplete = !installDeviceSnapshots(*loadedPage, runtimes[index], result.deviceSnapshots);
 					if (whiteboardLoadingCommand == CanvasCommandType::SetWorkspace)
 					{
 						if (whiteboardReadFailed) retryWhiteboardReturn();
@@ -25255,11 +25952,67 @@ namespace Inkeys::Drawing::Draw3
 		auto currentRasterKey = [&]() noexcept
 		{
 			return InkHistoryRasterKey{
-				kDefaultDeviceKey,
+				environments_.ActiveDevice(), // 多屏 5：按当前处理的目标设备
 				1.0f,
 				static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM),
 				rasterPipelineGeneration
 			};
+		};
+
+		// 多屏 5：在附属画布目标的作用域内执行 fn（绑定其渲染资源组与呈现会话、切到其设备运行态、换入其帧状态），
+		// 返回或异常时恢复主目标。ordinal 为 0 或目标已不存在时分别直接执行或跳过。在全部按目标状态声明之后赋值（见下文）。
+		std::function<bool(std::uint32_t, const std::function<void()>&)> withTargetScope; // 目标未绑定时不执行并返回 false
+		// 多屏 5：跨设备撤回/重做/清空的编排入口（同样在后面赋值）。各设备画布各有历史，文档操作序号取自同一分配器，可跨设备比较。
+		std::function<std::uint32_t()> latestSecondaryOperationTarget; // 最新文档操作在哪个附属目标（0 = 主目标更新或没有附属目标）
+		std::function<bool(std::uint32_t, DirtyRegion&, const std::function<bool(DirtyRegion&)>&)> runInSecondaryTarget;
+		std::function<void()> clearSecondaryTargets;
+		std::function<bool()> restoreSecondaryClearStash; // 撤回清空：装回附属屏清空前的设备画布，有装回则 true
+		// 当前页（主目标作用域下）默认设备与已绑定附属设备的最新文档操作序号。
+		const auto latestPageOperationSequence = [&]() noexcept -> std::uint64_t
+		{
+			if (currentPageIndex_ >= pageRuntimeStates.size()) return 0;
+			std::uint64_t sequence = LatestDocumentOperationSequence(pageRuntimeStates[currentPageIndex_]);
+			forEachInactiveDeviceRuntime([&](DeviceKey, const CanvasPageRuntimeState& runtime)
+				{ sequence = (std::max)(sequence, LatestDocumentOperationSequence(runtime)); });
+			return sequence;
+		};
+		const auto pushRedoTarget = [&](std::uint32_t ordinal, std::uint64_t group = 0)
+		{
+			const InkPage* page = environments_.ActivePage();
+			if (!page) return;
+			std::uint64_t device = 0;
+			if (ordinal != 0)
+			{
+				const auto binding = std::find_if(secondaryTargets_.begin(), secondaryTargets_.end(),
+					[&](const SecondaryTargetBinding& item) { return item.ordinal == ordinal; });
+				const auto key = binding != secondaryTargets_.end() ? FindSecondaryDeviceKey(binding->identity) : std::nullopt;
+				if (!key) return;
+				device = *key;
+			}
+			try { redoTargets.push_back({ page->PageGuid(), device, group }); }
+			catch (...) { redoTargets.clear(); }
+		};
+		// 栈顶仍有效的重做目标（0 = 主目标或栈空）。作废的项（换页、新操作、设备不在场、其重做分支已没有）直接丢弃。
+		const auto nextRedoTarget = [&]() -> std::uint32_t
+		{
+			if (redoAnchorSequence != latestPageOperationSequence()) redoTargets.clear();
+			const InkPage* page = environments_.ActivePage();
+			while (!redoTargets.empty())
+			{
+				const auto entry = redoTargets.back();
+				if (!page || !(entry.page == page->PageGuid())) { redoTargets.clear(); break; }
+				if (entry.device == 0) return 0;
+				for (const auto& binding : secondaryTargets_)
+				{
+					const auto key = FindSecondaryDeviceKey(binding.identity);
+					if (!key || *key != entry.device) continue;
+					for (const auto& [device, runtime] : pageRuntimeStates[currentPageIndex_].inactiveDevices)
+						if (device == entry.device && (runtime.history.LastRedoItem().has_value() || runtime.clearRedoAvailable))
+							return binding.ordinal;
+				}
+				redoTargets.pop_back();
+			}
+			return 0;
 		};
 
 		auto metricsSignature = [&](int width, int height) noexcept -> ContentMetricRasterSignature
@@ -25426,6 +26179,8 @@ namespace Inkeys::Drawing::Draw3
 		std::vector<CanvasGestureContactRuntime> gestureContacts;
 		gestureContacts.reserve(kPreheatedStrokeCount);
 		CanvasPanInput canvasPan(gestureContacts, input_);
+		// 多屏 6：当前平移批次属于哪个目标（0 = 主屏）。只平移手势起始屏；批次进行中其他屏的平移触点丢弃到终态。
+		std::uint32_t canvasPanTarget = 0;
 		canvasPan.BindTouchpad(window_);
 		bool publishedDrawingActivity = false;
 		std::uint64_t drawingStartSerial = 0, controlsDrawingStart = 0;
@@ -25681,9 +26436,9 @@ namespace Inkeys::Drawing::Draw3
 		const auto appendCurrentOverviewItem = [&](const InkPage& page, const InkCanvas& canvas,
 			const CanvasRuntimeHistory& history, RenderItemId item, uint64_t previousStamp)
 		{
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			historyGpuCache.AppendPageOverviewItem(MakePageOverviewRequest(
-				{ page.PageGuid(), kDefaultDeviceKey }, canvas, history, size.width, size.height), item, previousStamp);
+				{ page.PageGuid(), environments_.ActiveDevice() }, canvas, history, size.width, size.height), item, previousStamp);
 		};
 		const auto overviewForTileFade = [&](HistoryCanvasIdentity identity, const CanvasRuntimeHistory& history)
 			-> PageOverviewDisplay*
@@ -25702,7 +26457,7 @@ namespace Inkeys::Drawing::Draw3
 			const uint64_t nextStamp = view.available ? stamp : 0;
 			if (scheduledStamp == nextStamp) return;
 			scheduledStamp = nextStamp;
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			for (const RECT& rect : tileReadiness.InvalidScreenRects(canvasView.canvas->Viewport(), size.width, size.height))
 				dirty.Add(rect);
 		};
@@ -26156,7 +26911,7 @@ namespace Inkeys::Drawing::Draw3
 			if (!laserIncrementalEnsureAttempted)
 			{
 				laserIncrementalEnsureAttempted = true;
-				const WindowSize size = window_.Size();
+				const WindowSize size = TargetSize();
 				laserResourcesReady = renderer_.EnsureLaserResources(size.width, size.height);
 				if (laserResourcesReady) renderer_.EnsureLaserIncrementalCoverageResources();
 				// 开了行进粒子或激光飘散时顺便把粒子池建好并预热，第一笔落下时不必现场创建。
@@ -26380,7 +27135,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (!canvasDebugOverlay) canvasDebugOverlay = std::make_unique<CanvasDebug::Overlay>();
 			CanvasDebug::Overlay& overlay = *canvasDebugOverlay;
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			canvasDebugDisplayFresh = false;
 			overlay.BeginContacts();
 			for (const RuntimeStroke* runtime : active)
@@ -26910,6 +27665,22 @@ namespace Inkeys::Drawing::Draw3
 				const EraserShape downEraserShape = eraserShape_.load(std::memory_order_acquire);
 				traceInputConsumption(handle, down);
 				const InputDeviceType deviceType = handle.record->DeviceType();
+				// 多屏 5：附属目标只在桌面绘制；目标已撤下（屏被拔掉、切到白板/PPT）时拒收。激光（CPU 状态与粒子系统各一份）
+				// 与图形构造/编辑 UI 只在主目标，附属目标暂不开始这两类笔画。
+				if (down.target != 0)
+				{
+					const DrawingTool downTool = window_.ActiveTool();
+					const bool targetBound = std::any_of(secondaryTargets_.begin(), secondaryTargets_.end(),
+						[&](const SecondaryTargetBinding& item) { return item.ordinal == down.target; });
+					if (!targetBound || (activeWorkspace != Bridge::Workspace::Desktop &&
+						activeWorkspace != Bridge::Workspace::Whiteboard) || environmentInProgress() ||
+						downTool == DrawingTool::Laser || IsShapeDrawingTool(downTool))
+					{
+						// 交出到物理终态，否则这代接触一直占着输入池槽位。
+						RejectStrokeInitialization(input_, handle, down);
+						return false;
+					}
+				}
 				const auto generalOptions = DecodeGeneralDrawingOptions(
 					generalDrawingOptions_.load(std::memory_order_acquire));
 				bool hasActiveTouch = false, hasActiveLaserTouch = false;
@@ -26923,6 +27694,7 @@ namespace Inkeys::Drawing::Draw3
 					{
 						if (!candidate || candidate->ended || candidate->awaitingReconnect ||
 							!runtimeContactPhysicallyLive(*candidate)) continue;
+						if (candidate->target != down.target) continue; // 多屏 5：批次只在同一画布目标内
 						if (!hasBatch) { touchBatchTool = candidate->selectedTool; hasBatch = true; }
 						if (candidate->metricDeviceType != InputDeviceType::Touch) continue;
 						hasActiveTouch = true;
@@ -26978,10 +27750,10 @@ namespace Inkeys::Drawing::Draw3
 				if (!tileReadiness.missing.empty() && document_)
 				{
 					const InkPage* priorityPage = environments_.ActivePage();
-					const InkCanvas* priorityCanvas = priorityPage ? priorityPage->FindCanvas(kDefaultDeviceKey) : nullptr;
+					const InkCanvas* priorityCanvas = priorityPage ? priorityPage->FindCanvas(environments_.ActiveDevice()) : nullptr;
 					if (priorityCanvas && std::isfinite(down.position.x) && std::isfinite(down.position.y))
 					{
-						const WindowSize prioritySize = window_.Size();
+						const WindowSize prioritySize = TargetSize();
 						const LONG x = static_cast<LONG>(down.position.x), y = static_cast<LONG>(down.position.y);
 						std::vector<SignedTileCoordinate> nearTiles;
 						AppendTilesForScreenRect(priorityCanvas->Viewport(),
@@ -27040,6 +27812,19 @@ namespace Inkeys::Drawing::Draw3
 				EraserWidthMode batchEraserWidthMode = EraserWidthModeForRevision(
 					batchEraserWidthModeRevision);
 				auto batchSpeedEraserDisplayScale = observedSpeedEraserDisplayScale;
+				// 多屏 5：画布窗口跨多块屏时按落点所在屏取标尺与笔宽上下文（同批重叠接触仍按下方规则沿用其锁存值）。
+				std::optional<MonitorDrawingScale> downMonitor;
+				// 多屏 5：附属目标（其他屏的画布窗口）落笔时锁存其窗口所在屏的标尺与笔宽上下文；主目标沿用整窗标尺。
+				if (down.target != 0)
+					if (auto monitorScales = window_.MonitorDrawingScalesSnapshot(); !monitorScales.empty())
+					{
+						const auto binding = std::find_if(secondaryTargets_.begin(), secondaryTargets_.end(),
+							[&](const SecondaryTargetBinding& item) { return item.ordinal == down.target; });
+						if (binding != secondaryTargets_.end())
+							for (auto& entry : monitorScales)
+								if (EqualRect(&entry.bounds, &binding->bounds)) { downMonitor = std::move(entry); break; }
+						if (downMonitor) batchSpeedEraserDisplayScale = downMonitor->scale;
+					}
 				auto batchSpeedEraserDeviceMode = observedSpeedEraserDeviceMode;
 				bool batchTouchArea=window_.TouchContactAreaAssistance();
 				auto batchEraserInputs=observedEraserInputs;
@@ -27048,12 +27833,16 @@ namespace Inkeys::Drawing::Draw3
 				bool hasActiveBatchContact = false;
 				for (RuntimeStroke* activeRuntime : active)
 				{
+					// 多屏 5：批次（工具、橡皮模式、标尺）只从同一画布目标的接触继承，另一块屏上的笔画不影响本屏落笔。
+					if (activeRuntime && activeRuntime->target != down.target) continue;
 					if (activeRuntime && !activeRuntime->cancelled && !hasSpeedEraserBatchContact)
 					{
 						ContactSnapshot batchLatest = activeRuntime->lastInputSnapshot;
 						input_.TryReadSnapshot(activeRuntime->handle, batchLatest);
 						const bool terminal = batchLatest.phase == ContactPhase::Up ||
 							batchLatest.phase == ContactPhase::Cancelled;
+						// 多屏 5：只在同一块屏上的重叠接触之间沿用批次标尺，另一块屏的接触保留本屏标尺与识别精度。
+						if (downMonitor && activeRuntime->speedEraserDisplayScale.monitor != downMonitor->scale.monitor) continue;
 						if ((!activeRuntime->ended || terminal) && SpeedEraser::ContactBatchContains(
 							activeRuntime->qpcOrigin, terminal ? batchLatest.qpc : 0,
 							activeRuntime->awaitingReconnect ? activeRuntime->reconnectDeadlineQpc : 0,
@@ -27096,6 +27885,15 @@ namespace Inkeys::Drawing::Draw3
 					selectedToolSupportsOverride);
 				const bool rightEraser=deviceType==InputDeviceType::MouseRight && selectedToolSupportsOverride && !window_.SelectionMode();
 				const DrawingTool tool = (invertedEraser || rightEraser) ? DrawingTool::Eraser : batchTool;
+				// 多屏 5：解析后的工具同样受附属目标准入约束（激光、图形只在主目标）。
+				if (down.target != 0 && (tool == DrawingTool::Laser || IsShapeDrawingTool(tool)))
+				{
+					const uint64_t rejectedTouchKey = deviceType == InputDeviceType::Touch
+						? CanvasTouchKey(handle) : 0;
+					RejectStrokeInitialization(input_, handle, down);
+					if (rejectedTouchKey) touchContacts.Release(rejectedTouchKey);
+					return false;
+				}
 				if (tool == DrawingTool::Laser && (downTool != DrawingTool::Laser ||
 					window_.SelectionMode() || !prepareLaserSelectionResources()))
 				{
@@ -27522,7 +28320,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 				PalmEraser::State newPalm;
 				if (deviceType == InputDeviceType::Touch)
-					newPalm.Begin(palmEraserOptions_, PalmEraser::ResolveScale(observedSpeedEraserDisplayScale, down.source),
+					newPalm.Begin(palmEraserOptions_, PalmEraser::ResolveScale(
+						downMonitor ? downMonitor->scale : observedSpeedEraserDisplayScale, down.source),
 						shapePalmCategory ? shapePalmCategory(tool) : PalmToolCategory(tool), down.qpc, qpcFrequency,
 						PalmNeighborBlocked(active, down.position, down.qpc), downEraserShape);
 				const bool palmObservationOnly = hasBlockingPalm();
@@ -27553,6 +28352,9 @@ namespace Inkeys::Drawing::Draw3
 					runtime->inUse = false;
 				};
 				runtime->handle = handle;
+				// 多屏 5：此时已在落笔目标的作用域内（见 processCommandAndReconcile），活动设备即该目标的设备画布。
+				runtime->target = down.target;
+				runtime->device = environments_.ActiveDevice();
 				runtime->ownerWorkspaceGuid = {};
 				runtime->ownerPageGuid = {};
 				runtime->ownerPageIndex = currentPageIndex_;
@@ -27582,6 +28384,17 @@ namespace Inkeys::Drawing::Draw3
 				runtime->tool = tool;
 				// 产品样式与工具一样在 Down 时锁存，活动笔划和断触续接不读取后续修改。
 				runtime->visualStyle = downVisualStyle;
+				if (downMonitor)
+				{
+					// 多屏 5：笔宽按落笔屏的 DPI 与分辨率解析（预设宽度在大屏模式下与分辨率有关），越界部分沿用这一像素宽度。
+					auto& context = runtime->visualStyle.penWidthContext;
+					context.effectiveDpi = downMonitor->penContext.effectiveDpi;
+					context.pixelWidth = downMonitor->penContext.pixelWidth;
+					context.pixelHeight = downMonitor->penContext.pixelHeight;
+					if (runtime->visualStyle.penWidthSelectionKnown)
+						runtime->visualStyle.widthDip = Inkeys::Business::PenWidth::Resolve(runtime->visualStyle.penWidthSelection,
+							runtime->visualStyle.penWidthFamily, context).resolvedWidthDip;
+				}
 				runtime->eraserWidthMode = batchEraserWidthMode;
 				runtime->eraserWidthModeRevision = batchEraserWidthModeRevision;
 				runtime->suppressPressure = suppressPressure;
@@ -27734,7 +28547,7 @@ namespace Inkeys::Drawing::Draw3
 						!runtime->stroke.realPoints.empty() ? ContentMetricAdoptionKind::Model : ContentMetricAdoptionKind::RawDown, true);
 				if (runtime->tool == DrawingTool::Laser)
 				{
-					const WindowSize laserSize = window_.Size();
+					const WindowSize laserSize = TargetSize();
 					if (laserLifecycle.phase == LaserTrailPhase::Inactive)
 					{
 						// 空闲等待可直接出队 Down，不能等下一次动画求值才读取新偏好。
@@ -28024,7 +28837,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			if (!cancelled && runtime.laserLayerId != 0)
 				laserTerminalOperations.push_back({ runtime.laserLayerId, qpc });
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			FinalizeLaserRuntime(laserStrokeLayers, runtime, laserLifecycle,
 				qpc, cancelled, configuration_.dpiScale, size.width, size.height, 0, syntheticTerminal);
 		};
@@ -28655,10 +29468,20 @@ namespace Inkeys::Drawing::Draw3
 				// Selection：白板移动模式的 Touch/鼠标左键成为平移触点（不经建笔、不受多指书写开关限制）；
 				// 笔、鼠标右键、另一类设备及桌面/PPT 的 Selection 丢弃到终态。
 				synchronizeLaserResources();
+				// 多屏 6：平移批次已在另一块屏上进行时，这块屏的移动模式触点只跟踪到终态。
+				if (window_.SelectionMode() && canvasPan.HasContacts() && canvasPanTarget != currentTargetOrdinal &&
+					Bridge::MoveModePansCanvas(true, activeWorkspace))
+				{
+					input_.DiscardUntilTerminal(handle);
+					return;
+				}
 				if (window_.SelectionMode() && HandleSelectionDown(input_, handle, true, activeWorkspace,
 					canvasPan, CanvasPanScaleFromSnapshot(window_.CanvasPanDisplayContextSnapshot()),
 					&suppressPenUntilRelease))
+				{
+					if (canvasPan.HasContacts()) canvasPanTarget = currentTargetOrdinal;
 					return;
+				}
 				if (canvasDebugOptions_.load(std::memory_order_acquire) == 3u)
 				{
 					// 画布调试可视化模式：接触照常出队，但只登记为探测接触，不建笔/擦除/手掌橡皮/历史。
@@ -28698,7 +29521,14 @@ namespace Inkeys::Drawing::Draw3
 					presentation_.SceneTarget().inputRouter.Drain(input_, record->NavigationSequence());
 					if (!localShapeActions.empty()) drainLocalShapeActions();
 				}
-				processCommand(record);
+				// 多屏 5：附属目标的落笔在其目标作用域内处理（命中、视口、标尺锁存、优先恢复块都按该目标）。
+				if (record && record->DownSnapshot().target != 0)
+				{
+					// 目标已撤下（会话未就绪、屏被拔掉）：这代 Down 无人接管，交出到物理终态以释放输入池槽位。
+					if (!withTargetScope || !withTargetScope(record->DownSnapshot().target, [&] { processCommand(record); }))
+						input_.DiscardUntilTerminal({ record, record->Generation() });
+				}
+				else processCommand(record);
 				// 先清 wake pending 再读；与本次 drain 并发的 Move/终态会排入下一次唤醒。
 				presentation_.SceneTarget().inputRouter.Drain(input_);
 				if (!routedTouchCursors.empty() && presentation_.SceneTarget().inputRouter.TouchRevision() != previousTouchRevision)
@@ -28801,7 +29631,7 @@ namespace Inkeys::Drawing::Draw3
 			// 有序真实样本 -> 本批运动域内核 -> 系统DIP/像素出口；移动模式hover不急停。
 			canvasPan.SetInertiaOptions(CanvasPanInertiaOptions::Decode(canvasPanInertiaOptions_.load(std::memory_order_acquire)));
 			canvasPan.SetNativeAdmission(!input_.AdmissionBlocked() && !whiteboardLoadPending());
-			const WindowSize panSize = window_.Size();
+			const WindowSize panSize = TargetSize();
 			const CanvasPanInput::Frame frame = canvasPan.Step(input_, nowQpc, qpcFrequency,
 				penInRange && !suppressPenUntilRelease,
 				{ static_cast<float>(panSize.width), static_cast<float>(panSize.height) });
@@ -28903,10 +29733,29 @@ namespace Inkeys::Drawing::Draw3
 						pointer.velocity.x, pointer.velocity.y);
 				}
 			}
-			if ((frame.contentDeltaPixels.x != 0.0f || frame.contentDeltaPixels.y != 0.0f) && document_)
+			// 多屏 6：平移批次属于附属目标时，在其作用域内平移其设备画布的视口；该屏随后整页重放（附属目标没有逐块恢复）。
+			if ((frame.contentDeltaPixels.x != 0.0f || frame.contentDeltaPixels.y != 0.0f) && document_ && canvasPanTarget != 0)
+			{
+				bool changed = false;
+				const bool scoped = withTargetScope && withTargetScope(canvasPanTarget, [&]
+				{
+					InkPage* page = environments_.ActivePage();
+					InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
+					if (!canvas) return;
+					const CanvasPanViewportApply applied = canvasPan.ApplyToCanvas(*canvas, frame.contentDeltaPixels,
+						[&](const InkViewport& next) { return canvas->SetViewport(next); });
+					if (!applied.viewportChanged) return;
+					RefreshCanvasBinding(ProductTargetScale(currentProductVisualStyle));
+					viewportRefreshPending = true;
+					changed = true;
+				});
+				if (!scoped) canvasPan.Stop("pan-target-gone"); // 目标已撤下：结束这批平移
+				(void)changed;
+			}
+			else if ((frame.contentDeltaPixels.x != 0.0f || frame.contentDeltaPixels.y != 0.0f) && document_)
 			{
 				InkPage* page = environments_.ActivePage();
-				InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 				if (canvas)
 				{
 					if (endCanvasFocus && (shapeUi.focus.Active() || shapeUi.editor.object))
@@ -28944,6 +29793,8 @@ namespace Inkeys::Drawing::Draw3
 				viewportTilePlan.DiscardOffscreen(viewportTilePlanIndex);
 				leadingCacheTiles.clear();
 			}
+			// 多屏 6：本批平移（含惯性）结束后回到主屏；触控板原生平移不经 Down，只作用于主屏。
+			if (!canvasPan.HasContacts() && !canvasPan.Active()) canvasPanTarget = 0;
 		};
 
 		TimerPeriodController timerPeriod({ nullptr,
@@ -29671,7 +30522,7 @@ namespace Inkeys::Drawing::Draw3
 				else
 				{
 					const CompositionRestoreRequest request = {
-						{ page->PageGuid(), kDefaultDeviceKey },
+						{ page->PageGuid(), environments_.ActiveDevice() },
 						currentRasterKey(),
 						canvas,
 						&runtime.history,
@@ -29942,7 +30793,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 			if (preserved) return;
-			const auto size = window_.Size();
+			const auto size = TargetSize();
 			MarkL2NormalizeFallbackMissing(tileReadiness, currentRasterKey(), resolveCanvasFrameView().canvas,
 				size.width, size.height);
 			pageOverviewDisplay.fading.clear();
@@ -29985,7 +30836,7 @@ namespace Inkeys::Drawing::Draw3
 				return result;
 			}
 			const InkPage* page = environments_.ActivePage();
-			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 			if (!canvas || currentPageIndex_ >= pageRuntimeStates.size())
 			{
 				result.path = CompositionRestorePath::Failed;
@@ -29993,7 +30844,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			const CanvasRuntimeHistory& history = pageRuntimeStates[currentPageIndex_].history;
 			const InkViewport viewport = canvas->Viewport();
-			const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
+			const HistoryCanvasIdentity identity{ page->PageGuid(), environments_.ActiveDevice() };
 			pageOverviewDisplay.progressive = true;
 			const double overviewStart = GetQpcTimeMilliseconds();
 			const PageOverviewView view = historyGpuCache.EnsurePageOverview(
@@ -30507,8 +31358,26 @@ namespace Inkeys::Drawing::Draw3
 		auto captureExitAutoSave = [&](bool fatal, const char* reason)
 		{
 			cancelWhiteboardReads();
+			// 多屏 6/8：副屏白板墨迹随整页保存落盘；拿不到设备 GUID 的那部分写不出去，退出时留下记录并按不持久报告。
+			size_t secondaryStrokes = 0;
+			if (const auto refs = whiteboardDocumentRefs(); refs.document)
+			{
+				for (const auto& page : refs.document->Pages())
+					for (const auto& canvas : page.Canvases())
+					{
+						if (canvas.Device() == kDefaultDeviceKey) continue;
+						// 有设备 GUID 的副屏画布随整页保存落盘；只统计写不出去的。
+						const auto descriptor = secondaryDeviceDescriptors_.find(canvas.Device().Value());
+						if (descriptor == secondaryDeviceDescriptors_.end() || descriptor->second.guid == draw3::uink::UInkGuid{})
+							secondaryStrokes += canvas.Strokes().size();
+					}
+				if (secondaryStrokes != 0)
+					DiagnosticOutput::Printf(DiagnosticOutput::OutWarn,
+						"[Draw3.Whiteboard] action=exit_save secondary_device_strokes=%zu result=not_persisted\n", secondaryStrokes);
+			}
 			const bool whiteboardDurable = SaveWhiteboardAtExit(whiteboardStore ? &*whiteboardStore : nullptr,
-				whiteboardDocumentRefs(), whiteboardPages, whiteboardThemes, consumeWhiteboardCompletions);
+				whiteboardDocumentRefs(), whiteboardPages, whiteboardThemes, consumeWhiteboardCompletions) &&
+				secondaryStrokes == 0; // 副屏白板墨迹未落盘也算不持久
 			if (observer_.whiteboardExitSaved) observer_.whiteboardExitSaved(observer_.context, whiteboardDurable);
 			// 退出时仍在白板：在已排空的写入之后做一次正序整理（C1.6b）；致命退出不额外等待。
 			if (!fatal && whiteboardStore && activeWorkspace == Bridge::Workspace::Whiteboard &&
@@ -30546,8 +31415,31 @@ namespace Inkeys::Drawing::Draw3
 			const bool coldDesktopEligible = autoSaveEnabled && desktopJournal.cold && desktopJournal.coldHasInk;
 			const bool desktopEligible = coldDesktopEligible || DesktopAutoSaveEligible(SelectDesktopAutoSaveSource(
 				activeWorkspace, DesktopSnapshotTrigger::Exit, activeDesktop, parkedDesktop), autoSaveEnabled);
-			submit(desktopEligible, "desktop", [&]
+			// 多屏 5/7：桌面页与运行态（当前或停放）；附属屏设备画布随退出留档写成附加设备页。
+			const bool desktopActive = activeWorkspace == Bridge::Workspace::Desktop;
+			const InkPage* desktopExitPage = desktopActive
+				? (document_ ? document_->PageAt(currentPageIndex_) : nullptr)
+				: (desktopSlot.document ? desktopSlot.document->PageAt(desktopSlot.currentPageIndex) : nullptr);
+			const CanvasPageRuntimeState* desktopExitRuntime = desktopActive
+				? (currentPageIndex_ < pageRuntimeStates.size() ? &pageRuntimeStates[currentPageIndex_] : nullptr)
+				: (desktopSlot.currentPageIndex < desktopSlot.pageRuntimeStates.size()
+					? &desktopSlot.pageRuntimeStates[desktopSlot.currentPageIndex] : nullptr);
+			const auto desktopExitLayout = [&]() { return desktopInkLayout(desktopExitPage, desktopExitRuntime); };
+			// 多屏 8：可见页为空、只剩不在场显示器的隐藏页（或附属屏墨迹）时也生成退出留档（可见画布为空），否则这些墨迹随退出丢失。
+			const bool hiddenOnlyEligible = autoSaveEnabled && !desktopEligible &&
+				(!environments_.desktop.hiddenDisplays.empty() || PageHasSecondaryInk(desktopExitPage));
+			submit(desktopEligible || hiddenOnlyEligible, "desktop", [&]
 			{
+				if (hiddenOnlyEligible)
+				{
+					const InkPage* page = desktopExitPage;
+					if (!page) return false;
+					auto empty = std::make_shared<draw3::uink::Draw3UInkCanvasSnapshot>();
+					empty->pageGuid = draw3::uink::UInkGuid(page->PageGuid().Bytes());
+					empty->pageNumber = 1;
+					return SubmitDesktopSnapshot(empty, DesktopSnapshotTrigger::Exit, desktopClearGeneration, observer_,
+						nullptr, desktopExitLayout()).has_value();
+				}
 				if (coldDesktopEligible)
 				{
 					// 停放桌面的正常及致命退出仍生成独立的退出留档，不把 desktop-live 当留档交付。
@@ -30567,12 +31459,13 @@ namespace Inkeys::Drawing::Draw3
 							result->confirmedRevision != desktopJournal.revision || !result->snapshot || result->snapshot->pageGuid != guid)
 							return false;
 						return SubmitDesktopSnapshot(std::make_shared<const draw3::uink::Draw3UInkCanvasSnapshot>(
-							std::move(*result->snapshot)), DesktopSnapshotTrigger::Exit, desktopClearGeneration, observer_).has_value();
+							std::move(*result->snapshot)), DesktopSnapshotTrigger::Exit, desktopClearGeneration, observer_,
+							nullptr, desktopExitLayout()).has_value();
 					}
 					return false;
 				}
 				return CaptureDesktopAutoSaveForScene(activeWorkspace, DesktopSnapshotTrigger::Exit,
-					activeDesktop, parkedDesktop, autoSaveEnabled, desktopClearGeneration, observer_);
+					activeDesktop, parkedDesktop, autoSaveEnabled, desktopClearGeneration, observer_, desktopExitLayout());
 			});
 
 			if (!savePresentationAtExit())
@@ -30637,7 +31530,8 @@ namespace Inkeys::Drawing::Draw3
 					DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error,
 						"[Draw3.DesktopInkSnapshots] action=fatal_cpu_seal result=skipped reason=producer_cancel contact=%u\n",
 						runtime->handle.record->ContactId());
-				if (!cancelledAtCutoff && !runtime->cancelled &&
+				// 多屏 5：附属目标的笔画属于其设备运行态（且没有崩溃日志），故障封口只处理主目标。
+				if (!cancelledAtCutoff && !runtime->cancelled && runtime->target == 0 &&
 					runtime->tool != DrawingTool::Laser &&
 					!runtime->cpuCommitAttempted && document_ &&
 					activeWorkspace != Bridge::Workspace::Whiteboard)
@@ -30693,7 +31587,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			if (!document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
 			auto* page = environments_.ActivePage();
-			auto* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			auto* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 			if (!canvas) return false;
 			auto& runtime = pageRuntimeStates[currentPageIndex_];
 			EnsureOperationJournal(runtime);
@@ -30710,8 +31604,8 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<SignedTileCoordinate> tiles = previousItem->compositionTiles;
 			tiles.insert(tiles.end(),nextItem->compositionTiles.begin(),nextItem->compositionTiles.end());
 			std::sort(tiles.begin(),tiles.end()); tiles.erase(std::unique(tiles.begin(),tiles.end()),tiles.end());
-			const auto size = window_.Size(); const auto viewport = canvas->Viewport();
-			const HistoryCanvasIdentity identity{page->PageGuid(),kDefaultDeviceKey};
+			const auto size = TargetSize(); const auto viewport = canvas->Viewport();
+			const HistoryCanvasIdentity identity{page->PageGuid(),environments_.ActiveDevice()};
 			const auto key = currentRasterKey();
 			const auto metricsBefore = metricsState_ ? metricsSignature(size.width,size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(metricsBefore);
@@ -30779,11 +31673,11 @@ namespace Inkeys::Drawing::Draw3
 		{
 			if (tileReadiness.rasterKey != currentRasterKey() || tileReadiness.missing.empty()) return;
 			const InkPage* page = panOverviewDisplay.progressive ? environments_.ActivePage() : nullptr;
-			const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			const InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 			const auto* history = currentPageIndex_ < pageRuntimeStates.size()
 				? &pageRuntimeStates[currentPageIndex_].history : nullptr;
-			auto* display = canvas && history ? overviewForTileFade({ page->PageGuid(), kDefaultDeviceKey }, *history) : nullptr;
-			const WindowSize size = window_.Size();
+			auto* display = canvas && history ? overviewForTileFade({ page->PageGuid(), environments_.ActiveDevice() }, *history) : nullptr;
+			const WindowSize size = TargetSize();
 			for (SignedTileCoordinate tile : tiles)
 			{
 				if (display)
@@ -30804,11 +31698,11 @@ namespace Inkeys::Drawing::Draw3
 			const InkPage* page = canvasView.page;
 			const InkCanvas* canvas = canvasView.canvas;
 			if (!canvas) return false;
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			if (panDiagnostics && (panGesture || canvasPan.Active() || viewportRecoveryPending))
 				beginPanRenderTrace();
 			const bool startedPanRecovery = tracePanRender && panGpu.MarkBegin(PanGpuProbe::Phase::Recovery);
-			const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
+			const HistoryCanvasIdentity identity{ page->PageGuid(), environments_.ActiveDevice() };
 			const auto& history = pageRuntimeStates[currentPageIndex_].history;
 			// 冷翻页的交互补齐沿用立即显示 L2；平移补齐只淡入原缺失的部分。
 			const TileEnsureContext context{ &historyGpuCache, identity, key, canvas, &history,
@@ -30905,9 +31799,9 @@ namespace Inkeys::Drawing::Draw3
 			const auto view = resolveCanvasFrameView();
 			const InkPage* page = view.page;
 			const InkCanvas* canvas = view.canvas;
-			const auto size = window_.Size();
+			const auto size = TargetSize();
 			const auto bounds = canvas ? ComputeRasterCacheBounds(canvas->Viewport(), size.width, size.height) : std::nullopt;
-			if (bounds) scheduleResidencyEviction({ page->PageGuid(), kDefaultDeviceKey }, rasterKey, *bounds, true);
+			if (bounds) scheduleResidencyEviction({ page->PageGuid(), environments_.ActiveDevice() }, rasterKey, *bounds, true);
 		};
 		const auto servicePostStopCache = [&](double budgetMs, bool rasterFailed)
 		{
@@ -30940,9 +31834,9 @@ namespace Inkeys::Drawing::Draw3
 			if (!canvas) return finishPostStopCache(false);
 			const double deadline = GetQpcTimeMilliseconds() + budgetMs;
 			const auto viewport = canvas->Viewport();
-			const auto size = window_.Size();
+			const auto size = TargetSize();
 			const auto& runtime = pageRuntimeStates[currentPageIndex_];
-			const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
+			const HistoryCanvasIdentity identity{ page->PageGuid(), environments_.ActiveDevice() };
 			const auto rasterKey = currentRasterKey();
 			const auto bounds = ComputeRasterCacheBounds(viewport, size.width, size.height);
 			if (!bounds) return finishPostStopCache(false);
@@ -30983,12 +31877,12 @@ namespace Inkeys::Drawing::Draw3
 			const auto view = resolveCanvasFrameView();
 			const InkPage* page = view.page;
 			const InkCanvas* canvas = view.canvas;
-			const auto size = window_.Size();
+			const auto size = TargetSize();
 			const auto& work = *pendingResidencyEviction;
 			const auto rasterKey = currentRasterKey();
 			const auto bounds = canvas ? ComputeRasterCacheBounds(canvas->Viewport(), size.width, size.height) : std::nullopt;
 			if (!bounds || currentPageIndex_ >= pageRuntimeStates.size() ||
-				work.canvas != HistoryCanvasIdentity{ page->PageGuid(), kDefaultDeviceKey } ||
+				work.canvas != HistoryCanvasIdentity{ page->PageGuid(), environments_.ActiveDevice() } ||
 				work.rasterKey != rasterKey || !EqualRect(&bounds->viewport, &work.bounds.viewport))
 			{
 				pendingResidencyEviction.reset();
@@ -31053,7 +31947,7 @@ namespace Inkeys::Drawing::Draw3
 			const InkViewport* panViewport = nullptr)
 		{
 			if (tracePanRender) panGpu.MarkBegin(PanGpuProbe::Phase::Refresh);
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			InkCanvas* canvas = environments_.ActiveCanvas();
 			const auto* history = currentPageIndex_ < pageRuntimeStates.size()
 				? &pageRuntimeStates[currentPageIndex_].history : nullptr;
@@ -31226,7 +32120,7 @@ namespace Inkeys::Drawing::Draw3
 				runtime.operationCursor : runtime.operationCursor - 1] : nullptr;
 			const bool observeHistory = historyOperation && historyOperation->kind != CanvasOperationKind::Replace;
 			const RenderItemId historyItem = observeHistory ? historyOperation->item : RenderItemId{};
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			const auto before = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(before);
 			const bool attempt = metricsState_ ? metricsState_->BeginRasterAttempt() : false;
@@ -31239,7 +32133,7 @@ namespace Inkeys::Drawing::Draw3
 			HistoryOperationDomains undoDomains;
 			bool hotRearmed = false;
 			const bool changed = ApplyMovingHistoryOperation(renderer_, historyGpuCache, tileReadiness,
-				{ page.PageGuid(), kDefaultDeviceKey }, currentRasterKey(), canvas, runtime, redo, size.width, size.height,
+				{ page.PageGuid(), environments_.ActiveDevice() }, currentRasterKey(), canvas, runtime, redo, size.width, size.height,
 				redrawn, allocateRasterStateToken, tracePanRender || (redo && observeHistory) ? &redrawCount : nullptr,
 				observeHistory && !redo ? &undoDomains : nullptr, dropUndoFocus,
 				panHistoryCommandTest && panHistoryCommandTest->failUndoAfterHot, redo && observeHistory ? &hotRearmed : nullptr,
@@ -31266,7 +32160,7 @@ namespace Inkeys::Drawing::Draw3
 				if (observeHistory)
 				{
 					const size_t hotRemaining = trace.log ? historyGpuCache.ConsecutiveHotDepth(
-						{ page.PageGuid(), kDefaultDeviceKey }, currentRasterKey(), runtime.rasterState) : 0;
+						{ page.PageGuid(), environments_.ActiveDevice() }, currentRasterKey(), runtime.rasterState) : 0;
 					if (redo)
 					{
 						const auto* item = runtime.history.Find(historyItem);
@@ -31326,7 +32220,7 @@ namespace Inkeys::Drawing::Draw3
 			if (shapeUi.focus.Active() || canvasPan.Active()) return reportFailure("busy");
 			InkPage* page = environments_.ActivePage();
 			InkCanvas* canvas = page
-				? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 			if (!page || !canvas) return false;
 			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 			if (runtime.history.LastVisibleItem() != plan.sourceItems.back() ||
@@ -31377,9 +32271,9 @@ namespace Inkeys::Drawing::Draw3
 			if (commitStillValid && !commitStillValid()) return reportFailure("superseded_before_commit");
 
 			const HistoryCanvasIdentity canvasIdentity = {
-				page->PageGuid(), kDefaultDeviceKey };
+				page->PageGuid(), environments_.ActiveDevice() };
 			const InkHistoryRasterKey rasterKey = currentRasterKey();
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			const InkViewport viewport = canvas->Viewport();
 			const auto preimagePlan = PlanHotPreimageCapture(correctionItem->undoTiles,
 				viewport, size.width, size.height);
@@ -31555,7 +32449,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			InkPage* page = environments_.ActivePage();
 			InkCanvas* canvas = page
-				? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 			EnsureOperationJournal(runtime);
 			// 撤销目标不是焦点层项时，先落定焦点层，L2 恢复路径才面对完整画面。
@@ -31596,9 +32490,9 @@ namespace Inkeys::Drawing::Draw3
 				return false;
 			}
 			const HistoryCanvasIdentity canvasIdentity = {
-				page->PageGuid(), kDefaultDeviceKey };
+				page->PageGuid(), environments_.ActiveDevice() };
 			const InkHistoryRasterKey rasterKey = currentRasterKey();
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			const auto metricsBeforeUndo = metricsState_ ? metricsSignature(size.width, size.height) : ContentMetricRasterSignature{};
 			if (metricsState_) metricsState_->BeginLocalWrite(metricsBeforeUndo);
 			// 焦点层中的项：L2 本就不含它，撤销只丢弃 L1，不触碰 L2/tile。
@@ -31683,7 +32577,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			InkPage* page = environments_.ActivePage();
 			InkCanvas* canvas = page
-				? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 			EnsureOperationJournal(runtime);
 			if (runtime.operationCursor >= runtime.operations.size()) return false;
@@ -31761,9 +32655,9 @@ namespace Inkeys::Drawing::Draw3
 				: item->compositionTiles;
 			const std::vector<SignedTileCoordinate> undoTiles = item->undoTiles;
 			const HistoryCanvasIdentity canvasIdentity = {
-				page->PageGuid(), kDefaultDeviceKey };
+				page->PageGuid(), environments_.ActiveDevice() };
 			const InkHistoryRasterKey rasterKey = currentRasterKey();
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			const InkViewport viewport = canvas->Viewport();
 			const auto restoreHiddenTiles = [&]()
 			{
@@ -32067,8 +32961,10 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (desktopSnapshot)
 					desktopClearRecovery = CommitDesktopClearSnapshot(std::move(desktopSnapshot),
-						desktopClearGeneration, window_.AutoSaveEnabled(), observer_);
+						desktopClearGeneration, window_.AutoSaveEnabled(), observer_, desktopInkLayout());
 				else desktopClearRecovery.reset();
+				// 多屏 8：清空时不在场显示器的墨迹一并清掉（已随 Clear 留档与恢复点保留）。
+				environments_.desktop.hiddenDisplays.clear();
 			}
 			historyGpuCache.DiscardHotPreimages();
 			historyGpuCache.DiscardCompositionCache();
@@ -32115,13 +33011,18 @@ namespace Inkeys::Drawing::Draw3
 			if (!current) return false;
 			auto candidate = PrepareClearUndoFromSnapshot(*current, pageRuntimeStates[currentPageIndex_],
 				snapshot, allocateRasterStateToken);
-			if (!candidate || !document_->ReplacePage(currentPageIndex_, std::move(candidate->first))) return false;
+			// 多屏 5：其他设备（附属屏）的画布与运行态随页保留。
+			if (!candidate || !CarrySecondaryCanvases(*current, candidate->first) ||
+				!document_->ReplacePage(currentPageIndex_, std::move(candidate->first))) return false;
+			CarrySecondaryRuntime(pageRuntimeStates[currentPageIndex_], candidate->second);
 			pageRuntimeStates[currentPageIndex_] = std::move(candidate->second);
 			RefreshCanvasBinding(ProductTargetScale(currentProductVisualStyle));
 			stopCanvasNavigation("undo-clear");
 			// CPU 恢复已提交，即使随后重建栅格失败也要退休桌面登记。
 			if (activeWorkspace == Bridge::Workspace::Desktop)
 			{
+				// 多屏 8：撤回 Clear 时放回随 Clear 清掉的隐藏页。
+				if (desktopClearRecovery) environments_.desktop.hiddenDisplays = std::move(desktopClearRecovery->hidden);
 				desktopClearRecovery.reset();
 				environments_.desktop.clearArchivePath.clear();
 			}
@@ -32138,21 +33039,26 @@ namespace Inkeys::Drawing::Draw3
 			if (!boundary || !document_ || currentPageIndex_ >= pageRuntimeStates.size()) return false;
 			auto* current = environments_.ActivePage();
 			if (!current || current->PageGuid() != boundary->page.PageGuid()) return false;
-			const auto* currentCanvas = current->FindCanvas(kDefaultDeviceKey);
+			const auto* currentCanvas = current->FindCanvas(environments_.ActiveDevice());
 			auto continuation = CaptureClearRedoContinuation(*current,pageRuntimeStates[currentPageIndex_]);
 			InkPage replacement = boundary->page; CanvasPageRuntimeState replacementRuntime = boundary->runtime;
-			auto* canvas = replacement.FindCanvas(kDefaultDeviceKey);
+			auto* canvas = replacement.FindCanvas(environments_.ActiveDevice());
 			if (!currentCanvas || !continuation || !canvas || !canvas->SetViewport(currentCanvas->Viewport())) return false;
 			replacementRuntime.intervalOrdinal = 0; replacementRuntime.previousClearUndoAvailable = false;
 			replacementRuntime.undoFloor = 0; EnsureOperationJournal(replacementRuntime); replacementRuntime.operationFloor = 0;
 			replacementRuntime.clearUndoHistory.reset(); replacementRuntime.boundaryFallback.reset();
 			replacementRuntime.clearRedoAvailable = true; replacementRuntime.clearRedoContinuation = std::move(continuation);
-			if (!document_->ReplacePage(currentPageIndex_,std::move(replacement))) return false;
+			// 多屏 5：其他设备（附属屏）的画布与运行态随页保留。
+			if (!CarrySecondaryCanvases(*current, replacement) ||
+				!document_->ReplacePage(currentPageIndex_,std::move(replacement))) return false;
+			CarrySecondaryRuntime(pageRuntimeStates[currentPageIndex_], replacementRuntime);
 			pageRuntimeStates[currentPageIndex_] = std::move(replacementRuntime);
 			RefreshCanvasBinding(ProductTargetScale(currentProductVisualStyle));
 			stopCanvasNavigation("undo-clear");
 			if (activeWorkspace == Bridge::Workspace::Desktop)
 			{
+				// 多屏 8：撤回 Clear 时放回随 Clear 清掉的隐藏页。
+				if (desktopClearRecovery) environments_.desktop.hiddenDisplays = std::move(desktopClearRecovery->hidden);
 				desktopClearRecovery.reset();
 				environments_.desktop.clearArchivePath.clear();
 			}
@@ -32166,8 +33072,11 @@ namespace Inkeys::Drawing::Draw3
 		{
 			const auto last = LatestBakedLaserStroke(bakedLaserStrokes);
 			if (last == bakedLaserStrokes.end()) return false;
-			const uint64_t documentSequence = currentPageIndex_ < pageRuntimeStates.size()
+			uint64_t documentSequence = currentPageIndex_ < pageRuntimeStates.size()
 				? LatestDocumentOperationSequence(pageRuntimeStates[currentPageIndex_]) : 0;
+			// 多屏 5：附属目标的设备画布上更晚的文档操作也排在激光之前。
+			forEachInactiveDeviceRuntime([&](DeviceKey, const CanvasPageRuntimeState& runtime)
+				{ documentSequence = (std::max)(documentSequence, LatestDocumentOperationSequence(runtime)); });
 			return ShouldUndoLaser(last->operationSequence, documentSequence);
 		};
 		// 设备性能看板：本帧做过一次性重活（设备恢复、合成变化、Resize、共享层重建、画布命令），不计入统计。
@@ -32244,7 +33153,7 @@ namespace Inkeys::Drawing::Draw3
 			};
 			// C1.6b：崩溃恢复的白板装入。只在白板尚未进入（停放在白板槽）且白板会话仍为空时装入；
 			// 按旧页号补足页数（空洞为空白页，上限 256 页），各页热装入并标脏，随后照常写进本进程的白板文件。
-			const auto installWhiteboardRecovery = [&](std::vector<draw3::uink::Draw3UInkCanvasSnapshot> recovered,
+			const auto installWhiteboardRecovery = [&](std::vector<PagedInkRecoveredPage> recovered,
 				std::size_t recoveredCurrent) -> bool
 			{
 				constexpr std::size_t kMaxRecoveredPages = 256;
@@ -32257,11 +33166,12 @@ namespace Inkeys::Drawing::Draw3
 					if (state.revision != 0 || state.pendingWrites != 0 || state.confirmedRevision) return false;
 				for (std::size_t index = 0; index < document.Pages().size(); ++index)
 					if (const InkPage* page = document.PageAt(index))
-						if (const InkCanvas* canvas = page->FindCanvas(kDefaultDeviceKey); canvas && !canvas->Strokes().empty())
+						if (const InkCanvas* canvas = page->FindCanvas(environments_.ActiveDevice()); canvas && !canvas->Strokes().empty())
 							return false;
 				std::size_t pageCount = document.Pages().size();
-				for (const auto& page : recovered)
-					if (page.pageIndex < kMaxRecoveredPages) pageCount = (std::max)(pageCount, static_cast<std::size_t>(page.pageIndex) + 1);
+				for (const auto& item : recovered)
+					if (item.snapshot.pageIndex < kMaxRecoveredPages)
+						pageCount = (std::max)(pageCount, static_cast<std::size_t>(item.snapshot.pageIndex) + 1);
 				// 崩溃时停在未写过的空白页上：页数也要覆盖它，当前页不被夹到最后一个已保存页。
 				if (recoveredCurrent < kMaxRecoveredPages) pageCount = (std::max)(pageCount, recoveredCurrent + 1);
 				while (document.Pages().size() < pageCount)
@@ -32280,8 +33190,9 @@ namespace Inkeys::Drawing::Draw3
 				ExtendWhiteboardThemes(whiteboardThemes, pageCount - 1, 0);
 				whiteboardPages.resize(whiteboardThemes.size());
 				std::size_t skipped = 0;
-				for (auto& page : recovered)
+				for (auto& item : recovered)
 				{
+					auto& page = item.snapshot;
 					if (page.pageIndex >= pageCount || page.pageIndex >= runtimes.size())
 					{
 						++skipped;
@@ -32305,6 +33216,12 @@ namespace Inkeys::Drawing::Draw3
 						continue;
 					}
 					runtimes[index] = std::move(candidate->second);
+					// 多屏 8：同页副屏设备画布一并装回。
+					if (!item.deviceSnapshots.empty())
+						if (InkPage* installedPage = document.PageAt(index))
+							if (!installDeviceSnapshots(*installedPage, runtimes[index], item.deviceSnapshots) &&
+								index < whiteboardPages.size())
+								whiteboardPages[index].devicesIncomplete = true;
 					if (index < whiteboardPages.size()) whiteboardPages[index].revision = 1; // 未写盘的热页
 				}
 				if (skipped != 0)
@@ -32316,13 +33233,16 @@ namespace Inkeys::Drawing::Draw3
 			// C1.6b：崩溃恢复的桌面区间装入。只在桌面是当前场景且当前页为空时装入，不覆盖新写的内容；
 			// 装成普通可见历史（逐笔可撤回），随后整页写进本进程的活动区间文件。
 			const auto installDesktopRecovery = [&](draw3::uink::Draw3UInkCanvasSnapshot recovered,
-				std::optional<draw3::uink::Draw3UInkCanvasSnapshot> previous) -> bool
+				std::optional<draw3::uink::Draw3UInkCanvasSnapshot> previous,
+				std::vector<draw3::uink::Draw3UInkCanvasSnapshot> devices) -> bool
 			{
 				// 本次启动后已经 Clear 过桌面：空页是用户清出来的，不再装入旧墨迹（旧记录保持未结算）。
 				if (activeWorkspace != Bridge::Workspace::Desktop || !document_ || desktopClearGeneration != 0 ||
 					currentPageIndex_ >= pageRuntimeStates.size() || currentPageHasContent()) return false;
 				const InkPage* current = environments_.ActivePage();
 				if (!current) return false;
+				// 多屏 8：本次只在副屏写过字也算有内容，不用旧墨迹覆盖。
+				if (PageHasSecondaryInk(current)) return false;
 				// 上一区间作为跨 Clear 撤回点（CPU 副本，撤回到底时按热路径装回），身份绑定当前页。
 				const auto installPrevious = [&]()
 				{
@@ -32338,7 +33258,9 @@ namespace Inkeys::Drawing::Draw3
 					desktopClearRecovery = std::move(recovery);
 					(void)publishHistoryAvailability(); // 只装撤回点时主栏也要能发出撤回
 				};
-				if (recovered.strokes.empty())
+				const bool devicesHaveInk = std::any_of(devices.begin(), devices.end(),
+					[](const draw3::uink::Draw3UInkCanvasSnapshot& device) { return !device.strokes.empty(); });
+				if (recovered.strokes.empty() && !devicesHaveInk)
 				{
 					// Clear 后崩溃、当前区间为空：只装撤回点。
 					installPrevious();
@@ -32346,12 +33268,17 @@ namespace Inkeys::Drawing::Draw3
 				}
 				recovered.pageGuid = draw3::uink::UInkGuid(current->PageGuid().Bytes());
 				recovered.intervalOrdinal = 0;
-				if (const InkCanvas* currentCanvas = current->FindCanvas(kDefaultDeviceKey))
+				if (const InkCanvas* currentCanvas = current->FindCanvas(environments_.ActiveDevice()))
 					recovered.viewport = { currentCanvas->Viewport().x, currentCanvas->Viewport().y,
 						currentCanvas->Viewport().scale };
 				auto candidate = MaterializeCanvasPage(recovered, false, allocateRasterStateToken);
 				if (!candidate || !document_->ReplacePage(currentPageIndex_, std::move(candidate->first))) return false;
 				pageRuntimeStates[currentPageIndex_] = std::move(candidate->second);
+				// 多屏 8：同页副屏设备画布一并装回（附属目标随后整页重放）。
+				if (!devices.empty())
+					if (InkPage* installedPage = document_->PageAt(currentPageIndex_))
+						desktopJournal.devicesIncomplete = !installDeviceSnapshots(*installedPage,
+							pageRuntimeStates[currentPageIndex_], devices);
 				RefreshCanvasBinding(ProductTargetScale(currentProductVisualStyle));
 				restoreSwitchedDocument();
 				markPresentationMutation();
@@ -32359,6 +33286,121 @@ namespace Inkeys::Drawing::Draw3
 				saveDesktopJournal();
 				installPrevious();
 				return true;
+			};
+			// 多屏 8D：桌面画布窗口的显示布局变化（拔插、分辨率/DPI/位置、窗口原点移动）时，按“旧布局拆分 + 新布局
+			// 合并”重建桌面页并冷装（撤回降为冷读级），位置随分辨率、线宽随缩放；不在场显示器的墨迹进隐藏页，回来时恢复。
+			// Clear 撤回点同样变换。只在桌面为当前场景且页常驻时进行；停放/冷态时坐标仍属旧布局，回到桌面后再变换。
+			const auto applyDesktopDisplayLayout = [&]()
+			{
+				auto latest = window_.DesktopDisplayLayoutSnapshot();
+				if (!latest.known) return;
+				if (!appliedDesktopLayout)
+				{
+					appliedDesktopLayout = std::move(latest);
+					return;
+				}
+				if (latest.revision == appliedDesktopLayout->revision || latest.revision == failedDesktopLayoutRevision) return;
+				if (activeWorkspace != Bridge::Workspace::Desktop || desktopJournal.cold || !document_ ||
+					currentPageIndex_ >= pageRuntimeStates.size()) return;
+				// 图形手柄拖动、多笔构造与多指手势进行中不重排（重排会关闭编辑器并丢掉这次动作），结束后再做。
+				if (shapeUi.editor.gestureActive || shapeUi.construction || !gestureContacts.empty()) return;
+				const InkPage* current = environments_.ActivePage();
+				if (!current) return;
+				auto& hidden = environments_.desktop.hiddenDisplays;
+				const bool hasInk = currentPageHasContent();
+				const bool recoveryCanvas = desktopClearRecovery && desktopClearRecovery->canvas;
+				const bool anyHidden = !hidden.empty() || (desktopClearRecovery && !desktopClearRecovery->hidden.empty());
+				// 新旧布局都只有一块屏且没有隐藏页（含多屏开关关闭时只覆盖主屏）：保持原有单屏行为，不随分辨率重排。
+				const bool multiDisplay = appliedDesktopLayout->displays.size() >= 2 || latest.displays.size() >= 2 || anyHidden;
+				if ((!hasInk && hidden.empty() && !recoveryCanvas) || !multiDisplay ||
+					(SameDesktopGeometry(*appliedDesktopLayout, latest) && !anyHidden))
+				{
+					// 清前快照只在磁盘上时（已落盘释放）空页的热撤回记录仍是旧坐标：多屏几何变化时作废，撤回 Clear 改走留档回读。
+					if (multiDisplay && !SameDesktopGeometry(*appliedDesktopLayout, latest))
+						pageRuntimeStates[currentPageIndex_].clearUndoHistory.reset();
+					appliedDesktopLayout = std::move(latest);
+					return;
+				}
+				const auto from = MakeDesktopInkLayout(*appliedDesktopLayout, {});
+				const auto to = MakeDesktopInkLayout(latest, {});
+				if (!from || !to) return; // 分配失败：下次再试
+				const auto remap = [&](const draw3::uink::Draw3UInkCanvasSnapshot& page,
+					const std::vector<DesktopInkHiddenDisplay>& pageHidden)
+				{
+					auto source = *from;
+					source.hidden = pageHidden;
+					std::vector<draw3::uink::Draw3UInkDisplayDevice> devices;
+					const auto pages = SplitDesktopInkPage(page, source, devices);
+					return MergeDesktopInkPages(pages, devices, *to);
+				};
+				try
+				{
+					if (hasInk || !hidden.empty())
+					{
+						std::optional<draw3::uink::Draw3UInkCanvasSnapshot> snapshot;
+						if (hasInk) snapshot = CaptureCanvasTail(*current, pageRuntimeStates[currentPageIndex_], 0);
+						else
+						{
+							snapshot.emplace();
+							snapshot->pageGuid = draw3::uink::UInkGuid(current->PageGuid().Bytes());
+							snapshot->pageNumber = 1;
+						}
+						if (!snapshot)
+						{
+							failedDesktopLayoutRevision = latest.revision;
+							DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+								"[Draw3.DesktopLayout] action=remap result=failed reason=capture\n");
+							return;
+						}
+						auto merged = remap(*snapshot, hidden);
+						merged.page.pageGuid = draw3::uink::UInkGuid(current->PageGuid().Bytes());
+						merged.page.intervalOrdinal = 0;
+						if (const InkCanvas* currentCanvas = current->FindCanvas(environments_.ActiveDevice()))
+							merged.page.viewport = { currentCanvas->Viewport().x, currentCanvas->Viewport().y,
+								currentCanvas->Viewport().scale };
+						RECT focusDirty = {};
+						endCanvasFocus(CanvasFocusEndReason::SceneChange, focusDirty);
+						frameDirty.Add(focusDirty);
+						++shapeUi.documentGeneration;
+						renderer_.ClearShapeRenderCache();
+						advanceCanvasInteraction();
+						auto candidate = MaterializeCanvasPage(merged.page, false, allocateRasterStateToken);
+						if (!candidate || !document_->ReplacePage(currentPageIndex_, std::move(candidate->first)))
+						{
+							failedDesktopLayoutRevision = latest.revision;
+							DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+								"[Draw3.DesktopLayout] action=remap result=failed reason=install\n");
+							return;
+						}
+						pageRuntimeStates[currentPageIndex_] = std::move(candidate->second);
+						hidden = std::move(merged.hidden);
+						RefreshCanvasBinding(ProductTargetScale(currentProductVisualStyle));
+						restoreSwitchedDocument();
+						markPresentationMutation();
+						publishCurrentPageContent();
+						saveDesktopJournal();
+					}
+					if (recoveryCanvas)
+					{
+						auto merged = remap(*desktopClearRecovery->canvas, desktopClearRecovery->hidden);
+						desktopClearRecovery->canvas = std::make_shared<const draw3::uink::Draw3UInkCanvasSnapshot>(
+							std::move(merged.page));
+						desktopClearRecovery->hidden = std::move(merged.hidden);
+						// 旧坐标的热撤回记录（Clear 前的完整操作历史）不再可用，撤回 Clear 改用已重排的清前快照。
+						if (currentPageIndex_ < pageRuntimeStates.size())
+							pageRuntimeStates[currentPageIndex_].clearUndoHistory.reset();
+					}
+				}
+				catch (...)
+				{
+					failedDesktopLayoutRevision = latest.revision;
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+						"[Draw3.DesktopLayout] action=remap result=failed reason=exception\n");
+					return;
+				}
+				Log::Info(Log::Module::Draw3, "[DesktopLayout] remap revision={} displays={} hidden={} origin=({},{})",
+					latest.revision, latest.displays.size(), hidden.size(), latest.origin.x, latest.origin.y);
+				appliedDesktopLayout = std::move(latest);
 			};
 			auto reportCommand = [&](CanvasCommandType type)
 			{
@@ -32463,16 +33505,20 @@ namespace Inkeys::Drawing::Draw3
 				if (desktopJournalWake.ready.exchange(false, std::memory_order_acq_rel)) consumeDesktopJournalCompletions();
 				if (observer_.takeWhiteboardRecovery)
 				{
-					std::vector<draw3::uink::Draw3UInkCanvasSnapshot> recoveredPages;
+					std::vector<PagedInkRecoveredPage> recoveredPages;
 					std::size_t recoveredCurrent = 0;
-					if (observer_.takeWhiteboardRecovery(observer_.recoveryContext, recoveredPages, recoveredCurrent))
+					std::vector<draw3::uink::Draw3UInkDisplayDevice> recoveredDisplays;
+					if (observer_.takeWhiteboardRecovery(observer_.recoveryContext, recoveredPages, recoveredCurrent, recoveredDisplays))
 					{
+						for (const auto& display : recoveredDisplays)
+							if (display.guid != draw3::uink::UInkGuid{}) (void)EnsureSecondaryDeviceForGuid(display.guid, &display);
 						bool installed = false;
 						try { installed = installWhiteboardRecovery(std::move(recoveredPages), recoveredCurrent); }
 						catch (...) { installed = false; }
 						// 停放的白板不走空闲补写：装入后立即把各页写进本进程的白板文件，确认后再结算旧记录。
 						if (installed)
 						{
+							syncStoreDisplayDevices(); // 多屏 8：新建的白板存储先登记设备表，再写入各页
 							saveWhiteboard();
 							whiteboardRecoveryDurablePending = true;
 						}
@@ -32484,11 +33530,18 @@ namespace Inkeys::Drawing::Draw3
 				{
 					draw3::uink::Draw3UInkCanvasSnapshot recovered;
 					std::optional<draw3::uink::Draw3UInkCanvasSnapshot> previous;
-					if (observer_.takeDesktopRecovery(observer_.recoveryContext, recovered, previous))
+					std::vector<draw3::uink::Draw3UInkCanvasSnapshot> recoveredDevices;
+					std::vector<draw3::uink::Draw3UInkDisplayDevice> recoveredDisplays;
+					if (observer_.takeDesktopRecovery(observer_.recoveryContext, recovered, previous, recoveredDevices, recoveredDisplays))
 					{
+						// 多屏 8：先登记文件里的显示器设备（含本次不在场的屏），副屏画布才能写回本进程文件。
+						for (const auto& display : recoveredDisplays)
+							if (display.guid != draw3::uink::UInkGuid{}) (void)EnsureSecondaryDeviceForGuid(display.guid, &display);
+						syncStoreDisplayDevices();
 						bool installed = false;
-						const bool hasInk = !recovered.strokes.empty();
-						try { installed = installDesktopRecovery(std::move(recovered), std::move(previous)); }
+						const bool hasInk = !recovered.strokes.empty() || std::any_of(recoveredDevices.begin(), recoveredDevices.end(),
+							[](const draw3::uink::Draw3UInkCanvasSnapshot& device) { return !device.strokes.empty(); });
+						try { installed = installDesktopRecovery(std::move(recovered), std::move(previous), std::move(recoveredDevices)); }
 						catch (...) { installed = false; }
 						if (installed && hasInk)
 							desktopRecoveryDurable = DesktopRecoveryDurable{ desktopJournal.epoch, desktopJournal.revision };
@@ -32503,6 +33556,7 @@ namespace Inkeys::Drawing::Draw3
 					}
 				}
 				settleRecoveryDurable();
+				applyDesktopDisplayLayout(); // 多屏 8D：无接触时按显示布局变化重排桌面页
 				// PPT 接管旧进程的墨迹后，等当前页加载完成：当前页有墨迹就请求切到绘制（每个存储只判一次）。
 				if (activeWorkspace == Bridge::Workspace::Presentation && activeDocumentSlot.store &&
 					activeDocumentSlot.persistenceInitialized &&
@@ -32689,8 +33743,15 @@ namespace Inkeys::Drawing::Draw3
 						if (completion.result == DesktopInkResult::Succeeded && !completion.degraded && completion.snapshot &&
 							completion.snapshot->pageGuid == completion.identity.pageGuid)
 						{
-							try { desktopPrevious = std::make_shared<const draw3::uink::Draw3UInkCanvasSnapshot>(
-								std::move(*command.desktopPersistenceCompletion->snapshot)); }
+							try
+							{
+								// 多屏 8：多设备留档里不在场显示器的设备页，撤回 Clear 时一并放回；旧格式留档按保存布局重排。
+								if (!completion.hidden.empty()) desktopClearRecovery->hidden = completion.hidden;
+								if (!completion.splitDevices)
+									remapLegacyDesktopArchive(*command.desktopPersistenceCompletion->snapshot, *desktopClearRecovery);
+								desktopPrevious = std::make_shared<const draw3::uink::Draw3UInkCanvasSnapshot>(
+									std::move(*command.desktopPersistenceCompletion->snapshot));
+							}
 							catch (...) { desktopReturnFailed = true; }
 						}
 						else desktopReturnFailed = true;
@@ -32706,7 +33767,11 @@ namespace Inkeys::Drawing::Draw3
 						// 足迹和候选历史分配失败时，仅结算这次回读，保留恢复点供重试。
 						try
 						{
-							if (restoreSnapshot(*completion.snapshot)) publishCurrentPageContent();
+							// 多屏 8：多设备留档里不在场显示器的设备页随恢复一并放回；旧格式留档按保存布局重排。
+							if (!completion.hidden.empty()) desktopClearRecovery->hidden = completion.hidden;
+							auto& loaded = *command.desktopPersistenceCompletion->snapshot;
+							if (!completion.splitDevices) remapLegacyDesktopArchive(loaded, *desktopClearRecovery);
+							if (restoreSnapshot(loaded)) publishCurrentPageContent();
 							else DiagnosticOutput::Text(DiagnosticOutput::ErrError,
 								"[Draw3.DesktopInkSnapshots] action=load_install stage=install result=failed reason=restore_snapshot\n");
 						}
@@ -33065,7 +34130,7 @@ namespace Inkeys::Drawing::Draw3
 								admitted = desktopArchiveRequest && desktopClearRecovery->saveRequestId && observer_.desktopLoadRequested &&
 									observer_.desktopLoadRequested(observer_.context, DesktopInkLoadRequest{
 										{*desktopArchiveRequest, desktopClearGeneration, id}, *desktopClearRecovery->saveRequestId,
-										environments_.desktop.clearArchivePath});
+										environments_.desktop.clearArchivePath, desktopInkLayout()});
 							}
 							if (admitted) desktopReturnCommand = std::move(command);
 							else { cancelDesktopReturn(); retryScenePreparation(std::move(command)); }
@@ -33076,6 +34141,12 @@ namespace Inkeys::Drawing::Draw3
 						{
 							installed = (!desktopClearRecovery || desktopPrevious) &&
 								InstallDesktopTail(desktopSlot, desktopJournal, *desktopTail, allocateRasterStateToken);
+							// 多屏 8：同页副屏设备画布一并装回。
+							if (installed && !desktopTail->deviceSnapshots.empty() && desktopSlot.document &&
+								desktopSlot.currentPageIndex < desktopSlot.pageRuntimeStates.size())
+								if (InkPage* tailPage = desktopSlot.document->PageAt(desktopSlot.currentPageIndex))
+									desktopJournal.devicesIncomplete = !installDeviceSnapshots(*tailPage,
+										desktopSlot.pageRuntimeStates[desktopSlot.currentPageIndex], desktopTail->deviceSnapshots);
 						}
 						catch (...) {}
 						if (installed && desktopClearRecovery) desktopClearRecovery->canvas = std::move(desktopPrevious);
@@ -33228,6 +34299,19 @@ namespace Inkeys::Drawing::Draw3
 				// 重做直接复用唯一Clear事务，包括快照、当前页边界与保存请求。
 				if (command.type == CanvasCommandType::Clear || redoClear)
 				{
+					// 多屏 5：主屏为空、只有附属目标的屏有墨迹时，只清这些屏（主目标的清空事务需要当前页有内容）。
+					if (!redoClear && (activeWorkspace == Bridge::Workspace::Desktop || activeWorkspace == Bridge::Workspace::Whiteboard) &&
+						!currentPageHasContent() &&
+						anyDevicePageHasContent() && clearSecondaryTargets)
+					{
+						clearSecondaryTargets();
+						redoTargets.clear();
+						publishCurrentPageContent();
+						(void)publishHistoryAvailability();
+						shortcutResult.result = Shortcuts::Result::Applied;
+						reportCommand(command.type);
+						continue;
+					}
 					if (command.shortcut && !currentPageHasContent())
 					{
 						shortcutResult.result = Shortcuts::Result::NoContent;
@@ -33271,7 +34355,7 @@ namespace Inkeys::Drawing::Draw3
 					if (playClearParticles && document_ && currentPageHasContent())
 					{
 						const InkPage* page = environments_.ActivePage();
-						const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+						const InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 						if (canvas)
 						{
 							// 漫游、待恢复的栅格或焦点编辑都可能尚未把历史范围完整写入 L2。
@@ -33299,6 +34383,13 @@ namespace Inkeys::Drawing::Draw3
 					const bool cleared = clearCurrentPage(clearDirty, particleSnapshot,
 						forceFullPresent, width, height, std::move(continuation), std::move(desktopSnapshot));
 					if (cleared) setFullCommandDirty(clearDirty); else frameDirty.Add(clearDirty);
+					// 多屏 5：桌面清空一并清掉各屏的设备画布（附属目标的清空暂不进 Clear 留档、不可撤回，见已知限制）。
+					if (cleared && (activeWorkspace == Bridge::Workspace::Desktop || activeWorkspace == Bridge::Workspace::Whiteboard) &&
+						clearSecondaryTargets)
+					{
+						clearSecondaryTargets();
+						redoTargets.clear();
+					}
 					CompleteCanvasClearParticles(renderer_, pendingLaserParticles, prepared, cleared);
 					if (cleared && prepared.snapshotCaptured)
 					{
@@ -33382,7 +34473,56 @@ namespace Inkeys::Drawing::Draw3
 						continue;
 					}
 					logHistoryTail("undo_before");
-					bool changed = undoCurrentPage(frameDirty, historyTrace);
+					// 多屏 5：最新的文档操作在附属目标的屏上时，在其作用域内撤回；否则按原路径撤回主目标。
+					bool changed = false;
+					// 自上次撤回/重做后有新的文档操作（或换了页）：旧的重做顺序作废。
+					if (redoAnchorSequence != latestPageOperationSequence()) redoTargets.clear();
+					// 多屏 7：被撤回操作的序号；其他屏上最新操作与之同号（跨屏笔画的分段）时一并撤回。
+					std::uint64_t undoneSequence = 0;
+					std::uint32_t undoneTarget = 0;
+					if (const std::uint32_t undoTarget = latestSecondaryOperationTarget ? latestSecondaryOperationTarget() : 0;
+						undoTarget != 0 && (undoneSequence = latestPageOperationSequence(), true) &&
+						runInSecondaryTarget(undoTarget, frameDirty,
+							[&](DirtyRegion& dirty) { return undoCurrentPage(dirty, historyTrace); }))
+					{
+						changed = true;
+						undoneTarget = undoTarget;
+					}
+					else
+					{
+						undoneSequence = currentPageIndex_ < pageRuntimeStates.size()
+							? LatestDocumentOperationSequence(pageRuntimeStates[currentPageIndex_]) : 0;
+						changed = undoCurrentPage(frameDirty, historyTrace);
+					}
+					if (changed && !secondaryTargets_.empty())
+					{
+						const std::uint64_t group = undoneSequence;
+						pushRedoTarget(undoneTarget, group);
+						if (group != 0)
+						{
+							// 同一块屏上可能有同组的多段（往返跨屏）：每块屏连续撤回同号的项（含刚撤回的那块屏）。
+							for (int guard = 0; guard < 64 && currentPageIndex_ < pageRuntimeStates.size() &&
+								LatestDocumentOperationSequence(pageRuntimeStates[currentPageIndex_]) == group; ++guard)
+							{
+								if (!undoCurrentPage(frameDirty, historyTrace)) break;
+								pushRedoTarget(0, group);
+							}
+							for (const auto& binding : secondaryTargets_)
+							{
+								const auto key = FindSecondaryDeviceKey(binding.identity);
+								for (int guard = 0; guard < 64; ++guard)
+								{
+									bool sibling = false;
+									forEachInactiveDeviceRuntime([&](DeviceKey device, const CanvasPageRuntimeState& runtime)
+										{ sibling = sibling || (key && device.Value() == *key && LatestDocumentOperationSequence(runtime) == group); });
+									if (!sibling || !runInSecondaryTarget(binding.ordinal, frameDirty,
+										[&](DirtyRegion& dirty) { return undoCurrentPage(dirty, historyTrace); })) break;
+									pushRedoTarget(binding.ordinal, group);
+								}
+							}
+						}
+					}
+					if (changed) redoAnchorSequence = latestPageOperationSequence();
 					logHistoryTail(changed ? "undo_after" : "undo_unchanged");
 					bool restoredBoundary = false;
 					if (!changed && document_ && currentPageIndex_ < pageRuntimeStates.size())
@@ -33409,7 +34549,7 @@ namespace Inkeys::Drawing::Draw3
 							{
 								restoredBoundary = restoreSnapshot(*desktopClearRecovery->canvas);
 							}
-							else if (RequestDesktopClearLoad(*desktopClearRecovery, runtime, observer_))
+							else if (RequestDesktopClearLoad(*desktopClearRecovery, runtime, observer_, desktopInkLayout()))
 								stopCanvasNavigation("undo-clear-load");
 						}
 						else if (atFloor && runtime.previousClearUndoAvailable &&
@@ -33444,6 +34584,11 @@ namespace Inkeys::Drawing::Draw3
 							}
 						}
 					}
+					// 多屏 5：撤回清空一并装回附属屏清空前的设备画布（主屏无可撤回时也单独生效）。
+					if (!changed && (activeWorkspace == Bridge::Workspace::Desktop || activeWorkspace == Bridge::Workspace::Whiteboard) &&
+						restoreSecondaryClearStash &&
+						restoreSecondaryClearStash())
+						restoredBoundary = true;
 					if (changed)
 					{
 						// 恢复画布先沿 Stroke redo 前进；栈耗尽后仍保留原 Clear 和后继分支。
@@ -33476,11 +34621,47 @@ namespace Inkeys::Drawing::Draw3
 				if (command.type == CanvasCommandType::Redo)
 				{
 					logHistoryTail("redo_before");
-					const bool redone = redoCurrentPage(frameDirty, historyTrace);
+					// 多屏 5：按撤回发生的目标逆序重做；附属目标的重做与重新编号都在其作用域内完成。
+					// 重做一项（附属目标在其作用域内）；同一跨屏分组的各项重新编号为同一个序号，保持成组。
+					const auto redoOne = [&](std::uint32_t target, std::uint64_t stamp)
+					{
+						if (target != 0)
+							return runInSecondaryTarget(target, frameDirty, [&](DirtyRegion& dirty)
+							{
+								const bool ok = redoCurrentPage(dirty, historyTrace);
+								if (ok) RestampRedoneDocumentOperation(pageRuntimeStates[currentPageIndex_], stamp);
+								return ok;
+							});
+						const bool ok = redoCurrentPage(frameDirty, historyTrace);
+						if (ok) RestampRedoneDocumentOperation(pageRuntimeStates[currentPageIndex_], stamp);
+						return ok;
+					};
+					const std::uint32_t redoTarget = nextRedoTarget();
+					const std::uint64_t redoGroup = redoTargets.empty() ? 0 : redoTargets.back().group;
+					const std::uint64_t redoStamp = allocateRasterStateToken();
+					// 有附属目标时重做顺序以目标栈为准：栈空（无撤回或已被新操作作废）即无可重做，不退回主屏单独重做。
+					const bool stackRequired = (activeWorkspace == Bridge::Workspace::Desktop ||
+						activeWorkspace == Bridge::Workspace::Whiteboard) && !secondaryTargets_.empty();
+					const bool redone = (!stackRequired || !redoTargets.empty()) && redoOne(redoTarget, redoStamp);
+					// 栈顶就是这次执行的项：成功即完成；失败说明它已失效，同样丢弃（不改去执行别的目标）。
+					if (!redoTargets.empty()) redoTargets.pop_back();
+					if (redone && redoGroup != 0)
+					{
+						// 同组其余分段：逐项重做（锚点随每项更新，避免被当成新操作而清栈）。
+						redoAnchorSequence = latestPageOperationSequence();
+						while (!redoTargets.empty() && redoTargets.back().group == redoGroup)
+						{
+							const std::uint32_t sibling = nextRedoTarget();
+							if (redoTargets.empty() || redoTargets.back().group != redoGroup) break;
+							(void)redoOne(sibling, redoStamp);
+							redoTargets.pop_back();
+							redoAnchorSequence = latestPageOperationSequence();
+						}
+					}
 					logHistoryTail(redone ? "redo_after" : "redo_unchanged");
 					if (redone)
 					{
-						RestampRedoneDocumentOperation(pageRuntimeStates[currentPageIndex_], allocateRasterStateToken());
+						redoAnchorSequence = latestPageOperationSequence();
 						markPresentationMutation();
 						publishCurrentPageContent();
 					}
@@ -33946,7 +35127,7 @@ namespace Inkeys::Drawing::Draw3
 				if (const RenderItemState* item = pageRuntime.history.Find(committed.renderItem); item && item->previousVisibleIndex)
 				{
 					const auto items = pageRuntime.history.Items();
-					const InkCanvas* anchorCanvas = page.FindCanvas(kDefaultDeviceKey);
+					const InkCanvas* anchorCanvas = page.FindCanvas(environments_.ActiveDevice());
 					if (anchorCanvas && *item->previousVisibleIndex < items.size())
 					{
 						const RenderItemState& previous = items[*item->previousVisibleIndex];
@@ -34058,7 +35239,7 @@ namespace Inkeys::Drawing::Draw3
 			// 没有任何图形编辑会话、待落定的焦点项；只查“焦点是否活动”不够。
 			if (shapeUi.focus.Active() || !shapeUi.focus.pending.empty() || canvasPan.Active()) return fail("busy");
 			InkPage* page = environments_.ActivePage();
-			InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 			if (!canvas) return fail("no_canvas");
 			CanvasPageRuntimeState& runtime = pageRuntimeStates[currentPageIndex_];
 			if (runtime.history.Items().size() != runtime.beforeStates.size() ||
@@ -34281,9 +35462,9 @@ namespace Inkeys::Drawing::Draw3
 						" stage=before_commit blocker=" << blocker << std::endl;
 				return 2;
 			}
-			const HistoryCanvasIdentity identity = { page->PageGuid(), kDefaultDeviceKey };
+			const HistoryCanvasIdentity identity = { page->PageGuid(), environments_.ActiveDevice() };
 			const InkHistoryRasterKey rasterKey = currentRasterKey();
-			const WindowSize size = window_.Size();
+			const WindowSize size = TargetSize();
 			const InkViewport viewport = canvas->Viewport();
 			if (!tileReadiness.AllReadyFor(rasterKey))
 			{
@@ -34401,7 +35582,7 @@ namespace Inkeys::Drawing::Draw3
 			if (canvasPan.Active()) advanceCanvasInteraction(0, true);
 			// 视口变了（平移可能在同一帧里开始又结束，看不到 Active）：同样只推进、不作废。
 			if (InkPage* viewPage = document_ ? environments_.ActivePage() : nullptr)
-				if (const InkCanvas* viewCanvas = viewPage->FindCanvas(kDefaultDeviceKey))
+				if (const InkCanvas* viewCanvas = viewPage->FindCanvas(environments_.ActiveDevice()))
 				{
 					const InkViewport viewport = viewCanvas->Viewport();
 					if (recognitionViewportKnown && (viewport.x != recognitionViewport.x || viewport.y != recognitionViewport.y ||
@@ -34506,7 +35687,7 @@ namespace Inkeys::Drawing::Draw3
 			};
 			// 五项校验与开关：全部相符才可能落地，否则作废。
 			InkPage* page = document_ ? environments_.ActivePage() : nullptr;
-			InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+			InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 			if (recognitionStopped) return discard("exiting");
 			if (!canvas || currentPageIndex_ >= pageRuntimeStates.size() || page->PageGuid() != proposal.pageGuid ||
 				proposal.sceneGeneration != acceptedStrokeSceneGeneration) return discard("scene_changed");
@@ -34669,7 +35850,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					LaserParticleDirtySnapshot particles{};
 					bool full = false;
-					const auto size = window_.Size();
+					const auto size = TargetSize();
 					processCanvasCommands(dirty, particles, full, size.width, size.height, false);
 				}, [&](ContactRecord* record) -> RuntimeStroke*
 				{
@@ -34685,7 +35866,7 @@ namespace Inkeys::Drawing::Draw3
 				}, [&]
 				{
 					retireResizeRaster();
-					restoreResizedHistory(window_.Size());
+					restoreResizedHistory(TargetSize());
 				}, activeDocumentSlot, markPresentationMutation);
 			return;
 		}
@@ -34708,7 +35889,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		if (metricsState_ && metricsState_->initialL2Cleared)
 		{
-			const auto size = window_.Size();
+			const auto size = TargetSize();
 			if (size.width == metricsState_->initialWidth && size.height == metricsState_->initialHeight &&
 				pageRuntimeStates[currentPageIndex_].history.Items().empty())
 				metricsState_->CompleteFullReplay(metricsSignature(size.width, size.height), true);
@@ -34721,6 +35902,497 @@ namespace Inkeys::Drawing::Draw3
 		unsigned consecutiveRasterFailures = 0;
 		ULONGLONG lastRasterFailureLogTick = 0;
 		bool activeLayerRebuildPending = false;
+		// 多屏 5：附属目标的帧状态。主目标的值就在上面这些 Run 局部量里；进入附属目标作用域时逐项交换，离开时再换回。
+		struct TargetFrameState
+		{
+			bool viewportRefreshPending = true;
+			std::optional<uint64_t> failedSettleGeneration;
+			CanvasRenderTilePlan viewportTilePlan;
+			InkHistoryRasterKey viewportPlanRasterKey = {};
+			HistoryCanvasIdentity viewportPlanCanvas;
+			size_t viewportTilePlanIndex = 0;
+			bool viewportRecoveryPending = false;
+			uint64_t sharedLayersRebuiltEpoch = ~0ull;
+			bool viewportVisibleClear = false;
+			TileReadiness tileReadiness;
+			PageOverviewDisplay pageOverviewDisplay;
+			PageOverviewDisplay panOverviewDisplay;
+			bool gesturePanRestore = false;
+			PanCachePhase panCachePhase = PanCachePhase::Idle;
+			std::vector<SignedTileCoordinate> postStopTiles, postStopDeferred;
+			size_t postStopNext = 0;
+			bool postStopAfterWriting = false, postStopIsRetry = false;
+			InkHistoryRasterKey postStopRasterKey = {};
+			HistoryCanvasIdentity postStopCanvas;
+			std::optional<PendingResidencyEviction> pendingResidencyEviction;
+			std::vector<SignedTileCoordinate> leadingCacheTiles;
+			uint64_t displayedOverviewStamp = 0;
+			std::optional<std::pair<HistoryCanvasIdentity, uint64_t>> idleOverviewAttempt;
+			std::vector<SignedTileCoordinate> priorityRecoveryTiles;
+			bool l2NormalizeNeedsFullPresent = false;
+			bool activeLayerRebuildPending = false;
+			std::uint64_t lastBoundViewRevision = 0;
+			// 每帧量：附属目标累计的脏区与“须整帧呈现”，在其呈现成功后清空。
+			DirtyRegion dirty;
+			bool forceFullPresent = true;
+			std::uint32_t presentFailures = 0; // 连续呈现失败次数；达到上限后丢弃这批脏区，避免空转
+			std::uint32_t refreshFailures = 0; // 连续整页重放失败次数；达到上限后停止重试，等下次尺寸或设备变化
+			std::uint64_t boundGeneration = 0; // 对应绑定的会话代次
+			std::uint64_t presentedGeneration = 0; // 已通知“首帧呈现”的会话代次
+			std::uint64_t retryAtTick = 0; // 首帧呈现连续失败后的下次重试时刻（0 = 立即）
+			InkGuid boundPage; // 多屏 6：该目标上次整页刷新时的页；翻页后整页重绑重放
+			std::uint64_t backgroundEpoch = 0; // 多屏 6：上次刷新时的白板背景代次
+			int appliedOutput = -1; // 上次成功呈现时的输出目标（绘图/选择态）；变化时须整帧呈现到新输出
+		};
+		std::map<std::uint32_t, TargetFrameState> secondaryFrameStates;
+		// 多屏 7：跨屏实时预览——书写中越出落笔屏的部分每帧画进对方目标的 L1；记录各目标上一帧预览的范围（客户区）。
+		std::map<std::uint32_t, RECT> crossPreviewBounds;
+		std::vector<InkPoint> crossPreviewScratch;
+		HighlighterGeometry crossPreviewHighlighter;
+		const auto swapTargetFrameState = [&](TargetFrameState& state) noexcept
+		{
+			using std::swap;
+			swap(viewportRefreshPending, state.viewportRefreshPending);
+			swap(failedSettleGeneration, state.failedSettleGeneration);
+			swap(viewportTilePlan, state.viewportTilePlan);
+			swap(viewportPlanRasterKey, state.viewportPlanRasterKey);
+			swap(viewportPlanCanvas, state.viewportPlanCanvas);
+			swap(viewportTilePlanIndex, state.viewportTilePlanIndex);
+			swap(viewportRecoveryPending, state.viewportRecoveryPending);
+			swap(sharedLayersRebuiltEpoch, state.sharedLayersRebuiltEpoch);
+			swap(viewportVisibleClear, state.viewportVisibleClear);
+			swap(tileReadiness, state.tileReadiness);
+			swap(pageOverviewDisplay, state.pageOverviewDisplay);
+			swap(panOverviewDisplay, state.panOverviewDisplay);
+			swap(gesturePanRestore, state.gesturePanRestore);
+			swap(panCachePhase, state.panCachePhase);
+			swap(postStopTiles, state.postStopTiles);
+			swap(postStopDeferred, state.postStopDeferred);
+			swap(postStopNext, state.postStopNext);
+			swap(postStopAfterWriting, state.postStopAfterWriting);
+			swap(postStopIsRetry, state.postStopIsRetry);
+			swap(postStopRasterKey, state.postStopRasterKey);
+			swap(postStopCanvas, state.postStopCanvas);
+			swap(pendingResidencyEviction, state.pendingResidencyEviction);
+			swap(leadingCacheTiles, state.leadingCacheTiles);
+			swap(displayedOverviewStamp, state.displayedOverviewStamp);
+			swap(idleOverviewAttempt, state.idleOverviewAttempt);
+			swap(priorityRecoveryTiles, state.priorityRecoveryTiles);
+			swap(l2NormalizeNeedsFullPresent, state.l2NormalizeNeedsFullPresent);
+			swap(activeLayerRebuildPending, state.activeLayerRebuildPending);
+			swap(lastBoundViewRevision_, state.lastBoundViewRevision);
+		};
+		// 多屏 5：显示器身份 → 设备键（见成员 DeviceForSecondary）。
+		const auto deviceForTarget = [&](const SecondaryTargetBinding& binding) -> DeviceKey
+		{
+			return DeviceForSecondary(binding);
+		};
+		const auto findSecondaryTarget = [&](std::uint32_t ordinal) -> const SecondaryTargetBinding*
+		{
+			const auto found = std::find_if(secondaryTargets_.begin(), secondaryTargets_.end(),
+				[ordinal](const SecondaryTargetBinding& item) { return item.ordinal == ordinal; });
+			return found == secondaryTargets_.end() ? nullptr : &*found;
+		};
+		withTargetScope = [&](std::uint32_t ordinal, const std::function<void()>& fn) -> bool
+		{
+			if (ordinal == 0 || ordinal == currentTargetOrdinal)
+			{
+				fn();
+				return true;
+			}
+			if (currentTargetOrdinal != 0) return false; // 不嵌套跨目标作用域
+			const auto* binding = findSecondaryTarget(ordinal);
+			if (!binding || !binding->session || !binding->surfaces || binding->workspace != activeWorkspace) return false;
+			auto& state = secondaryFrameStates[ordinal];
+			const DeviceKey device = deviceForTarget(*binding);
+			// 可能分配的设备切换放在最前（失败时自身回退、其余状态尚未交换）；其后的交换不抛出。
+			environments_.SetActiveDevice(device);
+			swapTargetFrameState(state);
+			renderer_.BindSurfaceGroup(binding->surfaces);
+			std::swap(presentation_, *binding->session);
+			currentTargetOrdinal = ordinal;
+			targetSizeOverride_ = WindowSize{ static_cast<int>(renderer_.viewportWidth), static_cast<int>(renderer_.viewportHeight) };
+			if (const auto descriptor = secondaryDeviceDescriptors_.find(device.Value());
+				descriptor != secondaryDeviceDescriptors_.end() && descriptor->second.scaleFactor > 0.0f)
+				targetDpiScale_ = descriptor->second.scaleFactor;
+			// 新设备的空运行态还没有光栅状态令牌；栅格前像与就绪表依赖它区分内容版本。
+			if (currentPageIndex_ < pageRuntimeStates.size() && pageRuntimeStates[currentPageIndex_].rasterState == 0)
+				pageRuntimeStates[currentPageIndex_].rasterState = allocateRasterStateToken();
+			// 退回默认设备时其暂存已存在，SwitchDeviceState 只做原位交换，不再分配。
+			const auto restore = [&]() noexcept
+			{
+				currentTargetOrdinal = 0;
+				targetSizeOverride_.reset();
+				targetDpiScale_.reset();
+				environments_.SetActiveDevice(kDefaultDeviceKey);
+				std::swap(presentation_, *binding->session);
+				renderer_.BindSurfaceGroup(nullptr);
+				swapTargetFrameState(state);
+			};
+			try { fn(); }
+			catch (...) { restore(); throw; }
+			restore();
+			return true;
+		};
+		latestSecondaryOperationTarget = [&]() -> std::uint32_t
+		{
+			if (secondaryTargets_.empty() || (activeWorkspace != Bridge::Workspace::Desktop &&
+				activeWorkspace != Bridge::Workspace::Whiteboard) ||
+				currentPageIndex_ >= pageRuntimeStates.size()) return 0;
+			// 只比较确有可撤回项的设备（读回的旧项序号为 0）；同号时主目标优先，其余按绑定顺序。
+			const auto undoable = [](const CanvasPageRuntimeState& runtime) noexcept
+			{
+				if (runtime.operationsInitialized) return runtime.operationCursor > runtime.operationFloor;
+				const auto visible = runtime.history.LastVisibleItem();
+				return visible.has_value() && visible->index >= runtime.undoFloor;
+			};
+			const auto& primary = pageRuntimeStates[currentPageIndex_];
+			std::optional<uint64_t> best;
+			if (undoable(primary)) best = LatestDocumentOperationSequence(primary);
+			std::uint32_t target = 0;
+			for (const auto& binding : secondaryTargets_)
+			{
+				const auto device = FindSecondaryDeviceKey(binding.identity);
+				if (!device) continue;
+				for (const auto& [key, runtime] : primary.inactiveDevices)
+					if (key == *device && undoable(runtime))
+					{
+						const uint64_t sequence = LatestDocumentOperationSequence(runtime);
+						if (!best || sequence > *best) { best = sequence; target = binding.ordinal; }
+					}
+			}
+			return target;
+		};
+		runInSecondaryTarget = [&](std::uint32_t target, DirtyRegion& frameDirty, const std::function<bool(DirtyRegion&)>& operation)
+		{
+			if (target == 0 || !findSecondaryTarget(target)) return false;
+			auto& state = secondaryFrameStates[target];
+			bool result = false;
+			std::swap(frameDirty, state.dirty);
+			try { withTargetScope(target, [&] { result = operation(frameDirty); }); }
+			catch (...) { std::swap(frameDirty, state.dirty); throw; }
+			std::swap(frameDirty, state.dirty);
+			return result;
+		};
+		clearSecondaryTargets = [&]()
+		{
+			SecondaryClearStash stash;
+			if (const InkPage* page = environments_.ActivePage()) stash.page = page->PageGuid();
+			// 留底一份设备画布与运行态（不含挂在当前运行态上的其他设备暂存与页级 journal）；留底失败不阻止清空。
+			const auto keep = [&](CanvasPageRuntimeState& runtime, const InkCanvas* canvas)
+			{
+				if (!canvas) return;
+				auto others = std::move(runtime.inactiveDevices);
+				runtime.inactiveDevices.clear();
+				try
+				{
+					SecondaryClearDevice item{ runtime.device, { canvas->Strokes().begin(), canvas->Strokes().end() }, runtime };
+					item.runtime.pageJournal.reset();
+					stash.devices.push_back(std::move(item));
+				}
+				catch (...) {}
+				runtime.inactiveDevices = std::move(others);
+			};
+			for (const auto& binding : secondaryTargets_)
+			{
+				auto& state = secondaryFrameStates[binding.ordinal];
+				withTargetScope(binding.ordinal, [&]
+				{
+					if (!document_ || currentPageIndex_ >= pageRuntimeStates.size() ||
+						!pageRuntimeStates[currentPageIndex_].history.LastVisibleItem()) return;
+					if (const InkPage* page = environments_.ActivePage())
+						keep(pageRuntimeStates[currentPageIndex_], page->FindCanvas(environments_.ActiveDevice()));
+					if (!ApplyCanvasClearDocument(*document_, currentPageIndex_, pageRuntimeStates[currentPageIndex_],
+						activeWorkspace, allocateRasterStateToken, nullptr)) return;
+					renderer_.ClearRTV(renderer_.layerL2RTV.Get(), kTransparentLayerClearColor);
+					tileReadiness.MarkAllReady(currentRasterKey());
+					viewportVisibleClear = true;
+				});
+				state.forceFullPresent = true;
+			}
+			// 不在场屏（目标已撤下）的设备画布只在 CPU 侧清空：清空覆盖页内全部屏。
+			if (document_ && currentPageIndex_ < pageRuntimeStates.size())
+				for (auto& [device, runtime] : pageRuntimeStates[currentPageIndex_].inactiveDevices)
+					if (!secondaryDeviceBound(device) && runtime.history.LastVisibleItem())
+					{
+						if (const InkPage* page = environments_.ActivePage()) keep(runtime, page->FindCanvas(DeviceKey(device)));
+						(void)ApplyCanvasClearDocument(*document_, currentPageIndex_, runtime, activeWorkspace,
+							allocateRasterStateToken, nullptr);
+					}
+			try
+			{
+				const auto key = stash.page.Bytes();
+				if (stash.devices.empty()) secondaryClearStashes.erase(key);
+				else secondaryClearStashes[key] = std::move(stash);
+			}
+			catch (...) {}
+		};
+		restoreSecondaryClearStash = [&]() -> bool
+		{
+			if (secondaryClearStashes.empty() || !document_ || currentPageIndex_ >= pageRuntimeStates.size() ||
+				(activeWorkspace != Bridge::Workspace::Desktop && activeWorkspace != Bridge::Workspace::Whiteboard)) return false;
+			InkPage* page = environments_.ActivePage();
+			if (!page) return false;
+			// 只取当前页的留底；其他页的留底原样保留。
+			const auto found = secondaryClearStashes.find(page->PageGuid().Bytes());
+			if (found == secondaryClearStashes.end()) return false;
+			auto stash = std::move(found->second);
+			secondaryClearStashes.erase(found);
+			auto& primary = pageRuntimeStates[currentPageIndex_];
+			bool any = false;
+			for (auto& item : stash.devices)
+			{
+				const InkCanvas* base = page->FindCanvas(kDefaultDeviceKey);
+				InkCanvas* canvas = page->GetOrCreateCanvas(DeviceKey(item.device), base ? base->Viewport() : InkViewport{});
+				if (!canvas || !canvas->Strokes().empty()) continue; // 清空后该屏又写过：不覆盖
+				const auto findEntry = [&]()
+				{
+					return std::find_if(primary.inactiveDevices.begin(), primary.inactiveDevices.end(),
+						[&](const auto& value) { return value.first == item.device; });
+				};
+				try
+				{
+					// reserve 会使迭代器失效：安装前重新查找。
+					if (findEntry() == primary.inactiveDevices.end())
+						primary.inactiveDevices.reserve(primary.inactiveDevices.size() + 1);
+					for (auto& stroke : item.strokes)
+						if (!canvas->AppendStroke(std::move(stroke))) throw std::runtime_error("append");
+					item.runtime.device = item.device;
+					if (const auto entry = findEntry(); entry != primary.inactiveDevices.end()) entry->second = std::move(item.runtime);
+					else primary.inactiveDevices.emplace_back(item.device, std::move(item.runtime));
+				}
+				catch (...)
+				{
+					canvas->ClearStrokes();
+					continue;
+				}
+				for (const auto& binding : secondaryTargets_)
+					if (const auto key = FindSecondaryDeviceKey(binding.identity); key && *key == item.device)
+						secondaryFrameStates[binding.ordinal].viewportRefreshPending = true;
+				any = true;
+			}
+			if (any)
+			{
+				markPresentationMutation();
+				publishCurrentPageContent();
+				(void)publishHistoryAvailability();
+			}
+			return any;
+		};
+		// 多屏 5：附属目标只在桌面、且不处于环境切换时绘制与呈现（PPT 期间隐藏，白板另做）。
+		const auto secondaryPassesAllowed = [&]() noexcept
+		{
+			return !secondaryTargets_.empty() && (activeWorkspace == Bridge::Workspace::Desktop ||
+				activeWorkspace == Bridge::Workspace::Whiteboard) && !environmentInProgress();
+		};
+		// 附属目标仍有待刷新或待呈现的内容：主循环不能进入空闲等待。
+		const auto secondaryWorkPending = [&]() noexcept
+		{
+			if (!secondaryPassesAllowed()) return false;
+			for (const auto& binding : secondaryTargets_)
+			{
+				if (!IsWindow(binding.window)) continue; // 窗口已销毁，等 Host 发布新集合
+				const auto found = secondaryFrameStates.find(binding.ordinal);
+				if (found != secondaryFrameStates.end() && found->second.retryAtTick > GetTickCount64()) continue; // 退避中
+				if (found == secondaryFrameStates.end() || found->second.viewportRefreshPending ||
+					found->second.forceFullPresent || !found->second.dirty.Empty() ||
+					found->second.appliedOutput != static_cast<int>(presentation_.RequestedOutputTarget())) return true;
+			}
+			return false;
+		};
+		// 多屏 5：附属目标整页刷新（首次显示、尺寸变化、设备重建后）：在其作用域内同步重放整页历史到其 L2。
+		// 桌面不平移、页面小，不走主目标的分块渐进恢复。
+		// 多屏 7：桌面留档读回时，附属屏的设备页进了隐藏页（主画布窗口只覆盖主屏）。该屏的目标已绑定、且其设备画布
+		// 本次还没有墨迹时，把隐藏页装回它的设备画布与运行态，下一帧整页重放；已有墨迹则保留隐藏页（退出时合并写出）。
+		const auto restoreHiddenSecondaryPages = [&]()
+		{
+			auto& hidden = environments_.desktop.hiddenDisplays;
+			if (hidden.empty() || !document_ || currentPageIndex_ >= pageRuntimeStates.size() ||
+				activeWorkspace != Bridge::Workspace::Desktop) return;
+			InkPage* page = environments_.ActivePage();
+			if (!page) return;
+			for (const auto& binding : secondaryTargets_)
+			{
+				const auto key = FindSecondaryDeviceKey(binding.identity);
+				const auto descriptor = key ? secondaryDeviceDescriptors_.find(*key) : secondaryDeviceDescriptors_.end();
+				if (descriptor == secondaryDeviceDescriptors_.end()) continue;
+				const auto found = std::find_if(hidden.begin(), hidden.end(),
+					[&](const DesktopInkHiddenDisplay& item) { return item.device.guid == descriptor->second.guid; });
+				if (found == hidden.end()) continue;
+				const DeviceKey device(*key);
+				auto& runtime = pageRuntimeStates[currentPageIndex_];
+				const InkCanvas* existing = page->FindCanvas(device);
+				const auto stash = std::find_if(runtime.inactiveDevices.begin(), runtime.inactiveDevices.end(),
+					[&](const auto& entry) { return entry.first == *key; });
+				if ((existing && !existing->Strokes().empty()) ||
+					(stash != runtime.inactiveDevices.end() && !stash->second.history.Items().empty())) continue;
+				InkCanvas* target = nullptr;
+				try
+				{
+					// 保存时与当前的屏几何可能不同（分辨率、缩放）：按“位置随分辨率、线宽随缩放”变换后再物化。
+					const auto transformed = TransformDesktopInkDisplayPage(found->page, found->device, descriptor->second);
+					auto loaded = MaterializeCanvasPage(transformed, false, allocateRasterStateToken);
+					const InkCanvas* source = loaded ? loaded->first.FindCanvas(kDefaultDeviceKey) : nullptr;
+					const InkCanvas* base = page->FindCanvas(kDefaultDeviceKey);
+					target = source ? page->GetOrCreateCanvas(device, base ? base->Viewport() : InkViewport{}) : nullptr;
+					if (!target)
+					{
+						DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+							"[Draw3.SecondaryTarget] action=restore_hidden result=failed ordinal=%u\n", binding.ordinal);
+						continue;
+					}
+					// 先预留暂存位置，再写画布；任何一步失败都把画布还原为空，不留没有运行态的笔画。
+					const bool hasStash = stash != runtime.inactiveDevices.end();
+					const size_t stashIndex = hasStash ? static_cast<size_t>(stash - runtime.inactiveDevices.begin()) : 0;
+					if (!hasStash) runtime.inactiveDevices.reserve(runtime.inactiveDevices.size() + 1);
+					bool appended = true;
+					for (const auto& stroke : source->Strokes())
+						if (!target->AppendStroke(stroke)) { appended = false; break; }
+					if (!appended)
+					{
+						target->ClearStrokes();
+						continue;
+					}
+					loaded->second.device = *key;
+					if (hasStash) runtime.inactiveDevices[stashIndex].second = std::move(loaded->second);
+					else runtime.inactiveDevices.emplace_back(*key, std::move(loaded->second));
+					const size_t restoredCount = target->Strokes().size();
+					target = nullptr; // 已安装：此后失败不再还原画布
+					hidden.erase(found);
+					secondaryFrameStates[binding.ordinal].viewportRefreshPending = true;
+					DiagnosticOutput::Printf(DiagnosticOutput::Stream::Output,
+						"[Draw3.SecondaryTarget] action=restore_hidden result=ok ordinal=%u strokes=%zu\n",
+						binding.ordinal, restoredCount);
+				}
+				catch (...)
+				{
+					if (target) target->ClearStrokes();
+					DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+						"[Draw3.SecondaryTarget] action=restore_hidden result=failed reason=exception ordinal=%u\n", binding.ordinal);
+				}
+			}
+		};
+		const auto serviceSecondaryRefresh = [&]()
+		{
+			if (!secondaryPassesAllowed()) return;
+			restoreHiddenSecondaryPages();
+			const bool refreshAll = std::exchange(secondaryRefreshAllPending, false);
+			for (const auto& binding : secondaryTargets_)
+			{
+				auto& state = secondaryFrameStates[binding.ordinal];
+				// Host 重建了会话与资源组（设备换代、尺寸或后端变化）：帧状态从头开始，整页重绘。
+				if (state.boundGeneration != binding.generation)
+				{
+					state = TargetFrameState{};
+					state.boundGeneration = binding.generation;
+				}
+				if (refreshAll) state.viewportRefreshPending = true;
+				// 多屏 6：翻页（含白板同步翻页）或主屏白板背景变化后整页重绑重放。
+				if (const InkPage* page = environments_.ActivePage(); page && !(state.boundPage == page->PageGuid()))
+				{
+					state.boundPage = page->PageGuid();
+					state.viewportRefreshPending = true;
+				}
+				if (activeWorkspace == Bridge::Workspace::Whiteboard && state.backgroundEpoch != whiteboardBackgroundEpoch)
+				{
+					state.backgroundEpoch = whiteboardBackgroundEpoch;
+					state.viewportRefreshPending = true;
+				}
+				if (!state.viewportRefreshPending || !IsWindow(binding.window)) continue;
+				withTargetScope(binding.ordinal, [&]
+				{
+					// 视图绑定（页、设备画布、视口、白板背景主题）按该目标的会话重绑。
+					RefreshCanvasBinding(ProductTargetScale(currentProductVisualStyle));
+					viewportRefreshPending = false;
+					restoreResizedHistory(TargetSize());
+					if (!viewportRefreshPending)
+					{
+						tileReadiness.MarkAllReady(currentRasterKey());
+						viewportVisibleClear = true;
+					}
+				});
+				state.forceFullPresent = true;
+				if (!state.viewportRefreshPending) state.refreshFailures = 0;
+				else if (++state.refreshFailures >= 3)
+				{
+					DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+						"[Draw3.SecondaryTarget] action=refresh result=failed ordinal=%u\n", binding.ordinal);
+					state.viewportRefreshPending = false;
+					state.refreshFailures = 0;
+				}
+			}
+		};
+		// 多屏 5：附属目标合成与呈现：在其作用域内把 L2 与实时层合成到其后备缓冲，直接交其会话呈现（不经 PresentFrame，
+		// 那里有主目标的呈现回执、诊断与内容就绪发布）。输出目标（绘图/选择态）跟随主目标；ULW 异步读回在呈现后即同步完成。
+		const auto presentSecondaryTargets = [&]()
+		{
+			// 撤下的目标不再重试。
+			std::erase_if(secondaryRetryTicks, [&](const auto& entry)
+				{ return !findSecondaryTarget(entry.first); });
+			if (!secondaryPassesAllowed()) return;
+			const auto primaryOutput = presentation_.RequestedOutputTarget();
+			const std::uint64_t nowTick = GetTickCount64();
+			// 连续失败达到上限：保留整帧请求（含首帧与输出切换），500 ms 后重试；只有呈现成功才记下已应用的输出。
+			const auto giveUpBatch = [&](TargetFrameState& state, const SecondaryTargetBinding& binding)
+			{
+				state.presentFailures = 0;
+				state.forceFullPresent = true;
+				state.retryAtTick = nowTick + 500;
+				try { secondaryRetryTicks[binding.ordinal] = state.retryAtTick; }
+				catch (...) {}
+			};
+			for (const auto& binding : secondaryTargets_)
+			{
+				auto& state = secondaryFrameStates[binding.ordinal];
+				if (state.retryAtTick > nowTick) continue;
+				state.retryAtTick = 0;
+				secondaryRetryTicks.erase(binding.ordinal);
+				// 绘图/选择态切换后，即使没有新墨迹也要把整帧呈现到新输出，否则新输出窗口停在空白或旧帧。
+				if (state.appliedOutput != static_cast<int>(primaryOutput)) state.forceFullPresent = true;
+				if ((state.dirty.Empty() && !state.forceFullPresent) || !IsWindow(binding.window)) continue;
+				withTargetScope(binding.ordinal, [&]
+				{
+					(void)presentation_.SetOutputTarget(primaryOutput);
+					const WindowSize targetSize = TargetSize();
+					bool fullFrame = state.forceFullPresent;
+					if (!presentation_.PrepareManualCanvas(primaryOutput == TransparentOutputTarget::SelectionUlw, fullFrame))
+					{
+						if (++state.presentFailures >= 3) giveUpBatch(state, binding);
+						return;
+					}
+					if (fullFrame)
+					{
+						state.dirty.Clear();
+						state.dirty.Add(GetFullCanvasRect(targetSize.width, targetSize.height));
+					}
+					const auto rects = state.dirty.Rects();
+					bool presented = presentation_.DrawCanvas(fullFrame, [&] { return CompositeLayersToBackBuffer(rects, false); });
+					presented = presented && presentation_.Present(std::span<const RECT>(rects), fullFrame, currentContentRevision_);
+					// ULW 异步提交的完成失败也算这次呈现失败（不发首帧通知、保留整帧请求）。
+					if (presented && presentation_.CompleteUlwBeforeIdle(true).failed) presented = false;
+					if (presented)
+					{
+						state.dirty.Clear();
+						state.forceFullPresent = false;
+						state.presentFailures = 0;
+						state.appliedOutput = static_cast<int>(primaryOutput);
+						if (state.presentedGeneration != binding.generation)
+						{
+							state.presentedGeneration = binding.generation;
+							if (binding.presented) binding.presented(binding.presentedContext, binding.window, binding.windowGeneration, true);
+						}
+					}
+					// 失败不升级为主画布恢复：窗口可能已被销毁（新集合稍后到达），Host 按设备换代/尺寸变化重建该目标。
+					else if (++state.presentFailures >= 3)
+					{
+						DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+							"[Draw3.SecondaryTarget] action=present result=failed ordinal=%u failures=%u\n",
+							binding.ordinal, state.presentFailures);
+						giveUpBatch(state, binding);
+					}
+				});
+			}
+		};
 		// ---- 设备性能看板（绘制线程独占）----
 		// 帧内只向固定计数器做常数次加法：无锁、无分配、绝不写文件。抬笔进入空闲等待前才移交账本，
 		// 账本只在绘制空闲时由后台线程写盘。关闭记录时帧内不算维度、不累加、不移交。
@@ -34914,6 +36586,8 @@ namespace Inkeys::Drawing::Draw3
 					runtime->speedEraserModelDiameter = SpeedEraser::Config{}.minimumDiameterPx;
 					runtime->shape.Reset();
 					runtime->viewport = {};
+					runtime->target = 0;
+					runtime->device = kDefaultDeviceKey;
 					runtime->ownerWorkspaceGuid = {};
 					runtime->ownerPageGuid = {};
 					runtime->ownerPageIndex = 0;
@@ -34946,6 +36620,8 @@ namespace Inkeys::Drawing::Draw3
 		while (true)
 		{
 			if (trace_) trace_->Park(); // 触觉轨迹自检步进锁：循环顶部不持锁；生产为空不执行。
+			SyncSecondaryWorkspace(activeWorkspace); // 多屏 6：只让当前工作区的附属目标参与本圈
+			syncStoreDisplayDevices(); // 多屏 6/8：白板存储的显示器设备表随显示器变化更新
 			// 教学安全模式卡死检测：每个循环（工作单元）开始时 Beat；只在真正的空闲等待前 Idle。
 			Inkeys::Fatal::Beat(Inkeys::Fatal::Slot::Draw3Loop);
 			// 慢窗口诊断：以画布上屏计数为窗口边界，每圈开头（没有打开的段）结算上一窗口。
@@ -35075,7 +36751,7 @@ namespace Inkeys::Drawing::Draw3
 					cancelTopologyRead();
 					RefreshCanvasBinding(ProductTargetScale(currentProductVisualStyle));
 					retireResizeRaster();
-					restoreResizedHistory(window_.Size());
+					restoreResizedHistory(TargetSize());
 					laserIncrementalEnsureAttempted = false;
 					window_.SetGpuTransparentComposition(presentation_.IsGpuTransparentComposition());
 					window_.RequestFullPresent();
@@ -35178,7 +36854,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					DirtyRegion ignored;
 					bool full = false;
-					processCanvasCommands(ignored, laserParticleSnapshot, full, window_.Size().width, window_.Size().height, true);
+					processCanvasCommands(ignored, laserParticleSnapshot, full, TargetSize().width, TargetSize().height, true);
 				}
 				HAPTIC_TRACE(.point = Haptics::TracePoint::Skip, .text = "suspended");
 				continue;
@@ -35369,6 +37045,27 @@ namespace Inkeys::Drawing::Draw3
 							if (stroke->shape.constructionStepOnly || (stroke->shape.generic && !stroke->shape.object))
 								stroke->cancelled = true;
 							if (stroke->cancelled || stroke->cpuCommitAttempted || !document_) continue;
+							// 多屏 6：附属目标的笔画属于其设备运行态：在其作用域内提交（该屏随后整页重放）；目标已撤下则取消。
+							if (stroke->target != 0)
+							{
+								const double tip = stroke->tool == DrawingTool::Pen ? configuration_.liveTipDurationSeconds : 0.0;
+								bool scoped = false;
+								try
+								{
+									scoped = withTargetScope && withTargetScope(stroke->target, [&]
+									{
+										if (CommitRuntimeStoredStrokeCpu(*stroke, *document_, pageRuntimeStates,
+											currentPageIndex_, tip, StoredStrokeCommitMode::NormalUp, allocateRasterStateToken))
+										{
+											markPresentationMutation();
+											viewportRefreshPending = true;
+										}
+									});
+								}
+								catch (...) { scoped = false; }
+								if (!scoped) stroke->cancelled = true;
+								continue;
+							}
 							const double tip = stroke->tool == DrawingTool::Pen ? configuration_.liveTipDurationSeconds : 0.0;
 							const auto committed = CommitRuntimeStoredStrokeCpu(*stroke, *document_, pageRuntimeStates,
 								currentPageIndex_, tip, StoredStrokeCommitMode::NormalUp, allocateRasterStateToken);
@@ -35445,7 +37142,7 @@ namespace Inkeys::Drawing::Draw3
 				viewportVisibleClear = false;
 				viewportRefreshPending = true;
 
-				const WindowSize recoveredSize = window_.Size();
+				const WindowSize recoveredSize = TargetSize();
 				const RECT fullCanvas = GetFullCanvasRect(
 					recoveredSize.width, recoveredSize.height);
 				// 设备丢失时 L1 一并丢失；L2 从 CPU 文档重建，直接按已落定处理。
@@ -35540,7 +37237,7 @@ namespace Inkeys::Drawing::Draw3
 				performanceHeavyFrame = true;
 				// 窗口尺寸变化后触点坐标系与视口覆盖都已失效：立即终止平移手势与惯性。
 				if (canvasPan.Active()) stopCanvasNavigation("resize");
-				const WindowSize size = window_.Size();
+				const WindowSize size = TargetSize();
 				if (!renderer_.LaserResourcesAvailable())
 				{
 					// Resize 若未能重建颜色纹理，旧颜色已无效，撤回不得把它复活。
@@ -35662,7 +37359,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				performanceHeavyFrame = true;
 				// 失败帧可能已清空共享层；下一帧先从仍权威的 CPU 笔迹整体重放。
-				const WindowSize rebuildSize = window_.Size();
+				const WindowSize rebuildSize = TargetSize();
 				const LiveRasterSubmission rebuilt = RebuildActiveLayers(active, renderer_,
 					rebuildSize.width, rebuildSize.height, shapePrimitiveScratch);
 				activeLayerRebuildPending = !rebuilt.succeeded;
@@ -35751,7 +37448,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const auto stallRecovery = loopStallScope(LoopStall::Section::Recovery);
 				const double recoveryStartMilliseconds = tracePanRender ? GetQpcTimeMilliseconds() : 0.0;
-				const WindowSize size = window_.Size();
+				const WindowSize size = TargetSize();
 				if (viewportRefreshPending) beginViewportRefresh(forceFullPresent, ViewportRefreshMode::FullClear);
 				if (tracePanRender) panGpu.MarkBegin(PanGpuProbe::Phase::Recovery);
 
@@ -35835,10 +37532,10 @@ namespace Inkeys::Drawing::Draw3
 					bool tileCompleted = true;
 					if (planned.priority == CanvasTilePriority::Visible)
 					{
-						TileEnsureContext context{ &historyGpuCache, { page->PageGuid(), kDefaultDeviceKey },
+						TileEnsureContext context{ &historyGpuCache, { page->PageGuid(), environments_.ActiveDevice() },
 							viewportPlanRasterKey, canvas, &runtime.history, canvas->Viewport(), size.width, size.height,
 							false, tracePanRender ? &panFrame.tileStats : nullptr,
-							overviewForTileFade({ page->PageGuid(), kDefaultDeviceKey }, runtime.history),
+							overviewForTileFade({ page->PageGuid(), environments_.ActiveDevice() }, runtime.history),
 							gesturePanRestore && !progressiveFlip, tileReadiness.generation };
 						ConfigureVisibleRecovery(context, progressiveFlip,
 							VisibleRecoveryMoving(panCachePhase, navigationRefreshed, cacheMotionActive()));
@@ -35858,7 +37555,7 @@ namespace Inkeys::Drawing::Draw3
 						if (prebuildFrame.attempts >= kCompositionPrebuildNodesPerFrame)
 						{ panRecoveryYield = "prebuild-budget"; break; }
 						const auto viewport = canvas->Viewport();
-						CompositionRestoreRequest request{ { page->PageGuid(), kDefaultDeviceKey }, viewportPlanRasterKey,
+						CompositionRestoreRequest request{ { page->PageGuid(), environments_.ActiveDevice() }, viewportPlanRasterKey,
 							canvas, &runtime.history, {}, settledRangeEnd(runtime), viewport.x, viewport.y, size.width, size.height };
 						request.tileStats = tracePanRender ? &panFrame.tileStats : nullptr;
 						if (viewportPlanCanvas != request.canvas || viewportPlanRasterKey != currentRasterKey())
@@ -35936,6 +37633,7 @@ namespace Inkeys::Drawing::Draw3
 					viewportTilePlanIndex = 0;
 				}
 			}
+			serviceSecondaryRefresh(); // 多屏 5
 			if (hapticArbiter_->Available()) hapticArbiter_->ServiceFrame(hapticEnvironment);
 			if (window_.ExitRequested())
 			{
@@ -36013,7 +37711,7 @@ namespace Inkeys::Drawing::Draw3
 				applyLaserParticleSettings(calleeDirty);
 				addFrameDirty(calleeDirty);
 			}
-			const WindowSize animationCanvasSize = window_.Size();
+			const WindowSize animationCanvasSize = TargetSize();
 			{
 				// 在计算帧首可见性前撤销零粒批次，并擦掉它原来覆盖的范围。
 				RECT revokedDirty = {};
@@ -36054,7 +37752,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			if (active.empty())
 			{
-				const WindowSize size = window_.Size();
+				const WindowSize size = TargetSize();
 				DirtyRegion commandRegion;
 				processCanvasCommands(commandRegion, laserParticleSnapshot, forceFullPresent,
 					size.width, size.height, rasterSubmissionFailed || activeLayerRebuildPending);
@@ -36095,7 +37793,7 @@ namespace Inkeys::Drawing::Draw3
 				const CanvasFrameView canvasView = resolveCanvasFrameView();
 				const InkPage* page = canvasView.page;
 				const InkCanvas* canvas = canvasView.canvas;
-				const WindowSize size = window_.Size();
+				const WindowSize size = TargetSize();
 				const auto stamp = currentPageIndex_ < pageRuntimeStates.size()
 					? pageRuntimeStates[currentPageIndex_].history.ContentStamp() : 0;
 				const bool fresh = canvas && historyGpuCache.FindPageOverview({ page->PageGuid(), canvasView.deviceKey }, stamp).available;
@@ -36251,7 +37949,7 @@ namespace Inkeys::Drawing::Draw3
 						probe->previousCanvasMs = now;
 					}
 					probe->sleeping = layerSlot(LayerKind::Controls)->sleep.sleeping;
-					const auto size = window_.Size();
+					const auto size = TargetSize();
 					probe->client = {size.width, size.height};
 					probe->obstacle = ShapeEditorLayer::BarObstacleOnScreen(presentation_);
 					const POINT origin = presentation_.SceneTarget().transform.clientOriginOnScreen;
@@ -36367,7 +38065,7 @@ namespace Inkeys::Drawing::Draw3
 						controlsDrawingStart = drawingStartSerial;
 						controlsHost->CanvasContactStarted();
 					}
-					const auto size = window_.Size();
+					const auto size = TargetSize();
 					const SIZE client{size.width, size.height};
 					const auto theme = currentPageIndex_ < whiteboardThemes.size() ? whiteboardThemes[currentPageIndex_] : WhiteboardTheme{};
 					const auto page = int(currentPageIndex_ + 1), total = document_ ? int(document_->Pages().size()) : 1;
@@ -36418,7 +38116,7 @@ namespace Inkeys::Drawing::Draw3
 			const bool manualChanges = presentation_.ManualLayerChanges();
 			const bool layerDue = layerWait(layerNowMs) == 0.0;
 			const bool layerDebugChanged = presentation_.SceneTarget().upperLayers.HasTiles() && stagedLayerDebug != Inkeys::UI::Bar::DebugModeEnabled();
-			const bool idleForCache = !layerDebugChanged && !layerDue && !presentation_.DCompLayerChanges() && !canvasDebugMarkersChanged && !selectionModeChanged && !manualChanges && active.empty() && !navigationActive && !forceFullPresent && !drawingCursorRequested &&
+			const bool idleForCache = !layerDebugChanged && !layerDue && !presentation_.DCompLayerChanges() && !canvasDebugMarkersChanged && !selectionModeChanged && !manualChanges && active.empty() && !navigationActive && !forceFullPresent && !drawingCursorRequested && !secondaryWorkPending() && crossPreviewBounds.empty() &&
 				!speedEraserHoverAnimating && !laserAnimationActive && !particleAnimationActive &&
 				pendingLaserParticles.empty() && frameRegion.Empty();
 			// 静止帧也先提交 ULW 的尾帧，再开始后台 GPU 工作。
@@ -36462,11 +38160,11 @@ namespace Inkeys::Drawing::Draw3
 				{
 					const InkPage* page = document_->PageAt(maintenance.pageIndex);
 					const InkCanvas* canvas = page
-						? page->FindCanvas(kDefaultDeviceKey) : nullptr;
-					if (canvas && maintenance.canvas == HistoryCanvasIdentity{ page->PageGuid(), kDefaultDeviceKey })
+						? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
+					if (canvas && maintenance.canvas == HistoryCanvasIdentity{ page->PageGuid(), environments_.ActiveDevice() })
 					{
 						const auto stallMaintenance = loopStallScope(LoopStall::Section::IdleMaintenance);
-						const WindowSize size = window_.Size();
+						const WindowSize size = TargetSize();
 						historyGpuCache.PrimeCompositionNode(
 							maintenance.canvas, maintenance.rasterKey,
 							*canvas, pageRuntimeStates[maintenance.pageIndex].history,
@@ -36491,7 +38189,7 @@ namespace Inkeys::Drawing::Draw3
 					if (canvas)
 					{
 						const auto& history = pageRuntimeStates[currentPageIndex_].history;
-						const HistoryCanvasIdentity identity{ page->PageGuid(), kDefaultDeviceKey };
+						const HistoryCanvasIdentity identity{ page->PageGuid(), environments_.ActiveDevice() };
 						const auto key = std::pair{ identity, history.ContentStamp() };
 						if (idleOverviewAttempt != key && !historyGpuCache.FindPageOverview(identity, key.second).built)
 						{
@@ -36500,7 +38198,7 @@ namespace Inkeys::Drawing::Draw3
 							if (tryConsumeOneIngress(record)) continue;
 							idleOverviewAttempt = key;
 							const auto stallOverview = loopStallScope(LoopStall::Section::IdleOverview);
-							const WindowSize size = window_.Size();
+							const WindowSize size = TargetSize();
 							historyGpuCache.EnsurePageOverview(MakePageOverviewRequest(identity, *canvas, history, size.width, size.height));
 							continue;
 						}
@@ -36959,7 +38657,7 @@ namespace Inkeys::Drawing::Draw3
 			else
 				window_.ClearActiveDrawingCursorTool();
 
-			const WindowSize size = window_.Size();
+			WindowSize size = TargetSize(); // 多屏 5：笔画按目标分区时逐轮改为该目标尺寸
 			uint32_t spawnedTrailParticleCount = 0;
 			RECT currentFrameLaserParticleBatchBounds = {};
 			const RECT previousLaserLiveBounds = laserLiveBounds;
@@ -36994,6 +38692,90 @@ namespace Inkeys::Drawing::Draw3
 				{
 					return runtime && !runtime->palmObservationOnly && runtime->tool == DrawingTool::Laser;
 				});
+			// 多屏 5：笔画按落笔目标分区执行一个阶段。主目标（0）先执行；附属目标在其作用域内执行（绑定其资源组、设备与尺寸），
+			// 脏区记入该目标的累计脏区。执行期间 active 只含该目标的笔，阶段可能移除已结束的笔，结束后按原顺序恢复存活者。
+			// 目标已不存在（屏被拔掉）的笔标记取消后并入主目标一轮，按正常路径退役。单目标时以完整 active 执行一次，不分区。
+			struct LiveRebuildFlags { bool shape = false, other = false; };
+			std::map<std::uint32_t, LiveRebuildFlags> liveRebuildFlags;
+			const auto forEachStrokeTarget = [&](const std::function<void(std::uint32_t, bool)>& stage)
+			{
+				const bool partitioned = std::any_of(active.begin(), active.end(),
+					[](const RuntimeStroke* runtime) { return runtime && runtime->target != 0; });
+				if (!partitioned)
+				{
+					stage(0, false);
+					return;
+				}
+				std::vector<RuntimeStroke*> all;
+				all.swap(active);
+				std::vector<std::uint32_t> targets{ 0 };
+				std::vector<RuntimeStroke*> vanished;
+				for (RuntimeStroke* runtime : all)
+				{
+					if (!runtime || runtime->target == 0) continue;
+					if (!findSecondaryTarget(runtime->target))
+					{
+						runtime->cancelled = true;
+						runtime->ended = true;
+						vanished.push_back(runtime);
+						continue;
+					}
+					if (std::find(targets.begin(), targets.end(), runtime->target) == targets.end())
+						targets.push_back(runtime->target);
+				}
+				if (!vanished.empty())
+				{
+					// 目标已撤下（屏被拔掉、窗口重建）：其接触按取消直接退役，不进入主目标的绘制与脏区（坐标属于那块屏）。
+					// 先交还仍由它们持有的触摸键（等待续接的已在物理 Up 时交还）。
+					for (RuntimeStroke* runtime : vanished)
+						if (runtime->touchGestureKey && !runtime->awaitingReconnect) touchContacts.Release(runtime->touchGestureKey);
+					std::erase_if(all, [&](RuntimeStroke* runtime)
+						{ return std::find(vanished.begin(), vanished.end(), runtime) != vanished.end(); });
+					active = std::move(vanished);
+					retireEndedContacts();
+					active.clear();
+				}
+				std::vector<RuntimeStroke*> survivors;
+				survivors.reserve(all.size());
+				for (const std::uint32_t target : targets)
+				{
+					active.clear();
+					for (RuntimeStroke* runtime : all)
+						if ((runtime ? runtime->target : 0u) == target) active.push_back(runtime);
+					if (target == 0) stage(0, true);
+					else if (!active.empty())
+					{
+						auto& state = secondaryFrameStates[target];
+						const WindowSize primarySize = size;
+						std::swap(frameRegion, state.dirty);
+						try
+						{
+							withTargetScope(target, [&]
+							{
+								size = TargetSize();
+								stage(target, true);
+							});
+						}
+						catch (...)
+						{
+							size = primarySize;
+							std::swap(frameRegion, state.dirty);
+							throw;
+						}
+						size = primarySize;
+						std::swap(frameRegion, state.dirty);
+					}
+					survivors.insert(survivors.end(), active.begin(), active.end());
+				}
+				active.clear();
+				for (RuntimeStroke* runtime : all)
+					if (std::find(survivors.begin(), survivors.end(), runtime) != survivors.end()) active.push_back(runtime);
+			};
+			forEachStrokeTarget([&](std::uint32_t passTarget, bool)
+			{
+			// 多屏 5：实时层重建标志按目标记录，F20/F21 的同一目标一轮再取回。
+			const LiveRebuildFlags outerFlags{ shapeLayerNeedsRebuild, otherLiveLayerNeedsRebuild };
+			if (passTarget != 0) shapeLayerNeedsRebuild = otherLiveLayerNeedsRebuild = false;
 			for (RuntimeStroke* runtime : active)
 			{
 				if (runtime->palmObservationOnly) continue;
@@ -37308,6 +39090,13 @@ namespace Inkeys::Drawing::Draw3
 					runtime->metricVisible = true;
 				runtime->reconnectVisualRefresh = false;
 			}
+			liveRebuildFlags[passTarget] = { shapeLayerNeedsRebuild, otherLiveLayerNeedsRebuild };
+			if (passTarget != 0)
+			{
+				shapeLayerNeedsRebuild = outerFlags.shape;
+				otherLiveLayerNeedsRebuild = outerFlags.other;
+			}
+			});
 
 			if (hasLaserRuntime || !laserStrokeLayers.empty())
 			{
@@ -37468,7 +39257,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					// 碎完（或快照因尺寸变化已被释放）：归还纹理，并整屏重画一次，不留任何残影。
 					cancelCanvasClearCrumble();
-					const WindowSize crumbleCanvasSize = window_.Size();
+					const WindowSize crumbleCanvasSize = TargetSize();
 					addFrameDirty(GetFullCanvasRect(crumbleCanvasSize.width, crumbleCanvasSize.height));
 				}
 				else addFrameDirty(canvasClearCrumbleBounds);
@@ -37535,7 +39324,240 @@ namespace Inkeys::Drawing::Draw3
 					!DrawActiveShapePrimitives(active, renderer_, shapePrimitiveScratch, size.width, size.height))
 					rasterSubmissionFailed = true;
 			};
-			if (hasEndedStroke)
+			// 多屏 7：跨屏笔画（鼠标捕获下越出落笔屏）。先在主目标作用域内取各目标客户区（屏幕物理像素），抬笔入库后
+			// 把落在其他屏的分段记下，本帧各目标处理完后再逐目标入库（目标作用域不嵌套）。
+			struct CrossMonitorPending
+			{
+				std::uint32_t target = 0;
+				InkGuid page;
+				std::uint64_t sequence = 0;
+				StoredInkStyle style;
+				std::vector<CrossMonitorPoint> points; // 屏幕物理像素
+			};
+			std::vector<CrossMonitorPending> crossMonitorPending;
+			std::vector<CrossMonitorRect> crossMonitorRects; // key = 目标序号（0 = 主目标）
+			if ((hasEndedStroke || !active.empty() || !crossPreviewBounds.empty()) &&
+				activeWorkspace == Bridge::Workspace::Desktop && !secondaryTargets_.empty() && !environmentInProgress())
+			{
+				const auto addRect = [&](HWND hwnd, std::uint32_t ordinal)
+				{
+					RECT client{};
+					POINT origin{};
+					if (!IsWindow(hwnd) || !GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin)) return;
+					crossMonitorRects.push_back({ origin.x, origin.y, origin.x + client.right, origin.y + client.bottom, ordinal });
+				};
+				try
+				{
+					addRect(presentation_.Target().primary, 0);
+					for (const auto& binding : secondaryTargets_) addRect(binding.window, binding.ordinal);
+				}
+				catch (...) { crossMonitorRects.clear(); }
+			}
+			const auto collectCrossMonitorPieces = [&](std::uint32_t ownTarget, const InkStroke& stroke,
+				const InkViewport& viewport, std::uint64_t sequence)
+			{
+				if (crossMonitorRects.size() < 2 || stroke.Shape() || viewport.scale != 1.0f || sequence == 0) return;
+				const auto own = std::find_if(crossMonitorRects.begin(), crossMonitorRects.end(),
+					[&](const CrossMonitorRect& rect) { return rect.key == ownTarget; });
+				const InkPage* page = environments_.ActivePage();
+				const auto points = stroke.Points();
+				if (own == crossMonitorRects.end() || !page || points.empty()) return;
+				// 多数笔画留在落笔屏内：先判断是否越界，未越界直接返回。
+				const bool outside = std::any_of(points.begin(), points.end(), [&](const StoredInkPoint& point)
+					{
+						const float x = point.x - viewport.x + static_cast<float>(own->left);
+						const float y = point.y - viewport.y + static_cast<float>(own->top);
+						return !(x >= static_cast<float>(own->left) && x < static_cast<float>(own->right) &&
+							y >= static_cast<float>(own->top) && y < static_cast<float>(own->bottom));
+					});
+				if (!outside) return;
+				try
+				{
+					std::vector<CrossMonitorPoint> world;
+					world.reserve(points.size());
+					for (const auto& point : points)
+						world.push_back({ point.x - viewport.x + static_cast<float>(own->left),
+							point.y - viewport.y + static_cast<float>(own->top), point.width });
+					auto pieces = SplitStrokeByMonitors(world, crossMonitorRects);
+					for (auto& piece : pieces)
+					{
+						const auto target = static_cast<std::uint32_t>(crossMonitorRects[piece.monitor].key);
+						if (target == ownTarget || piece.points.empty()) continue; // 落笔屏保留整笔，越界部分由窗口裁掉
+						crossMonitorPending.push_back({ target, page->PageGuid(), sequence, stroke.Style(), std::move(piece.points) });
+					}
+				}
+				catch (...)
+				{
+					DiagnosticOutput::Text(DiagnosticOutput::ErrError,
+						"[Draw3.CrossMonitor] action=split result=failed reason=exception\n");
+				}
+			};
+			const auto commitCrossMonitorPieces = [&]()
+			{
+				bool changed = false;
+				for (auto& pending : crossMonitorPending)
+				{
+					const auto rect = std::find_if(crossMonitorRects.begin(), crossMonitorRects.end(),
+						[&](const CrossMonitorRect& item) { return item.key == pending.target; });
+					if (rect == crossMonitorRects.end()) continue;
+					const auto apply = [&]()
+					{
+						InkPage* page = environments_.ActivePage();
+						InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
+						if (!canvas || !(page->PageGuid() == pending.page) || currentPageIndex_ >= pageRuntimeStates.size() ||
+							canvas->Viewport().scale != 1.0f) return;
+						std::vector<StoredInkPoint> points;
+						points.reserve(pending.points.size());
+						for (const auto& point : pending.points)
+							points.push_back({ point.x - static_cast<float>(rect->left) + canvas->Viewport().x,
+								point.y - static_cast<float>(rect->top) + canvas->Viewport().y, point.width });
+						const auto baseRevision = currentPageRevision();
+						const auto appended = AppendCrossMonitorPieceCpu(*canvas, pageRuntimeStates[currentPageIndex_],
+							InkStroke(pending.style, std::move(points)), pending.sequence, allocateRasterStateToken);
+						if (!appended) return;
+						if (pending.target == 0)
+						{
+							markPresentationMutation();
+							// 主目标的崩溃日志；固化了条件组时不续接，由空闲整页写入落盘（与正常落笔一致）。
+							if (!appended->solidifiedConditionalGroup) submitStrokeAppend(baseRevision, appended->strokeIndex);
+						}
+						// 该目标的 L2 按当前历史权威重建：附属目标下一帧整页重放，主目标走逐块恢复。
+						viewportVisibleClear = CanvasVisibleClarityAfterAuthoritativeWrite(viewportVisibleClear, false);
+						viewportRefreshPending = true;
+						changed = true;
+					};
+					try
+					{
+						if (pending.target == 0) apply();
+						else (void)withTargetScope(pending.target, apply);
+					}
+					catch (...)
+					{
+						DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+							"[Draw3.CrossMonitor] action=commit result=failed target=%u\n", pending.target);
+					}
+				}
+				crossMonitorPending.clear();
+				if (changed)
+				{
+					markPresentationMutation();
+					publishCurrentPageContent();
+					(void)publishHistoryAvailability();
+				}
+			};
+			// 实时预览：普通笔画（画笔/硬笔/荧光笔）越出落笔屏时，把落在其他屏的分段整段重画进那个目标的 L1。
+			// 目标自己有活动笔画（L1 归它们）或焦点层在用时不画；抬笔后等该目标按历史重建完成再擦掉预览，避免空一帧。
+			const auto renderCrossMonitorPreviews = [&]()
+			{
+				if (crossMonitorRects.size() < 2)
+				{
+					crossPreviewBounds.clear(); // 离开桌面或撤下附属目标：各层随之重建，不再单独擦
+					return;
+				}
+				std::map<std::uint32_t, std::vector<InkStroke>> desired;
+				for (RuntimeStroke* runtime : active)
+				{
+					if (!runtime || runtime->ended || runtime->cancelled || runtime->shape.active ||
+						(runtime->tool != DrawingTool::Pen && runtime->tool != DrawingTool::HardPen &&
+						runtime->tool != DrawingTool::Highlighter)) continue;
+					const auto own = std::find_if(crossMonitorRects.begin(), crossMonitorRects.end(),
+						[&](const CrossMonitorRect& rect) { return rect.key == runtime->target; });
+					if (own == crossMonitorRects.end()) continue;
+					const float ownWidth = static_cast<float>(own->right - own->left);
+					const float ownHeight = static_cast<float>(own->bottom - own->top);
+					const auto& realPoints = runtime->stroke.realPoints;
+					if (std::none_of(realPoints.begin(), realPoints.end(), [&](const InkPoint& point)
+						{ return point.x < 0.0f || point.y < 0.0f || point.x >= ownWidth || point.y >= ownHeight; })) continue;
+					const auto style = StoredStyleForTool(runtime->tool, runtime->visualStyle);
+					if (!style) continue;
+					try
+					{
+						const auto finalized = FinalizeStoredStroke(runtime->stroke, *style, 0.0, crossPreviewScratch);
+						if (!finalized) continue;
+						std::vector<CrossMonitorPoint> world;
+						world.reserve(finalized->Points().size());
+						for (const auto& point : finalized->Points())
+							world.push_back({ point.x + static_cast<float>(own->left), point.y + static_cast<float>(own->top), point.width });
+						for (auto& piece : SplitStrokeByMonitors(world, crossMonitorRects))
+						{
+							const auto& rect = crossMonitorRects[piece.monitor];
+							if (rect.key == runtime->target || piece.points.empty()) continue;
+							std::vector<StoredInkPoint> points;
+							points.reserve(piece.points.size());
+							for (const auto& point : piece.points)
+								points.push_back({ point.x - static_cast<float>(rect.left), point.y - static_cast<float>(rect.top), point.width });
+							desired[static_cast<std::uint32_t>(rect.key)].emplace_back(*style, std::move(points));
+						}
+					}
+					catch (...) {}
+				}
+				std::vector<std::uint32_t> targets;
+				for (const auto& [target, strokes] : desired) targets.push_back(target);
+				for (const auto& [target, bounds] : crossPreviewBounds)
+					if (!desired.contains(target)) targets.push_back(target);
+				for (const std::uint32_t target : targets)
+				{
+					const bool busy = std::any_of(active.begin(), active.end(), [&](const RuntimeStroke* runtime)
+						{ return runtime && !runtime->ended && runtime->target == target; }) ||
+						(target == 0 && shapeUi.focus.Active());
+					if (busy) continue;
+					const auto wanted = desired.find(target);
+					const auto previous = crossPreviewBounds.find(target);
+					if (wanted == desired.end())
+					{
+						// 抬笔后的分段正在入库重建：重建完成前保留预览。
+						const bool rebuilding = target == 0 ? (viewportRefreshPending || viewportRecoveryPending)
+							: secondaryFrameStates[target].viewportRefreshPending;
+						if (rebuilding) continue;
+					}
+					RECT drawn{};
+					const auto draw = [&]()
+					{
+						renderer_.ClearOperatorLayerContent(renderer_.layerL1);
+						if (wanted == desired.end()) return;
+						const WindowSize targetSize = TargetSize();
+						for (const auto& stroke : wanted->second)
+						{
+							const auto raster = DrawStoredStroke(stroke, renderer_,
+								{ &renderer_.layerL1, 0.0f, 0.0f, targetSize.width, targetSize.height },
+								crossPreviewScratch, crossPreviewHighlighter);
+							if (raster.succeeded) UnionRectInPlace(drawn, raster.dirty);
+						}
+					};
+					bool drawnOk = false;
+					try { drawnOk = target == 0 ? (draw(), true) : withTargetScope(target, draw); }
+					catch (...) { drawnOk = false; }
+					if (!drawnOk)
+					{
+						// 目标已撤下或绘制失败：放弃该目标的预览记录（其层随目标重建），不让空闲门禁一直等它。
+						if (previous != crossPreviewBounds.end()) crossPreviewBounds.erase(previous);
+						continue;
+					}
+					RECT dirty = drawn;
+					if (previous != crossPreviewBounds.end()) UnionRectInPlace(dirty, previous->second);
+					if (!IsEmptyRect(dirty))
+					{
+						if (target == 0) addFrameDirty(dirty);
+						else secondaryFrameStates[target].dirty.Add(dirty);
+					}
+					if (wanted != desired.end()) crossPreviewBounds[target] = drawn;
+					else if (previous != crossPreviewBounds.end()) crossPreviewBounds.erase(previous);
+				}
+			};
+			forEachStrokeTarget([&](std::uint32_t passTarget, bool partitioned)
+			{
+			const LiveRebuildFlags outerFlags{ shapeLayerNeedsRebuild, otherLiveLayerNeedsRebuild };
+			if (passTarget != 0)
+			{
+				const auto flags = liveRebuildFlags[passTarget];
+				shapeLayerNeedsRebuild = flags.shape;
+				otherLiveLayerNeedsRebuild = flags.other;
+			}
+			// 分区时只看本目标的笔是否有结束的；不分区时与以前完全一致。
+			const bool passHasEndedStroke = partitioned
+				? hasEndedStroke && std::any_of(active.begin(), active.end(), [](const RuntimeStroke* runtime) { return runtime && runtime->ended; })
+				: hasEndedStroke;
+			if (passHasEndedStroke)
 			{
 				// 激光不写 L1/L0：本帧结束的触点全是激光时，不动共享层，按普通书写帧刷新其余触点的 L0。
 				// 找不到任何已结束触点时（防御）按原流程重建。上次重建后 L1 若被别的流程动过（世代变化），
@@ -37547,7 +39569,7 @@ namespace Inkeys::Drawing::Draw3
 					[](const RuntimeStroke* runtime) { return runtime && runtime->ended && runtime->tool != DrawingTool::Laser; });
 				// 焦点层候选：本批最后一笔、且结束后不再有任何活动接触；只有它可留在 L1 且保持 Z 序最上层。
 				RuntimeStroke* focusLayerCandidate = nullptr;
-				if (ShapeFocusLayerEnabled().load(std::memory_order_relaxed) && !shapeUi.focus.Active() &&
+				if (passTarget == 0 && ShapeFocusLayerEnabled().load(std::memory_order_relaxed) && !shapeUi.focus.Active() &&
 					std::none_of(active.begin(), active.end(), [](const RuntimeStroke* runtime) { return runtime && !runtime->ended; }))
 					for (RuntimeStroke* runtime : active)
 						if (runtime && runtime->ended && runtime->tool != DrawingTool::Laser) focusLayerCandidate = runtime;
@@ -37607,7 +39629,7 @@ namespace Inkeys::Drawing::Draw3
 						{
 							if (metricsState_) metricsState_->BeginLocalWrite(metricsBeforeWrite);
 							InkPage* page = environments_.ActivePage();
-							InkCanvas* canvas = page->FindCanvas(kDefaultDeviceKey);
+							InkCanvas* canvas = page->FindCanvas(environments_.ActiveDevice());
 							CanvasPageRuntimeState& pageRuntime =
 								pageRuntimeStates[currentPageIndex_];
 							const size_t strokeIndex = committed->strokeIndex;
@@ -37648,7 +39670,7 @@ namespace Inkeys::Drawing::Draw3
 								// 进入 runtime history 即成为“有内容”，GPU 呈现失败不回滚文档真值。
 								const auto appendBaseRevision = currentPageRevision();
 								markPresentationMutation();
-								if (!committed->solidifiedConditionalGroup) submitStrokeAppend(appendBaseRevision, strokeIndex);
+								if (!committed->solidifiedConditionalGroup && passTarget == 0) submitStrokeAppend(appendBaseRevision, strokeIndex);
 								publishCurrentPageContent();
 								const InkRasterStateToken beforeState = committed->beforeState;
 								// Runtime history 先登记成功，随后才允许产生可见 L2 像素。
@@ -37793,7 +39815,7 @@ namespace Inkeys::Drawing::Draw3
 										addFrameDirty(ClampRectToCanvas(ensureDirty, size.width, size.height));
 									if (preimageReady)
 										preimageCapture = historyGpuCache.CapturePreimage({
-											{ page->PageGuid(), kDefaultDeviceKey },
+											{ page->PageGuid(), environments_.ActiveDevice() },
 											renderItem,
 											currentRasterKey(),
 											beforeState,
@@ -37829,7 +39851,7 @@ namespace Inkeys::Drawing::Draw3
 													compositionMaintenance.pop_front();
 												compositionMaintenance.push_back({
 													currentPageIndex_, *leaf, tile,
-													{ page->PageGuid(), kDefaultDeviceKey }, currentRasterKey() });
+													{ page->PageGuid(), environments_.ActiveDevice() }, currentRasterKey() });
 											}
 										}
 									}
@@ -37918,7 +39940,9 @@ namespace Inkeys::Drawing::Draw3
 								}
 								// 形状识别：入库成功的普通笔迹复制一份记录交给识别线程；“形状纠正”关闭时不采集。
 								if (storedStroke.Style().inkType == StoredInkType::Pen)
-									submitRecognitionRecord(*runtime, *page, pageRuntime, storedStroke, *committed);
+									if (passTarget == 0) submitRecognitionRecord(*runtime, *page, pageRuntime, storedStroke, *committed);
+								// 多屏 7：越出落笔屏的部分按屏拆段，落在其他屏的分段与本笔共用操作序号（撤回/重做成组）。
+								collectCrossMonitorPieces(passTarget, storedStroke, canvas->Viewport(), committed->afterState);
 							}
 						}
 						else
@@ -37980,6 +40004,14 @@ namespace Inkeys::Drawing::Draw3
 				retireEndedContacts();
 			}
 			else if (!active.empty()) refreshSharedLiveLayer();
+			if (passTarget != 0)
+			{
+				shapeLayerNeedsRebuild = outerFlags.shape;
+				otherLiveLayerNeedsRebuild = outerFlags.other;
+			}
+			});
+			if (!crossMonitorPending.empty()) commitCrossMonitorPieces();
+			renderCrossMonitorPreviews();
 			resumePostStopAfterWriting();
 
 			{
@@ -38492,6 +40524,7 @@ namespace Inkeys::Drawing::Draw3
 				upperPresented = result == SubmitResult::Accepted;
 				graphicsRecoveryPending_ |= result == SubmitResult::Recover && presentation_.RecoveryPending();
 			}
+			if (!rasterSubmissionFailed) presentSecondaryTargets(); // 多屏 5
 			const auto syncEditorCommit = [&] {
 				if (!shapeLayer) return;
 				shapeLayer->SyncCommitted();
@@ -38658,7 +40691,7 @@ namespace Inkeys::Drawing::Draw3
 			if (tracePanRender)
 			{
 				const InkPage* page = environments_.ActivePage();
-				const InkCanvas* canvas = page ? page->FindCanvas(kDefaultDeviceKey) : nullptr;
+				const InkCanvas* canvas = page ? page->FindCanvas(environments_.ActiveDevice()) : nullptr;
 				const InkViewport viewport = canvas ? canvas->Viewport() : InkViewport{};
 				const double ticksToMilliseconds = qpcFrequency > 0 ? 1000.0 / static_cast<double>(qpcFrequency) : 0.0;
 				// 仅真实成功 Present 返回推进间隔；提交年龄不包含 observer/ready，也不代表 DWM 光学上屏。

@@ -337,6 +337,7 @@ namespace
 			std::equal(left.pages.begin(), left.pages.end(), right.pages.begin(),
 				[](const auto& a, const auto& b) { return a.first == b.first && SameRange(a.second, b.second); }) &&
 			left.supersededBytes == right.supersededBytes && left.lastPageGuid == right.lastPageGuid &&
+			left.lastDeviceGuid == right.lastDeviceGuid &&
 			left.nextContentId == right.nextContentId && left.lastUndoId == right.lastUndoId &&
 			left.context.version == right.context.version && left.context.baseOffset == right.context.baseOffset &&
 			left.context.usesImplicitDevice == right.context.usesImplicitDevice &&
@@ -430,7 +431,7 @@ namespace
 			UInkStoreReadFacts pageFacts;
 			const auto page = ReadUInkPage(path, writer->Directory(), expected[index]->pageGuid, {}, &pageFacts);
 			STORE_REQUIRE(ReadMatches(page, *expected[index]));
-			const auto& range = writer->Directory().pages.at(expected[index]->pageGuid.Bytes());
+			const auto& range = writer->Directory().pages.find(expected[index]->pageGuid.Bytes())->second;
 			STORE_CHECK(pageFacts.ioMs > 0 && pageFacts.bytesRead == range.length && pageFacts.rangeStart == range.offset);
 			STORE_CHECK(SameCanvas(page.document->canvases.front(), fullBefore.document->canvases[index]));
 		}
@@ -1172,7 +1173,7 @@ namespace
 		STORE_REQUIRE(WriteBytes(path, bytes));
 		UInkPageDirectory directory;
 		const auto pageGuid = Guid(74);
-		auto& range = directory.pages[pageGuid.Bytes()];
+		auto& range = directory.pages[UInkPageKey(pageGuid, std::nullopt)];
 		range = { offset, length };
 		const auto oversized = ReadUInkPage(path, directory, pageGuid);
 		STORE_CHECK(oversized.status == UInkReadStatus::LimitExceeded && !oversized.document);
@@ -1215,7 +1216,7 @@ namespace
 
 			UInkPageDirectory directory;
 			directory.context = fixture.Context(offset);
-			directory.pages.emplace(first.pageGuid.Bytes(), UInkPageRange{ offset, prefix.bytes.size() - offset });
+			directory.pages.emplace(UInkPageKey(first.pageGuid, first.deviceGuid), UInkPageRange{ offset, prefix.bytes.size() - offset });
 			UInkReadLimits limits;
 			if (!truncated) limits.maxTopLevelObjects = 1;
 			const auto read = ReadUInkPage(path, directory, first.pageGuid, limits);
@@ -1530,12 +1531,12 @@ namespace
 		auto writer = fixture.Create(path, first, created);
 		STORE_REQUIRE(created.success && writer);
 		STORE_REQUIRE(writer->AppendPage(second).success);
-		const auto firstRange = writer->Directory().pages.at(first.pageGuid.Bytes());
+		const auto firstRange = writer->Directory().pages.find(first.pageGuid.Bytes())->second;
 		const uint64_t end = writer->FileBytes();
 
 		// 回翻到第一页：搬到末尾成为最后一个 Canvas，旧页段计入被替代字节。
 		STORE_REQUIRE(writer->RelocatePage(first.pageGuid).success);
-		const auto moved = writer->Directory().pages.at(first.pageGuid.Bytes());
+		const auto moved = writer->Directory().pages.find(first.pageGuid.Bytes())->second;
 		STORE_CHECK(writer->Directory().lastPageGuid == first.pageGuid);
 		STORE_CHECK(moved.offset == end && moved.length == firstRange.length);
 		STORE_CHECK(writer->FileBytes() == end + firstRange.length);
@@ -1639,6 +1640,669 @@ namespace
 		STORE_CHECK(partialBlock.document && partialBlock.document->canvases.size() == 1 &&
 			SameCanvas(partialBlock.document->canvases.front(), first));
 	}
+
+	// ---- 多屏 8：L2 一页多设备画布 ----
+
+	// 两块显示器的设备表：Guid(3) 主屏、Guid(4) 副屏。
+	Fixture TwoDeviceFixture()
+	{
+		Fixture fixture;
+		UInkDevice second;
+		second.guid = Guid(4);
+		second.geometry = UInkDisplayDevice{ 1920, 0, 1280, 1024 };
+		fixture.extension->devices.push_back(second);
+		return fixture;
+	}
+
+	UInkCanvas OnDevice(UInkCanvas canvas, uint8_t device)
+	{
+		canvas.deviceGuid = Guid(device);
+		return canvas;
+	}
+
+	UInkPageKey KeyOf(const UInkCanvas& canvas)
+	{
+		return UInkPageKey(canvas.pageGuid, canvas.deviceGuid);
+	}
+
+	UInkPageRange RangeOf(const UInkPagedFileWriter& writer, const UInkCanvas& canvas)
+	{
+		const auto found = writer.Directory().pages.find(KeyOf(canvas));
+		return found == writer.Directory().pages.end() ? UInkPageRange{} : found->second;
+	}
+
+	UInkCanvas WithInk(UInkCanvas canvas, uint32_t contentId, uint32_t undoId)
+	{
+		canvas.content.emplace_back(ContinuationInk(contentId, undoId));
+		return canvas;
+	}
+
+	// 整读结果中按设备取画布（同页各设备各一个）。
+	const UInkCanvas* CanvasOn(const UInkReadResult& read, const UInkGuid& pageGuid, uint8_t device)
+	{
+		if (!read.document) return nullptr;
+		for (const auto& canvas : read.document->canvases)
+			if (canvas.pageGuid == pageGuid && canvas.deviceGuid == Guid(device)) return &canvas;
+		return nullptr;
+	}
+
+	bool PrefixHas(const UInkReadResult& read, const UInkCanvas& onFirst, const UInkCanvas& onSecond)
+	{
+		const auto* first = CanvasOn(read, onFirst.pageGuid, 3);
+		const auto* second = CanvasOn(read, onSecond.pageGuid, 4);
+		return read.document && first && second && SameCanvas(*first, onFirst) && SameCanvas(*second, onSecond);
+	}
+
+	void MultiDeviceWholePageWrites(TestState& state, const TempDirectory& root)
+	{
+		const Fixture fixture = TwoDeviceFixture();
+		const UInkCanvas a1 = OnDevice(fixture.Page(81, 0, 1), 3);
+		const UInkCanvas b1 = OnDevice(fixture.Page(81, 0, 2), 4);
+		UInkStoreWriteResult created;
+		const auto path = root.At(L"multi-device-pages.uink");
+		auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension,
+			std::array{ a1, b1 }, created);
+		STORE_REQUIRE(created.success && writer);
+		STORE_REQUIRE(writer->Directory().pages.size() == 2);
+		STORE_CHECK(writer->Directory().pages.count(a1.pageGuid.Bytes()) == 2);
+		STORE_CHECK(writer->Directory().lastPageGuid == b1.pageGuid && writer->Directory().lastDeviceGuid == b1.deviceGuid);
+		STORE_CHECK(RangeOf(*writer, b1).offset == RangeOf(*writer, a1).offset + RangeOf(*writer, a1).length);
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(a1)), a1));
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(b1)), b1));
+		// 旧的按 pageGuid 入口：同页有多个设备画布时无法确定读或搬哪一个。
+		UInkStoreReadFacts facts;
+		const auto ambiguous = ReadUInkPage(path, writer->Directory(), a1.pageGuid, {}, &facts);
+		STORE_CHECK(!ambiguous.document && facts.failureStage && std::string_view(facts.failureStage) == "page.device");
+		STORE_CHECK(!writer->RelocatePage(a1.pageGuid).success);
+		const auto created2 = ReadUInkStoreFile(path);
+		STORE_REQUIRE(created2.status == UInkReadStatus::Complete && created2.document);
+		STORE_CHECK(created2.document->header.pageNum == 1 && created2.document->header.deviceNum == 2);
+		STORE_CHECK(PrefixHas(created2, a1, b1) && created2.document->canvases.size() == 2);
+
+		// 一页两设备的整页新版本一次写入，同时替代两个设备画布。
+		const UInkCanvas a2 = OnDevice(fixture.Page(81, 0, 3), 3);
+		const UInkCanvas b2 = OnDevice(fixture.Page(81, 0, 4), 4);
+		const auto aOld = RangeOf(*writer, a1);
+		const auto bOld = RangeOf(*writer, b1);
+		const uint64_t start = writer->FileBytes();
+		STORE_REQUIRE(writer->AppendPage(std::array{ a2, b2 }).success);
+		const auto aNew = RangeOf(*writer, a2);
+		const auto bNew = RangeOf(*writer, b2);
+		STORE_CHECK(aNew.offset == start && bNew.offset == start + aNew.length);
+		STORE_CHECK(aNew.writeSequence == 2 && bNew.writeSequence == 3);
+		STORE_CHECK(writer->FileBytes() == bNew.offset + bNew.length);
+		STORE_CHECK(writer->SupersededBytes() == aOld.length + bOld.length);
+		STORE_CHECK(writer->Directory().lastDeviceGuid == b2.deviceGuid);
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(a2)), a2));
+
+		// 只改了副屏时单独追加副屏画布，主屏画布保持原版本（SAVE-11）。
+		const UInkCanvas b3 = OnDevice(fixture.Page(81, 0, 5), 4);
+		STORE_REQUIRE(writer->AppendPage(b3).success);
+		STORE_CHECK(SameRange(RangeOf(*writer, a2), aNew));
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(b3)), b3));
+		// 另一页只在主屏有画布：旧入口照常可用。
+		const UInkCanvas c1 = OnDevice(fixture.Page(82, 1, 6), 3);
+		STORE_REQUIRE(writer->AppendPage(c1).success);
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), c1.pageGuid), c1));
+
+		// 拒绝：同一批重复设备、未登记设备、显式设备文件里的隐式画布；均不写盘。
+		const auto directory = writer->Directory();
+		const uint64_t bytes = writer->FileBytes();
+		STORE_CHECK(!writer->AppendPage(std::array{ a2, a2 }).success);
+		STORE_CHECK(!writer->AppendPage(OnDevice(a2, 9)).success);
+		auto implicitDevice = a2;
+		implicitDevice.deviceGuid.reset();
+		STORE_CHECK(!writer->AppendPage(implicitDevice).success);
+		STORE_CHECK(!writer->AppendPage(std::span<const UInkCanvas>{}).success);
+		STORE_CHECK(SameDirectory(writer->Directory(), directory) && writer->FileBytes() == bytes);
+
+		const auto full = ReadUInkStoreFile(path);
+		STORE_REQUIRE(full.status == UInkReadStatus::Complete && full.document && full.document->canvases.size() == 3);
+		STORE_CHECK(PrefixHas(full, a2, b3));
+		STORE_CHECK(SameCanvas(full.document->canvases.back(), c1));
+
+		// Create 多画布：须同页、设备不同且已登记。
+		UInkStoreWriteResult rejected;
+		STORE_CHECK(!UInkPagedFileWriter::Create(root.At(L"multi-device-reject.uink"), fixture.header, fixture.extension,
+			std::array{ a1, OnDevice(fixture.Page(83, 0, 1), 4) }, rejected) && !rejected.success);
+		STORE_CHECK(!UInkPagedFileWriter::Create(root.At(L"multi-device-reject.uink"), fixture.header, fixture.extension,
+			std::array{ a1, a1 }, rejected) && !rejected.success);
+		STORE_CHECK(!UInkPagedFileWriter::Create(root.At(L"multi-device-reject.uink"), fixture.header, fixture.extension,
+			std::array{ a1, OnDevice(b1, 9) }, rejected) && !rejected.success);
+	}
+
+	void MultiDeviceAppendContent(TestState& state, const TempDirectory& root)
+	{
+		const Fixture fixture = TwoDeviceFixture();
+		const UInkCanvas a = OnDevice(fixture.Page(84, 0, 1), 3); // 内容 0..2，末块 undo 3
+		const UInkCanvas b = OnDevice(fixture.Page(84, 0, 2), 4);
+		UInkStoreWriteResult created;
+		const auto path = root.At(L"multi-device-append.uink");
+		auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension, std::array{ a, b }, created);
+		STORE_REQUIRE(created.success && writer);
+		const auto aBefore = RangeOf(*writer, a);
+		const auto bBefore = RangeOf(*writer, b);
+
+		// 一笔跨两屏：B 位于末尾原地续接并先写，A 在同一次写入里搬到末尾再续接。
+		const std::array<UInkContent, 1> piece{ ContinuationInk(3, 4) };
+		const auto blockBytes = EncodeUInkContentBlocks(piece, 3, 3, false).bytes.size();
+		const UInkCanvas identityA = Identity(a);
+		const UInkCanvas identityB = Identity(b);
+		const std::array parts{ UInkContentAppend{ &identityA, piece }, UInkContentAppend{ &identityB, piece } };
+		STORE_REQUIRE(writer->AppendContent(parts).success);
+		const auto aAfter = RangeOf(*writer, a);
+		const auto bAfter = RangeOf(*writer, b);
+		STORE_CHECK(bAfter.offset == bBefore.offset && bAfter.length == bBefore.length + blockBytes &&
+			bAfter.writeSequence == bBefore.writeSequence && bAfter.nextContentId == 4 && bAfter.lastUndoId == 4);
+		STORE_CHECK(aAfter.offset == bAfter.offset + bAfter.length && aAfter.length == aBefore.length + blockBytes &&
+			aAfter.writeSequence == 2 && aAfter.nextContentId == 4 && aAfter.lastUndoId == 4);
+		STORE_CHECK(writer->FileBytes() == aAfter.offset + aAfter.length);
+		STORE_CHECK(writer->SupersededBytes() == aBefore.length);
+		STORE_CHECK(writer->Directory().lastPageGuid == a.pageGuid && writer->Directory().lastDeviceGuid == a.deviceGuid);
+		const UInkCanvas expectedA = WithInk(a, 3, 4);
+		const UInkCanvas expectedB = WithInk(b, 3, 4);
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(a)), expectedA));
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(b)), expectedB));
+		const auto full = ReadUInkStoreFile(path);
+		STORE_CHECK(full.status == UInkReadStatus::Complete && full.document &&
+			full.document->canvases.size() == 2 && PrefixHas(full, expectedA, expectedB));
+
+		// 末尾的 A 可单段续接；B 不在末尾时拒绝，按键搬页后可续接。
+		const std::array<UInkContent, 1> next{ ContinuationInk(4, 5) };
+		STORE_CHECK(writer->AppendContent(identityA, next).success);
+		STORE_CHECK(!writer->AppendContent(identityB, next).success);
+		const auto bBeforeMove = RangeOf(*writer, b);
+		STORE_REQUIRE(writer->RelocatePage(KeyOf(b)).success);
+		STORE_CHECK(RangeOf(*writer, b).length == bBeforeMove.length && writer->Directory().lastDeviceGuid == b.deviceGuid);
+		STORE_CHECK(writer->AppendContent(identityB, next).success);
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(b)), WithInk(expectedB, 4, 5)));
+		STORE_CHECK(!writer->RelocatePage(UInkPageKey(a.pageGuid, Guid(9))).success);
+
+		// 拒绝且不写盘：段的画布不在文件中（副屏还没有这一页）、重复段、身份带内容、空请求、编号缺口。
+		const UInkCanvas c = OnDevice(fixture.Page(85, 1, 3), 3);
+		STORE_REQUIRE(writer->AppendPage(c).success);
+		const UInkCanvas identityC = Identity(c);
+		const UInkCanvas identityC4 = Identity(OnDevice(c, 4));
+		const auto directory = writer->Directory();
+		const uint64_t bytes = writer->FileBytes();
+		const std::array<UInkContent, 1> gap{ ContinuationInk(9, 9) };
+		STORE_CHECK(!writer->AppendContent(std::array{ UInkContentAppend{ &identityC, piece },
+			UInkContentAppend{ &identityC4, piece } }).success);
+		STORE_CHECK(!writer->AppendContent(std::array{ UInkContentAppend{ &identityC, piece },
+			UInkContentAppend{ &identityC, piece } }).success);
+		STORE_CHECK(!writer->AppendContent(std::array{ UInkContentAppend{ &c, piece } }).success);
+		STORE_CHECK(!writer->AppendContent(std::array{ UInkContentAppend{ &identityC, {} } }).success);
+		STORE_CHECK(!writer->AppendContent(std::array{ UInkContentAppend{ nullptr, piece } }).success);
+		STORE_CHECK(!writer->AppendContent(std::span<const UInkContentAppend>{}).success);
+		STORE_CHECK(!writer->AppendContent(std::array{ UInkContentAppend{ &identityC, piece },
+			UInkContentAppend{ &identityA, gap } }).success);
+		STORE_CHECK(SameDirectory(writer->Directory(), directory) && writer->FileBytes() == bytes && !writer->IsSealed());
+	}
+
+	void MultiDeviceCrashRecovery(TestState& state, const TempDirectory& root)
+	{
+		const Fixture fixture = TwoDeviceFixture();
+		const UInkCanvas a1 = OnDevice(fixture.Page(86, 0, 1), 3);
+		const UInkCanvas b1 = OnDevice(fixture.Page(86, 0, 2), 4);
+		const UInkCanvas a2 = OnDevice(fixture.Page(86, 0, 3), 3);
+		const UInkCanvas b2 = OnDevice(fixture.Page(86, 0, 4), 4);
+		const std::array<UInkContent, 1> piece{ ContinuationInk(3, 4) };
+		const UInkCanvas identityA = Identity(a2);
+		const UInkCanvas identityB = Identity(b2);
+		const std::array parts{ UInkContentAppend{ &identityA, piece }, UInkContentAppend{ &identityB, piece } };
+		{
+			UInkStoreWriteResult created;
+			const auto path = root.At(L"multi-device-recovery.uink");
+			auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension, std::array{ a1, b1 }, created);
+			STORE_REQUIRE(created.success && writer);
+			// L4 在多画布写入前登记起点（FileBytes()），恢复时截到登记起点。
+			const uint64_t pageStart = writer->FileBytes();
+			STORE_REQUIRE(writer->AppendPage(std::array{ a2, b2 }).success);
+			const uint64_t pageMiddle = RangeOf(*writer, a2).offset + RangeOf(*writer, a2).length;
+			const uint64_t strokeStart = writer->FileBytes();
+			STORE_REQUIRE(writer->AppendContent(parts).success);
+			const uint64_t strokeMiddle = RangeOf(*writer, b2).offset + RangeOf(*writer, b2).length;
+			const uint64_t strokeEnd = writer->FileBytes();
+			writer->Close();
+
+			// 整页两设备写到一半：截到登记起点，两个设备都回到上一版本。
+			STORE_CHECK(PrefixHas(ReadUInkStoreFilePrefix(path, pageStart), a1, b1));
+			// 不截断时停在两画布之间会得到“主屏新版、副屏旧版”，跨设备撤回组被拆开——所以必须写前登记。
+			STORE_CHECK(PrefixHas(ReadUInkStoreFilePrefix(path, pageMiddle), a2, b1));
+			// 跨屏一笔写到一半：截到登记起点，两段都没有。
+			STORE_CHECK(PrefixHas(ReadUInkStoreFilePrefix(path, strokeStart), a2, b2));
+			// 不截断时停在两段之间只剩副屏一段（半笔）。
+			STORE_CHECK(PrefixHas(ReadUInkStoreFilePrefix(path, strokeMiddle), a2, WithInk(b2, 3, 4)));
+			// 写完：两段都有。
+			STORE_CHECK(PrefixHas(ReadUInkStoreFilePrefix(path, strokeEnd), WithInk(a2, 3, 4), WithInk(b2, 3, 4)));
+		}
+		{
+			// 短写或 Flush 失败：多个画布一起回截，目录与文件长度不变，写入器仍可用。
+			UInkStoreWriteResult created;
+			const auto path = root.At(L"multi-device-rollback.uink");
+			auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension, std::array{ a2, b2 }, created);
+			STORE_REQUIRE(created.success && writer);
+			const auto directory = writer->Directory();
+			const uint64_t bytes = writer->FileBytes();
+			{
+				const ScopedFaults injected({ .shortWrite = true });
+				STORE_CHECK(!writer->AppendPage(std::array{ a1, b1 }).success);
+			}
+			{
+				const ScopedFaults injected({ .failFlush = true });
+				STORE_CHECK(!writer->AppendContent(parts).success);
+			}
+			{
+				const ScopedFaults injected({ .shortWrite = true });
+				STORE_CHECK(!writer->AppendContent(parts).success);
+			}
+			const auto observed = ReadBytes(path);
+			STORE_CHECK(observed && observed->size() == bytes && writer->FileBytes() == bytes);
+			STORE_CHECK(!writer->IsSealed() && SameDirectory(writer->Directory(), directory));
+			STORE_CHECK(writer->AppendContent(parts).success);
+			{
+				const ScopedFaults injected({ .failFlush = true, .failTruncate = true });
+				STORE_CHECK(!writer->AppendPage(std::array{ a1, b1 }).success);
+			}
+			STORE_CHECK(writer->IsSealed() && writer->IsTailUnconfirmed());
+		}
+	}
+
+	void MultiDeviceCompact(TestState& state, const TempDirectory& root)
+	{
+		const Fixture fixture = TwoDeviceFixture();
+		const UInkCanvas a1 = OnDevice(fixture.Page(87, 0, 1), 3);
+		const UInkCanvas b1 = OnDevice(fixture.Page(87, 0, 2), 4);
+		const UInkCanvas c1 = OnDevice(fixture.Page(88, 1, 3), 4);
+		const UInkCanvas a2 = OnDevice(fixture.Page(87, 0, 4), 3);
+		const UInkCanvas b2 = OnDevice(fixture.Page(87, 0, 5), 4);
+		UInkStoreWriteResult created;
+		const auto path = root.At(L"multi-device-compact.uink");
+		auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension, std::array{ a1, b1 }, created);
+		STORE_REQUIRE(created.success && writer);
+		STORE_REQUIRE(writer->AppendPage(c1).success);
+		const uint64_t replaced = RangeOf(*writer, a1).length + RangeOf(*writer, b1).length;
+		STORE_REQUIRE(writer->AppendPage(std::array{ a2, b2 }).success);
+		const auto before = ReadBytes(path);
+		STORE_REQUIRE(before);
+		const UInkPageDirectory oldDirectory = writer->Directory();
+		const uint64_t superseded = writer->SupersededBytes();
+		STORE_CHECK(superseded == replaced);
+
+		const auto compacted = writer->Compact();
+		STORE_REQUIRE(compacted.success && compacted.replacementCommitted);
+		const auto after = ReadBytes(path);
+		STORE_REQUIRE(after && after->size() == writer->FileBytes() && before->size() - after->size() == superseded);
+		STORE_REQUIRE(writer->Directory().pages.size() == 3);
+		// 按页号、再按写入顺序：第 0 页主屏、副屏，然后第 1 页；每个设备画布原样复制。
+		const std::array order{ &a2, &b2, &c1 };
+		uint64_t offset = writer->Directory().pages.find(KeyOf(a2))->second.offset;
+		for (const UInkCanvas* canvas : order)
+		{
+			const auto oldRange = oldDirectory.pages.find(KeyOf(*canvas));
+			const auto newRange = writer->Directory().pages.find(KeyOf(*canvas));
+			STORE_REQUIRE(oldRange != oldDirectory.pages.end() && newRange != writer->Directory().pages.end());
+			STORE_CHECK(newRange->second.offset == offset);
+			STORE_CHECK(std::ranges::equal(PageBytes(*before, oldRange->second), PageBytes(*after, newRange->second)));
+			STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(*canvas)), *canvas));
+			offset += newRange->second.length;
+		}
+		STORE_CHECK(offset == writer->FileBytes());
+		STORE_CHECK(writer->Directory().lastPageGuid == c1.pageGuid && writer->Directory().lastDeviceGuid == c1.deviceGuid);
+		const auto full = ReadUInkStoreFile(path);
+		STORE_REQUIRE(full.status == UInkReadStatus::Complete && full.document && full.document->headerExtension);
+		// pageNum 按不同 pageGuid 计（同一页跨设备只计一次）。
+		STORE_CHECK(full.document->header.pageNum == 2 && full.document->header.deviceNum == 2);
+		STORE_CHECK(full.document->headerExtension->devices.size() == 2 && full.document->canvases.size() == 3);
+
+		// 整理后照常续接：末尾 C 单段续接，A、B 跨屏一笔都要搬页。
+		const std::array<UInkContent, 1> piece{ ContinuationInk(3, 4) };
+		STORE_CHECK(writer->AppendContent(Identity(c1), piece).success);
+		const UInkCanvas identityA = Identity(a2);
+		const UInkCanvas identityB = Identity(b2);
+		STORE_REQUIRE(writer->AppendContent(std::array{ UInkContentAppend{ &identityA, piece },
+			UInkContentAppend{ &identityB, piece } }).success);
+		STORE_CHECK(writer->Directory().lastDeviceGuid == b2.deviceGuid);
+		STORE_CHECK(PrefixHas(ReadUInkStoreFile(path), WithInk(a2, 3, 4), WithInk(b2, 3, 4)));
+	}
+
+	void RewriteReplacesDeviceTable(TestState& state, const TempDirectory& root)
+	{
+		// 单屏文件 → 接入副屏、主屏分辨率变化：整文件重写，设备 GUID 不变，新增副屏画布。
+		const Fixture single;
+		Fixture two = TwoDeviceFixture();
+		two.header.time = 5678;
+		two.extension->devices.front().geometry = UInkDisplayDevice{ 0, 0, 3840, 2160 };
+		const UInkCanvas p1 = single.Page(89, 0, 1);
+		const UInkCanvas p2 = single.Page(90, 1, 2);
+		const UInkCanvas p1b = OnDevice(single.Page(89, 0, 3), 4);
+		const std::array<UInkContent, 1> piece{ ContinuationInk(3, 4) };
+		const auto path = root.At(L"rewrite-device-table.uink");
+		UInkStoreWriteResult created;
+		auto writer = single.Create(path, p1, created);
+		STORE_REQUIRE(created.success && writer);
+		STORE_REQUIRE(writer->AppendPage(p2).success);
+		STORE_REQUIRE(writer->AppendContent(Identity(p2), piece).success);
+		const UInkCanvas p2Stored = WithInk(p2, 3, 4);
+		const auto oldBytes = ReadBytes(path);
+		const auto oldDirectory = writer->Directory();
+		const size_t files = root.Files().size();
+		STORE_REQUIRE(oldBytes);
+		// 旧设备表下副屏画布不被接受。
+		STORE_CHECK(!writer->AppendPage(p1b).success);
+
+		STORE_REQUIRE(writer->BeginRewrite(two.header, two.extension).success);
+		STORE_CHECK(writer->IsRewriting() && root.Files().size() == files + 1);
+		// 进行中：原文件不接受写入与整理，但可读出未加载页。
+		STORE_CHECK(!writer->AppendPage(p1).success && !writer->RelocatePage(p1.pageGuid).success);
+		STORE_CHECK(!writer->AppendContent(Identity(p2), std::array<UInkContent, 1>{ ContinuationInk(4, 5) }).success);
+		STORE_CHECK(!writer->Compact().success && !writer->BeginRewrite(two.header, two.extension).success);
+		const auto unloaded = ReadUInkPage(path, writer->Directory(), p2.pageGuid);
+		STORE_REQUIRE(ReadMatches(unloaded, p2Stored));
+		STORE_REQUIRE(writer->RewriteCanvas(p1).success);
+		STORE_REQUIRE(writer->RewriteCanvas(p1b).success);
+		STORE_REQUIRE(writer->RewriteCanvas(unloaded.document->canvases.front()).success);
+		STORE_CHECK(ReadBytes(path) == oldBytes && SameDirectory(writer->Directory(), oldDirectory));
+		const auto committed = writer->CommitRewrite();
+		STORE_REQUIRE(committed.success && committed.replacementCommitted &&
+			committed.reopen == UInkStoreCompactReopen::Succeeded);
+		STORE_CHECK(!writer->IsRewriting() && !writer->IsSealed() && writer->Path() == path);
+		STORE_CHECK(writer->SupersededBytes() == 0 && root.Files().size() == files);
+
+		// 新文件字节：新 Header（pageNum = 2 个不同页、deviceNum = 2）+ 新 Header Extension + 各画布依次编码。
+		UInkHeader expectedHeader = two.header;
+		expectedHeader.pageNum = 2;
+		expectedHeader.deviceNum = 2;
+		expectedHeader.workspaceNum = 1;
+		auto expected = EncodeUInkHeaderPrefix(expectedHeader, two.extension).bytes;
+		for (const UInkCanvas* canvas : { &p1, &p1b, &p2Stored })
+		{
+			const auto page = EncodeUInkPage(*canvas, false, false).bytes;
+			expected.insert(expected.end(), page.begin(), page.end());
+		}
+		STORE_CHECK(ReadBytes(path) == expected);
+		const auto full = ReadUInkStoreFile(path);
+		STORE_REQUIRE(full.status == UInkReadStatus::Complete && full.document && full.document->headerExtension);
+		STORE_CHECK(full.document->header.pageNum == 2 && full.document->header.deviceNum == 2 &&
+			full.document->header.time == 5678 && full.document->headerExtension->devices.size() == 2);
+		const auto* primary = std::get_if<UInkDisplayDevice>(&full.document->headerExtension->devices.front().geometry);
+		STORE_CHECK(primary && primary->width == 3840 && primary->height == 2160);
+		STORE_CHECK(writer->Directory().pages.size() == 3 && writer->Directory().lastPageGuid == p2.pageGuid);
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(p1b)), p1b));
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), p2.pageGuid), p2Stored));
+
+		// 提交后按新设备表照常写：副屏新画布、跨屏续接、整理。
+		STORE_CHECK(writer->AppendPage(OnDevice(p2, 4)).success);
+		const UInkCanvas identity1 = Identity(p1);
+		const UInkCanvas identity1b = Identity(p1b);
+		STORE_CHECK(writer->AppendContent(std::array{ UInkContentAppend{ &identity1, piece },
+			UInkContentAppend{ &identity1b, piece } }).success);
+		STORE_CHECK(writer->Compact().success);
+		STORE_CHECK(PrefixHas(ReadUInkStoreFile(path), WithInk(p1, 3, 4), WithInk(p1b, 3, 4)));
+	}
+
+	void RewriteFailuresKeepOriginal(TestState& state, const TempDirectory& root)
+	{
+		const Fixture fixture = TwoDeviceFixture();
+		const UInkCanvas a = OnDevice(fixture.Page(91, 0, 1), 3);
+		const UInkCanvas b = OnDevice(fixture.Page(91, 0, 2), 4);
+		const auto path = root.At(L"rewrite-failures-keep.uink");
+		UInkStoreWriteResult created;
+		auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension, std::array{ a, b }, created);
+		STORE_REQUIRE(created.success && writer);
+		const auto bytes = ReadBytes(path);
+		const auto directory = writer->Directory();
+		const size_t files = root.Files().size();
+		STORE_REQUIRE(bytes);
+		const auto unchanged = [&]
+		{
+			return !writer->IsRewriting() && ReadBytes(path) == bytes && root.Files().size() == files &&
+				SameDirectory(writer->Directory(), directory);
+		};
+
+		// 放弃：删除临时文件。
+		STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+		STORE_REQUIRE(writer->RewriteCanvas(a).success);
+		writer->AbortRewrite();
+		STORE_CHECK(unchanged());
+		// 任一画布不合格（未登记设备、重复画布）即放弃整次重写，之后提交无效。
+		for (const UInkCanvas& invalid : { OnDevice(a, 9), a })
+		{
+			STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+			STORE_REQUIRE(writer->RewriteCanvas(a).success);
+			STORE_CHECK(!writer->RewriteCanvas(invalid).success);
+			STORE_CHECK(!writer->CommitRewrite().success && unchanged());
+		}
+		// 没有画布不提交；未开始时 RewriteCanvas / CommitRewrite 失败。
+		STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+		STORE_CHECK(!writer->CommitRewrite().success && unchanged());
+		STORE_CHECK(!writer->RewriteCanvas(a).success && !writer->CommitRewrite().replacementCommitted);
+		// 临时文件写入失败。
+		STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+		{
+			const ScopedFaults injected({ .shortWrite = true });
+			STORE_CHECK(!writer->RewriteCanvas(a).success);
+		}
+		STORE_CHECK(unchanged());
+		// 替换失败：原文件与目录保留，重开原文件后照常写入。
+		STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+		STORE_REQUIRE(writer->RewriteCanvas(a).success && writer->RewriteCanvas(b).success);
+		{
+			const ScopedFaults injected({ .failMove = true });
+			const auto failed = writer->CommitRewrite();
+			STORE_CHECK(!failed.success && !failed.replacementCommitted &&
+				failed.reopen == UInkStoreCompactReopen::Succeeded);
+		}
+		STORE_CHECK(unchanged() && !writer->IsSealed());
+		// 关闭即放弃。
+		STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+		STORE_REQUIRE(writer->RewriteCanvas(a).success);
+		writer->Close();
+		STORE_CHECK(!writer->IsRewriting() && ReadBytes(path) == bytes && root.Files().size() == files);
+		STORE_CHECK(!writer->BeginRewrite(fixture.header, fixture.extension).success);
+
+		// 替换已提交但重开失败：目录指向新文件，写入器封闭。
+		const auto reopenPath = root.At(L"rewrite-reopen-failure.uink");
+		auto reopenWriter = UInkPagedFileWriter::Create(reopenPath, fixture.header, fixture.extension, std::array{ a }, created);
+		STORE_REQUIRE(created.success && reopenWriter);
+		STORE_REQUIRE(reopenWriter->BeginRewrite(fixture.header, fixture.extension).success);
+		STORE_REQUIRE(reopenWriter->RewriteCanvas(a).success && reopenWriter->RewriteCanvas(b).success);
+		{
+			const ScopedFaults injected({ .failReopen = true });
+			const auto reopened = reopenWriter->CommitRewrite();
+			STORE_CHECK(!reopened.success && reopened.replacementCommitted &&
+				reopened.reopen == UInkStoreCompactReopen::Failed);
+		}
+		STORE_CHECK(reopenWriter->IsSealed() && reopenWriter->Directory().pages.size() == 2);
+		STORE_CHECK(PrefixHas(ReadUInkStoreFile(reopenPath), a, b));
+	}
+
+	void RewriteImplicitToExplicitDevice(TestState& state, const TempDirectory& root)
+	{
+		// 旧隐式设备文件：重写为显式设备后，旧画布补上设备 GUID。
+		const Fixture pages;
+		Fixture implicitFile;
+		implicitFile.extension->devices.clear();
+		auto first = pages.Page(92, 0, 1);
+		first.deviceGuid.reset();
+		const auto path = root.At(L"rewrite-implicit-device.uink");
+		UInkStoreWriteResult created;
+		auto writer = implicitFile.Create(path, first, created);
+		STORE_REQUIRE(created.success && writer && writer->Directory().context.usesImplicitDevice);
+		STORE_CHECK(writer->Directory().pages.find(first.pageGuid.Bytes())->first.deviceGuid == std::nullopt);
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), UInkPageKey(first.pageGuid, std::nullopt)), first));
+		// 隐式设备文件不接受带 deviceGuid 的画布。
+		STORE_CHECK(!writer->AppendPage(pages.Page(92, 0, 2)).success);
+
+		const Fixture explicitFile = TwoDeviceFixture();
+		STORE_REQUIRE(writer->BeginRewrite(explicitFile.header, explicitFile.extension).success);
+		STORE_CHECK(!writer->RewriteCanvas(first).success && !writer->IsRewriting()); // 显式设备表下缺 deviceGuid
+		STORE_REQUIRE(writer->BeginRewrite(explicitFile.header, explicitFile.extension).success);
+		const UInkCanvas migrated = OnDevice(first, 3);
+		STORE_REQUIRE(writer->RewriteCanvas(migrated).success);
+		STORE_REQUIRE(writer->CommitRewrite().success);
+		STORE_CHECK(!writer->Directory().context.usesImplicitDevice);
+		STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), KeyOf(migrated)), migrated));
+		STORE_CHECK(writer->AppendPage(OnDevice(first, 4)).success);
+		const auto full = ReadUInkStoreFile(path);
+		STORE_CHECK(full.document && full.document->canvases.size() == 2 && full.document->header.deviceNum == 2);
+	}
+
+	void SingleDeviceBytesCanonical(TestState& state, const TempDirectory& root)
+	{
+		// 单设备（显式与隐式）文件经 Create / AppendPage / AppendContent / RelocatePage 后的字节，
+		// 与各对象独立编码后拼接完全一致：多屏 8 不改变单设备写出的字节。
+		for (const bool implicitDevice : { false, true })
+		{
+			const Fixture pages;
+			Fixture fixture;
+			if (implicitDevice) fixture.extension->devices.clear();
+			auto first = pages.Page(93, 0, 1);
+			auto second = pages.Page(94, 1, 2);
+			if (implicitDevice)
+			{
+				first.deviceGuid.reset();
+				second.deviceGuid.reset();
+			}
+			const std::array<UInkContent, 1> stroke{ ContinuationInk(3, 4) };
+			const auto path = root.At(implicitDevice ? L"single-device-implicit.uink" : L"single-device-explicit.uink");
+			UInkStoreWriteResult created;
+			auto writer = fixture.Create(path, first, created);
+			STORE_REQUIRE(created.success && writer);
+			STORE_REQUIRE(writer->AppendPage(second).success);
+			STORE_REQUIRE(writer->AppendContent(Identity(second), stroke).success);
+			STORE_REQUIRE(writer->RelocatePage(first.pageGuid).success);
+			STORE_REQUIRE(writer->AppendContent(Identity(first), stroke).success);
+
+			UInkHeader header = fixture.header;
+			header.pageNum = 1;
+			header.deviceNum = 1;
+			header.workspaceNum = 1;
+			std::vector<std::byte> expected = EncodeUInkHeaderPrefix(header, fixture.extension).bytes;
+			const auto append = [&](const std::vector<std::byte>& bytes)
+			{
+				expected.insert(expected.end(), bytes.begin(), bytes.end());
+			};
+			const auto firstBytes = EncodeUInkPage(first, false, implicitDevice).bytes;
+			const auto strokeBytes = EncodeUInkContentBlocks(stroke, 3, 3, false).bytes;
+			append(firstBytes);
+			append(EncodeUInkPage(second, false, implicitDevice).bytes);
+			append(strokeBytes);
+			append(firstBytes);
+			append(strokeBytes);
+			STORE_CHECK(ReadBytes(path) == expected);
+			STORE_CHECK(writer->Directory().pages.size() == 2 && writer->Directory().lastPageGuid == first.pageGuid &&
+				writer->Directory().lastDeviceGuid == first.deviceGuid);
+			STORE_CHECK(ReadMatches(ReadUInkPage(path, writer->Directory(), first.pageGuid), WithInk(first, 3, 4)));
+		}
+	}
+	// ---- 多屏 8 复审修正 ----
+
+	void PageIndexConsistency(TestState& state, const TempDirectory& root)
+	{
+		// 同一页的各设备画布共用 pageIndex：重写与多画布追加都拒绝不一致（与写入顺序无关）。
+		const Fixture fixture = TwoDeviceFixture();
+		const UInkCanvas a = OnDevice(fixture.Page(101, 0, 1), 3);
+		const UInkCanvas b = OnDevice(fixture.Page(101, 0, 2), 4);
+		const auto path = root.At(L"page-index-consistency.uink");
+		UInkStoreWriteResult created;
+		auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension, std::array{ a, b }, created);
+		STORE_REQUIRE(created.success && writer);
+		const auto files = root.Files();
+		const auto bytes = ReadBytes(path);
+		STORE_REQUIRE(bytes);
+		auto moved = b;
+		moved.pageIndex = 5;
+		for (const bool movedFirst : { false, true })
+		{
+			STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+			STORE_REQUIRE(writer->RewriteCanvas(movedFirst ? moved : a).success);
+			const auto conflict = writer->RewriteCanvas(movedFirst ? a : moved);
+			STORE_CHECK(!conflict.success && conflict.failureStage && std::string_view(conflict.failureStage) == "canvas.pageIndex");
+			STORE_CHECK(!writer->IsRewriting() && root.Files() == files && ReadBytes(path) == bytes);
+		}
+		// 多画布追加：批内不一致、与文件中未被替代的同页画布不一致都拒绝；整页一起改页号可以。
+		auto movedA = a;
+		movedA.pageIndex = 5;
+		STORE_CHECK(!writer->AppendPage(std::array{ a, moved }).success);
+		STORE_CHECK(!writer->AppendPage(moved).success);
+		STORE_CHECK(ReadBytes(path) == bytes);
+		STORE_REQUIRE(writer->AppendPage(std::array{ movedA, moved }).success);
+		STORE_CHECK(RangeOf(*writer, a).pageIndex == 5 && RangeOf(*writer, b).pageIndex == 5);
+	}
+
+	void ReopenedFileIdentityVerified(TestState& state, const TempDirectory& root)
+	{
+		// 整理与重写替换后按路径重开：身份不符时封闭写入器并报告，替换仍算已提交。
+		const Fixture fixture = TwoDeviceFixture();
+		const UInkCanvas a = OnDevice(fixture.Page(102, 0, 1), 3);
+		const UInkCanvas b = OnDevice(fixture.Page(102, 0, 2), 4);
+		for (const bool rewrite : { false, true })
+		{
+			const auto path = root.At(rewrite ? L"reopen-identity-rewrite.uink" : L"reopen-identity-compact.uink");
+			UInkStoreWriteResult created;
+			auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension, std::array{ a, b }, created);
+			STORE_REQUIRE(created.success && writer);
+			STORE_REQUIRE(writer->AppendPage(a).success);
+			if (rewrite)
+			{
+				STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+				STORE_REQUIRE(writer->RewriteCanvas(a).success && writer->RewriteCanvas(b).success);
+			}
+			UInkStoreCompactResult result;
+			{
+				const ScopedFaults injected({ .failReopenIdentity = true });
+				result = rewrite ? writer->CommitRewrite() : writer->Compact();
+			}
+			STORE_CHECK(!result.success && result.replacementCommitted && result.reopen == UInkStoreCompactReopen::Failed &&
+				result.reopenSystemError == ERROR_FILE_INVALID && result.failureStage &&
+				std::string_view(result.failureStage) == (rewrite ? "rewrite.reopenIdentity" : "compact.reopenIdentity"));
+			STORE_CHECK(writer->IsSealed() && !writer->AppendPage(a).success);
+			// 替换进去的文件本身完整。
+			STORE_CHECK(PrefixHas(ReadUInkStoreFile(path), a, b));
+		}
+		// 没有注入时身份一致，整理照常重开。
+		const auto path = root.At(L"reopen-identity-ok.uink");
+		UInkStoreWriteResult created;
+		auto writer = UInkPagedFileWriter::Create(path, fixture.header, fixture.extension, std::array{ a, b }, created);
+		STORE_REQUIRE(created.success && writer && writer->AppendPage(a).success);
+		STORE_CHECK(writer->Compact().success && !writer->IsSealed() && writer->AppendPage(b).success);
+	}
+
+	void LeftoverTempRetried(TestState& state, const TempDirectory& root)
+	{
+		// 临时文件删不掉时写入器保留所有权：之后的放弃重写、整理与关闭时再删，仍删不掉就报告。
+		const Fixture fixture;
+		const UInkCanvas page = fixture.Page(103, 0, 1);
+		const auto path = root.At(L"leftover-temp-retried.uink");
+		UInkStoreWriteResult created;
+		auto writer = fixture.Create(path, page, created);
+		STORE_REQUIRE(created.success && writer && writer->AppendPage(page).success);
+		const auto files = root.Files();
+		{
+			const ScopedFaults injected({ .failFlush = true, .failDeleteTemp = true });
+			const auto failed = writer->Compact();
+			STORE_CHECK(!failed.success && HasDiagnostic(failed, UInkDiagnosticCode::IoError));
+			STORE_CHECK(root.Files().size() == files.size() + 1);
+			// 仍被占用：放弃重写时再删失败并报告。
+			const auto stillBusy = writer->AbortRewrite();
+			STORE_CHECK(!stillBusy.success && stillBusy.failureStage &&
+				std::string_view(stillBusy.failureStage) == "temp.cleanup" && root.Files().size() == files.size() + 1);
+		}
+		const auto cleaned = writer->AbortRewrite();
+		STORE_CHECK(cleaned.success && cleaned.diagnostics.empty() && root.Files() == files);
+
+		// 重写放弃时删不掉：关闭时再删。
+		STORE_REQUIRE(writer->BeginRewrite(fixture.header, fixture.extension).success);
+		STORE_REQUIRE(writer->RewriteCanvas(page).success);
+		{
+			const ScopedFaults injected({ .failDeleteTemp = true });
+			const auto aborted = writer->AbortRewrite();
+			STORE_CHECK(!aborted.success && !writer->IsRewriting() && root.Files().size() == files.size() + 1);
+		}
+		writer->Close();
+		STORE_CHECK(root.Files() == files);
+	}
 }
 
 int RunUInkStoreTests()
@@ -1669,7 +2333,18 @@ int RunUInkStoreTests()
 		{ "PageRejectsRecognizedSecondCanvas", PageRejectsRecognizedSecondCanvas },
 		{ "CompactUpdatesContinuation", CompactUpdatesContinuation },
 		{ "StreamVersionsAndFullKey", StreamVersionsAndFullKey },
-		{ "StreamPageBoundary", StreamPageBoundary }
+		{ "StreamPageBoundary", StreamPageBoundary },
+		{ "MultiDeviceWholePageWrites", MultiDeviceWholePageWrites },
+		{ "MultiDeviceAppendContent", MultiDeviceAppendContent },
+		{ "MultiDeviceCrashRecovery", MultiDeviceCrashRecovery },
+		{ "MultiDeviceCompact", MultiDeviceCompact },
+		{ "RewriteReplacesDeviceTable", RewriteReplacesDeviceTable },
+		{ "RewriteFailuresKeepOriginal", RewriteFailuresKeepOriginal },
+		{ "RewriteImplicitToExplicitDevice", RewriteImplicitToExplicitDevice },
+		{ "SingleDeviceBytesCanonical", SingleDeviceBytesCanonical },
+		{ "PageIndexConsistency", PageIndexConsistency },
+		{ "ReopenedFileIdentityVerified", ReopenedFileIdentityVerified },
+		{ "LeftoverTempRetried", LeftoverTempRetried }
 	};
 	TestState setup{ "TempDirectory" };
 	TempDirectory root;

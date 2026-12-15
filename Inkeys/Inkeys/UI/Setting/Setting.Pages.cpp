@@ -2101,11 +2101,14 @@ namespace Inkeys::UI::Setting::Design
 		return changed;
 	}
 
-	// 显示器页：顶部提示多显示器绘图暂不支持，随后每台显示器一张只读信息卡。
-	static void RenderWindowDisplay()
+	// 显示器页：顶部是“启用多显示器绘图”（重启生效），随后每台显示器一张只读信息卡。
+	static void RenderWindowDisplay(GeneralDraft& draft, GeneralEvents& events)
 	{
 		const auto& keys = I18nKey.SettingsUI.Monitor;
-		Notice("##multi-monitor-notice", IA(keys.MultiMonitorNotice.N).c_str(), IA(keys.MultiMonitorNotice.E).c_str());
+		SectionHeader(IA(keys.DrawingSection).c_str());
+		events.multiMonitorDrawingChanged = ToggleRow("multi-monitor-drawing", IA(keys.MultiMonitorDrawing.N).c_str(),
+			IA(keys.MultiMonitorDrawing.E).c_str(), "\uf4c3", draft.multiMonitorDrawing,
+			IA(I18nKey.SettingsUI.Design.RestartRequired).c_str());
 		SectionHeader(IA(keys.Section).c_str());
 		// 快照是显示模块的只读缓存，设置帧内不枚举 Shell/EDID；显示器变化后下一帧随新快照刷新。
 		const auto snapshot = Inkeys::Display::GetSnapshot();
@@ -2201,7 +2204,7 @@ namespace Inkeys::UI::Setting::Design
 		case Section::WindowPresentationScene: RenderWindowPresentationScene(draft, events); break;
 		case Section::WindowBehavior: RenderWindowBehavior(draft, events); break;
 		case Section::LogsLog: RenderLogs(draft, events); break;
-		case Section::WindowDisplay: RenderWindowDisplay(); break;
+		case Section::WindowDisplay: RenderWindowDisplay(draft, events); break;
 		default:
 			if (destination.page == PageId::Keys) RenderKeyShortcuts(draft, events);
 			break;

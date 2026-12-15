@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -2926,8 +2927,8 @@ void TestAppendReplaceAndLoad(TestState& test, const TempDirectory& root)
 		directory.context.usesImplicitWorkspace = directory.context.headerExtension->workspaces.empty();
 		const auto readPages = [&](uint64_t secondPageOffset)
 		{
-			directory.pages.insert_or_assign(Guid(2).Bytes(), UInkPageRange{ secondPageOffset, seeds[1].pageBytes, 2 });
-			directory.pages.insert_or_assign(Guid(1).Bytes(),
+			directory.pages.insert_or_assign(UInkPageKey(Guid(2), std::nullopt), UInkPageRange{ secondPageOffset, seeds[1].pageBytes, 2 });
+			directory.pages.insert_or_assign(UInkPageKey(Guid(1), std::nullopt),
 				UInkPageRange{ secondPageOffset + seeds[1].pageBytes, saved->pageBytes, 7 });
 			return std::array{ ReadUInkPage(path, directory, Guid(2)), ReadUInkPage(path, directory, Guid(1)) };
 		};
@@ -3778,6 +3779,470 @@ void TestAppendReplaceAndLoad(TestState& test, const TempDirectory& root)
 		}
 		PAGED_CHECK(wake.count == 3);
 	}
+	// ---- 多屏 8：一页多设备画布（L4） ----
+
+	std::vector<Draw3UInkDisplayDevice> Displays(uint32_t primaryWidth = 1920)
+	{
+		return {
+			{ Guid(0xd1), "edid:primary", 0, 0, primaryWidth, 1080, 1.0f },
+			{ Guid(0xd2), "edid:secondary", static_cast<int32_t>(primaryWidth), 0, 1280, 1024, 1.25f },
+		};
+	}
+
+	Draw3UInkCanvasSnapshot OnDevice(Draw3UInkCanvasSnapshot page, uint8_t device)
+	{
+		page.deviceGuid = Guid(device);
+		return page;
+	}
+
+	PagedInkSaveRequest WithDevices(PagedInkSaveRequest request, std::vector<Draw3UInkCanvasSnapshot> devices)
+	{
+		request.deviceSnapshots = std::move(devices);
+		return request;
+	}
+
+	// 跨屏一笔：主画布与副屏各一段（主画布 x 为空时这一笔只在副屏）。
+	PagedInkSaveRequest CrossAppend(uint8_t id, uint32_t pageIndex, std::optional<float> primary, float secondary,
+		uint64_t base, uint64_t revision)
+	{
+		auto request = AppendRequest(id, pageIndex, Pen(primary.value_or(0)), base, revision);
+		if (!primary) request.snapshot.strokes.clear();
+		auto device = AppendRequest(id, pageIndex, Pen(secondary), base, revision).snapshot;
+		request.deviceSnapshots.push_back(OnDevice(std::move(device), 0xd2));
+		return request;
+	}
+
+	std::optional<PagedInkCompletion> LoadCompletion(PagedInkStore& store, uint8_t id, uint64_t generation)
+	{
+		if (store.Load({ Guid(id), kSlot, generation }) != PagedInkAdmission::Accepted) return std::nullopt;
+		store.Drain();
+		return store.Take();
+	}
+
+	bool PensAre(const std::vector<Draw3UInkStrokeSnapshot>& strokes, std::initializer_list<float> xs)
+	{
+		if (strokes.size() != xs.size()) return false;
+		std::size_t index = 0;
+		for (const float x : xs)
+			if (!HasPen(strokes[index++], x)) return false;
+		return true;
+	}
+
+	void UseRecoveryHooks(PagedInkStoreOptions& options, RecoveryHookLog& hooks)
+	{
+		options.recoveryContext = &hooks;
+		options.registerRecoveryFile = RecoveryHookLog::File;
+		options.registerRecoveryPending = RecoveryHookLog::Pending;
+		options.clearRecoveryPending = RecoveryHookLog::Clear;
+	}
+
+	void TestMultiDeviceFullClearAppend(TestState& test, const TempDirectory& root)
+	{
+		WakeCounter wake;
+		RecoveryHookLog hooks;
+		auto options = Options(root, wake);
+		UseRecoveryHooks(options, hooks);
+		PagedInkStore store(options);
+		// 还没有文件：设备表只用于之后建文件，主设备排第一。
+		PAGED_REQUIRE(store.SetDisplayDevices({ Displays()[1], Displays()[0] }, Guid(0xd1)));
+
+		// 整页：主画布与副屏画布随文件一次发布。
+		auto full = SaveAndTake(store, WithDevices(SavePage(Page(1, 0, 1), 1), { OnDevice(Page(1, 0, 100), 0xd2) }));
+		PAGED_REQUIRE(full && full->result == PagedInkResult::Succeeded && full->confirmedRevision == 1);
+		auto wire = ReadUInkStoreFile(store.FilePath());
+		PAGED_REQUIRE(wire.document && wire.document->canvases.size() == 2 && wire.document->headerExtension &&
+			wire.document->headerExtension->devices.size() == 2);
+		PAGED_CHECK(wire.document->header.deviceNum == 2 && wire.document->header.pageNum == 1 &&
+			wire.document->headerExtension->devices.front().guid == Guid(0xd1));
+		auto loaded = LoadCompletion(store, 1, 1);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot &&
+			loaded->deviceSnapshots.size() == 1);
+		PAGED_CHECK(loaded->snapshot->deviceGuid == Guid(0xd1) && PensAre(loaded->snapshot->strokes, { 1 }));
+		PAGED_CHECK(loaded->deviceSnapshots[0].deviceGuid == Guid(0xd2) &&
+			PensAre(loaded->deviceSnapshots[0].strokes, { 100 }) && !loaded->readDegraded);
+
+		// 跨屏一笔：两段一次续接，写前登记。
+		const int pendings = hooks.pendings;
+		const int clears = hooks.clears;
+		auto cross = SaveAndTake(store, CrossAppend(1, 0, 2.0f, 102, 1, 2));
+		PAGED_REQUIRE(cross && cross->result == PagedInkResult::Succeeded && cross->confirmedRevision == 2);
+		PAGED_CHECK(hooks.pendings == pendings + 1 && hooks.clears == clears + 1);
+		// 只在副屏的一笔：主画布不写。
+		auto secondaryOnly = SaveAndTake(store, CrossAppend(1, 0, std::nullopt, 103, 2, 3));
+		PAGED_REQUIRE(secondaryOnly && secondaryOnly->result == PagedInkResult::Succeeded && secondaryOnly->confirmedRevision == 3);
+		loaded = LoadCompletion(store, 1, 2);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot && loaded->deviceSnapshots.size() == 1);
+		PAGED_CHECK(PensAre(loaded->snapshot->strokes, { 1, 2 }) && PensAre(loaded->deviceSnapshots[0].strokes, { 100, 102, 103 }));
+		PAGED_CHECK(loaded->snapshot->strokes[0].undoId != loaded->snapshot->strokes[1].undoId);
+
+		// 副屏画布还不在文件里：交给整页写入。
+		PAGED_REQUIRE(SaveAndTake(store, SavePage(Page(2, 1, 5), 1)));
+		auto missing = SaveAndTake(store, CrossAppend(2, 1, 6.0f, 106, 1, 2));
+		PAGED_REQUIRE(missing && missing->result == PagedInkResult::Failed);
+		PAGED_CHECK(missing->error == PagedInkError::AppendBaseMismatch);
+		// 未登记的设备：写入失败、页保脏，文件不变。
+		const auto bytesBefore = CorruptPageFile::ReadBytes(store.FilePath());
+		auto unknown = SaveAndTake(store, WithDevices(SavePage(Page(2, 1, 7), 2), { OnDevice(Page(2, 1, 8), 0xd9) }));
+		PAGED_REQUIRE(unknown && unknown->result == PagedInkResult::Failed);
+		PAGED_CHECK(unknown->error == PagedInkError::FileWriteFailed &&
+			CorruptPageFile::ReadBytes(store.FilePath()) == bytesBefore);
+		auto page2 = SaveAndTake(store, WithDevices(SavePage(Page(2, 1, 7), 2), { OnDevice(Page(2, 1, 107), 0xd2) }));
+		PAGED_REQUIRE(page2 && page2->result == PagedInkResult::Succeeded);
+
+		// 整页不带副屏：副屏画布写空版本替代。
+		PAGED_REQUIRE(SaveAndTake(store, SavePage(Page(1, 0, 9), 4)));
+		loaded = LoadCompletion(store, 1, 3);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot && loaded->deviceSnapshots.size() == 1);
+		PAGED_CHECK(PensAre(loaded->snapshot->strokes, { 9 }) && loaded->deviceSnapshots[0].strokes.empty());
+
+		// Clear：每个画布以 Clear 结束，一次写入；边界只作用于主画布。
+		constexpr uint64_t boundary = 7;
+		auto clear = SaveAndTake(store, WithDevices(SavePage(BoundaryPage(1, 0, 20), 5, PagedInkRequestKind::Clear, boundary),
+			{ OnDevice(BoundaryPage(1, 0, 120), 0xd2) }));
+		PAGED_REQUIRE(clear && clear->result == PagedInkResult::Succeeded && clear->confirmedBoundary);
+		// Clear 之后：主画布只带当前区间并拼接盘上前缀；副屏带完整内容。
+		auto tail = Page(1, 0, 30);
+		tail.strokes = { Pen(30, 8), Pen(31, 8) };
+		auto afterClear = SaveAndTake(store, WithDevices(SavePage(tail, 6, PagedInkRequestKind::Full, boundary,
+			clear->confirmedBoundary), { OnDevice(BoundaryPage(1, 0, 120, 130.0f), 0xd2) }));
+		PAGED_REQUIRE(afterClear && afterClear->result == PagedInkResult::Succeeded && afterClear->confirmedBoundary);
+		loaded = LoadCompletion(store, 1, 4);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot && loaded->deviceSnapshots.size() == 1);
+		CheckIntervals(test, *loaded->snapshot, 20, 30.0f);
+		CheckIntervals(test, loaded->deviceSnapshots[0], 120, 130.0f);
+		PAGED_REQUIRE(store.LoadPreviousInterval({ { Guid(1), kSlot, 5 }, *afterClear->confirmedBoundary }) ==
+			PagedInkAdmission::Accepted);
+		store.Drain();
+		const auto previous = store.Take();
+		PAGED_REQUIRE(previous && previous->result == PagedInkResult::Succeeded && previous->snapshot &&
+			previous->deviceSnapshots.size() == 1);
+		PAGED_CHECK(PensAre(previous->snapshot->strokes, { 20, 21 }) && previous->deviceSnapshots[0].deviceGuid == Guid(0xd2));
+
+		// 准入：设备画布缺设备、重复、与主画布同设备、Clear 请求的设备画布不以 Clear 结束、Append 段为空。
+		PAGED_CHECK(store.Save(WithDevices(SavePage(Page(1, 0, 1), 7), { Page(1, 0, 2) })) == PagedInkAdmission::InvalidRequest);
+		PAGED_CHECK(store.Save(WithDevices(SavePage(Page(1, 0, 1), 7), { OnDevice(Page(1, 0, 2), 0xd2),
+			OnDevice(Page(1, 0, 3), 0xd2) })) == PagedInkAdmission::InvalidRequest);
+		PAGED_CHECK(store.Save(WithDevices(SavePage(OnDevice(Page(1, 0, 1), 0xd2), 7), { OnDevice(Page(1, 0, 2), 0xd2) })) ==
+			PagedInkAdmission::InvalidRequest);
+		PAGED_CHECK(store.Save(WithDevices(SavePage(BoundaryPage(1, 0, 20), 7, PagedInkRequestKind::Clear, 8),
+			{ OnDevice(Page(1, 0, 2), 0xd2) })) == PagedInkAdmission::InvalidRequest);
+		PAGED_CHECK(store.Save(WithDevices(SavePage(Page(3, 2, 1), 1), { OnDevice(Page(4, 2, 1), 0xd2) })) ==
+			PagedInkAdmission::InvalidRequest);
+		auto emptySegment = CrossAppend(1, 0, 1.0f, 2, 6, 7);
+		emptySegment.deviceSnapshots[0].strokes.clear();
+		PAGED_CHECK(store.Save(std::move(emptySegment)) == PagedInkAdmission::InvalidRequest);
+		PAGED_CHECK(!store.SetDisplayDevices({}, Guid(0xd1)) && !store.SetDisplayDevices(Displays(), Guid(0xd9)));
+		auto duplicate = Displays();
+		duplicate[1].guid = duplicate[0].guid;
+		PAGED_CHECK(!store.SetDisplayDevices(duplicate, Guid(0xd1)));
+		(void)TakeAll(store);
+	}
+
+	void TestMultiDeviceRewritePreservesUnloadedPages(TestState& test, const TempDirectory& root)
+	{
+		WakeCounter wake;
+		RecoveryHookLog hooks;
+		auto options = Options(root, wake);
+		UseRecoveryHooks(options, hooks);
+		PagedInkStore store(options);
+		// 单屏隐式设备文件：两页，第二页之后不再加载（模拟已驱逐的冷页）。
+		PAGED_REQUIRE(SaveAndTake(store, SavePage(Page(1, 0, 1), 1)));
+		auto cold = Page(2, 1, 40);
+		cold.strokes.push_back(Pen(50, 1));
+		PAGED_REQUIRE(SaveAndTake(store, SavePage(cold, 1)));
+		const auto path = store.FilePath();
+		auto wire = ReadUInkStoreFile(path);
+		PAGED_REQUIRE(wire.document && wire.document->usesImplicitDevice);
+
+		// 接入副屏：空闲时整文件重写，替换后重新登记文件身份。
+		const int files = hooks.files;
+		PAGED_REQUIRE(store.SetDisplayDevices(Displays(), Guid(0xd1)));
+		store.Drain();
+		PAGED_CHECK(hooks.files == files + 1 && !store.FileState().failed && store.FilePath() == path);
+		wire = ReadUInkStoreFile(path);
+		PAGED_REQUIRE(wire.status == UInkReadStatus::Complete && wire.document && !wire.document->usesImplicitDevice &&
+			wire.document->headerExtension && wire.document->headerExtension->devices.size() == 2 &&
+			wire.document->canvases.size() == 2);
+		PAGED_CHECK(wire.document->header.deviceNum == 2 && wire.document->header.pageNum == 2);
+		for (const auto& canvas : wire.document->canvases) PAGED_CHECK(canvas.deviceGuid == Guid(0xd1));
+		// 冷页原样保留，主画布归主设备。
+		auto loaded = LoadCompletion(store, 2, 1);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot);
+		PAGED_CHECK(PensAre(loaded->snapshot->strokes, { 40, 50 }) && loaded->snapshot->deviceGuid == Guid(0xd1) &&
+			loaded->deviceSnapshots.empty());
+		// 重写后可写副屏画布，逐笔续接照常。
+		PAGED_REQUIRE(SaveAndTake(store, WithDevices(SavePage(Page(1, 0, 3), 2), { OnDevice(Page(1, 0, 103), 0xd2) })));
+		auto cross = SaveAndTake(store, CrossAppend(1, 0, 4.0f, 104, 2, 3));
+		PAGED_REQUIRE(cross && cross->result == PagedInkResult::Succeeded);
+
+		// 设备表不变：不重写。
+		const int filesAfter = hooks.files;
+		PAGED_REQUIRE(store.SetDisplayDevices(Displays(), Guid(0xd1)));
+		store.Drain();
+		PAGED_CHECK(hooks.files == filesAfter);
+		// 主屏分辨率变化、新表缺副屏：下一个安全点重写；副屏仍有画布，按原几何保留。
+		PAGED_REQUIRE(store.SetDisplayDevices({ Displays(2560)[0] }, Guid(0xd1)));
+		auto next = SaveAndTake(store, CrossAppend(1, 0, 5.0f, 105, 3, 4));
+		PAGED_REQUIRE(next && next->result == PagedInkResult::Succeeded);
+		PAGED_CHECK(hooks.files == filesAfter + 1);
+		wire = ReadUInkStoreFile(path);
+		PAGED_REQUIRE(wire.document && wire.document->headerExtension && wire.document->headerExtension->devices.size() == 2);
+		const auto* primary = std::get_if<UInkDisplayDevice>(&wire.document->headerExtension->devices[0].geometry);
+		const auto* secondary = std::get_if<UInkDisplayDevice>(&wire.document->headerExtension->devices[1].geometry);
+		PAGED_CHECK(primary && primary->width == 2560 && secondary && secondary->width == 1280 &&
+			wire.document->headerExtension->devices[1].guid == Guid(0xd2));
+		loaded = LoadCompletion(store, 1, 2);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot && loaded->deviceSnapshots.size() == 1);
+		PAGED_CHECK(PensAre(loaded->snapshot->strokes, { 3, 4, 5 }) && PensAre(loaded->deviceSnapshots[0].strokes, { 103, 104, 105 }));
+		loaded = LoadCompletion(store, 2, 3);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot);
+		PAGED_CHECK(PensAre(loaded->snapshot->strokes, { 40, 50 }));
+		(void)TakeAll(store);
+	}
+
+	void TestMultiDeviceCrashBetweenDevices(TestState& test, const TempDirectory& root)
+	{
+		WakeCounter wake;
+		RecoveryHookLog hooks;
+		auto options = Options(root, wake);
+		UseRecoveryHooks(options, hooks);
+		std::wstring path;
+		uint64_t pageStart = 0;
+		uint64_t strokeStart = 0;
+		{
+			PagedInkStore store(options);
+			PAGED_REQUIRE(store.SetDisplayDevices(Displays(), Guid(0xd1)));
+			PAGED_REQUIRE(SaveAndTake(store, WithDevices(SavePage(Page(1, 0, 1), 1), { OnDevice(Page(1, 0, 100), 0xd2) })));
+			path = store.FilePath();
+			const auto fileBefore = CorruptPageFile::ReadBytes(path);
+			PAGED_REQUIRE(fileBefore);
+			// 两设备整页：写前登记的起点就是写入前的文件末尾。
+			PAGED_REQUIRE(SaveAndTake(store, WithDevices(SavePage(Page(1, 0, 2), 2), { OnDevice(Page(1, 0, 200), 0xd2) })));
+			pageStart = hooks.lastStart;
+			PAGED_CHECK(pageStart == fileBefore->size() && hooks.lastKind == 0);
+			const auto fileMiddle = CorruptPageFile::ReadBytes(path);
+			auto cross = SaveAndTake(store, CrossAppend(1, 0, 3.0f, 203, 2, 3));
+			PAGED_REQUIRE(cross && cross->result == PagedInkResult::Succeeded && fileMiddle);
+			strokeStart = hooks.lastStart;
+			PAGED_CHECK(strokeStart == fileMiddle->size());
+		}
+		const auto recovered = [&](uint64_t limit, const std::optional<UInkGuid>& primary = std::nullopt)
+		{
+			return ImportPagedInkRecoveredPages(ReadUInkStoreFilePrefix(path, limit), {}, primary);
+		};
+		// 截到整页写入的登记起点：两个设备都回到第一个版本。
+		auto pages = recovered(pageStart);
+		PAGED_REQUIRE(pages.size() == 1 && pages[0].deviceSnapshots.size() == 1);
+		PAGED_CHECK(pages[0].snapshot.deviceGuid == Guid(0xd1) && PensAre(pages[0].snapshot.strokes, { 1 }) &&
+			PensAre(pages[0].deviceSnapshots[0].strokes, { 100 }));
+		// 截到跨屏一笔的登记起点：两段都没有。
+		pages = recovered(strokeStart);
+		PAGED_REQUIRE(pages.size() == 1 && pages[0].deviceSnapshots.size() == 1);
+		PAGED_CHECK(PensAre(pages[0].snapshot.strokes, { 2 }) && PensAre(pages[0].deviceSnapshots[0].strokes, { 200 }));
+		// 完整文件：两段都有。
+		pages = recovered((std::numeric_limits<uint64_t>::max)());
+		PAGED_REQUIRE(pages.size() == 1 && pages[0].deviceSnapshots.size() == 1);
+		PAGED_CHECK(PensAre(pages[0].snapshot.strokes, { 2, 3 }) && PensAre(pages[0].deviceSnapshots[0].strokes, { 200, 203 }));
+		// 指定主设备时以它为主画布。
+		pages = recovered((std::numeric_limits<uint64_t>::max)(), Guid(0xd2));
+		PAGED_REQUIRE(pages.size() == 1 && pages[0].deviceSnapshots.size() == 1);
+		PAGED_CHECK(pages[0].snapshot.deviceGuid == Guid(0xd2) && pages[0].deviceSnapshots[0].deviceGuid == Guid(0xd1));
+	}
+
+	void TestMultiDeviceEvictionPermit(TestState& test, const TempDirectory& root)
+	{
+		WakeCounter wake;
+		WorkGate gate{ 2 };
+		PagedInkStore store(Options(root, wake), { WorkGate::BeforeWork, &gate });
+		ReleaseWork release{ gate };
+		PAGED_REQUIRE(store.SetDisplayDevices(Displays(), Guid(0xd1)));
+		auto seed = SaveAndTake(store, WithDevices(SavePage(Page(1, 0, 1), 1), { OnDevice(Page(1, 0, 100), 0xd2) }));
+		PAGED_REQUIRE(seed && seed->result == PagedInkResult::Succeeded);
+		// 确认修订覆盖页的全部画布：已确认即可驱逐。
+		const PagedInkEvictionState resident{ seed->confirmedRevision, 1 };
+		PAGED_CHECK(IsPageEvictable(resident, store.FileState()));
+		PAGED_REQUIRE(store.TryBeginEviction());
+		store.EndEviction();
+		// 两设备整页写入进行中：许可被拒，写完后重试标记放行。
+		PAGED_REQUIRE(store.Save(WithDevices(SavePage(Page(1, 0, 2), 2), { OnDevice(Page(1, 0, 200), 0xd2) })) ==
+			PagedInkAdmission::Accepted);
+		PAGED_REQUIRE(gate.entered.try_acquire_for(10s));
+		PAGED_CHECK(!store.TryBeginEviction());
+		PAGED_CHECK(!IsPageEvictable({ seed->confirmedRevision, 2 }, store.FileState()));
+		release.Release();
+		store.Drain();
+		const auto written = store.Take();
+		PAGED_REQUIRE(written && written->result == PagedInkResult::Succeeded && written->confirmedRevision == 2);
+		PAGED_CHECK(store.TakeEvictionRetry() && IsPageEvictable({ written->confirmedRevision, 2 }, store.FileState()));
+		PAGED_REQUIRE(store.TryBeginEviction());
+		store.EndEviction();
+		(void)TakeAll(store);
+	}
+
+#if defined(DRAW3_TESTING)
+	struct CorruptOnce
+	{
+		std::optional<uint64_t> offset;
+		static std::optional<uint64_t> Hook(void* context, const UInkGuid&) noexcept
+		{
+			return std::exchange(static_cast<CorruptOnce*>(context)->offset, std::nullopt);
+		}
+	};
+
+	void TestMultiDeviceDamagedSecondaryDegradesPage(TestState& test, const TempDirectory& root)
+	{
+		WakeCounter wake;
+		CorruptOnce corrupt;
+		PagedInkStoreTestHook hook;
+		hook.context = &corrupt;
+		hook.corruptOffsetBeforeRead = CorruptOnce::Hook;
+		PagedInkStore store(Options(root, wake), hook);
+		PAGED_REQUIRE(store.SetDisplayDevices(Displays(), Guid(0xd1)));
+		auto secondary = OnDevice(Page(1, 0, 100), 0xd2);
+		secondary.strokes.push_back(Pen(110, 1));
+		PAGED_REQUIRE(SaveAndTake(store, WithDevices(SavePage(Page(1, 0, 1), 1), { secondary })));
+		// 副屏画布是文件中最后一个 Canvas：把它最后一个内容块的首字节改成无效标记。
+		const auto bytes = CorruptPageFile::ReadBytes(store.FilePath());
+		const auto wire = ReadUInkStoreFile(store.FilePath());
+		PAGED_REQUIRE(bytes && wire.document && wire.document->canvases.size() == 2);
+		const auto& last = wire.document->canvases.back();
+		PAGED_REQUIRE(last.deviceGuid == Guid(0xd2) && last.content.size() == 2);
+		auto shortened = last;
+		shortened.content.pop_back();
+		const auto whole = EncodeUInkPage(last, false, false);
+		const auto head = EncodeUInkPage(shortened, false, false);
+		PAGED_REQUIRE(whole.status == UInkEncodeStatus::Success && head.status == UInkEncodeStatus::Success);
+		corrupt.offset = bytes->size() - whole.bytes.size() + head.bytes.size();
+		const auto loaded = LoadCompletion(store, 1, 1);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot &&
+			loaded->deviceSnapshots.size() == 1);
+		PAGED_CHECK(loaded->readDegraded && PensAre(loaded->snapshot->strokes, { 1 }) &&
+			PensAre(loaded->deviceSnapshots[0].strokes, { 100 }));
+	}
+#endif
+
+	void TestMultiDeviceAdoptAndRecoveredPages(TestState& test, const TempDirectory& root)
+	{
+		WakeCounter wake;
+		std::wstring oldPath;
+		{
+			PagedInkStore old(Options(root, wake));
+			PAGED_REQUIRE(old.SetDisplayDevices(Displays(), Guid(0xd1)));
+			PAGED_REQUIRE(SaveAndTake(old, WithDevices(SavePage(Page(1, 0, 1), 1), { OnDevice(Page(1, 0, 100), 0xd2) })));
+			PAGED_REQUIRE(SaveAndTake(old, SavePage(Page(2, 1, 5), 1)));
+			oldPath = old.FilePath();
+		}
+		const auto wire = ReadUInkStoreFile(oldPath);
+		PAGED_REQUIRE(wire.status == UInkReadStatus::Complete && wire.document && wire.document->canvases.size() == 3);
+		// 恢复读取按页分组。
+		const auto pages = ImportPagedInkRecoveredPages(wire);
+		PAGED_REQUIRE(pages.size() == 2 && pages[0].deviceSnapshots.size() == 1 && pages[1].deviceSnapshots.empty());
+		PAGED_CHECK(pages[0].snapshot.pageGuid == Guid(1) && PensAre(pages[0].snapshot.strokes, { 1 }) &&
+			PensAre(pages[0].deviceSnapshots[0].strokes, { 100 }) && PensAre(pages[1].snapshot.strokes, { 5 }));
+
+		// 同一设备表的新存储接管：一页的各设备画布一次写入，读回带设备画布。
+		auto options = Options(root, wake);
+		options.pageContext.implicitDevice = false;
+		options.pageContext.displays = Displays();
+		options.primaryDevice = Guid(0xd1);
+		options.adoptPages = wire.document->canvases;
+		{
+			PagedInkStore adopted(options);
+			const auto loaded = LoadCompletion(adopted, 1, 1);
+			PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot &&
+				loaded->deviceSnapshots.size() == 1);
+			PAGED_CHECK(adopted.TakeAdoptedNotice()); // 接管在 worker 处理任何请求之前完成
+			PAGED_CHECK(PensAre(loaded->snapshot->strokes, { 1 }) && PensAre(loaded->deviceSnapshots[0].strokes, { 100 }));
+			auto cross = SaveAndTake(adopted, CrossAppend(1, 0, 2.0f, 102, 1, 2));
+			PAGED_CHECK(cross && cross->result == PagedInkResult::Succeeded);
+		}
+		// 隐式设备的新存储只接管主画布。
+		auto implicitOptions = Options(root, wake);
+		implicitOptions.adoptPages = wire.document->canvases;
+		PagedInkStore implicitStore(implicitOptions);
+		const auto loaded = LoadCompletion(implicitStore, 1, 1);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot);
+		PAGED_CHECK(PensAre(loaded->snapshot->strokes, { 1 }) && !loaded->snapshot->deviceGuid && loaded->deviceSnapshots.empty());
+	}
+
+	void TestSingleDeviceStoreBytes(TestState& test, const TempDirectory& root)
+	{
+		// 没有调用 SetDisplayDevices 的单设备存储：文件字节与各对象独立编码后拼接一致（多屏 8 之前的写法）。
+		WakeCounter wake;
+		const auto options = Options(root, wake);
+		PagedInkStore store(options);
+		const auto first = Page(1, 0, 1);
+		const auto second = Page(2, 1, 40);
+		PAGED_REQUIRE(SaveAndTake(store, SavePage(first, 1)));
+		PAGED_REQUIRE(SaveAndTake(store, SavePage(second, 1)));
+		auto append = SaveAndTake(store, AppendRequest(1, 0, Pen(20), 1, 2)); // 回翻：搬页后续接
+		PAGED_REQUIRE(append && append->result == PagedInkResult::Succeeded);
+		const auto bytes = CorruptPageFile::ReadBytes(store.FilePath());
+		const auto wire = ReadUInkStoreFile(store.FilePath());
+		PAGED_REQUIRE(bytes && wire.document && wire.document->usesImplicitDevice);
+
+		auto header = MakeDraw3UInkV11FileHeader(wire.document->header.guid, options.pageContext);
+		PAGED_REQUIRE(header.status == Draw3UInkExportStatus::Success);
+		header.header.pageNum = 1;
+		header.header.time = wire.document->header.time;
+		std::string expected;
+		const auto append_ = [&](const std::vector<std::byte>& part)
+		{
+			expected.append(reinterpret_cast<const char*>(part.data()), part.size());
+		};
+		append_(EncodeUInkHeaderPrefix(header.header, header.headerExtension).bytes);
+		const auto firstCanvas = ExportDraw3PageToUInkV11(first, options.pageContext);
+		const auto secondCanvas = ExportDraw3PageToUInkV11(second, options.pageContext);
+		auto stroke = ExportDraw3PageToUInkV11(AppendRequest(1, 0, Pen(20), 1, 2).snapshot, options.pageContext);
+		PAGED_REQUIRE(firstCanvas.canvas && secondCanvas.canvas && stroke.canvas && stroke.canvas->content.size() == 1);
+		std::visit([](auto& block) { block.contentId = 1; block.undoId = 1; }, stroke.canvas->content.front());
+		const auto firstBytes = EncodeUInkPage(*firstCanvas.canvas, false, true).bytes;
+		append_(firstBytes);
+		append_(EncodeUInkPage(*secondCanvas.canvas, false, true).bytes);
+		append_(firstBytes);
+		append_(EncodeUInkContentBlocks(stroke.canvas->content, 1, 0, false).bytes);
+		PAGED_CHECK(*bytes == expected);
+		for (const auto& canvas : wire.document->canvases) PAGED_CHECK(!canvas.deviceGuid);
+		const auto loaded = LoadCompletion(store, 1, 1);
+		PAGED_REQUIRE(loaded && loaded->result == PagedInkResult::Succeeded && loaded->snapshot);
+		PAGED_CHECK(PensAre(loaded->snapshot->strokes, { 1, 20 }) && loaded->deviceSnapshots.empty());
+	}
+	void TestMultiDeviceUnconfirmedRollbackKeepsRegistration(TestState& test, const TempDirectory& root)
+	{
+		// 两设备整页写入：Flush 与回截都失败时盘上可能是半批画布；写前登记保留，恢复截到起点两个设备都回到旧版本。
+		WakeCounter wake;
+		RecoveryHookLog hooks;
+		auto options = Options(root, wake);
+		UseRecoveryHooks(options, hooks);
+		std::wstring path;
+		uint64_t start = 0;
+		{
+			PagedInkStore store(options);
+			PAGED_REQUIRE(store.SetDisplayDevices(Displays(), Guid(0xd1)));
+			PAGED_REQUIRE(SaveAndTake(store, WithDevices(SavePage(Page(1, 0, 1), 1), { OnDevice(Page(1, 0, 100), 0xd2) })));
+			path = store.FilePath();
+			const auto before = CorruptPageFile::ReadBytes(path);
+			PAGED_REQUIRE(before);
+			const int pendings = hooks.pendings;
+			const int clears = hooks.clears;
+			const int files = hooks.files;
+			{
+				const ScopedFaults fault({ .failFlush = true, .failTruncate = true });
+				auto failed = SaveAndTake(store, WithDevices(SavePage(Page(1, 0, 2), 2), { OnDevice(Page(1, 0, 200), 0xd2) }));
+				PAGED_REQUIRE(failed && failed->result == PagedInkResult::FileFailed);
+			}
+			start = hooks.lastStart;
+			PAGED_CHECK(hooks.pendings == pendings + 1 && start == before->size());
+			// 登记没有被清除，也没有被重新登记文件身份覆盖。
+			store.RequestOrderedCompact();
+			store.Drain();
+			PAGED_CHECK(hooks.clears == clears && hooks.files == files && !store.RecoveryPendingSettled());
+			PAGED_CHECK(store.FileState().tailUnconfirmed && store.FileState().failed);
+		}
+		const auto pages = ImportPagedInkRecoveredPages(ReadUInkStoreFilePrefix(path, start));
+		PAGED_REQUIRE(pages.size() == 1 && pages[0].deviceSnapshots.size() == 1);
+		PAGED_CHECK(PensAre(pages[0].snapshot.strokes, { 1 }) && PensAre(pages[0].deviceSnapshots[0].strokes, { 100 }));
+	}
 }
 
 int RunPagedInkStorePresentationChild(const wchar_t* root)
@@ -3903,6 +4368,16 @@ int RunPagedInkStoreTests()
 		{ "PresentationIndependentWriters", TestPresentationIndependentWriters },
 		{ "PresentationNaming", TestPresentationNaming },
 		{ "PresentationReservedDeviceNames", TestPresentationReservedDeviceNames },
+		{ "MultiDeviceFullClearAppend", TestMultiDeviceFullClearAppend },
+		{ "MultiDeviceRewritePreservesUnloadedPages", TestMultiDeviceRewritePreservesUnloadedPages },
+		{ "MultiDeviceCrashBetweenDevices", TestMultiDeviceCrashBetweenDevices },
+		{ "MultiDeviceEvictionPermit", TestMultiDeviceEvictionPermit },
+#if defined(DRAW3_TESTING)
+		{ "MultiDeviceDamagedSecondaryDegradesPage", TestMultiDeviceDamagedSecondaryDegradesPage },
+#endif
+		{ "MultiDeviceAdoptAndRecoveredPages", TestMultiDeviceAdoptAndRecoveredPages },
+		{ "SingleDeviceStoreBytes", TestSingleDeviceStoreBytes },
+		{ "MultiDeviceUnconfirmedRollbackKeepsRegistration", TestMultiDeviceUnconfirmedRollbackKeepsRegistration },
 	};
 	int failures = RunPagedInkSaveSnapshotLifetimeTests();
 	for (const auto& [name, run] : cases)

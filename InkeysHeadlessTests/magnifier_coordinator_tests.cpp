@@ -1,8 +1,10 @@
 ﻿#include <array>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "../Inkeys/Inkeys/UI/Freeze/Freeze.MagnifierCoordinator.h"
 
@@ -360,6 +362,82 @@ namespace
 	}
 }
 
+namespace
+{
+	void TestGroupTransaction()
+	{
+		// 多屏 9：每屏一组宿主作为整体执行——全部成功才 Applied；任一成员失败或组成员变化时全部撤下。
+		Coordinator coordinator;
+		const Request request{ 1, true };
+		coordinator.Publish(request);
+		bool groupCurrent = true;
+		const auto current = [&groupCurrent] { return groupCurrent; };
+		using Group = GroupOperations<FakeOperations, decltype(current)>;
+		{
+			Group group({ FakeOperations{}, FakeOperations{} }, current);
+			const auto result = ExecutePresent(coordinator, request, group);
+			const auto& members = group.Members();
+			Check(result.stage == Stage::Applied && members[0].revealCalls == 1 && members[1].revealCalls == 1
+				&& members[0].concealCalls == 0 && members[1].concealCalls == 0, "magnifier group applies every member");
+		}
+		{
+			FakeOperations failing;
+			failing.sourceResult = false;
+			Group group({ FakeOperations{}, failing, FakeOperations{} }, current);
+			const auto result = ExecutePresent(coordinator, request, group);
+			const auto& members = group.Members();
+			Check(result.stage == Stage::Source && result.concealed
+				&& members[0].sourceCalls == 1 && members[1].sourceCalls == 1 && members[2].sourceCalls == 0
+				&& members[0].revealCalls == 0 && members[1].revealCalls == 0 && members[2].revealCalls == 0
+				&& members[0].concealCalls == 1 && members[1].concealCalls == 1 && members[2].concealCalls == 1,
+				"magnifier group failure conceals every member");
+		}
+		{
+			FakeOperations stuck;
+			stuck.concealResult = false;
+			FakeOperations failing;
+			failing.revealResult = false;
+			Group group({ stuck, failing }, current);
+			const auto result = ExecutePresent(coordinator, request, group);
+			Check(result.stage == Stage::Reveal && !result.concealed && group.Members()[1].concealCalls == 1,
+				"magnifier group conceal continues past a failed member");
+		}
+		{
+			groupCurrent = false;
+			Group group({ FakeOperations{}, FakeOperations{} }, current);
+			const auto result = ExecutePresent(coordinator, request, group);
+			Check(result.stage == Stage::InvalidTarget && group.Members()[0].prepareCalls == 0
+				&& group.Members()[0].concealCalls == 1 && group.Members()[1].concealCalls == 1,
+				"magnifier group rejects a changed topology");
+			groupCurrent = true;
+			Group empty({}, current);
+			Check(ExecutePresent(coordinator, request, empty).stage == Stage::InvalidTarget, "empty magnifier group is invalid");
+		}
+	}
+}
+
+namespace
+{
+	void TestConcealGate()
+	{
+		// 多屏 9：撤下未确认时的有限等待与“全部处理完且无放大镜显示”门（产品据此才增删副屏窗口）。
+		Coordinator coordinator;
+		Check(coordinator.IdleAndConcealed(), "fresh coordinator is idle and concealed");
+		coordinator.Publish({ 1, true });
+		Check(!coordinator.IdleAndConcealed() && coordinator.WaitNewerOrStop(0, std::chrono::milliseconds(5))
+			&& !coordinator.WaitNewerOrStop(1, std::chrono::milliseconds(5)), "pending request blocks the gate and wakes older retries");
+		Check(coordinator.CommitApplied({ 1, true }) && !coordinator.IdleAndConcealed(), "shown freeze keeps the gate closed");
+		coordinator.Publish({ 2, false });
+		coordinator.CompleteWithoutApply({ 2, false }, false);
+		Check(!coordinator.IdleAndConcealed(), "unconfirmed conceal keeps the gate closed");
+		coordinator.Publish({ 3, false });
+		coordinator.CompleteWithoutApply({ 3, false }, true);
+		Check(coordinator.IdleAndConcealed(), "confirmed conceal opens the gate");
+		coordinator.Stop();
+		Check(coordinator.WaitNewerOrStop(3, std::chrono::milliseconds(5)), "stop ends conceal retries");
+	}
+}
+
 int RunMagnifierCoordinatorTests()
 {
 	TestSingleExecutionAndFailurePropagation();
@@ -367,5 +445,7 @@ int RunMagnifierCoordinatorTests()
 	TestRequiredDisplayFailure();
 	TestLifecycleReset();
 	TestFilterListValidationAndRefresh();
+	TestGroupTransaction();
+	TestConcealGate();
 	return failures;
 }

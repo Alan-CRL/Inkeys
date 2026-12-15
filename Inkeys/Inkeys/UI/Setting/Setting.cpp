@@ -3877,6 +3877,7 @@ SettingSessionCoroutine RunSettingSession()
 						Inkeys::config.Experimental.Inkeys3.UI3.StartupPreview.Effect.load()));
 					draft.allowMultipleInstances = Inkeys::config.Config.AllowMultipleInstances;
 					draft.desktopCanvasNonFullscreen = Inkeys::config.UI.DesktopCanvasNonFullscreen;
+					draft.multiMonitorDrawing = Inkeys::config.UI.MultiMonitorDrawing;
 					{
 						auto& status = Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator;
 						draft.statusIndicator = status.Enable;
@@ -4375,6 +4376,14 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 							topWindowNow = true;
 						}
+					}
+					if (destination.section == Design::Section::WindowDisplay
+						&& events.multiMonitorDrawingChanged
+						&& Inkeys::config.UI.MultiMonitorDrawing != draft.multiMonitorDrawing)
+					{
+						// 重启生效：只写配置，运行中的画布与窗口仍按启动时的 configOnce。
+						Inkeys::config.UI.MultiMonitorDrawing = draft.multiMonitorDrawing;
+						QueueConfigWrite();
 					}
 					if (destination.section == Design::Section::LogsLog)
 					{

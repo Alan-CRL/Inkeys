@@ -1405,11 +1405,11 @@ namespace Inkeys::Drawing::Draw3
 				result.scaleFallbackReason = scale.context.scaleFallbackReason;
 				return result;
 			}
-			if (scale.monitor != current.monitor ||
-				scale.displayGeneration != current.displayGeneration ||
+			// 多屏（D7）：跨屏的笔以当前（最新一笔）的屏为准；同屏标尺不一致或显示代次变化才退回。
+			if (scale.displayGeneration != current.displayGeneration || (scale.monitor == current.monitor && (
 				scale.context.dipPerPixelX != current.context.dipPerPixelX || scale.context.dipPerPixelY != current.context.dipPerPixelY ||
 				scale.context.millimetersPerDipX != current.context.millimetersPerDipX ||
-				scale.context.millimetersPerDipY != current.context.millimetersPerDipY)
+				scale.context.millimetersPerDipY != current.context.millimetersPerDipY)))
 			{
 				result.scaleFallbackReason = CV::ShapeScaleFallbackReason::DisplayChanged;
 				return result;
@@ -1486,12 +1486,14 @@ namespace Inkeys::Drawing::Draw3
 				result.scaleFallbackReason = scale.context.scaleFallbackReason;
 				return result;
 			}
-			if (scale.monitor != newest.scale.monitor ||
-				scale.displayGeneration != newest.scale.displayGeneration ||
+			// 多屏（D7）：组内各笔可落在不同显示器上，精度统一取最后一笔的落笔屏；
+			// 只有显示代次变化，或同一块屏的标尺前后不一致时才退回非物理标尺。
+			const bool sameMonitor = scale.monitor == newest.scale.monitor;
+			if (scale.displayGeneration != newest.scale.displayGeneration || (sameMonitor && (
 				scale.context.dipPerPixelX != newest.scale.context.dipPerPixelX ||
 				scale.context.dipPerPixelY != newest.scale.context.dipPerPixelY ||
 				scale.context.millimetersPerDipX != newest.scale.context.millimetersPerDipX ||
-				scale.context.millimetersPerDipY != newest.scale.context.millimetersPerDipY)
+				scale.context.millimetersPerDipY != newest.scale.context.millimetersPerDipY)))
 			{
 				result.scaleFallbackReason = CV::ShapeScaleFallbackReason::DisplayChanged;
 				return result;

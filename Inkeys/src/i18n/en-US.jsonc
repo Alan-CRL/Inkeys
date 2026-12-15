@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Drawing",
+      "MultiMonitorDrawing":
       {
-        "N": "Multi-display drawing is not supported yet",
-        "E": "When several displays are connected, drawing cannot yet span across displays. Future versions will improve this."
+        "N": "Enable multi-display drawing",
+        "E": "Draw and show the whiteboard on every display, and keep writing with the mouse across displays. When off, drawing only works on the primary display (or the display showing the slideshow)."
       },
       "Section": "Display information",
       "Title": "Display {}",

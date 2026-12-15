@@ -10160,6 +10160,9 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 			initialPresentedSnapshot.desktopDockLine };
 	unsigned long long observedDisplaySerial =
 		initialPresentedSnapshot.displaySerial;
+	// 多屏 3：拖动中最后一次请求的呈现屏矩形（初始为起拖屏），以及新屏上屏后是否把主栏对齐到指针。
+	RECT crossMonitorRequest = initialPresentedSnapshot.monitorBounds;
+	bool crossMonitorSnapPending = false;
 	bool displayEnvironmentAwaited = initialDisplayTransitionPending;
 	unsigned long long requestedDisplaySerial = initialDisplaySnapshot.serial;
 	double requestedDisplayZoom = initialTargetZoom;
@@ -10483,6 +10486,28 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 					requestedDisplayZoom = interactionZoom;
 				};
 
+			{
+				// 多屏 3：按指针所在屏判断（与倍率和抓取偏移无关，交接期间不会在边界来回切换；空隙中取最近屏）。
+				// 每个采样核对最后一次请求：指针回到当前屏时撤回尚未上屏的请求，松手时待发布的总是最后所在屏。
+				// 新环境（倍率、贴底线、夹取范围）上屏后由下方的环境接管逻辑重设基准，并把主栏对齐到新屏内的指针位置。
+				HMONITOR target = nullptr;
+				RECT targetRect = environment.monitorBounds;
+				if (!PtInRect(&environment.monitorBounds, pointer))
+				{
+					MONITORINFO info{ sizeof(info) };
+					target = MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST);
+					if (!target || !GetMonitorInfoW(target, &info)) target = nullptr;
+					else targetRect = info.rcMonitor;
+				}
+				else if (!EqualRect(&crossMonitorRequest, &environment.monitorBounds))
+					target = MonitorFromRect(&environment.monitorBounds, MONITOR_DEFAULTTONEAREST);
+				if (target && !EqualRect(&targetRect, &crossMonitorRequest))
+				{
+					crossMonitorRequest = targetRect;
+					crossMonitorSnapPending = !EqualRect(&targetRect, &environment.monitorBounds);
+					Inkeys::UI::Bar::UpdateSceneMonitor(target);
+				}
+			}
 			const auto presented = BottomDockPresentedSnapshot();
 			const bool presentedEnvironmentChanged =
 				presented.displaySerial != observedDisplaySerial
@@ -10492,6 +10517,17 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 				// 真实上屏的环境立即接管阈值；形态 barrier 可继续等待自己的 serial。
 				AdoptPresentedEnvironment(presented);
 				RebasePointerForPresentedEnvironment(presented);
+				if (crossMonitorSnapPending && EqualRect(&presented.monitorBounds, &crossMonitorRequest))
+				{
+					// 多屏 3：跨屏交接帧。旧屏夹取留下的中心差不能只靠后续增量补回，否则主栏一直落后指针、
+					// 松手还可能留在旧屏：把抓手与顶边直接对齐到按新屏夹取后的指针位置，本采样的 HWND 位移随之补齐。
+					crossMonitorSnapPending = false;
+					const double snapX = effectiveGripScreenX - dragGripScreenX;
+					dragGripScreenX = effectiveGripScreenX;
+					if (dockTracker.Mode() != BarBottomDockMode::BottomDocked)
+						dragTopScreenY += (effectivePointerScreenY - grabOffsetScreenY) - presented.mainCenterScreenY;
+					centerTracker.Rebase(presented.rawBodyCenterScreenX + snapX, presented.monitorBounds);
+				}
 				displayEnvironmentAwaited = false;
 				diagnosticEnvironmentChanged = true;
 			}

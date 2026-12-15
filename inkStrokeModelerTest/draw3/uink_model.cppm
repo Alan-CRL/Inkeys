@@ -204,6 +204,10 @@ export namespace draw3::uink
 		bool renderOnlyWhenLatest = false;
 		std::optional<UInkNib> nib;
 		std::optional<int32_t> cap;
+		// 多屏 8：extra 中的私有键 x-inkeys-group（页内操作序号；跨 Canvas 同号即同一操作），1.2 升官方字段。
+		std::optional<uint64_t> inkeysGroup;
+		// 多屏 8：extra 中的私有键 x-inkeys-part（跨屏一笔拆成的段在原笔中的先后，从 0 起；0 不写）。
+		std::optional<uint32_t> inkeysPart;
 	};
 
 	struct UInkShapePoint
@@ -305,6 +309,8 @@ export namespace draw3::uink
 		std::optional<UInkShapeFill> fill;
 		bool renderOnlyWhenLatest = false;
 		std::optional<std::variant<UInkShapeObject, UInkShapeObjectRef>> object;
+		// 多屏 8：同 UInkInk::inkeysGroup，只写在图形首部件（带 object 的部件）的 extra。
+		std::optional<uint64_t> inkeysGroup;
 	};
 
 	enum class UInkMediaResourceState : uint8_t
@@ -337,6 +343,8 @@ export namespace draw3::uink
 	{
 		uint32_t contentId = 0;
 		uint32_t undoId = 0;
+		// 多屏 8：同 UInkInk::inkeysGroup；一次页级清空在每个设备 Canvas 写同号 Clear。
+		std::optional<uint64_t> inkeysGroup;
 	};
 
 	using UInkContent = std::variant<UInkInk, UInkShape, UInkMedia, UInkClear>;

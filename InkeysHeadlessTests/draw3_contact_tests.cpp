@@ -107,6 +107,74 @@ namespace
 			"contact slot is recycled exactly once")) ++failures;
 	}
 
+	// 多屏 5：各画布窗口的生产者（每窗口一个 RTS 实例）可能分配到相同 (tcid, cid)；
+	// 协调器按 (target, tcid, cid) 路由，Move/终态不得落到另一窗口的接触上，按窗口收尾只取消本窗口。
+	void TestPerTargetContactRouting(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.EnableDiagnostics(true);
+		const auto check = [&](bool ok, const char* name) { if (!Expect(ok, name)) ++failures; };
+		constexpr std::uint32_t tablet = 0x51, contact = 3;
+		const auto sample = [](float x, ContactPhase phase, std::uint32_t target)
+		{
+			auto snapshot = MakeSnapshot(x, x, phase);
+			snapshot.target = target;
+			return snapshot;
+		};
+		const auto take = [&]() -> ContactHandle
+		{
+			ContactRecord* record = nullptr;
+			while (input.TryDequeue(record))
+			{
+				if (record) return { record, record->Generation() };
+				input.AcknowledgeControlWake();
+			}
+			return {};
+		};
+		check(input.PublishDown(tablet, contact, InputDeviceType::Touch, sample(1, ContactPhase::Down, 0)),
+			"primary window Down");
+		check(input.PublishDown(tablet, contact, InputDeviceType::Touch, sample(2, ContactPhase::Down, 2)),
+			"secondary window Down with the same RTS identity is a separate contact");
+		const ContactHandle primary = take();
+		const ContactHandle secondary = take();
+		if (!Expect(primary && secondary && primary.record != secondary.record, "both Downs are dequeued"))
+		{
+			++failures;
+			return;
+		}
+		check(primary.record->DownSnapshot().target == 0 && secondary.record->DownSnapshot().target == 2,
+			"Down snapshot latches the window ordinal");
+		check(input.PublishMove(tablet, contact, sample(20, ContactPhase::Move, 2)), "secondary Move");
+		check(!input.PublishMove(tablet, contact, sample(30, ContactPhase::Move, 1)),
+			"Move for an unknown window ordinal matches no contact");
+		ContactSnapshot first{}, second{};
+		check(input.TryReadSnapshot(primary, first) && first.phase == ContactPhase::Down && Near(first.position.x, 1) &&
+			first.target == 0, "primary contact is untouched by the secondary Move");
+		check(input.TryReadSnapshot(secondary, second) && second.phase == ContactPhase::Move && Near(second.position.x, 20) &&
+			second.target == 2, "secondary Move keeps its window ordinal for the consumer");
+		// 取消代次按窗口分开：主窗口失焦/取消模式不能把副屏正在画的接触判为已取消。
+		input.RequestRoutedCancel();
+		check(input.RoutedCancelPrecedesTerminal(primary) && !input.RoutedCancelPrecedesTerminal(secondary),
+			"primary routed cancel leaves the secondary window's contact live");
+		input.RequestRoutedCancel(true, 2);
+		check(!input.RoutedCancelPrecedesTerminal(secondary), "mouse-only cancel of a window keeps its touch contact");
+		input.RequestRoutedCancel(false, 2);
+		check(input.RoutedCancelPrecedesTerminal(secondary), "a window's own routed cancel reaches its contact");
+		input.CloseProducerContactsForTarget(2, 5);
+		check(input.TryReadSnapshot(secondary, second) && second.phase == ContactPhase::Cancelled && second.target == 2,
+			"per-window close cancels that window's contact");
+		check(input.TryReadSnapshot(primary, first) && first.phase == ContactPhase::Down,
+			"per-window close keeps other windows' contacts");
+		check(!input.PublishUp(tablet, contact, sample(40, ContactPhase::Up, 2)),
+			"late secondary Up after the per-window close has no route");
+		check(input.PublishUp(tablet, contact, sample(41, ContactPhase::Up, 0)), "primary Up");
+		check(input.TryReadSnapshot(primary, first) && first.phase == ContactPhase::Up && Near(first.position.x, 41),
+			"primary terminal is its own");
+		input.Recycle(primary);
+		input.Recycle(secondary);
+		check(input.DiagnosticsSnapshot().occupiedSlots == 0, "per-target routes fully recycled");
+	}
+
 	void TestRetiringTargetAdmissionAndDrain(int& failures)
 	{
 		ContactInputCoordinator input;
@@ -2684,6 +2752,7 @@ int RunDraw3ContactInputTests()
 	TestTouchpadNavigationRetirement(failures);
 	TestTouchpadNavigationBridge(failures);
 	TestContactLifecycle(failures);
+	TestPerTargetContactRouting(failures);
 	TestRetiringTargetAdmissionAndDrain(failures);
 	TestContactMeasurementReader(failures);
 	TestLiveTaperDevices(failures);

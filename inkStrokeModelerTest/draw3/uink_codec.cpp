@@ -1370,6 +1370,32 @@ namespace draw3::uink
 			return true;
 		}
 
+		// 与 SkipExtra 相同的完整性检查；额外取出 Inkeys 私有键 x-inkeys-group / x-inkeys-part（无符号整数，
+		// 类型不对按缺省），其余键跳过。
+		bool ReadInkeysGroupExtra(const WireValue& object, DecodeContext& context, const FieldPath& path,
+			std::optional<uint64_t>& group, std::optional<uint32_t>* part = nullptr)
+		{
+			if (object.type != WireType::Map) return false;
+			WireCursor items(object);
+			for (uint32_t index = 0; index < object.size; ++index)
+			{
+				const auto key = ObjectStringView(items.Next());
+				if (!key || !IsValidUtf8(*key))
+				{
+					context.Add(key ? UInkDiagnosticCode::InvalidFieldValue :
+						UInkDiagnosticCode::InvalidFieldType,
+						UInkDiagnosticSeverity::Warning, ChildPath(path, "key"));
+					return false;
+				}
+				const WireValue value = items.Next();
+				if (*key == "x-inkeys-group" && value.type == WireType::UInt) group = value.u64;
+				else if (part && *key == "x-inkeys-part" && value.type == WireType::UInt &&
+					value.u64 <= (std::numeric_limits<uint32_t>::max)()) *part = static_cast<uint32_t>(value.u64);
+				if (index + 1 == object.size) object.reader->End(value);
+			}
+			return true;
+		}
+
 		bool ReadColor(const WireValue& object, UInkColor& color,
 			DecodeContext& context, const FieldPath& path)
 		{
@@ -2199,7 +2225,7 @@ namespace draw3::uink
 					if (!ReadBool(*field, ink.renderOnlyWhenLatest)) return false;
 				}
 				if (const WireValue* field = fields.Find("extra"))
-					if (!SkipExtra(*field, context, "ink.extra")) return false;
+					if (!ReadInkeysGroupExtra(*field, context, "ink.extra", ink.inkeysGroup, &ink.inkeysPart)) return false;
 				return true;
 			});
 		}
@@ -2614,7 +2640,7 @@ namespace draw3::uink
 					if (!ReadBool(*field, shape.renderOnlyWhenLatest)) return false;
 				}
 				if (const WireValue* field = fields.Find("extra"))
-					if (!SkipExtra(*field, context, "shape.extra")) return false;
+					if (!ReadInkeysGroupExtra(*field, context, "shape.extra", shape.inkeysGroup)) return false;
 				if (const WireValue* field = fields.Find("object"))
 				{
 					const DecodeBudget beforeObject = context.budget;
@@ -2823,7 +2849,7 @@ namespace draw3::uink
 					!ReadUInt32(*contentId, clear.contentId, context, "clear.contentId") ||
 					!ReadUInt32(*undoId, clear.undoId, context, "clear.undoId")) return false;
 				if (const WireValue* field = fields.Find("extra"))
-					if (!SkipExtra(*field, context, "clear.extra")) return false;
+					if (!ReadInkeysGroupExtra(*field, context, "clear.extra", clear.inkeysGroup)) return false;
 				return true;
 			});
 		}

@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Dibujo",
+      "MultiMonitorDrawing":
       {
-        "N": "El dibujo en varias pantallas aún no es compatible",
-        "E": "Cuando hay varias pantallas conectadas, todavía no se puede dibujar de una pantalla a otra. Las próximas versiones lo mejorarán."
+        "N": "Activar el dibujo en varias pantallas",
+        "E": "Dibuja y muestra la pizarra en cada pantalla, y sigue escribiendo con el mouse de una pantalla a otra. Si se desactiva, solo se dibuja en la pantalla principal (o en la pantalla de la presentación)."
       },
       "Section": "Información de pantallas",
       "Title": "Pantalla {}",

@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -1440,6 +1441,7 @@ namespace
 	constexpr UINT WhiteboardNativeMinimizeProbe = WM_APP + 0x652;
 	constexpr UINT WhiteboardPositionProbe = WM_APP + 0x653;
 	constexpr UINT WhiteboardReleaseCaptureProbe = WM_APP + 0x654;
+	constexpr UINT WhiteboardDestroyProbe = WM_APP + 0x655; // 模拟主白板被意外销毁（不经窗口服务）
 	thread_local unsigned whiteboardPositionChanges = 0;
 
 	LRESULT CALLBACK WhiteboardTestForward(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -1451,6 +1453,7 @@ namespace
 		if (message == WM_LBUTTONUP) { ReleaseCapture(); return 0; }
 		if (message == WhiteboardNativeMinimizeProbe) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
 		if (message == WhiteboardReleaseCaptureProbe) return ReleaseCapture();
+		if (message == WhiteboardDestroyProbe) return DestroyWindow(hwnd);
 		return DefWindowProcW(hwnd, message, wParam, lParam);
 	}
 
@@ -1698,12 +1701,178 @@ namespace
 		check(committed(service.RequestSettingOwner({})), "detach settings after replacement");
 		return failures;
 	}
+
+	// 多屏 6：副屏白板旁表——以主白板为 owner 的无任务栏、不激活窗口；随主白板显示、最小化、隐藏，
+	// 只在本代次首帧回报后显示（不豁免无重定向表面）；主白板销毁与候选提交前退休。
+	int RunSecondaryWhiteboardWindowTests()
+	{
+		using namespace Inkeys::Window;
+		int failures = 0;
+		const auto check = [&](bool pass, const char* name)
+		{
+			if (!pass) { std::cerr << "FAILED secondary whiteboard: " << name << '\n'; ++failures; }
+		};
+		const auto waitFor = [](auto&& condition)
+		{
+			for (int attempt = 0; attempt < 400; ++attempt)
+			{
+				if (condition()) return true;
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			}
+			return false;
+		};
+		const auto settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); };
+		const auto committed = [&](CommandReceipt receipt)
+		{
+			return waitFor([&] { const auto phase = receipt.Phase(); return phase != CommandPhase::Queued && phase != CommandPhase::Executing; })
+				&& receipt.Phase() == CommandPhase::Committed;
+		};
+		WindowSpec board;
+		board.role = WindowRole::Whiteboard;
+		board.title = L"Secondary whiteboard contract";
+		board.windowProc = WhiteboardTestForward;
+		WindowSpec root;
+		root.role = WindowRole::DrawpadPresentation;
+		WindowSpec setting;
+		setting.role = WindowRole::Setting;
+		Service service;
+		if (!service.Start({ root, setting, board })) { check(false, "fixture starts"); return failures; }
+		using Action = WhiteboardTransitionAction;
+		const auto transition = [&](const WhiteboardWindowIdentity& id, std::uint64_t tx, Action action)
+		{ return committed(service.RequestWhiteboardTransition(id, tx, action)); };
+		const auto find = [&](const wchar_t* identity) -> std::optional<SecondaryWhiteboardWindow>
+		{
+			for (const auto& window : service.SecondaryWhiteboards())
+				if (window.identity == identity) return window;
+			return std::nullopt;
+		};
+		MONITORINFO info{ sizeof(info) };
+		GetMonitorInfoW(MonitorFromPoint({}, MONITOR_DEFAULTTOPRIMARY), &info);
+		const RECT first{ info.rcMonitor.right + 40, info.rcMonitor.top, info.rcMonitor.right + 240, info.rcMonitor.top + 150 };
+		const RECT second{ first.right + 40, first.top, first.right + 240, first.bottom };
+		check(committed(service.RequestSecondaryWhiteboards({ { L"test:A", first } })) && service.SecondaryWhiteboards().empty(),
+			"no secondary whiteboard without a primary whiteboard");
+		const auto primary = service.EnsureWhiteboardWindow();
+		if (!primary || !primary->hwnd) { check(false, "primary whiteboard created"); return failures; }
+		check(committed(service.RequestSecondaryWhiteboards({ { L"test:A", first }, { L"test:B", second }, { L"test:A", second } }))
+			&& service.SecondaryWhiteboards().size() == 2, "one secondary whiteboard per identity");
+		const auto a = find(L"test:A");
+		const auto b = find(L"test:B");
+		if (!a || !b) { check(false, "secondary whiteboard snapshot"); return failures; }
+		RECT actual{};
+		const auto style = GetWindowLongPtrW(a->hwnd, GWL_STYLE);
+		const auto exStyle = GetWindowLongPtrW(a->hwnd, GWL_EXSTYLE);
+		check(a->generation && b->generation && a->generation != b->generation && GetWindow(a->hwnd, GW_OWNER) == primary->hwnd
+			&& (style & WS_POPUP) && !(style & WS_CAPTION) && (exStyle & WS_EX_TOOLWINDOW) && (exStyle & WS_EX_NOACTIVATE)
+			&& !(exStyle & (WS_EX_APPWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP))
+			&& GetWindowRect(a->hwnd, &actual) && EqualRect(&actual, &first) && !IsWindowVisible(a->hwnd),
+			"secondary whiteboard is a hidden owned tool window covering its monitor");
+		check(GetWindowLongPtrW(a->hwnd, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(&WhiteboardTestForward),
+			"secondary whiteboard uses the primary whiteboard window procedure");
+		check(transition(*primary, 21, Action::BeginShow) && transition(*primary, 21, Action::Apply)
+			&& transition(*primary, 21, Action::Commit) && IsWindowVisible(primary->hwnd), "show primary whiteboard");
+		settle();
+		check(!IsWindowVisible(a->hwnd) && !IsWindowVisible(b->hwnd), "secondary whiteboard waits for its first frame");
+		service.SetSecondaryWhiteboardPresented(a->hwnd, a->generation + 100, true);
+		service.SetSecondaryWhiteboardPresented(primary->hwnd, primary->generation, true);
+		settle();
+		check(!IsWindowVisible(a->hwnd), "stale or foreign first-frame notices are ignored");
+		service.SetSecondaryWhiteboardPresented(a->hwnd, a->generation, true);
+		service.SetSecondaryWhiteboardPresented(b->hwnd, b->generation, true);
+		check(waitFor([&] { return IsWindowVisible(a->hwnd) && IsWindowVisible(b->hwnd); }), "secondary whiteboards show after first frame");
+		check(transition(*primary, 22, Action::BeginMinimize) && transition(*primary, 22, Action::Apply)
+			&& transition(*primary, 22, Action::Commit) && IsIconic(primary->hwnd)
+			&& waitFor([&] { return !IsWindowVisible(a->hwnd) && !IsWindowVisible(b->hwnd); }), "minimized primary hides secondaries");
+		check(transition(*primary, 23, Action::BeginShow) && transition(*primary, 23, Action::Apply)
+			&& waitFor([&] { return IsWindowVisible(a->hwnd) && IsWindowVisible(b->hwnd); })
+			&& transition(*primary, 23, Action::Commit), "restored primary shows secondaries again");
+		service.SetSecondaryWhiteboardPresented(b->hwnd, b->generation, false);
+		check(waitFor([&] { return !IsWindowVisible(b->hwnd); }) && IsWindowVisible(a->hwnd), "retired first frame hides only that window");
+		service.SetSecondaryWhiteboardPresented(b->hwnd, b->generation, true);
+		check(waitFor([&] { return IsWindowVisible(b->hwnd); }), "renewed first frame shows the window");
+		// owner 被 SW_HIDE 时系统不会隐藏 owned 窗口，旁表必须显式跟随。
+		check(transition(*primary, 24, Action::BeginClose) && transition(*primary, 24, Action::Apply) && !IsWindowVisible(primary->hwnd)
+			&& waitFor([&] { return !IsWindowVisible(a->hwnd) && !IsWindowVisible(b->hwnd); }), "hidden primary hides owned secondaries");
+		check(transition(*primary, 24, Action::Rollback) && IsWindowVisible(primary->hwnd)
+			&& waitFor([&] { return IsWindowVisible(a->hwnd) && IsWindowVisible(b->hwnd); }), "rollback shows secondaries again");
+		const RECT moved{ second.left + 10, second.top + 5, second.right + 10, second.bottom + 5 };
+		check(committed(service.RequestSecondaryWhiteboards({ { L"test:A", first }, { L"test:B", moved } }))
+			&& find(L"test:B") && find(L"test:B")->hwnd == b->hwnd && find(L"test:B")->generation == b->generation
+			&& GetWindowRect(b->hwnd, &actual) && EqualRect(&actual, &moved)
+			&& waitFor([&] { return IsWindowVisible(b->hwnd); }), "secondary whiteboard moves in place");
+		// 多屏 6 跟进：退休项保留同一窗口并隐藏、不移屏；没有旧窗口的退休项不新建；从请求中去掉才销毁。
+		check(committed(service.RequestSecondaryWhiteboards({ { L"test:A", first }, { L"test:B", second, true }, { L"test:C", second, true } }))
+			&& service.SecondaryWhiteboards().size() == 2 && !find(L"test:C") && find(L"test:B") && find(L"test:B")->retiring
+			&& find(L"test:B")->hwnd == b->hwnd && find(L"test:B")->generation == b->generation && !find(L"test:A")->retiring
+			&& GetWindowRect(b->hwnd, &actual) && EqualRect(&actual, &moved)
+			&& waitFor([&] { return !IsWindowVisible(b->hwnd); }) && IsWindowVisible(a->hwnd),
+			"retiring secondary whiteboard is kept hidden in place");
+		check(committed(service.RequestSecondaryWhiteboards({ { L"test:A", first } })) && !find(L"test:B") && !IsWindow(b->hwnd)
+			&& IsWindowVisible(a->hwnd), "dropping a retiring secondary whiteboard destroys it");
+		check(transition(*primary, 25, Action::BeginClose) && transition(*primary, 25, Action::Apply)
+			&& transition(*primary, 25, Action::Commit) && committed(service.RequestDestroyWhiteboardWindow(*primary))
+			&& !IsWindow(primary->hwnd) && !IsWindow(a->hwnd) && !IsWindow(b->hwnd) && service.SecondaryWhiteboards().empty(),
+			"primary whiteboard destruction retires secondaries first");
+		const auto composition = service.EnsureWhiteboardWindow({ true });
+		if (!composition) { check(false, "composition whiteboard created"); return failures; }
+		check(committed(service.RequestSecondaryWhiteboards({ { L"test:A", first } })) && find(L"test:A")
+			&& (GetWindowLongPtrW(find(L"test:A")->hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP)
+			&& GetWindow(find(L"test:A")->hwnd, GW_OWNER) == composition->hwnd, "no-redirection style matches the primary whiteboard");
+		const auto c = find(L"test:A");
+		check(transition(*composition, 26, Action::BeginShow) && transition(*composition, 26, Action::Apply)
+			&& transition(*composition, 26, Action::Commit), "show composition whiteboard");
+		settle();
+		check(c && !IsWindowVisible(c->hwnd), "no-redirection secondary is not exempt from the first-frame gate");
+		if (c) service.SetSecondaryWhiteboardPresented(c->hwnd, c->generation, true);
+		check(c && waitFor([&] { return IsWindowVisible(c->hwnd); }), "no-redirection secondary shows after first frame");
+		const auto candidate = std::make_shared<WhiteboardWindowIdentity>();
+		using Candidate = WhiteboardCandidateAction;
+		const auto act = [&](std::uint64_t tx, Candidate action)
+		{ return committed(service.RequestWhiteboardCandidateAction(*candidate, tx, action)); };
+		check(committed(service.RequestCreateWhiteboardCandidate(27, candidate)) && act(27, Candidate::Show)
+			&& act(27, Candidate::PrepareCommit) && !IsWindowVisible(composition->hwnd)
+			&& c && waitFor([&] { return !IsWindowVisible(c->hwnd); }), "secondary hides while the old board retires");
+		check(act(27, Candidate::Commit) && service.Handle(WindowRole::Whiteboard) == candidate->hwnd
+			&& c && !IsWindow(c->hwnd) && service.SecondaryWhiteboards().empty(), "candidate commit retires secondaries of the old board");
+		check(committed(service.RequestSecondaryWhiteboards({ { L"test:A", first } })) && find(L"test:A")
+			&& GetWindow(find(L"test:A")->hwnd, GW_OWNER) == candidate->hwnd
+			&& !(GetWindowLongPtrW(find(L"test:A")->hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP),
+			"replacement board gets secondaries with its own style");
+		const auto last = find(L"test:A");
+		check(committed(service.RequestSecondaryWhiteboards({})) && service.SecondaryWhiteboards().empty()
+			&& last && !IsWindow(last->hwnd), "empty request destroys every secondary whiteboard");
+		check(committed(service.RequestSecondaryWhiteboards({ { L"test:A", first }, { L"test:B", second } })) && find(L"test:A") && find(L"test:B"),
+			"secondaries recreated for the stale-handle checks");
+		const auto reused = find(L"test:A");
+		const auto closed = find(L"test:B");
+		if (reused && closed)
+		{
+			// 句柄被复用（改写原生代次属性模拟）：首帧通知被拒，owner 只清理记录与快照，不对该句柄做任何原生操作。
+			(void)SetPropW(reused->hwnd, L"Inkeys.Window.Generation", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(reused->generation + 1000)));
+			service.SetSecondaryWhiteboardPresented(reused->hwnd, reused->generation, true);
+			check(waitFor([&] { return !find(L"test:A"); }) && IsWindow(reused->hwnd) && find(L"test:B"),
+				"native generation mismatch drops only the stale record and leaves the handle alone");
+			// 副屏自身被关闭（主白板状态未变）：同步仍清理失效记录并重新发布快照。
+			SendMessageW(closed->hwnd, WM_CLOSE, 0, 0);
+			check(!IsWindow(closed->hwnd) && waitFor([&] { return service.SecondaryWhiteboards().empty(); }),
+				"closed secondary whiteboard leaves the snapshot");
+			// 主白板被意外销毁（系统连带销毁副屏）：空同步键触发同步，快照不再发布已死句柄。
+			check(committed(service.RequestSecondaryWhiteboards({ { L"test:B", second } })) && find(L"test:B"), "secondary recreated");
+			const auto owned = find(L"test:B");
+			SendMessageW(candidate->hwnd, WhiteboardDestroyProbe, 0, 0);
+			check(!IsWindow(candidate->hwnd) && owned && !IsWindow(owned->hwnd) && !IsWindow(reused->hwnd)
+				&& waitFor([&] { return service.SecondaryWhiteboards().empty(); }),
+				"unexpected primary destruction clears secondary records");
+		}
+		return failures;
+	}
 }
 
 int RunWindowTests()
 {
 	using namespace Inkeys::Window;
 	int failures = RunIndependentWhiteboardWindowTests();
+	failures += RunSecondaryWhiteboardWindowTests();
 	auto check = [&](bool condition, const char* name)
 		{
 			if (!condition)
@@ -1894,9 +2063,174 @@ int RunWindowTests()
 		&& !IsWindowVisible(drawpad) && !IsWindowVisible(drawpadPresentation)
 		&& !IsWindowVisible(bar),
 		"drawpad surface test restores hidden owner tree");
-	check(FindWindowExW(HWND_MESSAGE, nullptr,
-		L"Inkeys.Window.Tests.DisplayObserver", nullptr) == observer,
-		"observer message-only");
+	check(GetAncestor(observer, GA_PARENT) == GetDesktopWindow() && !GetWindow(observer, GW_OWNER)
+		&& !IsWindowVisible(observer)
+		&& (GetWindowLongPtrW(observer, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0,
+		"observer hidden top-level tool window receives display broadcasts");
+	{
+		// 多屏 2：异步 RequestSetBounds 只入队，由 owner 线程把画布窗口对一起移到宿主屏矩形；stillDesired 为假时不执行。
+		RECT original{};
+		check(GetWindowRect(drawpad, &original) != FALSE, "drawpad bounds before host follow");
+		const RECT moved{ original.left + 37, original.top + 23, original.right + 37 + 16, original.bottom + 23 + 8 };
+		const auto waitBounds = [](HWND hwnd, const RECT& expected)
+		{
+			for (int attempt = 0; attempt < 200; ++attempt)
+			{
+				RECT actual{};
+				if (GetWindowRect(hwnd, &actual) && EqualRect(&actual, &expected)) return true;
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			}
+			return false;
+		};
+		check(service.RequestSetBounds(WindowRole::Drawpad, moved, [] { return false; })
+			&& !waitBounds(drawpad, moved), "host follow request is dropped once no longer desired");
+		check(service.RequestSetBounds(WindowRole::Drawpad, moved)
+			&& waitBounds(drawpad, moved) && waitBounds(drawpadPresentation, moved),
+			"host follow request moves both drawpad surfaces asynchronously");
+		check(service.SetBounds(WindowRole::Drawpad, original) && waitBounds(drawpad, original)
+			&& waitBounds(drawpadPresentation, original), "host follow test restores drawpad bounds");
+	}
+	{
+		// 多屏 5：副屏画布窗口对旁表——照抄主画布对、以主 DrawpadPresentation 为 owner 且排在主 Drawpad 之下；
+		// 显隐与穿透跟随主画布对，抑制或与主画布同屏时隐藏；移屏保留窗口，空请求全部销毁。
+		const auto waitFor = [](auto&& condition)
+		{
+			for (int attempt = 0; attempt < 400; ++attempt)
+			{
+				if (condition()) return true;
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			}
+			return false;
+		};
+		const auto findPair = [&](const wchar_t* identity) -> std::optional<SecondaryCanvasPair>
+		{
+			for (const auto& pair : service.SecondaryCanvasPairs())
+				if (pair.identity == identity) return pair;
+			return std::nullopt;
+		};
+		const auto transparent = [](HWND hwnd) { return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0; };
+		const auto committed = [&](const CommandReceipt& receipt)
+		{ return waitFor([&] { return receipt.Phase() == Inkeys::Window::CommandPhase::Committed; }); };
+		RECT primaryBounds{};
+		check(GetWindowRect(drawpad, &primaryBounds) != FALSE && service.SecondaryCanvasPairs().empty(),
+			"secondary canvas fixture starts without pairs");
+		const LONG width = primaryBounds.right - primaryBounds.left;
+		const RECT first{ primaryBounds.right + 40, primaryBounds.top, primaryBounds.right + 40 + width, primaryBounds.bottom };
+		const RECT second{ first.right + 40, primaryBounds.top, first.right + 40 + width, primaryBounds.bottom };
+		check(committed(service.RequestSecondaryCanvasPairs({ { L"test:A", first }, { L"test:B", second }, { L"test:A", second } }))
+			&& service.SecondaryCanvasPairs().size() == 2, "secondary canvas request creates one pair per identity");
+		const auto a = findPair(L"test:A");
+		const auto b = findPair(L"test:B");
+		check(a && b && a->drawpad && a->presentation && a->generation && b->generation && a->generation != b->generation
+			&& EqualRect(&a->bounds, &first) && EqualRect(&b->bounds, &second), "secondary canvas snapshot");
+		if (a && b)
+		{
+			RECT actual{};
+			check(GetWindowRect(a->drawpad, &actual) && EqualRect(&actual, &first)
+				&& GetWindowRect(a->presentation, &actual) && EqualRect(&actual, &first), "secondary canvas covers its monitor bounds");
+			check(GetWindow(a->drawpad, GW_OWNER) == drawpadPresentation && GetWindow(a->presentation, GW_OWNER) == drawpadPresentation
+				&& GetWindow(b->drawpad, GW_OWNER) == drawpadPresentation, "secondary canvas owned by primary presentation surface");
+			// 多屏 9：每屏一组定格放大镜，宿主以主放大镜为 owner、比屏幕少 1 像素高，控件为其子窗口；排在本屏画布对下层窗口之下。
+			RECT magnifierBounds{};
+			check(a->magnifierHost && a->magnifierChild && b->magnifierHost && a->magnifierGeneration
+				&& GetWindow(a->magnifierHost, GW_OWNER) == magnifierHost && GetParent(a->magnifierChild) == a->magnifierHost
+				&& GetWindowRect(a->magnifierHost, &magnifierBounds) && magnifierBounds.left == first.left
+				&& magnifierBounds.top == first.top && magnifierBounds.right == first.right && magnifierBounds.bottom == first.bottom - 1
+				&& !IsWindowVisible(a->magnifierHost), "secondary magnifier group covers its monitor");
+			check(ZOrderIndex(a->presentation) < ZOrderIndex(a->magnifierHost)
+				&& ZOrderIndex(a->magnifierHost) < ZOrderIndex(magnifierHost), "secondary magnifier sits below its canvas pair");
+			check(!service.SetSecondaryMagnifierVisible(drawpad, a->magnifierGeneration, true)
+				&& !service.SetSecondaryMagnifierVisible(a->magnifierHost, a->magnifierGeneration + 100, true)
+				&& !IsWindowVisible(a->magnifierHost), "secondary magnifier entry rejects other windows and stale generations");
+			check(service.SetSecondaryMagnifierVisible(a->magnifierHost, a->magnifierGeneration, true) && IsWindowVisible(a->magnifierHost)
+				&& IsWindowVisible(a->magnifierChild) && ZOrderIndex(a->presentation) < ZOrderIndex(a->magnifierHost),
+				"secondary magnifier shows with its control below its canvas pair");
+			check(service.SetSecondaryMagnifierVisible(a->magnifierHost, a->magnifierGeneration, false) && !IsWindowVisible(a->magnifierHost),
+				"secondary magnifier hides");
+			{
+				// 定格步骤在窗口 owner 线程执行，身份不符时不调用。
+				std::atomic<DWORD> stepThread = 0;
+				HWND stepHost = nullptr, stepChild = nullptr;
+				check(!service.RunSecondaryMagnifierStep(a->magnifierHost, a->magnifierGeneration + 100,
+					[&](HWND, HWND) { stepThread = GetCurrentThreadId(); return true; }) && stepThread.load() == 0,
+					"stale magnifier step is not executed");
+				check(service.RunSecondaryMagnifierStep(a->magnifierHost, a->magnifierGeneration,
+					[&](HWND host, HWND child) { stepThread = GetCurrentThreadId(); stepHost = host; stepChild = child; return true; })
+					&& stepThread.load() == service.OwnerThreadId(WindowRole::Drawpad) && stepHost == a->magnifierHost
+					&& stepChild == a->magnifierChild, "magnifier step runs on the window owner thread with current handles");
+			}
+			check(!IsWindowVisible(a->drawpad) && !IsWindowVisible(a->presentation), "secondary canvas hidden while primary is hidden");
+			check(service.Show(WindowRole::Bar) && service.SetDrawpadSurfaceVisibility(DrawpadSurfaceVisibility::Primary)
+				&& waitFor([&] { return IsWindowVisible(a->drawpad) && IsWindowVisible(b->drawpad)
+					&& !IsWindowVisible(a->presentation) && !IsWindowVisible(b->presentation); }),
+				"secondary canvas follows primary surface visibility");
+			check(ZOrderIndex(bar) >= 0 && ZOrderIndex(bar) < ZOrderIndex(drawpad) && ZOrderIndex(drawpad) < ZOrderIndex(a->drawpad)
+				&& ZOrderIndex(drawpad) < ZOrderIndex(b->drawpad) && ZOrderIndex(a->drawpad) < ZOrderIndex(a->presentation)
+				&& ZOrderIndex(a->presentation) < ZOrderIndex(drawpadPresentation), "bar and primary drawpad stay above secondary canvases");
+			check(service.SetDrawpadSurfaceVisibility(DrawpadSurfaceVisibility::Presentation)
+				&& waitFor([&] { return !IsWindowVisible(a->drawpad) && IsWindowVisible(a->presentation) && IsWindowVisible(b->presentation); }),
+				"secondary canvas follows presentation surface");
+			check(service.SetDrawpadSurfaceVisibility(DrawpadSurfaceVisibility::Primary)
+				&& service.SetClickThrough(WindowRole::Drawpad, true)
+				&& waitFor([&] { return IsWindowVisible(a->drawpad) && transparent(a->drawpad) && transparent(b->drawpad); }),
+				"secondary canvas follows primary click-through");
+			check(service.SetClickThrough(WindowRole::Drawpad, false)
+				&& waitFor([&] { return !transparent(a->drawpad) && !transparent(b->drawpad); }), "secondary canvas click-through restored");
+			service.SetSecondaryCanvasesSuppressed(true);
+			check(waitFor([&] { return !IsWindowVisible(a->drawpad) && !IsWindowVisible(b->drawpad); }), "suppressed secondary canvases hide");
+			service.SetSecondaryCanvasesSuppressed(false);
+			check(waitFor([&] { return IsWindowVisible(a->drawpad) && IsWindowVisible(b->drawpad); }), "secondary canvases reappear");
+			check(!service.SetSecondaryExtendedStyleFlags(drawpad, WS_EX_LAYERED, 0), "secondary style entry rejects the primary drawpad");
+			check(service.SetSecondaryExtendedStyleFlags(a->drawpad, 0, WS_EX_LAYERED)
+				&& waitFor([&] { return !IsWindowVisible(a->drawpad) && IsWindowVisible(b->drawpad); }),
+				"redirected secondary drawpad waits for its first frame");
+			service.SetSecondaryCanvasPresented(a->drawpad, a->generation + 1, true); // 代次不符：忽略
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			check(!IsWindowVisible(a->drawpad), "stale-generation present notice is ignored");
+			service.SetSecondaryCanvasPresented(a->drawpad, a->generation, true);
+			check(waitFor([&] { return IsWindowVisible(a->drawpad); }), "presented secondary drawpad shows");
+			check(service.SetSecondaryExtendedStyleFlags(a->drawpad, WS_EX_LAYERED, 0)
+				&& (GetWindowLongPtrW(a->drawpad, GWL_EXSTYLE) & WS_EX_LAYERED) != 0, "secondary style entry restores layered");
+			// 移到与主画布重叠的位置：保留同一窗口，但不能与主画布同屏显示。
+			const RECT overlapping{ primaryBounds.left + 10, primaryBounds.top, primaryBounds.right + 10, primaryBounds.bottom };
+			check(committed(service.RequestSecondaryCanvasPairs({ { L"test:A", overlapping }, { L"test:B", second } }))
+				&& findPair(L"test:A") && findPair(L"test:A")->generation == a->generation
+				&& GetWindowRect(a->drawpad, &actual) && EqualRect(&actual, &overlapping), "secondary canvas moves in place");
+			check(GetWindowRect(a->magnifierHost, &magnifierBounds) && magnifierBounds.left == overlapping.left
+				&& magnifierBounds.bottom == overlapping.bottom - 1 && !IsWindowVisible(a->magnifierHost),
+				"secondary magnifier moves with its canvas pair");
+			{
+				// 多屏 9：放大镜被意外销毁后，同一拓扑的请求补建并重新发布快照。
+				const HWND lostHost = a->magnifierHost;
+				SendMessageW(lostHost, WM_CLOSE, 0, 0);
+				check(waitFor([&] { return !IsWindow(lostHost); })
+					&& committed(service.RequestSecondaryCanvasPairs({ { L"test:A", overlapping }, { L"test:B", second } }))
+					&& findPair(L"test:A") && findPair(L"test:A")->magnifierHost && findPair(L"test:A")->magnifierHost != lostHost
+					&& IsWindow(findPair(L"test:A")->magnifierHost) && findPair(L"test:A")->generation == a->generation,
+					"missing secondary magnifier is recreated for the same topology");
+			}
+			check(waitFor([&] { return IsWindowVisible(b->drawpad); }) && !IsWindowVisible(a->drawpad),
+				"secondary canvas overlapping the primary host stays hidden");
+			{
+				// 多屏 6 跟进：退休项保留同一窗口对（同句柄、同代次）并隐藏，不补建放大镜；没有旧窗口的退休项不新建。
+				check(committed(service.RequestSecondaryCanvasPairs({ { L"test:A", overlapping }, { L"test:B", second, true },
+					{ L"test:C", second, true } })) && service.SecondaryCanvasPairs().size() == 2 && !findPair(L"test:C")
+					&& findPair(L"test:B") && findPair(L"test:B")->retiring && !findPair(L"test:A")->retiring
+					&& findPair(L"test:B")->drawpad == b->drawpad && findPair(L"test:B")->generation == b->generation
+					&& waitFor([&] { return !IsWindowVisible(b->drawpad) && !IsWindowVisible(b->presentation); }),
+					"retiring secondary canvas is kept hidden until it is dropped");
+				check(!service.SetSecondaryMagnifierVisible(b->magnifierHost, b->magnifierGeneration, true) && !IsWindowVisible(b->magnifierHost),
+					"retiring secondary canvas rejects its magnifier");
+			}
+			check(service.SetDrawpadSurfaceVisibility(DrawpadSurfaceVisibility::Hidden) && service.Hide(WindowRole::Bar)
+				&& waitFor([&] { return !IsWindowVisible(b->drawpad) && !IsWindowVisible(b->presentation); }),
+				"secondary canvas hides with primary surface");
+		}
+		check(committed(service.RequestSecondaryCanvasPairs({})) && service.SecondaryCanvasPairs().empty()
+			&& (!a || (!IsWindow(a->drawpad) && !IsWindow(a->presentation) && !IsWindow(a->magnifierHost)))
+			&& (!b || (!IsWindow(b->drawpad) && !IsWindow(b->magnifierHost))),
+			"empty secondary canvas request destroys all pairs");
+	}
 
 	const auto settingStyle = static_cast<DWORD>(GetWindowLongPtrW(setting, GWL_STYLE));
 	const auto settingExStyle = static_cast<DWORD>(GetWindowLongPtrW(setting, GWL_EXSTYLE));

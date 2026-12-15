@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Desenare",
+      "MultiMonitorDrawing":
       {
-        "N": "Desenarea pe mai multe ecrane nu este încă acceptată",
-        "E": "Când sunt conectate mai multe ecrane, desenarea nu poate trece încă de pe un ecran pe altul. Versiunile viitoare vor îmbunătăți acest lucru."
+        "N": "Activează desenarea pe mai multe ecrane",
+        "E": "Desenați și afișați tabla albă pe fiecare ecran și continuați să scrieți cu mouse-ul de pe un ecran pe altul. Dacă este dezactivat, desenarea funcționează doar pe ecranul principal (sau pe ecranul prezentării)."
       },
       "Section": "Informații despre ecrane",
       "Title": "Ecranul {}",

@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Çizim",
+      "MultiMonitorDrawing":
       {
-        "N": "Birden çok ekranda çizim henüz desteklenmiyor",
-        "E": "Birden çok ekran bağlıyken çizim henüz ekranlar arasında yapılamıyor. Gelecek sürümlerde bu geliştirilecek."
+        "N": "Çoklu ekranda çizimi etkinleştir",
+        "E": "Her ekranda çizim yapın ve beyaz tahtayı gösterin; fareyle ekranlar arasında kesintisiz yazmaya devam edin. Kapatıldığında yalnızca birincil ekranda (slayt gösterisi sırasında gösterinin ekranında) çizim yapılır."
       },
       "Section": "Ekran bilgileri",
       "Title": "Ekran {}",

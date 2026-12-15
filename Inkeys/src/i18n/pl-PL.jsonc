@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Rysowanie",
+      "MultiMonitorDrawing":
       {
-        "N": "Rysowanie na wielu ekranach nie jest jeszcze obsługiwane",
-        "E": "Gdy podłączonych jest kilka ekranów, rysowanie nie może jeszcze przechodzić między ekranami. Przyszłe wersje to poprawią."
+        "N": "Włącz rysowanie na wielu ekranach",
+        "E": "Rysuj i wyświetlaj tablicę na każdym ekranie oraz pisz myszą płynnie między ekranami. Po wyłączeniu rysowanie działa tylko na ekranie głównym (podczas pokazu slajdów — na ekranie pokazu)."
       },
       "Section": "Informacje o ekranach",
       "Title": "Ekran {}",

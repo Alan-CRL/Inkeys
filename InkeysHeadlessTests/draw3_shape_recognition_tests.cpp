@@ -1281,6 +1281,16 @@ namespace
 				multiThresholds.minimumEdgeBandDip == oneThresholds.minimumEdgeBandDip,
 				"D7 a multi-stroke finger group resolves to the single-stroke tier")) ++failures;
 		}
+		{
+			// 多屏（D7）：同一显示代次下另一块屏上的笔不再退回 DIP，精度取最新一笔的屏。
+			auto otherMonitor = provenance;
+			otherMonitor[0].scale.monitor = 2;
+			otherMonitor[0].scale.context.millimetersPerDipX *= 2.0f;
+			otherMonitor[0].scale.context.millimetersPerDipY *= 2.0f;
+			otherMonitor[1].scale = scale;
+			if (!Expect(ResolveShapeRecognitionContext(current,otherMonitor,ids).physicalScaleTrusted,
+				"D7 multi-monitor groups use the newest stroke's screen")) ++failures;
+		}
 		provenance[1].scale = scale;
 		display.generation++;
 		if (!Expect(!ResolveShapeRecognitionContext(CaptureShapeRecognitionScale(display,{}),provenance,ids).physicalScaleTrusted,

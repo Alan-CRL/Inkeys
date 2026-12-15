@@ -158,7 +158,7 @@ export namespace Inkeys::Drawing::Draw3
 	bool FinalizeRecognitionStrokeBounds(RecognitionStroke& stroke) noexcept;
 
 	// 一组笔画的识别上下文：显示与设备模式取最新一笔；输入方式全组一致才采用；
-	// 物理标尺要求每一笔自身可信，且显示器、显示代次、标尺数值与最新一笔一致。
+	// 物理标尺要求每一笔自身可信、显示代次一致；同屏笔画的标尺数值须与最新一笔一致，跨屏笔画以最新一笔的屏为准（多屏 D7）。
 	CV::ShapeRecognitionContext ResolveRecognitionGroupContext(
 		std::span<const RecognitionStroke* const> group) noexcept;
 

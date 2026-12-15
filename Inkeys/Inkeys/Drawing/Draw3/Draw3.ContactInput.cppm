@@ -85,6 +85,9 @@ export namespace Inkeys::Drawing::Draw3
 		SpeedEraser::InputSource source;
 		// 取消终态来自窗口级清理（Pointer 后端在取消模式 / 销毁 / 关闭时整体取消），路由器据此只撤销未激活凭据（E3）。
 		bool windowCancel = false;
+		// 多屏 5：产生这一接触的画布窗口：0 = 主目标（主画布窗口对），附属目标（其他屏的画布窗口对）从 1 起。
+		// position 始终是该窗口的客户区物理像素；Down 锁存，同一接触的后续样本不变。
+		uint32_t target = 0;
 	};
 
 	// 仅允许使用所有目标架构上始终无锁的平凡标量。
@@ -144,6 +147,8 @@ export namespace Inkeys::Drawing::Draw3
 		IdtAtomic<uint32_t> tabletContextId_;
 		IdtAtomic<uint32_t> contactId_;
 		IdtAtomic<uint32_t> deviceType_;
+		// 多屏 5：生产者路由键的窗口序号（Down 锁存）；producer 查找与 Close 用原子读，避免与槽位复用竞争。
+		IdtAtomic<uint32_t> target_;
 		ContactSnapshot downSnapshot_ = {};
 		uint64_t terminalRoutedCancelEpoch_ = 0;
 		ContactSnapshot moveBeforeTerminal_ = {}; // Close 独占写，ConsumerOwned 后才允许读取。
@@ -278,7 +283,9 @@ export namespace Inkeys::Drawing::Draw3
 			uint64_t beforeOrdinal) const;
 		bool ReadMoveBeforeTerminal(ContactHandle handle, ContactSnapshot& snapshot) const noexcept;
 		bool RoutedCancelPrecedesTerminal(ContactHandle handle) const noexcept;
-		void RequestRoutedCancel(bool mouseOnly = false) noexcept;
+		// 多屏 5：只推进 target 窗口（ContactSnapshot::target）的取消代次；主窗口消息用默认 0。
+		void RequestRoutedCancel(bool mouseOnly = false, uint32_t target = 0) noexcept;
+		// 主窗口（序号 0）的非鼠标取消代次。
 		uint64_t RoutedCancelEpoch() const noexcept;
 		// 仅取 Down 已被唯一消费者出队的连续前缀，不能越过尚未登记的拓扑。
 		ContactNavigationHistoryStatus DrainNavigationHistory(std::vector<ContactNavigationEvent>& events);
@@ -309,6 +316,8 @@ export namespace Inkeys::Drawing::Draw3
 		bool HasQuarantinedContacts() const noexcept;
 		// RTS 停止回调后取消仍由生产者持有的全部 contact。
 		void CloseAllProducerContacts(int64_t qpc) noexcept;
+		// 多屏 5：只取消指定窗口序号（ContactSnapshot::target）的生产者 contact；多个 RTS 实例各自停止时使用。
+		void CloseProducerContactsForTarget(uint32_t target, int64_t qpc) noexcept;
 
 		// 非空指针表示 Down，空指针表示合并的 ControlWake。
 		bool TryDequeue(ContactRecord*& record) noexcept;

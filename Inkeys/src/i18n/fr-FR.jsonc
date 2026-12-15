@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Dessin",
+      "MultiMonitorDrawing":
       {
-        "N": "Le dessin sur plusieurs écrans n'est pas encore pris en charge",
-        "E": "Lorsque plusieurs écrans sont connectés, le dessin ne peut pas encore passer d'un écran à l'autre. Les prochaines versions amélioreront cela."
+        "N": "Activer le dessin sur plusieurs écrans",
+        "E": "Dessinez et affichez le tableau blanc sur chaque écran, et continuez à écrire à la souris d’un écran à l’autre. Si cette option est désactivée, le dessin n’est possible que sur l’écran principal (ou sur l’écran du diaporama)."
       },
       "Section": "Informations sur les écrans",
       "Title": "Écran {}",

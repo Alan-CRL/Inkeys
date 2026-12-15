@@ -70,6 +70,11 @@ export namespace Inkeys::Display
 		std::vector<std::uint8_t> rawBytes;
 		int rawPhysicalWidthCm = 0;
 		int rawPhysicalHeightCm = 0;
+		// 硬件身份字段，仅在 valid 时可信：制造商三字母、产品码、数字序列号与 0xFF 描述符文本序列号。
+		std::wstring manufacturerId;
+		std::uint16_t productCode = 0;
+		std::uint32_t serialNumber = 0;
+		std::wstring serialText;
 
 		[[nodiscard]] std::wstring VersionText() const;
 	};
@@ -156,6 +161,10 @@ export namespace Inkeys::Display
 		std::optional<std::size_t> targetIndex;
 		EdidInfo edid;
 		PhysicalSizeInfo physicalSize;
+		// 跨运行稳定的显示器身份：EDID 型号/序列号优先，其次设备路径，最后设备名（弱身份）。
+		// 同身份多块屏按虚拟桌面位置（先上后左）追加 "|2"、"|3"……
+		std::wstring identity;
+		bool identityWeak = false;
 	};
 
 	struct Snapshot
@@ -170,7 +179,33 @@ export namespace Inkeys::Display
 
 		[[nodiscard]] const MonitorInfo* Primary() const noexcept;
 		[[nodiscard]] const MonitorInfo* Find(HMONITOR monitor) const noexcept;
+		[[nodiscard]] const MonitorInfo* FindByIdentity(std::wstring_view identity) const noexcept;
 		[[nodiscard]] bool SemanticallyEquals(const Snapshot& other) const;
+	};
+
+	// 显示器身份的纯计算输入；edid 为空或无效时依次退到设备路径、设备名。
+	struct MonitorIdentityInput
+	{
+		const EdidInfo* edid = nullptr;
+		std::wstring_view devicePath;
+		std::wstring_view deviceName;
+		RECT bounds{};
+	};
+
+	struct MonitorIdentity
+	{
+		std::wstring value;
+		bool weak = false;
+	};
+
+	// 轻量拓扑采样：只含几何、有效 DPI 与主屏标记，供 5 秒兜底校验比较。
+	struct TopologySample
+	{
+		RECT bounds{};
+		UINT dpiX = 0;
+		bool primary = false;
+		// 设备名非空时逐屏对应比较，可察觉同尺寸同 DPI 的两块屏互换位置。
+		std::wstring deviceName;
 	};
 
 	using SnapshotPtr = std::shared_ptr<const Snapshot>;
@@ -202,6 +237,13 @@ export namespace Inkeys::Display
 		std::wstring_view deviceId = {});
 	[[nodiscard]] DisplayTopology ClassifyTopology(
 		std::span<const ActiveDisplayTargetInfo> targets) noexcept;
+	// 输出与输入一一对应；同身份的多块屏按 bounds 先 top 后 left 排序追加 "|2"、"|3"……
+	// （'|' 不会出现在设备路径中，EDID 文本序列号里的 '%'、'|' 先可逆转义为 %25、%7C，保证序号不与原值混淆）。
+	[[nodiscard]] std::vector<MonitorIdentity> ResolveMonitorIdentities(
+		std::span<const MonitorIdentityInput> inputs);
+	// 个数、每块屏的 bounds/DPI/主屏标记都能一一对应时返回 true（与枚举顺序无关）。
+	[[nodiscard]] bool TopologyMatches(std::span<const TopologySample> live,
+		const Snapshot& snapshot) noexcept;
 	[[nodiscard]] PhysicalSizeInfo ResolvePhysicalSize(
 		const EdidInfo& edid, DWORD orientation, DisplayTopology topology,
 		bool uniqueTarget, bool fallback = false) noexcept;
@@ -251,6 +293,8 @@ export namespace Inkeys::Display
 	[[nodiscard]] bool Initialize();
 	// 同线程消息重入只登记延后请求并返回 false；普通调用同步完成采样/发布。
 	[[nodiscard]] bool Refresh(ChangeReason reason = ChangeReason::Manual);
+	// 异步请求：只登记并投递给 observer 线程补采，不在调用线程枚举（供窗口过程中的 WM_DPICHANGED 等使用）。
+	void RequestRefresh(ChangeReason reason) noexcept;
 #ifdef INKEYS_DISPLAY_TESTING
 	namespace Testing
 	{

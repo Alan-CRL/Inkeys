@@ -33,6 +33,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <optional>
 #include <stop_token>
 #include <stdexcept>
@@ -240,8 +241,12 @@ namespace Inkeys::Window
 					specs_[RoleIndex(spec.role)] = std::move(spec);
 				}
 
-				overlayEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-				settingEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+				{
+					// 与跨线程唤醒共用句柄生命期锁（见 WakeOwner）。
+					std::unique_lock eventLock(wakeEventMutex_);
+					overlayEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+					settingEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+				}
 				std::promise<bool> overlayPromise;
 				std::promise<bool> settingPromise;
 				auto overlayReady = overlayPromise.get_future();
@@ -567,14 +572,153 @@ namespace Inkeys::Window
 			return overlayQueued && settingQueued;
 		}
 
-		[[nodiscard]] bool SetBounds(WindowRole role, const RECT& bounds, std::function<bool()> stillDesired = {})
+		[[nodiscard]] bool SetBounds(WindowRole role, const RECT& bounds, std::function<bool()> stillDesired = {}, bool wait = true)
 		{
 			Command command;
 			command.type = CommandType::SetBounds;
 			command.role = role;
 			command.bounds = bounds;
 			command.stillDesired = std::move(stillDesired);
+			return Submit(std::move(command), wait);
+		}
+
+		[[nodiscard]] CommandReceipt RequestSecondaryCanvasPairs(std::vector<SecondaryCanvasRequest> desired)
+		{
+			try
+			{
+				Command command;
+				command.type = CommandType::ReconcileSecondaryCanvases;
+				command.role = WindowRole::Drawpad;
+				command.secondaryCanvases = std::make_shared<const std::vector<SecondaryCanvasRequest>>(std::move(desired));
+				return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+			}
+			catch (...) { return {}; }
+		}
+		[[nodiscard]] std::vector<SecondaryCanvasPair> SecondaryCanvasPairs() const
+		{
+			std::scoped_lock lock(secondarySnapshotMutex_);
+			return secondarySnapshot_;
+		}
+		void SetSecondaryCanvasesSuppressed(bool suppressed) noexcept
+		{
+			if (secondarySuppressed_.exchange(suppressed, std::memory_order_acq_rel) != suppressed) RequestSecondarySync();
+		}
+		void SetSecondaryCanvasPresented(HWND drawpad, std::uint64_t generation, bool presented) noexcept
+		{
+			if (!drawpad) return;
+			try
+			{
+				// 可在 Draw3 绘制线程调用：只接受当前快照中的副屏 Drawpad，未知或已退休的 HWND 忽略；
+				// 快照发布时同步剔除已不在旁表中的记录，迟到的回报不会留给复用同值 HWND 的新窗口。
+				std::scoped_lock lock(secondarySnapshotMutex_, secondaryPresentedMutex_);
+				// 按（句柄, 窗口代次）匹配：句柄值复用后旧会话的迟到通知不影响新窗口。
+				const std::pair<HWND, std::uint64_t> entry{ drawpad, generation };
+				const auto found = std::find(secondaryPresented_.begin(), secondaryPresented_.end(), entry);
+				if ((found != secondaryPresented_.end()) == presented) return;
+				if (!presented) secondaryPresented_.erase(found);
+				else if (std::any_of(secondarySnapshot_.begin(), secondarySnapshot_.end(),
+					[&](const SecondaryCanvasPair& pair) { return pair.drawpad == drawpad && pair.generation == generation; }))
+					secondaryPresented_.push_back(entry);
+				else return;
+			}
+			catch (...) { return; }
+			RequestSecondarySync();
+		}
+		[[nodiscard]] bool SetSecondaryExtendedStyleFlags(HWND drawpad, DWORD setMask, DWORD clearMask)
+		{
+			if (!drawpad || (setMask & clearMask) != 0) return false;
+			Command command;
+			command.type = CommandType::SecondaryCanvasStyle;
+			command.role = WindowRole::Drawpad;
+			// 只作载荷：不设 identityRole，身份由 owner 线程在副屏旁表中核对。
+			command.identityWindow = drawpad;
+			command.setMask = setMask;
+			command.clearMask = clearMask;
 			return Submit(std::move(command));
+		}
+		[[nodiscard]] bool SetSecondaryMagnifierVisible(HWND host, std::uint64_t generation, bool visible)
+		{
+			if (!host || !generation) return false;
+			Command command;
+			command.type = CommandType::SecondaryMagnifierVisibility;
+			command.role = WindowRole::Drawpad;
+			// 只作载荷：身份（宿主, 代次）由 owner 线程在副屏旁表中核对。
+			command.identityWindow = host;
+			command.identityGeneration = generation;
+			command.enabled = visible;
+			return Submit(std::move(command));
+		}
+		[[nodiscard]] bool RunSecondaryMagnifierStep(HWND host, std::uint64_t generation, std::function<bool(HWND, HWND)> operation)
+		{
+			if (!host || !generation || !operation) return false;
+			Command command;
+			command.type = CommandType::SecondaryMagnifierStep;
+			command.role = WindowRole::Drawpad;
+			command.identityWindow = host;
+			command.identityGeneration = generation;
+			command.magnifierStep = std::move(operation);
+			return Submit(std::move(command));
+		}
+		void RequestSecondarySync() noexcept
+		{
+			secondarySyncRequested_.store(true, std::memory_order_release);
+			WakeOwner(false);
+		}
+		[[nodiscard]] CommandReceipt RequestSecondaryWhiteboards(std::vector<SecondaryCanvasRequest> desired)
+		{
+			try
+			{
+				Command command;
+				command.type = CommandType::ReconcileSecondaryWhiteboards;
+				command.role = WindowRole::Whiteboard;
+				command.secondaryCanvases = std::make_shared<const std::vector<SecondaryCanvasRequest>>(std::move(desired));
+				return Submit(std::move(command), false) ? LastCommandReceipt() : CommandReceipt{};
+			}
+			catch (...) { return {}; }
+		}
+		[[nodiscard]] std::vector<SecondaryWhiteboardWindow> SecondaryWhiteboards() const
+		{
+			std::scoped_lock lock(whiteboardSnapshotMutex_);
+			return whiteboardSnapshot_;
+		}
+		void SetSecondaryWhiteboardPresented(HWND hwnd, std::uint64_t generation, bool presented) noexcept
+		{
+			if (!hwnd) return;
+			// 接受首帧前核对原生身份：句柄属于窗口 owner 线程且其原生代次属性就是通知的代次。主白板意外销毁后，
+			// 副屏句柄可能在清理前被复用而快照仍是旧值；不符时拒绝，并请 owner 同步清理失效记录与快照。
+			const bool native = !presented || (GetWindowThreadProcessId(hwnd, nullptr) == overlayThreadId_.load(std::memory_order_acquire)
+				&& reinterpret_cast<UINT_PTR>(GetPropW(hwnd, Detail::WindowGenerationProperty)) == static_cast<UINT_PTR>(generation));
+			try
+			{
+				// 可在 Draw3 绘制线程调用：只接受当前快照中的（句柄, 代次），快照发布时剔除已退休的记录。
+				std::scoped_lock lock(whiteboardSnapshotMutex_, whiteboardPresentedMutex_);
+				const std::pair<HWND, std::uint64_t> entry{ hwnd, generation };
+				const auto found = std::find(whiteboardPresented_.begin(), whiteboardPresented_.end(), entry);
+				if (!native)
+				{
+					// 原生身份不符：不接受，撤掉可能残留的同值记录，下面请 owner 同步清理。
+					if (found != whiteboardPresented_.end()) whiteboardPresented_.erase(found);
+				}
+				else
+				{
+					if ((found != whiteboardPresented_.end()) == presented) return;
+					if (!presented) whiteboardPresented_.erase(found);
+					else if (std::any_of(whiteboardSnapshot_.begin(), whiteboardSnapshot_.end(),
+						[&](const SecondaryWhiteboardWindow& window) { return window.hwnd == hwnd && window.generation == generation; }))
+						whiteboardPresented_.push_back(entry);
+					else return;
+				}
+			}
+			catch (...) { return; }
+			whiteboardSyncRequested_.store(true, std::memory_order_release);
+			WakeOwner(false);
+		}
+		// 任意线程唤醒 owner：与 Start/Stop 的建立、关闭事件句柄共用一把锁，
+		// 显示回调、Draw3 回调等在服务停止过程中投递时不会对已关闭（可能被复用）的句柄发信号。
+		void WakeOwner(bool setting) const noexcept
+		{
+			std::shared_lock eventLock(wakeEventMutex_);
+			if (const HANDLE handle = setting ? settingEvent_ : overlayEvent_) SetEvent(handle);
 		}
 
 		[[nodiscard]] SurfacePresentationLease TryAcquirePresentationLease(WindowRole first, WindowRole second) noexcept
@@ -610,7 +754,7 @@ namespace Inkeys::Window
 				auto maximum = candidateMaxQueueDepth_.load(std::memory_order_relaxed);
 				while (maximum < publication.depth && !candidateMaxQueueDepth_.compare_exchange_weak(maximum, publication.depth, std::memory_order_relaxed)) {}
 			}
-			if (overlayEvent_) SetEvent(overlayEvent_);
+			WakeOwner(false);
 			return publication.revision;
 		}
 
@@ -621,7 +765,7 @@ namespace Inkeys::Window
 		void RequestCancelCandidatePreservingReceipt(WindowRole role, std::uint64_t revision) noexcept
 		{
 			candidateMailbox_.RequestCancel(RoleIndex(role), revision);
-			if (overlayEvent_) SetEvent(overlayEvent_);
+			WakeOwner(false);
 		}
 		[[nodiscard]] std::optional<WindowCandidateReceipt> TryReadCandidateRetirement(WindowRole role, std::uint64_t revision) const
 		{
@@ -639,7 +783,7 @@ namespace Inkeys::Window
 		void CancelCandidate(WindowRole role, std::uint64_t revision) noexcept
 		{
 			candidateMailbox_.Cancel(RoleIndex(role), revision);
-			if (overlayEvent_) SetEvent(overlayEvent_);
+			WakeOwner(false);
 		}
 		[[nodiscard]] std::optional<WindowSurfaceState> SurfaceSnapshot(WindowRole role) const
 		{
@@ -925,7 +1069,7 @@ namespace Inkeys::Window
 			{
 				if (drawpadSelectionNonFullscreen_.exchange(enabled, std::memory_order_acq_rel) == enabled) return;
 				canvasPolicyRefreshRequested_.store(true, std::memory_order_release);
-				if (overlayEvent_) SetEvent(overlayEvent_);
+				WakeOwner(false);
 			}
 
 			void SetDrawpadNonFullscreen(bool enabled) noexcept
@@ -933,7 +1077,7 @@ namespace Inkeys::Window
 				if (drawpadNonFullscreen_.exchange(enabled, std::memory_order_acq_rel) == enabled) return;
 				// 启动前只记值，创建时的首次策略即按此应用；运行中唤醒 overlay owner 重算。
 				canvasPolicyRefreshRequested_.store(true, std::memory_order_release);
-				if (overlayEvent_) SetEvent(overlayEvent_);
+				WakeOwner(false);
 			}
 
 		[[nodiscard]] bool PublishNativeEvent(NativeEventMailbox& mailbox, WindowRole role,
@@ -946,7 +1090,7 @@ namespace Inkeys::Window
 			if (!hwnd || !generation || generation != records_[RoleIndex(role)].generation.load(std::memory_order_acquire)) return false;
 			const auto revision = mailbox.Publish({ role, hwnd, generation,
 				std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), trigger });
-			if (revision && overlayEvent_) SetEvent(overlayEvent_);
+			if (revision) WakeOwner(false);
 			return revision != 0;
 		}
 		[[nodiscard]] bool RequestPromotePptWindow(WindowRole role)
@@ -1034,6 +1178,11 @@ namespace Inkeys::Window
 			UnbindMessages,
 			CaptureDiagnosticSnapshot,
 			CaptureEnvironmentSnapshot,
+			ReconcileSecondaryCanvases,
+			SecondaryCanvasStyle,
+			SecondaryMagnifierVisibility,
+			ReconcileSecondaryWhiteboards,
+			SecondaryMagnifierStep,
 			Count,
 		};
 
@@ -1092,6 +1241,8 @@ namespace Inkeys::Window
 			std::uint64_t intentVersion = 0;
 			Detail::CommandDeadline deadline;
 			std::optional<CandidateWork> candidate;
+			std::shared_ptr<const std::vector<SecondaryCanvasRequest>> secondaryCanvases;
+			std::function<bool(HWND, HWND)> magnifierStep;
 		};
 
 		struct CandidateRetirement
@@ -1248,6 +1399,30 @@ namespace Inkeys::Window
 			canvasPolicyDirty_ = false;
 			canvasPolicyApplying_ = false;
 			canvasPolicyRetry_ = false;
+			// 副屏画布对随上一轮 owner 的 DestroyGroup 一并销毁；新一轮从空旁表开始。
+			secondaryCanvases_.clear();
+			{
+				std::scoped_lock lock(secondarySnapshotMutex_, secondaryPresentedMutex_);
+				secondarySnapshot_.clear();
+				secondaryPresented_.clear();
+			}
+			secondarySuppressed_.store(false, std::memory_order_release);
+			secondarySyncRequested_.store(false, std::memory_order_release);
+			secondarySyncPending_ = false;
+			secondaryApplying_ = false;
+			secondaryRetryAt_.reset();
+			secondarySyncedKey_.reset();
+			secondaryWhiteboards_.clear();
+			{
+				std::scoped_lock lock(whiteboardSnapshotMutex_, whiteboardPresentedMutex_);
+				whiteboardSnapshot_.clear();
+				whiteboardPresented_.clear();
+			}
+			whiteboardSyncRequested_.store(false, std::memory_order_release);
+			whiteboardSyncPending_ = false;
+			whiteboardApplying_ = false;
+			whiteboardRetryAt_.reset();
+			whiteboardSyncedKey_.reset();
 			commandApplying_.fill(false);
 			safetyCleanupRetry_.fill(false);
 			safetyOverrides_.fill({});
@@ -1305,6 +1480,8 @@ namespace Inkeys::Window
 			for (auto& retirement : candidateRetirements_) retirement.reset(); // 关闭 wake HANDLE 前释放 owner 持有的租约。
 			FailPendingCommands(overlayCommands_);
 			FailPendingCommands(settingCommands_);
+			// 关闭与外部线程的 SetEvent 互斥：显示回调、Draw3 等不能在句柄关闭后被复用时误信号。
+			std::unique_lock eventLock(wakeEventMutex_);
 			if (overlayEvent_)
 			{
 				CloseHandle(overlayEvent_);
@@ -1385,7 +1562,7 @@ namespace Inkeys::Window
 						std::chrono::duration_cast<std::chrono::milliseconds>(canvasPolicyRetryAt_ - now).count() + 1))
 					: INFINITE);
 				if (!settingGroup)
-					for (const auto& deadline : { leaseDeferredDeadline_, candidateLeaseDeadline_, nativeEventRetryAt_ })
+					for (const auto& deadline : { leaseDeferredDeadline_, candidateLeaseDeadline_, nativeEventRetryAt_, secondaryRetryAt_, whiteboardRetryAt_ })
 						if (deadline)
 						{
 							const DWORD leaseTimeout = *deadline <= now ? 0 : static_cast<DWORD>(
@@ -1486,6 +1663,22 @@ namespace Inkeys::Window
 					&& std::chrono::steady_clock::now() >= canvasPolicyRetryAt_
 					&& EnsureCanvasPolicy())
 					canvasPolicyRefreshPending_ = false; // 成功即已按最新偏好应用，两个入口共用清账。
+				// 多屏 5：副屏画布跟随主画布对的实际显隐与穿透。主画布对只在本线程改变，
+				// 每轮末尾比较一次输入键，变化、外部请求或重试到期时统一收敛。
+				if (!settingGroup && !token.stop_requested())
+				{
+					if (secondarySyncRequested_.exchange(false, std::memory_order_acq_rel)) secondarySyncPending_ = true;
+					if (secondaryRetryAt_ && std::chrono::steady_clock::now() >= *secondaryRetryAt_) secondarySyncPending_ = true;
+					if (!secondaryCanvases_.empty() && !secondarySyncPending_ && secondarySyncedKey_ != ReadSecondarySyncKey())
+						secondarySyncPending_ = true;
+					if (secondarySyncPending_) SyncSecondaryCanvases();
+					// 多屏 6：副屏白板随主白板显隐（同样在每轮末尾比较输入键）。
+					if (whiteboardSyncRequested_.exchange(false, std::memory_order_acq_rel)) whiteboardSyncPending_ = true;
+					if (whiteboardRetryAt_ && std::chrono::steady_clock::now() >= *whiteboardRetryAt_) whiteboardSyncPending_ = true;
+					if (!secondaryWhiteboards_.empty() && !whiteboardSyncPending_ && whiteboardSyncedKey_ != ReadWhiteboardSyncKey())
+						whiteboardSyncPending_ = true;
+					if (whiteboardSyncPending_) SyncSecondaryWhiteboards();
+				}
 			}
 
 				FailPendingCommands(queue);
@@ -1549,7 +1742,7 @@ namespace Inkeys::Window
 				if (role == WindowRole::MagnifierChild)
 					roleOwner = Handle(WindowRole::MagnifierHost);
 				else if (role == WindowRole::DisplayObserver)
-					roleOwner = HWND_MESSAGE;
+					roleOwner = nullptr;
 				else if (role == WindowRole::DrawpadPresentation)
 					roleOwner = Handle(WindowRole::MagnifierHost);
 				else if (role == WindowRole::Drawpad)
@@ -1615,9 +1808,11 @@ namespace Inkeys::Window
 			const WindowSpec& spec,
 			HWND owner,
 			DWORD threadId,
-			Shutdown::FailedCleanupSignal failedCleanup = {}, bool candidate = false, WhiteboardWindowLogContext log = {})
+			Shutdown::FailedCleanupSignal failedCleanup = {}, bool candidate = false, WhiteboardWindowLogContext log = {},
+			WindowRecord* alternate = nullptr)
 		{
-			auto& record = candidate ? candidateRecord_ : records_[RoleIndex(spec.role)];
+			// alternate：多屏 5 副屏画布窗口写入旁表记录，不占角色槽，也不参与主画布的首次策略与日志。
+			auto& record = alternate ? *alternate : candidate ? candidateRecord_ : records_[RoleIndex(spec.role)];
 			auto* board = candidate ? candidateNative_.get() : whiteboardNative_.get();
 			const bool whiteboard = spec.role == WindowRole::Whiteboard;
 			const auto started = whiteboard ? WhiteboardLogClock::now() : WhiteboardLogClock::time_point{};
@@ -1726,9 +1921,10 @@ namespace Inkeys::Window
 			}
 			else if (IsDisplayObserver(spec.role))
 			{
-				style = 0;
-				exStyle = 0;
-				owner = HWND_MESSAGE;
+				// 隐藏的无主顶层工具窗口：message-only 窗口收不到显示器变化广播；从不显示、不进任务栏与 Alt+Tab。
+				style = WS_POPUP;
+				exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+				owner = nullptr;
 			}
 			else if (spec.role == WindowRole::MagnifierChild)
 			{
@@ -1766,8 +1962,8 @@ namespace Inkeys::Window
 			if (!hwnd)
 			{
 				const DWORD createError = GetLastError();
-				if (spec.role == WindowRole::Drawpad ||
-					spec.role == WindowRole::DrawpadPresentation)
+				if (!alternate && (spec.role == WindowRole::Drawpad ||
+					spec.role == WindowRole::DrawpadPresentation))
 					LogDrawpadSurfaceState(L"window-create-failed",
 						DrawpadSurfaceVisibility::Hidden, createError,
 						Handle(WindowRole::Drawpad),
@@ -1837,7 +2033,8 @@ namespace Inkeys::Window
 				}
 				policy.originalNonRude = GetPropW(hwnd, Detail::CanvasNonRudeProperty);
 				policy.initialized = true;
-				if (!EnsureCanvasPolicy(false, &record))
+				if (!(alternate ? ApplySecondaryCanvasPolicy(record, spec.role == WindowRole::DrawpadPresentation)
+					: EnsureCanvasPolicy(false, &record)))
 				{
 					RollbackCreation(record, failedCleanup);
 					return false;
@@ -1881,8 +2078,8 @@ namespace Inkeys::Window
 				!shutdownRequested_.load(std::memory_order_acquire)
 				? (IsSetting(spec.role) ? SW_SHOW : SW_SHOWNOACTIVATE)
 				: SW_HIDE);
-			if (spec.role == WindowRole::Drawpad ||
-				spec.role == WindowRole::DrawpadPresentation)
+			if (!alternate && (spec.role == WindowRole::Drawpad ||
+				spec.role == WindowRole::DrawpadPresentation))
 			{
 				const auto initialSurface = !spec.visible
 					? DrawpadSurfaceVisibility::Hidden
@@ -1927,6 +2124,8 @@ namespace Inkeys::Window
 				DestroyWindowFor(WindowRole::Setting);
 				return;
 			}
+			// 副屏画布以主 DrawpadPresentation 为 owner，须先于主画布链销毁并清掉旁表记录。
+			DestroySecondaryCanvases();
 			if (candidateRecord_.hwnd.load()) DestroyWindowFor(WindowRole::Whiteboard, &candidateRecord_);
 			candidateMachine_ = {};
 			if (Handle(WindowRole::Whiteboard)) DestroyWindowFor(WindowRole::Whiteboard);
@@ -1936,6 +2135,8 @@ namespace Inkeys::Window
 
 		void DestroyWindowFor(WindowRole role, WindowRecord* alternate = nullptr, WhiteboardWindowLogContext log = {}) noexcept
 		{
+			// 多屏 6：副屏白板以主白板为 owner，系统会连带销毁；先按旁表退休（DestroyDynamic、DestroyGroup 都经过这里）。
+			if (role == WindowRole::Whiteboard && !alternate) DestroySecondaryWhiteboards();
 			auto& record = alternate ? *alternate : records_[RoleIndex(role)];
 			const HWND hwnd = record.hwnd.load(std::memory_order_acquire);
 			const bool whiteboard = role == WindowRole::Whiteboard && hwnd;
@@ -1948,7 +2149,7 @@ namespace Inkeys::Window
 				(void)record.channel->Unbind(hwnd);
 				record.messagesBound = false;
 			}
-			if ((role == WindowRole::Drawpad ||
+			if (!alternate && (role == WindowRole::Drawpad ||
 				role == WindowRole::DrawpadPresentation) && hwnd)
 				LogDrawpadSurfaceState(L"window-destroying",
 					DrawpadSurfaceVisibility::Hidden, ERROR_SUCCESS,
@@ -1962,8 +2163,8 @@ namespace Inkeys::Window
 					CurrentWhiteboardLogState());
 				return; // 保留代次和 HWND，提交后的销毁失败由协调器重试。
 			}
-			if (role == WindowRole::Drawpad ||
-				role == WindowRole::DrawpadPresentation)
+			if (!alternate && (role == WindowRole::Drawpad ||
+				role == WindowRole::DrawpadPresentation))
 				LogDrawpadSurfaceState(L"window-destroyed",
 					DrawpadSurfaceVisibility::Hidden, ERROR_SUCCESS,
 					role == WindowRole::Drawpad ? nullptr : Handle(WindowRole::Drawpad),
@@ -2057,7 +2258,6 @@ namespace Inkeys::Window
 			if (!running_.load(std::memory_order_acquire) || !IsValidRole(role))
 				return false;
 			CommandQueue& queue = IsSetting(role) ? settingCommands_ : overlayCommands_;
-			HANDLE eventHandle = IsSetting(role) ? settingEvent_ : overlayEvent_;
 			const DWORD ownerThreadId = (IsSetting(role)
 				? settingThreadId_ : overlayThreadId_).load(std::memory_order_acquire);
 			if (ownerThreadId && ownerThreadId == GetCurrentThreadId())
@@ -2067,7 +2267,7 @@ namespace Inkeys::Window
 				if (!running_.load(std::memory_order_acquire)) return false;
 				queue.commands.push_back(std::move(command));
 			}
-			if (eventHandle) SetEvent(eventHandle);
+			WakeOwner(IsSetting(role));
 			if (IsSetting(role) && (type == CommandType::Hide || type == CommandType::HideAll))
 				WakeSettingModalLoop();
 			return true;
@@ -2157,7 +2357,6 @@ namespace Inkeys::Window
 		{
 			if (!running_.load(std::memory_order_acquire) || !IsValidRole(command.role)) return false;
 			CommandQueue& queue = IsSetting(command.role) ? settingCommands_ : overlayCommands_;
-			HANDLE eventHandle = IsSetting(command.role) ? settingEvent_ : overlayEvent_;
 			const DWORD ownerThreadId = (IsSetting(command.role)
 				? settingThreadId_ : overlayThreadId_).load(std::memory_order_acquire);
 			if (!command.deadline) command.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
@@ -2185,7 +2384,7 @@ namespace Inkeys::Window
 			}
 			// WndProc 重入不能越过尚未退栈的原生写入并提前报告新意图成功。
 			if (wait && ownerThreadId && ownerThreadId == GetCurrentThreadId()) return ExecuteTracked(command);
-			if (eventHandle) SetEvent(eventHandle);
+			WakeOwner(IsSetting(command.role));
 			if (IsSetting(command.role)
 				&& (command.type == CommandType::Hide || command.type == CommandType::HideAll))
 				WakeSettingModalLoop();
@@ -2242,6 +2441,9 @@ namespace Inkeys::Window
 			case CommandType::WorkspaceRootRaise:
 			case CommandType::DestroyWhiteboard:
 			case CommandType::SetSettingOwnedByDrawpad: return true;
+			// 多屏 5：副屏增删、移屏完成后唤醒状态线程，及时向 Draw3 发布新的附属目标集合。
+			case CommandType::ReconcileSecondaryCanvases: return true;
+			case CommandType::ReconcileSecondaryWhiteboards: return true;
 			case CommandType::CaptureEnvironmentSnapshot: return command.environmentSnapshot != nullptr;
 			case CommandType::Create: return command.role == WindowRole::Whiteboard || command.workspaceRequest;
 			default: return command.workspaceRequest != nullptr;
@@ -2261,7 +2463,15 @@ namespace Inkeys::Window
 					&& command.role != WindowRole::Whiteboard)) return true;
 			return IsCanvas(command.role)
 				&& command.type != CommandType::RefreshTopmost && command.type != CommandType::SetOverlayTopmost
-				&& command.type != CommandType::SetOverlayFullscreen;
+				&& command.type != CommandType::SetOverlayFullscreen
+				&& !IsSecondaryCanvasCommand(command.type);
+		}
+		// 多屏 5：副屏命令只写旁表窗口，不改主画布对、工作区凭据与 UI 候选，也不建立主画布的恢复事务。
+		[[nodiscard]] static bool IsSecondaryCanvasCommand(CommandType type) noexcept
+		{
+			return type == CommandType::ReconcileSecondaryCanvases || type == CommandType::SecondaryCanvasStyle
+				|| type == CommandType::SecondaryMagnifierVisibility || type == CommandType::ReconcileSecondaryWhiteboards
+				|| type == CommandType::SecondaryMagnifierStep;
 		}
 
 		[[nodiscard]] WindowSurfaceState ReadNativeSurface(WindowRole role) const noexcept
@@ -2707,6 +2917,7 @@ namespace Inkeys::Window
 					error = GetLastError();
 				}
 				if (!executed) outcome = {RootRaiseState::Failed, error, root};
+				else PlaceSecondaryCanvases();
 			}
 			RecordRootRaise(role, environment, trigger, generation, band, txId, outcome);
 			return outcome;
@@ -3086,6 +3297,14 @@ namespace Inkeys::Window
 				SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
 				if (GetCapture() == hwnd) ReleaseCapture();
 			}
+			// 多屏 5：副屏 Drawpad 同样可能持有落笔捕获。
+			for (const auto& pair : secondaryCanvases_)
+			{
+				const HWND hwnd = pair->drawpad.hwnd.load(std::memory_order_acquire);
+				if (!hwnd || !IsWindow(hwnd)) continue;
+				SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+				if (GetCapture() == hwnd) ReleaseCapture();
+			}
 			return true;
 		}
 
@@ -3137,7 +3356,9 @@ namespace Inkeys::Window
 			const auto identity = CaptureGroupIdentity();
 			const auto display = Inkeys::Display::GetSnapshot();
 			RECT outputBounds{};
-			if (!GetWindowRect(Handle(WindowRole::Drawpad), &outputBounds)) return false;
+			// 指定了宿主屏时按目标几何取显示器（准备阶段会把画布移过去），否则沿用画布当前所在屏。
+			if (!command.workspacePolicy.canvasBounds.Empty()) outputBounds = command.workspacePolicy.canvasBounds.Rect();
+			else if (!GetWindowRect(Handle(WindowRole::Drawpad), &outputBounds)) return false;
 			const auto* monitor = display ? display->Find(MonitorFromRect(&outputBounds, MONITOR_DEFAULTTONEAREST)) : nullptr;
 			if (!monitor) return false;
 			struct Operations
@@ -3162,6 +3383,18 @@ namespace Inkeys::Window
 				}
 				bool PrepareGeometry()
 				{
+					const auto& canvas = command.workspacePolicy.canvasBounds;
+					if (!canvas.Empty())
+					{
+						// 宿主屏变化（进入/退出放映、主屏或分辨率变化）：先把画布窗口对移到目标屏再继续准备。
+						RECT primary{}, presentation{};
+						const RECT target = canvas.Rect();
+						if (!Current() || !GetWindowRect(owner.Handle(WindowRole::Drawpad), &primary)
+							|| !GetWindowRect(owner.Handle(WindowRole::DrawpadPresentation), &presentation)) return false;
+						// 两窗须同处目标矩形：只核对主画布会漏掉上次被打断、只移动了一半的画布对。
+						if ((!EqualRect(&primary, &target) || !EqualRect(&presentation, &target))
+							&& !owner.ApplyDrawpadBounds(target)) return false;
+					}
 					if (command.workspacePolicy.hideDrawpad)
 						for (const auto role : {WindowRole::DrawpadPresentation, WindowRole::Drawpad})
 						{
@@ -3340,7 +3573,8 @@ namespace Inkeys::Window
 				capture(WindowRole::DrawpadPresentation); capture(WindowRole::Drawpad);
 			}
 			else if (snapshot.group) for (const auto role : GroupRoles) capture(role);
-			else if (command.type == CommandType::SetDrawpadSurfaceVisibility)
+			else if (command.type == CommandType::SetDrawpadSurfaceVisibility
+				|| (command.type == CommandType::SetBounds && command.role == WindowRole::Drawpad))
 			{ capture(WindowRole::DrawpadPresentation); capture(WindowRole::Drawpad); }
 			else if (command.type != CommandType::Create && command.type != CommandType::Destroy
 				&& command.type != CommandType::BindMessages && command.type != CommandType::UnbindMessages
@@ -3755,7 +3989,7 @@ namespace Inkeys::Window
 			if (!command.candidate && command.type != CommandType::RefreshTopmost && command.type != CommandType::PromotePpt
 				&& command.type != CommandType::SetOverlayTopmost && command.type != CommandType::SetOverlayFullscreen
 				&& command.type != CommandType::BindMessages && command.type != CommandType::UnbindMessages
-				&& command.type != CommandType::CancelPointerCapture)
+				&& command.type != CommandType::CancelPointerCapture && !IsSecondaryCanvasCommand(command.type))
 			{
 				const bool group = command.type == CommandType::HideAll || command.type == CommandType::PrepareWorkspacePolicy
 					|| command.type == CommandType::CompleteWorkspacePolicy || command.type == CommandType::DesktopGroupVisibility
@@ -3868,7 +4102,7 @@ namespace Inkeys::Window
 				if (command.type != CommandType::RefreshTopmost && command.type != CommandType::PromotePpt &&
 					command.type != CommandType::WhiteboardTransition && command.type != CommandType::WorkspaceRootRaise &&
 					command.type != CommandType::DesktopGroupVisibility && command.type != CommandType::DestroyWhiteboard &&
-					command.type != CommandType::WhiteboardCandidate)
+					command.type != CommandType::WhiteboardCandidate && !IsSecondaryCanvasCommand(command.type))
 				{
 					prepared = Recovery{
 						[this, snapshot = CaptureCommandSnapshot(command), type = command.type, role = command.role]
@@ -4088,6 +4322,9 @@ namespace Inkeys::Window
 			case Action::Commit:
 			{
 				if (owner == old || IsWindowVisible(old) || !IsWindowVisible(hwnd)) return false;
+				// 多屏 6：旧白板随后销毁，挂在它下面的副屏白板一并退休；新白板的副屏由产品按新 owner 重新请求
+				// （无重定向位可能不同，不能改挂复用）。
+				DestroySecondaryWhiteboards();
 				// 消息通道、光标和 WndProc 上下文都随原 HWND 存活；窗口类的注销责任属于当前角色。
 				std::swap(whiteboardNative_, candidateNative_);
 				current.activeSpec.swap(next.activeSpec);
@@ -4161,6 +4398,16 @@ namespace Inkeys::Window
 			}
 			if (command.type == CommandType::CancelPointerCapture)
 				return ApplyCancelPointerCapture();
+			if (command.type == CommandType::ReconcileSecondaryCanvases)
+				return ApplySecondaryCanvasPairs(command);
+			if (command.type == CommandType::SecondaryCanvasStyle)
+				return ApplySecondaryCanvasStyle(command);
+			if (command.type == CommandType::SecondaryMagnifierVisibility)
+				return ApplySecondaryMagnifierVisibility(command);
+			if (command.type == CommandType::SecondaryMagnifierStep)
+				return ApplySecondaryMagnifierStep(command);
+			if (command.type == CommandType::ReconcileSecondaryWhiteboards)
+				return ApplySecondaryWhiteboards(command);
 			auto* record = Record(command.role);
 			const HWND hwnd = record ? record->hwnd.load(std::memory_order_acquire) : nullptr;
 			if (command.type == CommandType::WhiteboardTransition)
@@ -4558,6 +4805,31 @@ namespace Inkeys::Window
 					break;
 				}
 			}
+			// 多屏 6：副屏白板同样立即撤下（句柄已不是原窗口的记录不碰，留给同步清理）。
+			for (const auto& board : secondaryWhiteboards_)
+				if (const HWND hwnd = board->window.hwnd.load(std::memory_order_acquire); RecordWindowCurrent(board->window))
+				{
+					if (GetCapture() == hwnd && !ReleaseCapture() && GetCapture() == hwnd) hidden = false;
+					ShowWindow(hwnd, SW_HIDE);
+					if (IsWindowVisible(hwnd)) hidden = false;
+				}
+			// 多屏 9：先撤下全部副屏放大镜（控件与宿主），再撤画布，避免先露出没有墨迹的冻结画面。
+			for (const auto& pair : secondaryCanvases_)
+				for (const HWND hwnd : { pair->magnifierChild.hwnd.load(std::memory_order_acquire), pair->magnifierHost.hwnd.load(std::memory_order_acquire) })
+				{
+					if (!hwnd || !IsWindow(hwnd)) continue;
+					ShowWindow(hwnd, SW_HIDE);
+					if (IsWindowVisible(hwnd)) hidden = false;
+				}
+			// 多屏 5：副屏画布对同样立即撤下并释放捕获；之后的同步因主画布已隐藏而保持隐藏。
+			for (const auto& pair : secondaryCanvases_)
+				for (const HWND hwnd : { pair->drawpad.hwnd.load(std::memory_order_acquire), pair->presentation.hwnd.load(std::memory_order_acquire) })
+				{
+					if (!hwnd || !IsWindow(hwnd)) continue;
+					if (GetCapture() == hwnd && !ReleaseCapture() && GetCapture() == hwnd) hidden = false;
+					ShowWindow(hwnd, SW_HIDE);
+					if (IsWindowVisible(hwnd)) hidden = false;
+				}
 			for (const auto role : overlayRoles)
 			{
 				if (IsCanvas(role))
@@ -4735,6 +5007,17 @@ namespace Inkeys::Window
 					bounds.left, bounds.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 			const bool positioned = positions && EndDeferWindowPos(positions) != FALSE;
 			const DWORD positionError = positioned ? ERROR_SUCCESS : GetLastError();
+			if (positioned)
+			{
+				// 多屏 2/9：定格放大镜随主画布窗口对的宿主屏（如 PPT 在副屏放映），沿用“底部保留 1 像素”的约定；尽力而为，不影响画布移屏结果。
+				const HWND host = Handle(WindowRole::MagnifierHost);
+				const HWND child = Handle(WindowRole::MagnifierChild);
+				if (host && IsWindow(host))
+					(void)SetWindowPos(host, nullptr, bounds.left, bounds.top, width, (std::max)(1, height - 1),
+						SWP_NOZORDER | SWP_NOACTIVATE);
+				if (child && IsWindow(child))
+					(void)SetWindowPos(child, nullptr, 0, 0, width, (std::max)(1, height - 1), SWP_NOZORDER | SWP_NOACTIVATE);
+			}
 			// USER32 批量移动可能部分失败，仍按两窗真实 RECT 重新计算裁剪。
 			const bool policyApplied = EnsureCanvasPolicy();
 			if (!positioned) SetLastError(positionError);
@@ -4754,7 +5037,7 @@ namespace Inkeys::Window
 			}
 			else if (spec.role == WindowRole::DisplayObserver)
 			{
-				owner = HWND_MESSAGE;
+				owner = nullptr;
 			}
 			else if (IsUiPopup(spec.role))
 			{
@@ -4795,6 +5078,8 @@ namespace Inkeys::Window
 		{
 			if (!Handle(role) || !CanChangeChainRole(role))
 				return false;
+			// 多屏 5：副屏画布对以主 DrawpadPresentation 为 owner，系统会连带销毁；先按旁表正常退休。
+			if (role == WindowRole::DrawpadPresentation) DestroySecondaryCanvases();
 			if (role == WindowRole::Whiteboard)
 			{
 				const auto started = WhiteboardLogClock::now();
@@ -4836,6 +5121,932 @@ namespace Inkeys::Window
 			if (role == WindowRole::MagnifierHost && Handle(WindowRole::MagnifierChild))
 				return false;
 			return true;
+		}
+
+		// ---- 多屏 5：副屏画布窗口对（旁表，仿白板候选 candidateRecord_，不占角色槽） ----
+		// 层级决定：副屏两窗都以主屏 DrawpadPresentation 为 owner（与主 Drawpad 同为它的 owned 窗口），并显式排在
+		// 主 Drawpad 之下。主栏、翻页窗与挂入画布链的设置窗都以主 Drawpad 为 owner，恒在主 Drawpad 之上，因而也在
+		// 全部副屏画布之上（主栏拖到副屏时同样成立）。根置顶只抬根，owned 窗口之间的相对次序可能被系统重排，
+		// 所以建窗后与每次成功抬根后都重新排一次；置顶带随 owner 链继承，不单独设 TOPMOST。
+		struct SecondaryCanvasRecord
+		{
+			std::wstring identity;
+			RECT bounds{};
+			WindowRecord presentation, drawpad;
+			// 多屏 9：该屏定格放大镜。宿主以主 MagnifierHost 为 owner、排在主 DrawpadPresentation 之下
+			// （即该屏画布对之下，与主屏 Mag -> 画布对的关系一致）；控件是宿主的子窗口。
+			WindowRecord magnifierHost, magnifierChild;
+			// 退休中或移屏失败的窗口对只保留、不显示（见 SecondaryCanvasRequest::retiring），等产品确认 Draw3 已释放后销毁。
+			bool retiring = false, geometryFailed = false;
+		};
+		// 副屏显隐与穿透只跟随这些输入；每轮消息循环末尾比较，变化时才收敛。
+		struct SecondarySyncKey
+		{
+			bool primaryShown = false, presentationShown = false;
+			bool primaryTransparent = true, presentationTransparent = true;
+			LONG left = 0, top = 0, right = 0, bottom = 0;
+			bool suppressed = true, keepNonFullscreen = false;
+			bool operator==(const SecondarySyncKey&) const = default;
+		};
+		struct SecondaryClickThroughOperations
+		{
+			HWND hwnd;
+			bool StillDesired() const noexcept { return IsWindow(hwnd) != FALSE; }
+			bool ReadStyle(LONG_PTR& style) const noexcept
+			{
+				SetLastError(ERROR_SUCCESS);
+				style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+				return style != 0 || GetLastError() == ERROR_SUCCESS;
+			}
+			bool WriteStyle(LONG_PTR style) const noexcept
+			{
+				SetLastError(ERROR_SUCCESS);
+				return SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style) != 0 || GetLastError() == ERROR_SUCCESS;
+			}
+			bool CommitStyle() const noexcept
+			{
+				return SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+					SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) != FALSE;
+			}
+		};
+
+		static void LogSecondaryCanvas(const wchar_t* operation, const std::wstring& identity, const RECT& bounds,
+			HWND drawpad, HWND presentation, std::uint64_t generation, DWORD error = ERROR_SUCCESS) noexcept
+		{
+			wchar_t diagnostic[512]{};
+			swprintf_s(diagnostic, L"[SecondaryCanvas] op=%s identity=%.200s drawpad=0x%llX presentation=0x%llX "
+				L"generation=%llu bounds=(%ld,%ld,%ld,%ld) error=%lu\n", operation, identity.c_str(),
+				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(drawpad)),
+				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(presentation)),
+				static_cast<unsigned long long>(generation), bounds.left, bounds.top, bounds.right, bounds.bottom, error);
+			WriteWindowDiagnostic(diagnostic, false, error ? Inkeys::Log::Level::Warn : Inkeys::Log::Level::Info);
+		}
+		static void LogSecondaryCanvas(const wchar_t* operation, const SecondaryCanvasRecord& pair, DWORD error = ERROR_SUCCESS) noexcept
+		{
+			LogSecondaryCanvas(operation, pair.identity, pair.bounds, pair.drawpad.hwnd.load(std::memory_order_acquire),
+				pair.presentation.hwnd.load(std::memory_order_acquire), pair.drawpad.generation.load(std::memory_order_acquire), error);
+		}
+
+		void PublishSecondaryCanvasSnapshot() noexcept
+		{
+			std::vector<SecondaryCanvasPair> pairs;
+			try
+			{
+				pairs.reserve(secondaryCanvases_.size());
+				for (const auto& pair : secondaryCanvases_)
+					pairs.push_back({ pair->identity, pair->bounds, pair->drawpad.hwnd.load(std::memory_order_acquire),
+						pair->presentation.hwnd.load(std::memory_order_acquire), pair->drawpad.generation.load(std::memory_order_acquire),
+						pair->magnifierHost.hwnd.load(std::memory_order_acquire), pair->magnifierChild.hwnd.load(std::memory_order_acquire),
+						pair->magnifierHost.generation.load(std::memory_order_acquire), pair->retiring, pair->geometryFailed });
+			}
+			catch (...) { pairs.clear(); } // 分配失败时宁可发布空集合（Draw3 只保留主目标），不发布半份。
+			std::scoped_lock lock(secondarySnapshotMutex_, secondaryPresentedMutex_);
+			secondarySnapshot_.swap(pairs);
+			// 首帧回报只对仍在旁表中的副屏 Drawpad 有效。
+			std::erase_if(secondaryPresented_, [this](const std::pair<HWND, std::uint64_t>& entry)
+			{
+				return std::none_of(secondarySnapshot_.begin(), secondarySnapshot_.end(),
+					[&](const SecondaryCanvasPair& pair) { return pair.drawpad == entry.first && pair.generation == entry.second; });
+			});
+		}
+
+		void PlaceSecondaryCanvases() noexcept
+		{
+			if (secondaryCanvases_.empty() || topmostRefreshSuspended_.load(std::memory_order_acquire)) return;
+			const HWND anchor = Handle(WindowRole::Drawpad);
+			if (!anchor || !IsWindow(anchor)) return;
+			// 先放辅助窗再放 Drawpad，结果为 主 Drawpad > 副屏 Drawpad > 副屏辅助窗 > 主 DrawpadPresentation。
+			// 不加 SWP_NOOWNERZORDER：窗口专项中带此标志的两次运行，之后对根的 HWND_TOPMOST 抬升都只把 owned 窗口带进置顶带、
+			// 根本身留在非置顶带底部；去掉后多次运行未复现，相对次序断言照常成立（该现象在本机无副屏时也偶发，属系统层面）。
+			for (const auto& pair : secondaryCanvases_)
+				for (const HWND hwnd : { pair->presentation.hwnd.load(std::memory_order_acquire), pair->drawpad.hwnd.load(std::memory_order_acquire) })
+					if (hwnd && IsWindow(hwnd))
+						(void)SetWindowPos(hwnd, anchor, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			// 多屏 9：副屏放大镜宿主排在本屏画布对的下层窗口（辅助窗）之下、主放大镜之上：在该屏画布之下、其他应用之上。
+			// 显示宿主时还会再排一次并核对（ApplySecondaryMagnifierVisibility）。
+			for (const auto& pair : secondaryCanvases_)
+			{
+				const HWND host = pair->magnifierHost.hwnd.load(std::memory_order_acquire);
+				const HWND lower = pair->presentation.hwnd.load(std::memory_order_acquire);
+				if (host && lower && IsWindow(host) && IsWindow(lower))
+					(void)SetWindowPos(host, lower, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			}
+		}
+
+		[[nodiscard]] bool ApplySecondaryCanvasPolicy(WindowRecord& record, bool presentation) noexcept
+		{
+			auto& policy = record.canvasPolicy;
+			const HWND hwnd = record.hwnd.load(std::memory_order_acquire);
+			if (!hwnd || !IsWindow(hwnd) || !policy.initialized) return false;
+			// 与主画布同一规则（NonRude 与底行裁剪），但每窗按自身所在屏取 rcMonitor；失败由调用方保持隐藏并重试。
+			Detail::CanvasPolicyKey key{ .hwnd = hwnd, .whiteboard = false,
+				.keepNonFullscreen = Detail::ResolveCanvasKeepNonFullscreen(false, presentation,
+					drawpadNonFullscreen_.load(std::memory_order_acquire)
+					|| drawpadSelectionNonFullscreen_.load(std::memory_order_acquire)) };
+			MONITORINFO monitor{ sizeof(monitor) };
+			if (!GetWindowRect(hwnd, &key.bounds)
+				|| !GetMonitorInfoW(MonitorFromRect(&key.bounds, MONITOR_DEFAULTTONEAREST), &monitor))
+				return false;
+			key.monitor = monitor.rcMonitor;
+			if (!Detail::CanvasPolicyNeedsUpdate(policy.applied, key)) return true;
+			Detail::CanvasRegion region;
+			if (Detail::BuildCanvasRegion(key, policy.originalRegion.Get(), region)
+				&& SetCanvasNonRude(hwnd, Detail::CanvasNonRudeValue(key.keepNonFullscreen, policy.originalNonRude))
+				&& SetCanvasRegion(hwnd, region.Get()))
+			{
+				policy.applied = key;
+				return true;
+			}
+			policy.applied.reset();
+			return false;
+		}
+
+		void DestroySecondaryCanvas(SecondaryCanvasRecord& pair) noexcept
+		{
+			LogSecondaryCanvas(L"destroy", pair);
+			const HWND drawpad = pair.drawpad.hwnd.load(std::memory_order_acquire);
+			for (auto* record : { &pair.drawpad, &pair.presentation })
+				if (const HWND hwnd = record->hwnd.load(std::memory_order_acquire); hwnd && GetCapture() == hwnd)
+					(void)ReleaseCapture();
+			// 多屏 9：先退休该屏放大镜（控件随宿主销毁，仍按记录逐个清理）。
+			DestroyWindowFor(WindowRole::MagnifierChild, &pair.magnifierChild);
+			DestroyWindowFor(WindowRole::MagnifierHost, &pair.magnifierHost);
+			DestroyWindowFor(WindowRole::Drawpad, &pair.drawpad);
+			DestroyWindowFor(WindowRole::DrawpadPresentation, &pair.presentation);
+			try
+			{
+				std::scoped_lock lock(secondaryPresentedMutex_);
+				std::erase_if(secondaryPresented_, [drawpad](const std::pair<HWND, std::uint64_t>& entry) { return entry.first == drawpad; });
+			}
+			catch (...) {}
+		}
+
+		void DestroySecondaryCanvases() noexcept
+		{
+			if (secondaryCanvases_.empty()) return;
+			for (auto& pair : secondaryCanvases_) DestroySecondaryCanvas(*pair);
+			secondaryCanvases_.clear();
+			secondarySyncedKey_.reset();
+			PublishSecondaryCanvasSnapshot();
+		}
+
+		[[nodiscard]] std::unique_ptr<SecondaryCanvasRecord> CreateSecondaryCanvas(const SecondaryCanvasRequest& request, HWND owner)
+		{
+			const auto& drawpadSpec = records_[RoleIndex(WindowRole::Drawpad)].activeSpec;
+			const auto& presentationSpec = records_[RoleIndex(WindowRole::DrawpadPresentation)].activeSpec;
+			if (!drawpadSpec || !presentationSpec) return {};
+			// 照抄主画布对规格（窗口类、样式、窗口过程与消息绑定），只换几何与创建回调：不运行 beforeCreate/destroyed，
+			// 也不触发主 Drawpad 的句柄发布。两份规格先备好，建窗之后不再分配。
+			const auto prepare = [&request](WindowSpec spec)
+			{
+				spec.x = request.bounds.left;
+				spec.y = request.bounds.top;
+				spec.width = request.bounds.right - request.bounds.left;
+				spec.height = request.bounds.bottom - request.bounds.top;
+				spec.visible = false;
+				spec.beforeCreate = {};
+				spec.created = std::move(spec.secondaryCanvasCreated);
+				spec.secondaryCanvasCreated = {};
+				spec.destroyed = {};
+				return spec;
+			};
+			auto pair = std::make_unique<SecondaryCanvasRecord>();
+			pair->identity = request.identity;
+			pair->bounds = request.bounds;
+			const auto presentation = prepare(*presentationSpec);
+			const auto drawpad = prepare(*drawpadSpec);
+			const DWORD thread = GetCurrentThreadId();
+			bool created = false;
+			try { created = CreateWindowFor(presentation, owner, thread, {}, false, {}, &pair->presentation); }
+			catch (...) {}
+			if (!created) return {};
+			created = false;
+			try { created = CreateWindowFor(drawpad, owner, thread, {}, false, {}, &pair->drawpad); }
+			catch (...) {}
+			if (!created)
+			{
+				DestroyWindowFor(WindowRole::DrawpadPresentation, &pair->presentation);
+				return {};
+			}
+			(void)CreateSecondaryMagnifier(*pair);
+			return pair;
+		}
+
+		// 多屏 9：主放大镜存在时为该屏建一组定格放大镜（规格照抄主放大镜，只换几何与创建回调）。
+		// 失败只记日志并留空：该屏画布照常工作，定格事务因宿主组不完整而整体拒绝进入。
+		// 返回 true 表示该屏放大镜齐全，或主放大镜不可用而无需建（Magnification 不可用时不阻塞画布）。
+		[[nodiscard]] bool SecondaryMagnifierExpected() const noexcept
+		{
+			const HWND rootHost = Handle(WindowRole::MagnifierHost);
+			return rootHost && IsWindow(rootHost) && Handle(WindowRole::MagnifierChild)
+				&& records_[RoleIndex(WindowRole::MagnifierHost)].activeSpec && records_[RoleIndex(WindowRole::MagnifierChild)].activeSpec;
+		}
+		[[nodiscard]] static bool SecondaryMagnifierPresent(const SecondaryCanvasRecord& pair) noexcept
+		{
+			const HWND host = pair.magnifierHost.hwnd.load(std::memory_order_acquire);
+			const HWND child = pair.magnifierChild.hwnd.load(std::memory_order_acquire);
+			return host && child && IsWindow(host) && IsWindow(child) && GetParent(child) == host;
+		}
+		[[nodiscard]] bool CreateSecondaryMagnifier(SecondaryCanvasRecord& pair) noexcept
+		{
+			if (!SecondaryMagnifierExpected()) return true;
+			if (SecondaryMagnifierPresent(pair)) return true;
+			// 残缺的旧记录（只剩宿主或控件）先清理再重建。
+			DestroyWindowFor(WindowRole::MagnifierChild, &pair.magnifierChild);
+			DestroyWindowFor(WindowRole::MagnifierHost, &pair.magnifierHost);
+			const HWND rootHost = Handle(WindowRole::MagnifierHost);
+			const auto& hostSpec = records_[RoleIndex(WindowRole::MagnifierHost)].activeSpec;
+			const auto& childSpec = records_[RoleIndex(WindowRole::MagnifierChild)].activeSpec;
+			const int width = pair.bounds.right - pair.bounds.left;
+			// 与主放大镜相同：宿主比屏幕少 1 像素高，源矩形为 {L, T, R-1, B-1}。
+			const int height = (std::max)(1, static_cast<int>(pair.bounds.bottom - pair.bounds.top) - 1);
+			try
+			{
+				const auto prepare = [width, height](WindowSpec spec, int x, int y)
+				{
+					spec.x = x;
+					spec.y = y;
+					spec.width = width;
+					spec.height = height;
+					spec.visible = false;
+					spec.beforeCreate = {};
+					spec.created = std::move(spec.secondaryCanvasCreated);
+					spec.secondaryCanvasCreated = {};
+					spec.destroyed = {};
+					return spec;
+				};
+				const auto host = prepare(*hostSpec, pair.bounds.left, pair.bounds.top);
+				const auto child = prepare(*childSpec, 0, 0);
+				const DWORD thread = GetCurrentThreadId();
+				if (CreateWindowFor(host, rootHost, thread, {}, false, {}, &pair.magnifierHost)
+					&& CreateWindowFor(child, pair.magnifierHost.hwnd.load(std::memory_order_acquire), thread, {}, false, {}, &pair.magnifierChild))
+					return true;
+			}
+			catch (...) {}
+			LogSecondaryCanvas(L"magnifier-create-failed", pair, GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
+			DestroyWindowFor(WindowRole::MagnifierChild, &pair.magnifierChild);
+			DestroyWindowFor(WindowRole::MagnifierHost, &pair.magnifierHost);
+			return false;
+		}
+
+		[[nodiscard]] bool MoveSecondaryCanvas(SecondaryCanvasRecord& pair, const RECT& bounds) noexcept
+		{
+			const HWND drawpad = pair.drawpad.hwnd.load(std::memory_order_acquire);
+			const HWND presentation = pair.presentation.hwnd.load(std::memory_order_acquire);
+			if (!drawpad || !presentation || !IsWindow(drawpad) || !IsWindow(presentation)) return false;
+			// 先撤下再移屏：旧裁剪区与新几何不一致时不能露出；随后由同步按主画布状态重新显示。
+			for (const HWND hwnd : { drawpad, presentation })
+			{
+				if (GetCapture() == hwnd) (void)ReleaseCapture();
+				ShowWindow(hwnd, SW_HIDE);
+			}
+			const int width = bounds.right - bounds.left;
+			const int height = bounds.bottom - bounds.top;
+			HDWP positions = BeginDeferWindowPos(2);
+			if (positions)
+				positions = DeferWindowPos(positions, drawpad, nullptr, bounds.left, bounds.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+			if (positions)
+				positions = DeferWindowPos(positions, presentation, nullptr, bounds.left, bounds.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+			if (!positions || !EndDeferWindowPos(positions)) return false;
+			// 多屏 9：放大镜宿主随屏移动；先撤下，旧帧不得出现在新位置（定格已由产品侧先退出）。
+			// 宿主或控件任一移屏失败都按失败返回，由调用方保留旧窗口并标记移屏失败（销毁重建由产品在 Draw3 释放后发起）。
+			if (const HWND host = pair.magnifierHost.hwnd.load(std::memory_order_acquire); host && IsWindow(host))
+			{
+				ShowWindow(host, SW_HIDE);
+				const int magnifierHeight = (std::max)(1, height - 1);
+				if (!SetWindowPos(host, nullptr, bounds.left, bounds.top, width, magnifierHeight, SWP_NOZORDER | SWP_NOACTIVATE))
+					return false;
+				const HWND child = pair.magnifierChild.hwnd.load(std::memory_order_acquire);
+				if (!child || !IsWindow(child) || !SetWindowPos(child, nullptr, 0, 0, width, magnifierHeight, SWP_NOZORDER | SWP_NOACTIVATE))
+					return false;
+			}
+			pair.bounds = bounds;
+			return true;
+		}
+
+		[[nodiscard]] bool ApplySecondaryCanvasPairs(const Command& command)
+		{
+			if (!command.secondaryCanvases || secondaryApplying_) { SetLastError(ERROR_BUSY); return false; }
+			struct Scope { bool& active; explicit Scope(bool& value) noexcept : active(value) { active = true; } ~Scope() { active = false; } } scope(secondaryApplying_);
+			const auto& desired = *command.secondaryCanvases;
+			const HWND owner = Handle(WindowRole::DrawpadPresentation);
+			// 主画布对齐全且不在退出时才新建或保留；否则只销毁（主画布链重建后由下一次请求重建）。
+			// 退休项例外：窗口仍存活就原样保留，等产品确认 Draw3 已释放其会话后再从请求中去掉、销毁。
+			const bool available = owner && IsWindow(owner) && Handle(WindowRole::Drawpad)
+				&& !shutdownRequested_.load(std::memory_order_acquire);
+			std::vector<const SecondaryCanvasRequest*> wanted;
+			for (const auto& item : desired)
+				if ((available || item.retiring) && !item.identity.empty() && !IsRectEmpty(&item.bounds) && std::none_of(wanted.begin(), wanted.end(),
+					[&](const SecondaryCanvasRequest* other) { return other->identity == item.identity; }))
+					wanted.push_back(&item); // 重复身份只认第一项。
+			// 先预留容量：建窗之后的 push_back 不能因分配失败丢掉已创建的 HWND。
+			secondaryCanvases_.reserve(secondaryCanvases_.size() + wanted.size());
+			bool succeeded = true, changed = false;
+			for (auto it = secondaryCanvases_.begin(); it != secondaryCanvases_.end();)
+			{
+				auto& pair = **it;
+				const HWND drawpad = pair.drawpad.hwnd.load(std::memory_order_acquire);
+				const HWND presentation = pair.presentation.hwnd.load(std::memory_order_acquire);
+				const auto request = std::find_if(wanted.begin(), wanted.end(),
+					[&](const SecondaryCanvasRequest* item) { return item->identity == pair.identity; });
+				const bool keep = request != wanted.end()
+					&& drawpad && presentation && IsWindow(drawpad) && IsWindow(presentation)
+					&& ((*request)->retiring || (GetWindow(drawpad, GW_OWNER) == owner && GetWindow(presentation, GW_OWNER) == owner));
+				if (keep) { ++it; continue; }
+				DestroySecondaryCanvas(pair);
+				it = secondaryCanvases_.erase(it);
+				changed = true;
+			}
+			for (const auto* request : wanted)
+			{
+				if (!CommandCurrent(command)) break; // 已被新请求取代：剩余部分交给新请求。
+				const auto existing = std::find_if(secondaryCanvases_.begin(), secondaryCanvases_.end(),
+					[&](const auto& pair) { return pair->identity == request->identity; });
+				if (request->retiring)
+				{
+					// 退休：保留并由本轮末尾的同步撤下；不移屏、不补建放大镜，不存在时也不新建。
+					if (existing != secondaryCanvases_.end() && !(*existing)->retiring)
+					{
+						(*existing)->retiring = true;
+						changed = true;
+						LogSecondaryCanvas(L"retire", **existing);
+					}
+					continue;
+				}
+				if (existing != secondaryCanvases_.end())
+				{
+					// 请求即完整期望：产品不会撤回退休，万一收到普通项就按它复用。
+					if ((*existing)->retiring) { (*existing)->retiring = false; changed = true; }
+					if (EqualRect(&(*existing)->bounds, &request->bounds) && !(*existing)->geometryFailed)
+					{
+						// 多屏 9：放大镜曾建窗失败（或被连带销毁）的屏，在同一拓扑下补建；成功后重新发布快照。
+						if (SecondaryMagnifierExpected() && !SecondaryMagnifierPresent(**existing))
+						{
+							if (CreateSecondaryMagnifier(**existing)) { changed = true; LogSecondaryCanvas(L"magnifier-recreate", **existing); }
+							else succeeded = false;
+						}
+						continue;
+					}
+					changed = true;
+					if (MoveSecondaryCanvas(**existing, request->bounds))
+					{
+						(*existing)->geometryFailed = false;
+						LogSecondaryCanvas(L"move", **existing);
+						// 放大镜移屏后仍缺失时只记失败（画布照常可用），由同期望重发补建。
+						if (!CreateSecondaryMagnifier(**existing)) succeeded = false;
+						continue;
+					}
+					// 移屏失败：Draw3 可能仍持有这对窗口的会话，不能在这里销毁。保留旧窗口并标记（同步按失败隐藏），
+					// 回执失败；产品据快照撤出发布、等 Draw3 确认释放后再销毁重建。
+					(*existing)->geometryFailed = true;
+					LogSecondaryCanvas(L"move-failed", **existing, GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
+					succeeded = false;
+					continue;
+				}
+				std::unique_ptr<SecondaryCanvasRecord> created;
+				try { created = CreateSecondaryCanvas(*request, owner); }
+				catch (...) {}
+				if (!created)
+				{
+					LogSecondaryCanvas(L"create-failed", request->identity, request->bounds, nullptr, nullptr, 0,
+						GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
+					succeeded = false;
+					continue;
+				}
+				LogSecondaryCanvas(L"create", *created);
+				secondaryCanvases_.push_back(std::move(created));
+				changed = true;
+			}
+			if (changed)
+			{
+				PublishSecondaryCanvasSnapshot();
+				PlaceSecondaryCanvases();
+			}
+			// 新建与移屏后的窗口都先隐藏，由本轮消息循环末尾的同步按主画布状态显示。
+			secondarySyncPending_ = true;
+			if (!succeeded) SetLastError(ERROR_GEN_FAILURE);
+			return succeeded && CommandCurrent(command);
+		}
+
+		// 多屏 9：按（宿主, 代次）找当前副屏放大镜；宿主与控件都须存活且控件仍是宿主的子窗口，否则视为已退休或被复用。
+		[[nodiscard]] SecondaryCanvasRecord* FindSecondaryMagnifier(const Command& command) const noexcept
+		{
+			for (const auto& pair : secondaryCanvases_)
+			{
+				const HWND host = pair->magnifierHost.hwnd.load(std::memory_order_acquire);
+				const HWND child = pair->magnifierChild.hwnd.load(std::memory_order_acquire);
+				if (!host || host != command.identityWindow
+					|| pair->magnifierHost.generation.load(std::memory_order_acquire) != command.identityGeneration) continue;
+				if (!IsWindow(host) || !child || !IsWindow(child) || GetParent(child) != host) return nullptr;
+				return pair.get();
+			}
+			return nullptr;
+		}
+		// hwnd 是否在 anchor 之下（沿 Z 序从 anchor 往下找）。
+		[[nodiscard]] static bool IsBelowInZOrder(HWND hwnd, HWND anchor) noexcept
+		{
+			int steps = 0;
+			for (HWND next = GetWindow(anchor, GW_HWNDNEXT); next && steps < 4096; next = GetWindow(next, GW_HWNDNEXT), ++steps)
+				if (next == hwnd) return true;
+			return false;
+		}
+
+		[[nodiscard]] bool ApplySecondaryMagnifierVisibility(const Command& command)
+		{
+			auto* pair = FindSecondaryMagnifier(command);
+			if (!pair) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return false; }
+			const HWND host = pair->magnifierHost.hwnd.load(std::memory_order_acquire);
+			const HWND child = pair->magnifierChild.hwnd.load(std::memory_order_acquire);
+			const bool show = command.enabled;
+			if (!show)
+			{
+				ShowWindow(child, SW_HIDE);
+				ShowWindow(host, SW_HIDE);
+				if (IsWindowVisible(host)) { SetLastError(ERROR_GEN_FAILURE); return false; }
+				return true;
+			}
+			// 与主放大镜的 Show 一致：白板或退出期间不显示；退休中或移屏失败的屏同样不显示。
+			if (WhiteboardWindowMode() || shutdownRequested_.load(std::memory_order_acquire) || pair->retiring || pair->geometryFailed)
+			{ SetLastError(ERROR_CANCELLED); return false; }
+			// 显示前把宿主排在该屏画布对的下层窗口（辅助窗）之下并核对；做不到就保持隐藏并失败，
+			// 不能让冻结画面盖住该屏画布。
+			const HWND lower = pair->presentation.hwnd.load(std::memory_order_acquire);
+			const auto ordered = [&] { return lower && IsWindow(lower) && IsBelowInZOrder(host, lower); };
+			if (lower && IsWindow(lower) && !topmostRefreshSuspended_.load(std::memory_order_acquire))
+				(void)SetWindowPos(host, lower, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			if (!ordered()) { ShowWindow(host, SW_HIDE); SetLastError(ERROR_INVALID_WINDOW_HANDLE); return false; }
+			ShowWindow(host, SW_SHOWNOACTIVATE);
+			ShowWindow(child, SW_SHOWNOACTIVATE);
+			if (!IsWindowVisible(host) || !IsWindowVisible(child) || !ordered())
+			{
+				ShowWindow(host, SW_HIDE);
+				SetLastError(ERROR_GEN_FAILURE);
+				return false;
+			}
+			return true;
+		}
+
+		[[nodiscard]] bool ApplySecondaryMagnifierStep(const Command& command)
+		{
+			auto* pair = FindSecondaryMagnifier(command);
+			if (!pair || !command.magnifierStep) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return false; }
+			try
+			{
+				return command.magnifierStep(pair->magnifierHost.hwnd.load(std::memory_order_acquire),
+					pair->magnifierChild.hwnd.load(std::memory_order_acquire));
+			}
+			catch (...) { SetLastError(ERROR_GEN_FAILURE); return false; }
+		}
+
+		[[nodiscard]] bool ApplySecondaryCanvasStyle(const Command& command)
+		{
+			// 只接受旁表中的副屏 Drawpad；写法与主 Drawpad 的 SetExtendedStyleFlags 相同，写后核对。
+			const bool known = std::any_of(secondaryCanvases_.begin(), secondaryCanvases_.end(), [&](const auto& pair)
+				{ return pair->drawpad.hwnd.load(std::memory_order_acquire) == command.identityWindow; });
+			const HWND hwnd = known ? command.identityWindow : nullptr;
+			if (!hwnd || !IsWindow(hwnd)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return false; }
+			LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+			exStyle |= static_cast<LONG_PTR>(command.setMask);
+			exStyle &= ~static_cast<LONG_PTR>(command.clearMask);
+			SetLastError(ERROR_SUCCESS);
+			const LONG_PTR previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
+			if (!previous && GetLastError() != ERROR_SUCCESS) return false;
+			// 分层/重定向位决定能否安全显示，变化后重新收敛一次显隐。
+			secondarySyncPending_ = true;
+			if (!SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+				SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) return false;
+			SetLastError(ERROR_SUCCESS);
+			const LONG_PTR applied = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+			if (!applied && GetLastError() != ERROR_SUCCESS) return false;
+			return (applied & static_cast<LONG_PTR>(command.setMask)) == static_cast<LONG_PTR>(command.setMask)
+				&& (applied & static_cast<LONG_PTR>(command.clearMask)) == 0;
+		}
+
+		[[nodiscard]] SecondarySyncKey ReadSecondarySyncKey() const noexcept
+		{
+			SecondarySyncKey key;
+			const HWND primary = Handle(WindowRole::Drawpad);
+			const HWND presentation = Handle(WindowRole::DrawpadPresentation);
+			const auto shown = [](HWND hwnd) noexcept { return hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd); };
+			// 主窗缺失按穿透处理，副屏不能因此拦截输入。
+			const auto transparent = [](HWND hwnd) noexcept
+			{ return !hwnd || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0; };
+			key.primaryShown = shown(primary);
+			key.presentationShown = shown(presentation);
+			key.primaryTransparent = transparent(primary);
+			key.presentationTransparent = transparent(presentation);
+			RECT bounds{};
+			if (primary && GetWindowRect(primary, &bounds))
+			{
+				key.left = bounds.left; key.top = bounds.top;
+				key.right = bounds.right; key.bottom = bounds.bottom;
+			}
+			key.suppressed = secondarySuppressed_.load(std::memory_order_acquire) || WhiteboardWindowMode()
+				|| shutdownRequested_.load(std::memory_order_acquire);
+			key.keepNonFullscreen = drawpadNonFullscreen_.load(std::memory_order_acquire)
+				|| drawpadSelectionNonFullscreen_.load(std::memory_order_acquire);
+			return key;
+		}
+
+		// 副屏画布跟随主画布对的实际状态：主 Drawpad / DrawpadPresentation 的显隐与穿透原样作用到每一对
+		// （Primary / Presentation / Hidden 与选择态穿透一致）；PPT、白板、退出期间或与主画布对同屏时一律隐藏。
+		void SyncSecondaryCanvases() noexcept
+		{
+			if (secondaryApplying_) return; // 重入时保留 pending，由外层结束后的下一轮收敛。
+			secondarySyncPending_ = false;
+			secondaryRetryAt_.reset();
+			if (secondaryCanvases_.empty()) { secondarySyncedKey_.reset(); return; }
+			struct Scope { bool& active; explicit Scope(bool& value) noexcept : active(value) { active = true; } ~Scope() { active = false; } } scope(secondaryApplying_);
+			const auto key = ReadSecondarySyncKey();
+			const RECT primaryBounds{ key.left, key.top, key.right, key.bottom };
+			std::vector<std::pair<HWND, std::uint64_t>> presented;
+			try
+			{
+				std::scoped_lock lock(secondaryPresentedMutex_);
+				presented = secondaryPresented_;
+			}
+			catch (...) {}
+			bool retry = false, lost = false;
+			for (const auto& pair : secondaryCanvases_)
+			{
+				RECT overlap{};
+				// 退休中或移屏失败的窗口对一律隐藏（不再发布给 Draw3，等销毁）。
+				const bool hidden = key.suppressed || pair->retiring || pair->geometryFailed
+					|| IntersectRect(&overlap, &pair->bounds, &primaryBounds) != FALSE;
+				for (const bool drawpad : { false, true })
+				{
+					auto& record = drawpad ? pair->drawpad : pair->presentation;
+					const HWND hwnd = record.hwnd.load(std::memory_order_acquire);
+					if (!hwnd || !IsWindow(hwnd)) { lost = true; continue; }
+					const bool wasVisible = IsWindowVisible(hwnd) != FALSE;
+					const bool wasTransparent = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0;
+					// 先同步穿透再收敛显隐：转为穿透或撤下时不留下仍吞输入的窗口。
+					// 穿透状态未确认（写样式或 FRAMECHANGED 失败、重入）时一律隐藏，重试成功后再显示。
+					SecondaryClickThroughOperations operations{ hwnd };
+					const bool inputConfirmed = Detail::ApplyCanvasClickThrough(drawpad ? key.primaryTransparent : key.presentationTransparent,
+						record.clickThroughFramePending, record.clickThroughApplying, operations);
+					if (!inputConfirmed) retry = true;
+					const bool policy = ApplySecondaryCanvasPolicy(record, !drawpad);
+					if (!policy) retry = true;
+					const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+					// 带重定向表面的 Drawpad 在 Draw3 首帧前没有内容，显示会露出整屏未绘制底色；分层或无重定向表面的窗口不受影响。
+					const bool paintable = !drawpad || (style & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) != 0
+						|| std::find(presented.begin(), presented.end(),
+							std::pair<HWND, std::uint64_t>{ hwnd, record.generation.load(std::memory_order_acquire) }) != presented.end();
+					const bool visible = !hidden && inputConfirmed && policy && paintable
+						&& (drawpad ? key.primaryShown : key.presentationShown);
+					const bool passThrough = (style & WS_EX_TRANSPARENT) != 0;
+					// 与主画布一致：撤下或转为穿透时取消按住中的接触，并释放本窗口持有的鼠标捕获。
+					if (wasVisible && !wasTransparent && (!visible || passThrough))
+						(void)SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+					if ((!visible || passThrough) && GetCapture() == hwnd) (void)ReleaseCapture();
+					if (wasVisible != visible)
+						(void)SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+							| (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+					if ((IsWindowVisible(hwnd) != FALSE) != visible)
+					{
+						if (!visible) ShowWindow(hwnd, SW_HIDE);
+						retry = true;
+					}
+				}
+			}
+			if (lost)
+			{
+				// 窗口被系统连带销毁（如 owner 意外退场）：退休记录并发布，产品据快照不符重新请求。
+				std::erase_if(secondaryCanvases_, [this](const std::unique_ptr<SecondaryCanvasRecord>& pair)
+				{
+					const HWND drawpad = pair->drawpad.hwnd.load(std::memory_order_acquire);
+					const HWND presentation = pair->presentation.hwnd.load(std::memory_order_acquire);
+					if (drawpad && presentation && IsWindow(drawpad) && IsWindow(presentation)) return false;
+					DestroySecondaryCanvas(*pair);
+					return true;
+				});
+				PublishSecondaryCanvasSnapshot();
+			}
+			secondarySyncedKey_ = key;
+			if (retry) secondaryRetryAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+		}
+
+		// ---- 多屏 6：副屏白板窗口（旁表，不占角色槽，不走白板角色的窗口过程，也不套用画布策略） ----
+		// 以主白板为 owner：任务栏与 Alt+Tab 只有主白板。系统行为：owner 最小化时隐藏 owned 窗口，owner 被 SW_HIDE 时不会，
+		// owner 销毁时连带销毁。因此显隐在每轮消息循环末尾按主白板状态显式收敛，主白板销毁或候选提交前先退休。
+		struct SecondaryWhiteboardRecord
+		{
+			std::wstring identity;
+			RECT bounds{};
+			WindowRecord window;
+			bool retiring = false, geometryFailed = false; // 同 SecondaryCanvasRecord
+		};
+		struct WhiteboardSyncKey
+		{
+			HWND primary = nullptr;
+			bool shown = false;
+			bool stale = false; // 有副屏记录已失效（随 owner 销毁、被关闭或句柄被复用）
+			bool operator==(const WhiteboardSyncKey&) const = default;
+		};
+		// 通用建窗路径按角色决定默认类名与少数特殊样式；MagnifierHost 在 CreateWindowFor/DestroyWindowFor 中没有特殊处理，
+		// 副屏白板借用其值走通用路径（类名、样式与窗口过程都在规格里显式给出，不进入角色槽）。
+		static constexpr WindowRole SecondaryWhiteboardRole = WindowRole::MagnifierHost;
+
+		// 句柄仍是该记录创建的那个窗口：存活、属于记录的 owner 线程，且原生代次属性（建窗时写入）与记录一致。
+		// 主白板意外销毁会连带销毁副屏，清理前句柄值可能已被别的窗口复用而 IsWindow 仍成立；不符时只能清理记录，不得再操作该句柄。
+		[[nodiscard]] static bool RecordWindowCurrent(const WindowRecord& record) noexcept
+		{
+			const HWND hwnd = record.hwnd.load(std::memory_order_acquire);
+			const auto generation = record.generation.load(std::memory_order_acquire);
+			return hwnd && generation && IsWindow(hwnd)
+				&& GetWindowThreadProcessId(hwnd, nullptr) == record.threadId.load(std::memory_order_acquire)
+				&& reinterpret_cast<UINT_PTR>(GetPropW(hwnd, Detail::WindowGenerationProperty)) == static_cast<UINT_PTR>(generation);
+		}
+
+		// 主白板可见、非最小化，且状态机已显示或本次显示事务已应用（T3 起）时副屏才可显示；隐藏准备阶段主白板仍隐藏。
+		// 主白板失效（含隐藏时被意外销毁）给出空的 primary，任一副屏记录失效置 stale：键值变化即触发一次同步，
+		// 由同步清理失效记录并重新发布快照，不会一直发布已死的句柄。
+		[[nodiscard]] WhiteboardSyncKey ReadWhiteboardSyncKey() const noexcept
+		{
+			WhiteboardSyncKey key;
+			key.stale = std::any_of(secondaryWhiteboards_.begin(), secondaryWhiteboards_.end(),
+				[](const std::unique_ptr<SecondaryWhiteboardRecord>& record) { return !RecordWindowCurrent(record->window); });
+			const auto& primary = records_[RoleIndex(WindowRole::Whiteboard)];
+			if (!RecordWindowCurrent(primary)) return key;
+			key.primary = primary.hwnd.load(std::memory_order_acquire);
+			if (!IsWindowVisible(key.primary) || IsIconic(key.primary)
+				|| shutdownRequested_.load(std::memory_order_acquire)) return key;
+			const auto& board = *whiteboardNative_;
+			key.shown = board.machine.Current() == WhiteboardWindowState::Shown
+				|| (board.transaction && board.applied && board.target == WhiteboardWindowState::Shown);
+			return key;
+		}
+
+		static void LogSecondaryWhiteboard(const wchar_t* operation, const std::wstring& identity, const RECT& bounds,
+			HWND hwnd, std::uint64_t generation, DWORD error = ERROR_SUCCESS) noexcept
+		{
+			wchar_t diagnostic[512]{};
+			swprintf_s(diagnostic, L"[SecondaryWhiteboard] op=%s identity=%.200s hwnd=0x%llX generation=%llu "
+				L"bounds=(%ld,%ld,%ld,%ld) error=%lu\n", operation, identity.c_str(),
+				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(hwnd)), static_cast<unsigned long long>(generation),
+				bounds.left, bounds.top, bounds.right, bounds.bottom, error);
+			WriteWindowDiagnostic(diagnostic, false, error ? Inkeys::Log::Level::Warn : Inkeys::Log::Level::Info);
+		}
+		static void LogSecondaryWhiteboard(const wchar_t* operation, const SecondaryWhiteboardRecord& record, DWORD error = ERROR_SUCCESS) noexcept
+		{
+			LogSecondaryWhiteboard(operation, record.identity, record.bounds, record.window.hwnd.load(std::memory_order_acquire),
+				record.window.generation.load(std::memory_order_acquire), error);
+		}
+
+		void PublishSecondaryWhiteboardSnapshot() noexcept
+		{
+			std::vector<SecondaryWhiteboardWindow> windows;
+			try
+			{
+				windows.reserve(secondaryWhiteboards_.size());
+				for (const auto& board : secondaryWhiteboards_)
+					windows.push_back({ board->identity, board->bounds, board->window.hwnd.load(std::memory_order_acquire),
+						board->window.generation.load(std::memory_order_acquire), board->retiring, board->geometryFailed });
+			}
+			catch (...) { windows.clear(); } // 宁可发布空集合，不发布半份。
+			std::scoped_lock lock(whiteboardSnapshotMutex_, whiteboardPresentedMutex_);
+			whiteboardSnapshot_.swap(windows);
+			std::erase_if(whiteboardPresented_, [this](const std::pair<HWND, std::uint64_t>& entry)
+			{
+				return std::none_of(whiteboardSnapshot_.begin(), whiteboardSnapshot_.end(),
+					[&](const SecondaryWhiteboardWindow& window) { return window.hwnd == entry.first && window.generation == entry.second; });
+			});
+		}
+
+		// 创建或接回设置窗后，副屏白板排在挂到主白板下的设置窗之下（二者同为主白板的 owned 窗口，次序本无保证）。
+		void PlaceSecondaryWhiteboards() noexcept
+		{
+			const HWND board = Handle(WindowRole::Whiteboard);
+			const HWND setting = Handle(WindowRole::Setting);
+			if (!board || !setting || !IsWindow(setting) || GetWindow(setting, GW_OWNER) != board) return;
+			for (const auto& record : secondaryWhiteboards_)
+				if (RecordWindowCurrent(record->window))
+					(void)SetWindowPos(record->window.hwnd.load(std::memory_order_acquire), setting, 0, 0, 0, 0,
+						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+		}
+
+		void DestroySecondaryWhiteboard(SecondaryWhiteboardRecord& record) noexcept
+		{
+			const HWND hwnd = record.window.hwnd.load(std::memory_order_acquire);
+			const auto generation = record.window.generation.load(std::memory_order_acquire);
+			// 句柄已不是本记录的窗口（随 owner 销毁，或已被复用）：只清理记录，不对该句柄做任何原生操作。
+			const bool current = RecordWindowCurrent(record.window);
+			LogSecondaryWhiteboard(current ? L"destroy" : L"forget-stale", record);
+			if (!current) record.window.hwnd.store(nullptr, std::memory_order_release);
+			else if (GetCapture() == hwnd) (void)ReleaseCapture();
+			DestroyWindowFor(SecondaryWhiteboardRole, &record.window);
+			try
+			{
+				std::scoped_lock lock(whiteboardPresentedMutex_);
+				std::erase_if(whiteboardPresented_, [hwnd, generation](const std::pair<HWND, std::uint64_t>& entry)
+					{ return entry.first == hwnd && entry.second == generation; });
+			}
+			catch (...) {}
+		}
+
+		void DestroySecondaryWhiteboards() noexcept
+		{
+			if (secondaryWhiteboards_.empty()) return;
+			for (auto& record : secondaryWhiteboards_) DestroySecondaryWhiteboard(*record);
+			secondaryWhiteboards_.clear();
+			whiteboardSyncedKey_.reset();
+			PublishSecondaryWhiteboardSnapshot();
+		}
+
+		[[nodiscard]] std::unique_ptr<SecondaryWhiteboardRecord> CreateSecondaryWhiteboard(const SecondaryCanvasRequest& request, HWND owner)
+		{
+			const auto& boardSpec = records_[RoleIndex(WindowRole::Whiteboard)].activeSpec;
+			if (!boardSpec) return {};
+			WindowSpec spec;
+			spec.role = SecondaryWhiteboardRole;
+			spec.className = (boardSpec->className.empty() ? std::wstring(DefaultClassName(WindowRole::Whiteboard))
+				: boardSpec->className) + L".Secondary";
+			spec.title = boardSpec->title;
+			spec.x = request.bounds.left;
+			spec.y = request.bounds.top;
+			spec.width = request.bounds.right - request.bounds.left;
+			spec.height = request.bounds.bottom - request.bounds.top;
+			spec.style = WS_POPUP;
+			// 无任务栏按钮、点击不激活；无重定向位必须与主白板一致（建窗后不可改，Draw3 按它选呈现路线）。
+			spec.exStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+				| (static_cast<DWORD>(GetWindowLongPtrW(owner, GWL_EXSTYLE)) & WS_EX_NOREDIRECTIONBITMAP);
+			// 与主白板规格相同的产品窗口过程（转发给 Draw3）；消息不入队，没有队列消费者。
+			spec.windowProc = boardSpec->windowProc;
+			spec.cursor = boardSpec->cursor;
+			spec.visible = false;
+			spec.bindMessages = false;
+			auto record = std::make_unique<SecondaryWhiteboardRecord>();
+			record->identity = request.identity;
+			record->bounds = request.bounds;
+			bool created = false;
+			try { created = CreateWindowFor(spec, owner, GetCurrentThreadId(), {}, false, {}, &record->window); }
+			catch (...) {}
+			if (!created) return {};
+			return record;
+		}
+
+		[[nodiscard]] bool MoveSecondaryWhiteboard(SecondaryWhiteboardRecord& record, const RECT& bounds) noexcept
+		{
+			const HWND hwnd = record.window.hwnd.load(std::memory_order_acquire);
+			if (!RecordWindowCurrent(record.window)) return false;
+			// 先撤下再移屏，随后由同步按主白板状态重新显示。
+			if (GetCapture() == hwnd) (void)ReleaseCapture();
+			ShowWindow(hwnd, SW_HIDE);
+			if (!SetWindowPos(hwnd, nullptr, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
+				SWP_NOZORDER | SWP_NOACTIVATE)) return false;
+			record.bounds = bounds;
+			return true;
+		}
+
+		[[nodiscard]] bool ApplySecondaryWhiteboards(const Command& command)
+		{
+			if (!command.secondaryCanvases || whiteboardApplying_) { SetLastError(ERROR_BUSY); return false; }
+			struct Scope { bool& active; explicit Scope(bool& value) noexcept : active(value) { active = true; } ~Scope() { active = false; } } scope(whiteboardApplying_);
+			const auto& desired = *command.secondaryCanvases;
+			const HWND owner = Handle(WindowRole::Whiteboard);
+			// 主白板存在且不在退出时才新建或保留；否则只销毁。退休项例外：窗口仍存活就保留到产品确认 Draw3 已释放。
+			const bool available = owner && IsWindow(owner) && !shutdownRequested_.load(std::memory_order_acquire);
+			const DWORD ownerRedirection = available
+				? static_cast<DWORD>(GetWindowLongPtrW(owner, GWL_EXSTYLE)) & WS_EX_NOREDIRECTIONBITMAP : 0;
+			std::vector<const SecondaryCanvasRequest*> wanted;
+			for (const auto& item : desired)
+				if ((available || item.retiring) && !item.identity.empty() && !IsRectEmpty(&item.bounds) && std::none_of(wanted.begin(), wanted.end(),
+					[&](const SecondaryCanvasRequest* other) { return other->identity == item.identity; }))
+					wanted.push_back(&item); // 重复身份只认第一项。
+			secondaryWhiteboards_.reserve(secondaryWhiteboards_.size() + wanted.size());
+			bool succeeded = true, changed = false;
+			for (auto it = secondaryWhiteboards_.begin(); it != secondaryWhiteboards_.end();)
+			{
+				auto& record = **it;
+				const HWND hwnd = record.window.hwnd.load(std::memory_order_acquire);
+				const auto request = std::find_if(wanted.begin(), wanted.end(),
+					[&](const SecondaryCanvasRequest* item) { return item->identity == record.identity; });
+				// owner 换代（候选提交、重建）或无重定向位与主白板不一致时不能复用（退休项只需仍是原窗口）。
+				const bool keep = request != wanted.end() && RecordWindowCurrent(record.window)
+					&& ((*request)->retiring || (GetWindow(hwnd, GW_OWNER) == owner
+						&& (static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)) & WS_EX_NOREDIRECTIONBITMAP) == ownerRedirection));
+				if (keep) { ++it; continue; }
+				DestroySecondaryWhiteboard(record);
+				it = secondaryWhiteboards_.erase(it);
+				changed = true;
+			}
+			for (const auto* request : wanted)
+			{
+				if (!CommandCurrent(command)) break; // 已被新请求取代：剩余部分交给新请求。
+				const auto existing = std::find_if(secondaryWhiteboards_.begin(), secondaryWhiteboards_.end(),
+					[&](const auto& record) { return record->identity == request->identity; });
+				if (request->retiring)
+				{
+					// 退休：保留并由本轮末尾的同步撤下；不移屏，不存在时也不新建。
+					if (existing != secondaryWhiteboards_.end() && !(*existing)->retiring)
+					{
+						(*existing)->retiring = true;
+						changed = true;
+						LogSecondaryWhiteboard(L"retire", **existing);
+					}
+					continue;
+				}
+				if (existing != secondaryWhiteboards_.end())
+				{
+					if ((*existing)->retiring) { (*existing)->retiring = false; changed = true; }
+					if (EqualRect(&(*existing)->bounds, &request->bounds) && !(*existing)->geometryFailed) continue;
+					changed = true;
+					if (MoveSecondaryWhiteboard(**existing, request->bounds))
+					{
+						(*existing)->geometryFailed = false;
+						LogSecondaryWhiteboard(L"move", **existing);
+						continue;
+					}
+					// 移屏失败：Draw3 可能仍持有其会话，保留旧窗口并标记（同步按失败隐藏），由产品撤出发布、确认释放后销毁重建。
+					(*existing)->geometryFailed = true;
+					LogSecondaryWhiteboard(L"move-failed", **existing, GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
+					succeeded = false;
+					continue;
+				}
+				std::unique_ptr<SecondaryWhiteboardRecord> created;
+				try { created = CreateSecondaryWhiteboard(*request, owner); }
+				catch (...) {}
+				if (!created)
+				{
+					LogSecondaryWhiteboard(L"create-failed", request->identity, request->bounds, nullptr, 0,
+						GetLastError() ? GetLastError() : ERROR_GEN_FAILURE);
+					succeeded = false;
+					continue;
+				}
+				LogSecondaryWhiteboard(L"create", *created);
+				secondaryWhiteboards_.push_back(std::move(created));
+				changed = true;
+			}
+			if (changed)
+			{
+				PublishSecondaryWhiteboardSnapshot();
+				PlaceSecondaryWhiteboards();
+			}
+			// 新建与移屏后的窗口都先隐藏，等首帧回报后由本轮末尾的同步按主白板状态显示。
+			whiteboardSyncPending_ = true;
+			if (!succeeded) SetLastError(ERROR_GEN_FAILURE);
+			return succeeded && CommandCurrent(command);
+		}
+
+		// 副屏白板显示 = 主白板已显示 + 本窗口当前代次已有 Draw3 首帧（不豁免无重定向表面的窗口：DComp 白板副屏在会话建立前没有内容）。
+		void SyncSecondaryWhiteboards() noexcept
+		{
+			if (whiteboardApplying_) return; // 重入时保留 pending。
+			whiteboardSyncPending_ = false;
+			whiteboardRetryAt_.reset();
+			if (secondaryWhiteboards_.empty()) { whiteboardSyncedKey_.reset(); return; }
+			struct Scope { bool& active; explicit Scope(bool& value) noexcept : active(value) { active = true; } ~Scope() { active = false; } } scope(whiteboardApplying_);
+			const auto key = ReadWhiteboardSyncKey();
+			std::vector<std::pair<HWND, std::uint64_t>> presented;
+			try
+			{
+				std::scoped_lock lock(whiteboardPresentedMutex_);
+				presented = whiteboardPresented_;
+			}
+			catch (...) {}
+			bool retry = false, lost = false;
+			for (const auto& record : secondaryWhiteboards_)
+			{
+				const HWND hwnd = record->window.hwnd.load(std::memory_order_acquire);
+				// 先核对句柄仍是本记录的窗口（线程与原生代次），不符时不做任何原生操作，留给下面清理。
+				if (!RecordWindowCurrent(record->window)) { lost = true; continue; }
+				const std::pair<HWND, std::uint64_t> entry{ hwnd, record->window.generation.load(std::memory_order_acquire) };
+				const bool firstFrame = std::find(presented.begin(), presented.end(), entry) != presented.end();
+				const bool visible = key.shown && firstFrame && GetWindow(hwnd, GW_OWNER) == key.primary
+					&& !record->retiring && !record->geometryFailed; // 退休中或移屏失败的一律隐藏
+				const bool wasVisible = IsWindowVisible(hwnd) != FALSE;
+				if (!visible)
+				{
+					// 撤下时取消按住中的接触并释放本窗口的鼠标捕获。
+					if (wasVisible) (void)SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+					if (GetCapture() == hwnd) (void)ReleaseCapture();
+				}
+				if (wasVisible != visible)
+					(void)SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+						| (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+				if ((IsWindowVisible(hwnd) != FALSE) != visible)
+				{
+					if (!visible) ShowWindow(hwnd, SW_HIDE);
+					retry = true;
+				}
+			}
+			if (lost)
+			{
+				// 被系统连带销毁（owner 意外退场）或句柄已被复用：只清理记录并发布，产品据快照不符重新请求。
+				std::erase_if(secondaryWhiteboards_, [this](const std::unique_ptr<SecondaryWhiteboardRecord>& record)
+				{
+					if (RecordWindowCurrent(record->window)) return false;
+					DestroySecondaryWhiteboard(*record);
+					return true;
+				});
+				PublishSecondaryWhiteboardSnapshot();
+			}
+			// 本次同步后旁表里已没有失效记录：记为 stale=false，之后任何记录再失效都会使键值不同而再触发同步
+			// （若照原样记下 stale=true，第二次失效时键值不变，死句柄会一直留在快照里）。
+			whiteboardSyncedKey_ = key;
+			whiteboardSyncedKey_->stale = false;
+			if (retry) whiteboardRetryAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
 		}
 
 		NativeEventMailbox promoteEvents_, refreshEvents_;
@@ -4885,6 +6096,7 @@ namespace Inkeys::Window
 		std::atomic<DWORD> settingThreadId_ = 0;
 		HANDLE overlayEvent_ = nullptr;
 		HANDLE settingEvent_ = nullptr;
+		mutable std::shared_mutex wakeEventMutex_; // 保护上面两个事件句柄的建立与关闭（见 WakeOwner）。
 		CommandQueue overlayCommands_;
 		CommandQueue settingCommands_;
 		std::array<bool, 2> commandApplying_{};
@@ -4916,6 +6128,29 @@ namespace Inkeys::Window
 			std::atomic_bool drawpadSelectionNonFullscreen_ = false; // ULW 单窗口选择态由 Drawpad 承担穿透。
 			std::atomic_bool canvasPolicyRefreshRequested_ = false;
 			bool canvasPolicyRefreshPending_ = false; // 仅 overlay owner thread 使用。
+			// 多屏 5：副屏画布窗口对旁表只在 overlay owner thread 增删与读写；快照另加锁供任意线程读取。
+			std::vector<std::unique_ptr<SecondaryCanvasRecord>> secondaryCanvases_;
+			mutable std::mutex secondarySnapshotMutex_;
+			std::vector<SecondaryCanvasPair> secondarySnapshot_;
+			std::mutex secondaryPresentedMutex_;
+			std::vector<std::pair<HWND, std::uint64_t>> secondaryPresented_; // （副屏 Drawpad, 窗口代次）
+			std::atomic_bool secondarySuppressed_ = false;
+			std::atomic_bool secondarySyncRequested_ = false;
+			bool secondarySyncPending_ = false; // 以下仅 overlay owner thread 使用。
+			bool secondaryApplying_ = false;
+			Detail::CommandDeadline secondaryRetryAt_;
+			std::optional<SecondarySyncKey> secondarySyncedKey_;
+			// 多屏 6：副屏白板旁表只在 overlay owner thread 增删与读写；快照与首帧登记另加锁供任意线程使用。
+			std::vector<std::unique_ptr<SecondaryWhiteboardRecord>> secondaryWhiteboards_;
+			mutable std::mutex whiteboardSnapshotMutex_;
+			std::vector<SecondaryWhiteboardWindow> whiteboardSnapshot_;
+			std::mutex whiteboardPresentedMutex_;
+			std::vector<std::pair<HWND, std::uint64_t>> whiteboardPresented_; // （副屏白板, 窗口代次）
+			std::atomic_bool whiteboardSyncRequested_ = false;
+			bool whiteboardSyncPending_ = false; // 以下仅 overlay owner thread 使用。
+			bool whiteboardApplying_ = false;
+			Detail::CommandDeadline whiteboardRetryAt_;
+			std::optional<WhiteboardSyncKey> whiteboardSyncedKey_;
 		};
 
 	thread_local bool Service::Impl::workspaceObserverExecuting_ = false;
@@ -5159,6 +6394,18 @@ namespace Inkeys::Window
 		return impl_->SetDrawpadSurfaceVisibility(visibility, std::move(stillDesired), handoff);
 	}
 	bool Service::SetBounds(WindowRole role, const RECT& bounds, std::function<bool()> stillDesired) { return impl_->SetBounds(role, bounds, std::move(stillDesired)); }
+	bool Service::RequestSetBounds(WindowRole role, const RECT& bounds, std::function<bool()> stillDesired) { return impl_->SetBounds(role, bounds, std::move(stillDesired), false); }
+	CommandReceipt Service::RequestSecondaryCanvasPairs(std::vector<SecondaryCanvasRequest> desired) { return impl_->RequestSecondaryCanvasPairs(std::move(desired)); }
+	std::vector<SecondaryCanvasPair> Service::SecondaryCanvasPairs() const { return impl_->SecondaryCanvasPairs(); }
+	void Service::SetSecondaryCanvasesSuppressed(bool suppressed) noexcept { impl_->SetSecondaryCanvasesSuppressed(suppressed); }
+	void Service::SetSecondaryCanvasPresented(HWND drawpad, std::uint64_t generation, bool presented) noexcept { impl_->SetSecondaryCanvasPresented(drawpad, generation, presented); }
+	bool Service::SetSecondaryExtendedStyleFlags(HWND drawpad, DWORD setMask, DWORD clearMask) { return impl_->SetSecondaryExtendedStyleFlags(drawpad, setMask, clearMask); }
+	bool Service::SetSecondaryMagnifierVisible(HWND host, std::uint64_t generation, bool visible) { return impl_->SetSecondaryMagnifierVisible(host, generation, visible); }
+	bool Service::RunSecondaryMagnifierStep(HWND host, std::uint64_t generation, std::function<bool(HWND, HWND)> operation)
+	{ return impl_->RunSecondaryMagnifierStep(host, generation, std::move(operation)); }
+	CommandReceipt Service::RequestSecondaryWhiteboards(std::vector<SecondaryCanvasRequest> desired) { return impl_->RequestSecondaryWhiteboards(std::move(desired)); }
+	std::vector<SecondaryWhiteboardWindow> Service::SecondaryWhiteboards() const { return impl_->SecondaryWhiteboards(); }
+	void Service::SetSecondaryWhiteboardPresented(HWND hwnd, std::uint64_t generation, bool presented) noexcept { impl_->SetSecondaryWhiteboardPresented(hwnd, generation, presented); }
 	SurfacePresentationLease Service::TryAcquirePresentationLease(WindowRole first, WindowRole second) noexcept { return impl_->TryAcquirePresentationLease(first, second); }
 	WorkspaceWindowReceipt Service::RequestPrepareWorkspaceWindowPolicy(WorkspaceWindowPolicy policy, std::function<bool()> guard) { return impl_->RequestPrepareWorkspaceWindowPolicy(policy, std::move(guard)); }
 	WorkspaceWindowReceipt Service::RequestCompleteWorkspaceWindowPolicy(WorkspaceWindowPolicy policy, const WorkspaceWindowPrepared& prepared, std::function<bool()> guard) { return impl_->RequestCompleteWorkspaceWindowPolicy(policy, prepared, std::move(guard)); }

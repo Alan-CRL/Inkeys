@@ -17,7 +17,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -143,6 +145,12 @@ namespace Inkeys::Drawing::Draw3
 			{ "invalidShapeSkipped", &Draw3UInkV11FallbackCounts::invalidShapeSkipped },
 			{ "mediaSkipped", &Draw3UInkV11FallbackCounts::mediaSkipped },
 		};
+
+		// 多屏 8：多个设备画布的回退计数相加。
+		void AddFallbackCounts(Draw3UInkV11FallbackCounts& target, const Draw3UInkV11FallbackCounts& source) noexcept
+		{
+			for (const auto& [name, field] : FallbackFields) target.*field += source.*field;
+		}
 
 		constexpr std::string_view DiagnosticNames[] = {
 			"None", "IoError", "InvalidHeader", "UnsupportedVersion", "MalformedMessagePack", "TruncatedTail",
@@ -282,6 +290,99 @@ namespace Inkeys::Drawing::Draw3
 		catch (...) { Log::RecordDropped(level); }
 	}
 
+	bool DesktopInkUsesDisplaySplit(const DesktopInkDisplayLayout& layout) noexcept
+	{
+		// D9：只要显示布局已知（哪怕只有一块屏、多屏开关关闭），就写显式 Display 设备；布局未知时才退回旧格式。
+		return !layout.displays.empty() || !layout.hidden.empty();
+	}
+
+	UInkGuid DesktopInkDisplayGuid(std::string_view identity) noexcept
+	{
+		// 两路 FNV-1a 64 位拼成 128 位，再按 RFC 4122 置版本/变体位（不为零）。
+		const auto hash = [&](uint64_t value)
+		{
+			for (const unsigned char c : identity) { value ^= c; value *= 1099511628211ull; }
+			return value;
+		};
+		const uint64_t low = hash(14695981039346656037ull), high = hash(0x9E3779B97F4A7C15ull);
+		std::array<uint8_t, 16> bytes{};
+		for (int index = 0; index < 8; ++index)
+		{
+			bytes[index] = static_cast<uint8_t>(low >> (8 * index));
+			bytes[8 + index] = static_cast<uint8_t>(high >> (8 * index));
+		}
+		bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0F) | 0x50);
+		bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3F) | 0x80);
+		return UInkGuid(bytes);
+	}
+
+	std::vector<Draw3UInkCanvasSnapshot> SplitDesktopInkPage(const Draw3UInkCanvasSnapshot& page,
+		const DesktopInkDisplayLayout& layout, std::vector<Draw3UInkDisplayDevice>& devices)
+	{
+		devices = layout.displays;
+		auto pages = SplitDraw3PageByDisplay(page, layout.displays, layout.originX, layout.originY);
+		// 隐藏页的组号排在当前页全部操作之后，读回合并时不与当前页交错；同一旧操作跨多块隐藏屏的段仍同号。
+		const uint64_t offset = page.operations.empty() ? page.strokes.size() : page.operations.size();
+		for (const auto& hidden : layout.hidden)
+		{
+			auto device = hidden.device;
+			for (uint32_t salt = 1; std::any_of(devices.begin(), devices.end(),
+				[&](const Draw3UInkDisplayDevice& other) { return other.guid == device.guid; }); ++salt)
+				device.guid = DesktopInkDisplayGuid(device.identity + "#" + std::to_string(salt));
+			auto copy = hidden.page;
+			copy.deviceGuid = device.guid;
+			copy.pageGuid = page.pageGuid;
+			copy.pageIndex = page.pageIndex;
+			copy.pageNumber = page.pageNumber;
+			const auto shift = [&](auto& operation, std::size_t order)
+			{
+				operation.group = offset + operation.group.value_or(order);
+			};
+			for (std::size_t order = 0; order < copy.strokes.size(); ++order) shift(copy.strokes[order], order);
+			for (std::size_t order = 0; order < copy.operations.size(); ++order)
+				std::visit([&](auto& value) { shift(value, order); }, copy.operations[order]);
+			devices.push_back(std::move(device));
+			pages.push_back(std::move(copy));
+		}
+		return pages;
+	}
+
+	Draw3UInkCanvasSnapshot TransformDesktopInkDisplayPage(const Draw3UInkCanvasSnapshot& page,
+		const Draw3UInkDisplayDevice& saved, const Draw3UInkDisplayDevice& current)
+	{
+		// 单页合并到“原点为该屏左上角”的画布：几何不变时只是原样复制。
+		const Draw3UInkCurrentDisplay display{ current.identity, current.x, current.y, current.width, current.height,
+			current.scaleFactor, false };
+		const std::optional<std::size_t> match = 0;
+		auto result = MergeDraw3PageDisplays(std::span<const Draw3UInkCanvasSnapshot>(&page, 1),
+			std::span<const Draw3UInkDisplayDevice>(&saved, 1), std::span<const std::optional<std::size_t>>(&match, 1),
+			std::span<const Draw3UInkCurrentDisplay>(&display, 1), current.x, current.y);
+		result.deviceGuid = page.deviceGuid;
+		return result;
+	}
+
+	DesktopInkMergeResult MergeDesktopInkPages(std::span<const Draw3UInkCanvasSnapshot> pages,
+		std::span<const Draw3UInkDisplayDevice> devices, const DesktopInkDisplayLayout& layout)
+	{
+		std::vector<Draw3UInkCurrentDisplay> current;
+		current.reserve(layout.displays.size());
+		for (std::size_t index = 0; index < layout.displays.size(); ++index)
+		{
+			const auto& display = layout.displays[index];
+			current.push_back({ display.identity, display.x, display.y, display.width, display.height, display.scaleFactor,
+				index < layout.primary.size() && layout.primary[index] });
+		}
+		const auto match = MatchDraw3UInkDisplays(devices, current);
+		DesktopInkMergeResult result;
+		result.page = MergeDraw3PageDisplays(pages, devices, match, current, layout.originX, layout.originY);
+		for (std::size_t index = 0; index < pages.size() && index < devices.size(); ++index)
+		{
+			if (match[index] || (pages[index].strokes.empty() && pages[index].operations.empty())) continue;
+			result.hidden.push_back({ devices[index], pages[index] });
+		}
+		return result;
+	}
+
 	struct DesktopInkSnapshots::Impl
 	{
 		struct Node
@@ -291,6 +392,7 @@ namespace Inkeys::Drawing::Draw3
 			UInkGuid saveRequestId;
 			std::shared_ptr<const std::wstring> loadPath;
 			bool tracksRecovery = false;
+			std::shared_ptr<const DesktopInkDisplayLayout> layout; // 多屏 8
 		};
 
 		struct Registration
@@ -341,9 +443,159 @@ namespace Inkeys::Drawing::Draw3
 		DesktopInkCloseMode closeMode = DesktopInkCloseMode::Drain;
 		std::thread worker;
 
+		// 多屏 8：按屏拆分（含隐藏页）后一页多设备画布一次性发布；冷读预检逐画布进行。
+		void SaveSplitSnapshot(Node& node, std::wstring& basePath, std::string_view& stage)
+		{
+			auto& completion = node.completion;
+			std::vector<Draw3UInkDisplayDevice> devices;
+			const auto pages = SplitDesktopInkPage(*node.snapshot, *node.layout, devices);
+			Draw3UInkV11PageContext context{ .dpiScale = options.dpiScale };
+			context.implicitDevice = false;
+			context.displays = devices;
+			auto header = MakeDraw3UInkV11FileHeader(completion.identity.requestId, context);
+			if (header.status != Draw3UInkExportStatus::Success)
+			{
+				completion.error = DesktopInkError::ExportFailed;
+				completion.diagnostics = std::move(header.diagnostics);
+				return;
+			}
+			std::vector<UInkCanvas> canvases;
+			canvases.reserve(pages.size());
+			for (const auto& page : pages)
+			{
+				auto exported = ExportDraw3PageToUInkV11(page, context);
+				if (exported.status != Draw3UInkExportStatus::Success || !exported.canvas)
+				{
+					completion.error = DesktopInkError::ExportFailed;
+					completion.diagnostics = std::move(exported.diagnostics);
+					return;
+				}
+				if (HasClear(*exported.canvas))
+				{
+					completion.error = DesktopInkError::InvalidSnapshot;
+					return;
+				}
+				AddFallbackCounts(completion.fallbackCounts, exported.counts);
+				completion.degraded = completion.degraded || exported.counts.invalidShapeSkipped != 0;
+				if (node.tracksRecovery && exported.counts.invalidShapeSkipped == 0)
+				{
+					const auto cold = ImportUInkV11Page(*exported.canvas, { options.dpiScale });
+					completion.fallbackCounts.footprintBudget += cold.counts.footprintBudget;
+					completion.degraded = completion.degraded || cold.counts.footprintBudget != 0;
+					if (const auto* reason = Draw3UInkV11ColdPreflightFailure(cold))
+					{
+						completion.degraded = true;
+						Log::Warn(Log::Module::UInk,
+							"[UInkWrite] scene=desktop op=publish page=1 stage=cold_preflight reason={} devices={}",
+							reason, pages.size());
+					}
+				}
+				canvases.push_back(std::move(*exported.canvas));
+			}
+			stage = "path";
+			const auto local = testHook.sampleLocalTime
+				? testHook.sampleLocalTime(testHook.context, completion.identity) : SampleLocalTime();
+			basePath = SnapshotPath(options.root, completion.identity.requestId, local);
+			stage = "directory";
+			completion.systemError = EnsureDirectory(basePath.substr(0, basePath.find_last_of(L'\\')));
+			if (completion.systemError)
+			{
+				completion.error = DesktopInkError::DirectoryFailed;
+				return;
+			}
+			auto path = std::make_shared<std::wstring>();
+			stage = "publish";
+			auto write = PublishUInkSnapshotFile(basePath, header.header, header.headerExtension,
+				std::span<const UInkCanvas>(canvases));
+			completion.systemError = write.systemError;
+			if (!write.success)
+			{
+				completion.error = DesktopInkError::PublishFailed;
+				completion.diagnostics = std::move(write.diagnostics);
+				if (write.failureStage) stage = write.failureStage;
+				return;
+			}
+			path->swap(write.publishedPath);
+			completion.publishedPath = std::move(path);
+			completion.result = DesktopInkResult::Succeeded;
+		}
+
+		// 多屏 8：多设备留档读回。各画布须为同一页、设备已登记且互不相同、无 Clear；按身份匹配当前布局合并，
+		// 不在场的设备页放进回执的 hidden。
+		void LoadSplitSnapshot(Node& node, const UInkReadResult& read, uint64_t canvasCount, double& importMs)
+		{
+			using Clock = std::chrono::steady_clock;
+			using Milliseconds = std::chrono::duration<double, std::milli>;
+			auto& completion = node.completion;
+			const auto& document = *read.document;
+			const auto devices = ReadDraw3UInkDisplayDevices(document.headerExtension);
+			if (!node.layout || canvasCount != document.canvases.size() || document.canvases.empty() ||
+				!document.headerExtension || devices.size() != document.headerExtension->devices.size() ||
+				document.canvases.size() != devices.size() || !document.usesImplicitWorkspace ||
+				document.header.pageNum != 1 || document.header.workspaceNum != 1 ||
+				document.header.deviceNum != devices.size() || read.provenance.usedTemporaryIdentity ||
+				read.summary.version.value_or(0) != kUInkVersion || document.header.guid.Bytes() != node.saveRequestId.Bytes())
+			{
+				completion.error = DesktopInkError::InvalidFile;
+				return;
+			}
+			std::vector<Draw3UInkCanvasSnapshot> pages;
+			std::vector<Draw3UInkDisplayDevice> pageDevices;
+			std::vector<bool> used(devices.size(), false);
+			bool degraded = read.summary.outcome != UInkReadOutcome::Complete;
+			const auto importStarted = Clock::now();
+			for (const auto& canvas : document.canvases)
+			{
+				std::size_t device = devices.size();
+				for (std::size_t index = 0; canvas.deviceGuid && index < devices.size(); ++index)
+					if (devices[index].guid == *canvas.deviceGuid) device = index;
+				if (device == devices.size() || used[device] ||
+					canvas.pageGuid.Bytes() != completion.identity.pageGuid.Bytes() ||
+					canvas.pageIndex != 0 || canvas.pageNumber != 1 || canvas.layerIndex != 0 ||
+					canvas.workspaceGuid || canvas.temporaryWorkspace || canvas.temporaryDevice ||
+					canvas.temporaryPage || canvas.temporaryLayer || HasClear(canvas))
+				{
+					completion.error = DesktopInkError::InvalidFile;
+					return;
+				}
+				used[device] = true;
+				auto imported = ImportUInkV11Page(canvas, { options.dpiScale });
+				AddFallbackCounts(completion.fallbackCounts, imported.counts);
+				if (imported.status != Draw3UInkV11ImportStatus::Success || !imported.page)
+				{
+					completion.diagnostics = std::move(imported.diagnostics);
+					completion.error = DesktopInkError::ImportFailed;
+					return;
+				}
+				const auto& counts = imported.counts;
+				degraded = degraded || counts.invalidInkSkipped != 0 || counts.invalidShapeSkipped != 0 ||
+					counts.mediaSkipped != 0 || counts.incompleteShapeObject != 0 || counts.invalidShapeConstruction != 0 ||
+					counts.shapePartCountMismatch != 0 || counts.geometryLimit != 0 || counts.footprintBudget != 0;
+				pages.push_back(std::move(*imported.page));
+				pageDevices.push_back(devices[device]);
+			}
+			auto merged = MergeDesktopInkPages(pages, pageDevices, *node.layout);
+			importMs = Milliseconds(Clock::now() - importStarted).count();
+			if (merged.page.strokes.empty() && merged.hidden.empty())
+			{
+				completion.error = DesktopInkError::ImportFailed;
+				return;
+			}
+			completion.degraded = degraded;
+			completion.snapshot = std::move(merged.page);
+			completion.hidden = std::move(merged.hidden);
+			completion.splitDevices = true;
+			completion.result = DesktopInkResult::Succeeded;
+		}
+
 		void SaveSnapshot(Node& node, std::wstring& basePath, std::string_view& stage)
 		{
 			auto& completion = node.completion;
+			if (node.layout && DesktopInkUsesDisplaySplit(*node.layout))
+			{
+				SaveSplitSnapshot(node, basePath, stage);
+				return;
+			}
 			const Draw3UInkV11PageContext context{ .dpiScale = options.dpiScale };
 			auto header = MakeDraw3UInkV11FileHeader(completion.identity.requestId, context);
 			if (header.status != Draw3UInkExportStatus::Success)
@@ -435,6 +687,11 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			const auto& document = *read.document;
+			if (!document.usesImplicitDevice)
+			{
+				LoadSplitSnapshot(node, read, canvasCount, importMs);
+				return;
+			}
 			if (canvasCount != 1 || document.canvases.size() != 1 ||
 				!document.usesImplicitWorkspace || !document.usesImplicitDevice ||
 				document.header.pageNum != 1 || document.header.workspaceNum != 1 || document.header.deviceNum != 1 ||
@@ -630,7 +887,9 @@ namespace Inkeys::Drawing::Draw3
 		if (!ValidIdentity(identity) || !request.snapshot ||
 			request.snapshot->pageGuid.Bytes() != identity.pageGuid.Bytes() ||
 			request.snapshot->pageIndex != 0 || request.snapshot->pageNumber != 1 ||
-			(request.snapshot->strokes.empty() && request.snapshot->operations.empty()) ||
+			// 多屏 8：可见页为空时只有带隐藏页的布局（隐藏页的退出留档）才接受。
+			(request.snapshot->strokes.empty() && request.snapshot->operations.empty() &&
+				!(request.layout && !request.layout->hidden.empty())) ||
 			(request.registration && request.registration->lease_))
 			return DesktopInkAdmission::InvalidRequest;
 
@@ -650,6 +909,7 @@ namespace Inkeys::Drawing::Draw3
 					node.completion.identity = identity;
 					node.snapshot = std::move(request.snapshot);
 					node.tracksRecovery = request.registration != nullptr;
+					node.layout = std::move(request.layout);
 				}
 				catch (...)
 				{
@@ -694,6 +954,7 @@ namespace Inkeys::Drawing::Draw3
 				node.completion.operation = DesktopInkOperation::Load;
 				node.saveRequestId = request.saveRequestId;
 				node.loadPath = record->second.path;
+				node.layout = std::move(request.layout);
 			}
 			catch (...) { return DesktopInkAdmission::ReservationFailed; }
 		}

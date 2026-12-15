@@ -10,6 +10,7 @@
 
 import Inkeys.UI.UI3.Animation;
 import Inkeys.UI.Bar.DisplayTransition;
+import Inkeys.Display;
 
 using namespace Inkeys::UI::UI3;
 
@@ -78,5 +79,38 @@ int RunBarDisplayTransitionTests()
 	(void)UiAdvanceAnimation(y, UiAnimationAdvanceContextClass{ .1, 1.0, false, false });
 	Check(y.IsSame() && y.val == 1034.5 && x.val == 617.0 && x.tar == 617.0,
 		"animation off settles immediately and taskbar transition changes only Y");
+
+	// 多屏 3：主栏所在屏的解析（句柄优先、身份兜底、移除或成为主屏时跟随主屏）。
+	{
+		Inkeys::Display::Snapshot snapshot;
+		Inkeys::Display::MonitorInfo primary, side;
+		primary.handle = reinterpret_cast<HMONITOR>(1); primary.primary = true; primary.identity = L"edid:P";
+		side.handle = reinterpret_cast<HMONITOR>(2); side.identity = L"edid:S";
+		snapshot.monitors = { primary, side };
+		snapshot.primaryIndex = 0;
+		const auto startup = ResolveBarSceneMonitor(snapshot, nullptr, L"");
+		Check(startup.monitor == &snapshot.monitors[0] && startup.followPrimary,
+			"bar without a scene monitor follows the primary display");
+		const auto pinned = ResolveBarSceneMonitor(snapshot, side.handle, L"edid:S");
+		Check(pinned.monitor == &snapshot.monitors[1] && !pinned.followPrimary && pinned.handle == side.handle,
+			"bar dragged to a secondary display stays there");
+		const auto reHandled = ResolveBarSceneMonitor(snapshot, reinterpret_cast<HMONITOR>(9), L"edid:S");
+		Check(reHandled.monitor == &snapshot.monitors[1] && reHandled.handle == side.handle,
+			"stale handle is recovered by identity");
+		const auto reused = ResolveBarSceneMonitor(snapshot, side.handle, L"edid:X");
+		Check(reused.monitor == &snapshot.monitors[0] && reused.followPrimary,
+			"handle reused by another display and missing identity fall back to the primary");
+		// 主栏所在副屏被设为主屏：之后跟随主屏，再次换主屏时随之迁移。
+		auto swapped = snapshot;
+		swapped.monitors[0].primary = false; swapped.monitors[1].primary = true; swapped.primaryIndex = 1;
+		const auto promoted = ResolveBarSceneMonitor(swapped, side.handle, L"edid:S");
+		Check(promoted.monitor == &swapped.monitors[1] && promoted.followPrimary,
+			"bar on a display that became primary switches to follow-primary");
+		auto removed = snapshot;
+		removed.monitors.pop_back();
+		const auto gone = ResolveBarSceneMonitor(removed, side.handle, L"edid:S");
+		Check(gone.monitor == &removed.monitors[0] && gone.followPrimary,
+			"bar on a removed display returns to the primary");
+	}
 	return failureCount;
 }

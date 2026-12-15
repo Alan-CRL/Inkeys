@@ -882,11 +882,12 @@ namespace Inkeys::Drawing::Draw3
 			return slot == kContextDecoderCapacity ? nullptr : cache.DecoderAt(slot);
 		}
 
+		// 多屏 5：同一协调器可能挂着其他画布窗口的 RTS 实例与生产者，复位只取消本实例 target 的 contact。
 		void ClearActiveBindingsAndCloseContacts(RtsActiveBindingTable& activeBindings,
-			ContactInputCoordinator& coordinator, int64_t qpc) noexcept
+			ContactInputCoordinator& coordinator, int64_t qpc, uint32_t target) noexcept
 		{
 			activeBindings.Clear();
-			coordinator.CloseAllProducerContacts(qpc);
+			coordinator.CloseProducerContactsForTarget(target, qpc);
 		}
 
 		bool PopulateContextDecoderProperties(const PACKET_PROPERTY* properties,
@@ -1151,9 +1152,9 @@ namespace Inkeys::Drawing::Draw3
 		{
 		public:
 			StylusSyncPlugin(ContactInputCoordinator& coordinator,
-				DrawingCursorEventSink* drawingCursorSink, HWND attachedWindow)
+				DrawingCursorEventSink* drawingCursorSink, HWND attachedWindow, uint32_t target)
 				: coordinator_(coordinator), interruptionSimulation_(coordinator),
-				drawingCursorSink_(drawingCursorSink), attachedWindow_(attachedWindow),
+				drawingCursorSink_(drawingCursorSink), attachedWindow_(attachedWindow), target_(target),
 				activeBindings_(ComputeDefaultActiveBindingCapacity())
 			{
 				marshalerResult_ = CoCreateFreeThreadedMarshaler(
@@ -1376,6 +1377,7 @@ namespace Inkeys::Drawing::Draw3
 					return S_OK;
 				}
 				snapshot.source = SourceForCursor(*decoder,stylusInfo->cid);
+				snapshot.target = target_;
 				snapshot.isInvertedCursor = decoder->deviceType == InputDeviceType::Pen &&
 					stylusInfo->bIsInvertedCursor != FALSE;
 				if (decoder->deviceType == InputDeviceType::Pen && drawingCursorSink_)
@@ -1474,6 +1476,7 @@ namespace Inkeys::Drawing::Draw3
 					return S_OK;
 				}
 				snapshot.source = SourceForCursor(*decoder,stylusInfo->cid);
+				snapshot.target = target_;
 				snapshot.isInvertedCursor = decoder->deviceType == InputDeviceType::Pen &&
 					stylusInfo->bIsInvertedCursor != FALSE;
 				if (CanvasPanDiagnosticsEnabled())
@@ -1537,6 +1540,7 @@ namespace Inkeys::Drawing::Draw3
 #endif
 				if (!decoded) return S_OK;
 				snapshot.source = SourceForCursor(*decoder,stylusInfo->cid);
+				snapshot.target = target_;
 				snapshot.isInvertedCursor = decoder->deviceType == InputDeviceType::Pen &&
 					stylusInfo->bIsInvertedCursor != FALSE;
 				PublishPenCursor(decoder, stylusInfo, false, snapshot);
@@ -1588,6 +1592,7 @@ namespace Inkeys::Drawing::Draw3
 					return S_OK;
 				}
 				snapshot.source = SourceForCursor(*decoder,stylusInfo->cid);
+				snapshot.target = target_;
 				snapshot.isInvertedCursor = decoder->deviceType == InputDeviceType::Pen &&
 					stylusInfo->bIsInvertedCursor != FALSE;
 				bool published = false;
@@ -1860,6 +1865,7 @@ namespace Inkeys::Drawing::Draw3
 				snapshot.position = { NAN, NAN };
 				snapshot.qpc = qpc;
 				snapshot.phase = ContactPhase::Cancelled;
+				snapshot.target = target_;
 				if constexpr (kInterruptedStrokeReconnectSimulationEnabled)
 					return interruptionSimulation_.PublishUp(tabletContextId, contactId, snapshot);
 				else
@@ -1879,7 +1885,7 @@ namespace Inkeys::Drawing::Draw3
 					interruptionSimulation_.Reset();
 				if (closeProducerContacts)
 					ClearActiveBindingsAndCloseContacts(
-						activeBindings_, coordinator_, QueryQpc());
+						activeBindings_, coordinator_, QueryQpc(), target_);
 				else
 					activeBindings_.Clear();
 				// Disabled/Error/Tablet reset 都属于 Cancel 终态，逐个平衡 RTS Touch Begin。
@@ -2055,6 +2061,8 @@ namespace Inkeys::Drawing::Draw3
 			DrawingCursorEventSink* drawingCursorSink_ = nullptr;
 			// 本实例 put_HWND 绑定的窗口：触摸宽高的方向按它所在显示器判定。
 			HWND attachedWindow_ = nullptr;
+			// 多屏 5：本实例画布窗口的序号，写入每个发布的快照，作为协调器路由键的一部分。
+			const uint32_t target_ = 0;
 			Microsoft::WRL::ComPtr<IUnknown> freeThreadedMarshaler_;
 			HRESULT marshalerResult_ = E_UNEXPECTED;
 			// lifecycle/Down/Up 串行写普通数组；只有 Packets/InAir 做一次无等待只读尝试。
@@ -2651,12 +2659,26 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 		const ContactHandle handle{ record, record->Generation() };
+		// 多屏 5：另一画布窗口的 RTS 实例可能分配到相同 (tcid, cid)；本实例复位不能取消它。
+		ContactSnapshot otherDown = down;
+		otherDown.target = 1;
+		ContactRecord* otherRecord = nullptr;
+		const bool otherPublished = coordinator.PublishDown(contextId, contactId, InputDeviceType::Pen, otherDown) &&
+			coordinator.TryDequeue(otherRecord) && otherRecord;
+		const ContactHandle otherHandle{ otherRecord, otherRecord ? otherRecord->Generation() : 0 };
 
 		// Error 的共享 helper 只关闭 active contact，不重置 decoder lifecycle。
-		ClearActiveBindingsAndCloseContacts(bindings, coordinator, 102);
+		ClearActiveBindingsAndCloseContacts(bindings, coordinator, 102, 0);
 		ContactSnapshot cancelled;
 		const bool contactCancelled = coordinator.TryReadSnapshot(handle, cancelled) &&
 			cancelled.phase == ContactPhase::Cancelled;
+		ContactSnapshot other;
+		const bool otherIsolated = otherPublished && coordinator.TryReadSnapshot(otherHandle, other) &&
+			other.phase == ContactPhase::Down && other.target == 1;
+		ContactSnapshot otherUp = otherDown;
+		otherUp.phase = ContactPhase::Up;
+		const bool otherClosed = otherPublished && coordinator.PublishUp(contextId, contactId, otherUp);
+		if (otherHandle) coordinator.Recycle(otherHandle);
 		const RtsContextDecoder* preservedDecoder = cache.DecoderAt(decoderSlot);
 		const bool lifecyclePreserved = bindings.ActiveBindingCount() == 0 &&
 			preservedDecoder && cache.Generation() == generation && cache.LifecycleEnabled() &&
@@ -2679,7 +2701,7 @@ namespace Inkeys::Drawing::Draw3
 
 		bindings.Clear();
 		coordinator.Recycle(handle);
-		return contactCancelled && lifecyclePreserved && rebound && decoded;
+		return contactCancelled && otherIsolated && otherClosed && lifecyclePreserved && rebound && decoded;
 	}
 
 	bool RtsInAirCacheHitMissForTesting() noexcept
@@ -2743,6 +2765,7 @@ namespace Inkeys::Drawing::Draw3
 		Microsoft::WRL::ComPtr<IStylusSyncPlugin> plugin;
 		ContactInputCoordinator* coordinator = nullptr;
 		DrawingCursorEventSink* drawingCursorSink = nullptr;
+		uint32_t target = 0; // 多屏 5：本实例的画布窗口序号；Shutdown 只取消该序号的生产者 contact。
 		// 尝试期使用独立监督，成功后恢复 Host 的有效 lifetime signal。
 		Shutdown::FailedCleanupSignal failedCleanup;
 		bool comInitialized = false;
@@ -2774,7 +2797,7 @@ namespace Inkeys::Drawing::Draw3
 #endif
 
 	bool RealTimeStylusInput::Initialize(HWND window, ContactInputCoordinator& coordinator,
-		DrawingCursorEventSink* drawingCursorSink, Shutdown::FailedCleanupSignal failedCleanup)
+		DrawingCursorEventSink* drawingCursorSink, Shutdown::FailedCleanupSignal failedCleanup, uint32_t target)
 	{
 		if (!window || impl_->initialized)
 		{
@@ -2786,7 +2809,7 @@ namespace Inkeys::Drawing::Draw3
 			[&](RtsStartup::PacketProfile profile, Shutdown::FailedCleanupSignal signal)
 			{
 				const bool ready = InitializeAttempt(window, coordinator, drawingCursorSink, signal,
-					profile == RtsStartup::PacketProfile::BasicXY);
+					profile == RtsStartup::PacketProfile::BasicXY, target);
 				return ready ? RtsStartup::AttemptResult{} : impl_->startupResult;
 			},
 			[&]() noexcept { Shutdown(); },
@@ -2819,7 +2842,7 @@ namespace Inkeys::Drawing::Draw3
 
 	bool RealTimeStylusInput::InitializeAttempt(HWND window, ContactInputCoordinator& coordinator,
 		DrawingCursorEventSink* drawingCursorSink, Shutdown::FailedCleanupSignal failedCleanup,
-		bool basicPacketDescription)
+		bool basicPacketDescription, uint32_t target)
 	{
 		impl_->failedCleanup = failedCleanup;
 		impl_->startupResult = {};
@@ -2834,6 +2857,7 @@ namespace Inkeys::Drawing::Draw3
 		};
 		impl_->coordinator = &coordinator;
 		impl_->drawingCursorSink = drawingCursorSink;
+		impl_->target = target;
 		DWORD windowProcessId = 0;
 		const DWORD windowThreadId = GetWindowThreadProcessId(window, &windowProcessId);
 #if defined(DRAW3_RTS_DIAGNOSTICS)
@@ -2996,7 +3020,7 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 
-		auto* plugin = new (std::nothrow) StylusSyncPlugin(coordinator, drawingCursorSink, window);
+		auto* plugin = new (std::nothrow) StylusSyncPlugin(coordinator, drawingCursorSink, window, target);
 		if (!plugin)
 		{
 			observe(RtsStartup::FailureStage::PluginAllocation, E_OUTOFMEMORY);
@@ -3111,7 +3135,8 @@ namespace Inkeys::Drawing::Draw3
 		}
 		if (plugin && !plugin->DrainCallbacks()) impl_->failedCleanup.FailUnprovenProducerStop();
 		if (plugin) plugin->ClosePenFeedbackContacts();
-		if (impl_->coordinator) impl_->coordinator->CloseAllProducerContacts(QueryQpc());
+		// 多屏 5：只收本实例 target 的生产者 contact；单屏全部 contact 都是 target 0，与原先全部关闭等价。
+		if (impl_->coordinator) impl_->coordinator->CloseProducerContactsForTarget(impl_->target, QueryQpc());
 		if (impl_->drawingCursorSink) impl_->drawingCursorSink->ClearPenCursorSampleForContact(0);
 		impl_->stylus3.Reset();
 		impl_->stylus.Reset();

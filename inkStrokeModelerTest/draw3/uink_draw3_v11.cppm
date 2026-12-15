@@ -1,8 +1,10 @@
 ﻿module;
 
 #include "shape_core.h"
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -48,11 +50,18 @@ export namespace draw3::uink
 		uint32_t undoId = 0;
 		bool renderOnlyWhenLatest = false;
 		std::optional<shapes::ShapeObject> shape;
+		// 多屏 8：页内操作序号，写入 Ink 的 x-inkeys-group 私有字段。跨 Canvas 时给出先后顺序；
+		// 同号的多段属于同一操作（跨屏一笔拆成的段），一并撤回、读回时合并。缺省为单 Canvas 旧文件。
+		std::optional<uint64_t> group;
+		// 多屏 8：跨屏一笔拆成的段在原笔中的先后（从 0 起），写入 x-inkeys-part；未拆分的笔为空。
+		std::optional<uint32_t> part;
 	};
 
 	struct Draw3UInkClearSnapshot
 	{
 		uint32_t undoId = 0;
+		// 多屏 8：一次页级清空在每个设备 Canvas 各写一个 Clear，同号表示同一次清空。
+		std::optional<uint64_t> group;
 	};
 
 	using Draw3UInkOperationSnapshot = std::variant<
@@ -92,6 +101,17 @@ export namespace draw3::uink
 		InvalidSnapshot
 	};
 
+	// 多屏 8：文件中登记的显示器（Display Device，deviceType 0）：虚拟桌面几何、保存时缩放（DPI/96，写 hardware.scaleFactor）
+	// 与硬件身份（写 hardware.id）。
+	struct Draw3UInkDisplayDevice
+	{
+		UInkGuid guid;
+		std::string identity;
+		int32_t x = 0, y = 0;
+		uint32_t width = 0, height = 0;
+		float scaleFactor = 1.0f;
+	};
+
 	struct Draw3UInkV11PageContext
 	{
 		std::optional<UInkGuid> workspaceGuid;
@@ -99,6 +119,8 @@ export namespace draw3::uink
 		std::optional<int32_t> workspaceType;
 		bool implicitDevice = true;
 		float dpiScale = 1.0f;
+		// 多屏 8：implicitDevice 为 false 时必须非空；文件头按此登记显示器，导出的 Canvas 写页的 deviceGuid（须为其中之一）。
+		std::vector<Draw3UInkDisplayDevice> displays;
 	};
 
 	struct Draw3UInkV11FileHeaderResult
@@ -236,4 +258,40 @@ export namespace draw3::uink
 	// 对 ReadUInkStoreFile 的结果按 Workspace 注册顺序和页序适配，包含保留页。
 	Draw3UInkV11FileImportResult ImportDraw3UInkV11File(const UInkReadResult& file,
 		const Draw3UInkV11ImportOptions& options = {}) noexcept;
+
+	// ---- 多屏 8：按显示器拆分与合并（纯函数，坐标单位均为物理像素） ----
+
+	// 文件头登记的显示器（deviceType 0 且几何有效），按注册顺序；没有时为空（隐式设备）。
+	std::vector<Draw3UInkDisplayDevice> ReadDraw3UInkDisplayDevices(const std::optional<UInkHeaderExtension>& extension);
+
+	// 读回时的当前显示器。
+	struct Draw3UInkCurrentDisplay
+	{
+		std::string identity;
+		int32_t x = 0, y = 0;
+		uint32_t width = 0, height = 0;
+		float scaleFactor = 1.0f;
+		bool primary = false;
+	};
+
+	// 按显示器拆分整页。page 的坐标为画布窗口客户区像素，窗口原点位于虚拟桌面 (originX, originY)。
+	// 返回与 devices 一一对应的设备页（坐标为该屏局部像素，deviceGuid 已填）；每个操作按页内顺序得到 group；
+	// 跨屏笔按原笔顺序拆段并编 part，后一段以前一段的最后两点开头（接缝重叠一段）；两个采样点之间直接穿过的屏
+	// 也得到该段；落在全部屏之外的点归最近的屏；图形整体归其包围盒中心所在屏；清空在每个设备页各写一个、同号。
+	std::vector<Draw3UInkCanvasSnapshot> SplitDraw3PageByDisplay(const Draw3UInkCanvasSnapshot& page,
+		std::span<const Draw3UInkDisplayDevice> devices, int32_t originX, int32_t originY);
+
+	// 文件中的设备按身份对应到当前显示器：精确身份优先，同身份按保存时（先上后左）位置顺序配对；
+	// 保存时的主屏（x = y = 0）找不到且当前主屏未被占用时对应当前主屏；其余为空（不在场）。
+	std::vector<std::optional<std::size_t>> MatchDraw3UInkDisplays(std::span<const Draw3UInkDisplayDevice> saved,
+		std::span<const Draw3UInkCurrentDisplay> current);
+
+	// 合并读回：pages[i] 属于 saved[i]，match[i] 为对应的当前显示器（空 = 不在场，其页不参与合并）。
+	// 坐标按“位置随分辨率、线宽随缩放”变换到当前屏，再换回画布窗口客户区（原点 originX, originY）；图形中心随分辨率、
+	// 大小按两轴比例的几何平均等比缩放（保持圆/正多边形合法）、线宽随缩放。按 (group, part) 稳定排序（缺省按各页原顺序），
+	// 同号且 part 相连、接缝两点在 0.5 px 内重合的段拼成一笔（布局变化后已分开的段保持独立笔画），同号的 Clear 合成一个。
+	// 结果不带 group/part（运行时每个操作一个撤回步）。
+	Draw3UInkCanvasSnapshot MergeDraw3PageDisplays(std::span<const Draw3UInkCanvasSnapshot> pages,
+		std::span<const Draw3UInkDisplayDevice> saved, std::span<const std::optional<std::size_t>> match,
+		std::span<const Draw3UInkCurrentDisplay> current, int32_t originX, int32_t originY);
 }

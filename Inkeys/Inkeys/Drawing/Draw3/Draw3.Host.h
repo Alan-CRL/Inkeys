@@ -560,6 +560,17 @@ namespace Inkeys::Drawing::Draw3
 		bool captureInkPixelsForTest = false;
 	};
 
+	// 多屏 5：一块非主宿主屏的画布窗口对（附属目标）。identity 为显示器身份（`Inkeys.Display`，UInk 设备匹配用），
+	// bounds 为该屏的虚拟桌面物理像素矩形。桌面：target = {Desktop, Drawpad, DrawpadPresentation, TransparentOverlay}；
+	// 白板（多屏 6）：target = {Whiteboard, 副屏白板窗口, nullptr, OpaqueWindow}。Host 只在主会话处于同一工作区与目标种类时
+	// 为其建会话（桌面沿用主会话后端，白板按窗口样式选路）；绘制线程只让与当前工作区一致的目标参与绘制。
+	struct SecondaryCanvasTarget
+	{
+		std::wstring identity;
+		EnvironmentTarget target;
+		RECT bounds{};
+	};
+
 	class Host
 	{
 	public:
@@ -579,6 +590,16 @@ namespace Inkeys::Drawing::Draw3
 		Targets::WhiteboardRoute InitialWhiteboardRoute() const noexcept;
 		bool RegisterEnvironmentTarget(const EnvironmentTarget& target) noexcept;
 		bool UnregisterEnvironmentTarget(const EnvironmentTarget& target) noexcept;
+		// 多屏 5：整体替换附属画布目标集合（见 SecondaryCanvasTarget）；任意线程调用，绘制线程在边界接管。
+		bool SetSecondaryCanvasTargets(std::vector<SecondaryCanvasTarget> targets) noexcept;
+		// 多屏：发布版本（每次成功的 SetSecondaryCanvasTargets 递增，发布后立即读取即为本次版本）与已生效版本
+		// （绘制线程已接管该次发布、撤下的目标会话都已释放，不再引用其窗口；Host 未运行时等于发布版本）。
+		// 产品销毁撤下的附属窗口前，应等已生效版本 ≥ 撤下它的那次发布版本。
+		std::uint64_t SecondaryCanvasTargetsPublishedRevision() const noexcept;
+		std::uint64_t SecondaryCanvasTargetsAppliedRevision() const noexcept;
+		// 多屏 5：附属画布首帧呈现（true）/会话退休（false）通知，绘制线程调用；传空清除，返回时不再有在途调用。
+		// generation 为发布时该副屏 Drawpad 的窗口代次（EnvironmentTarget::generation），供产品排除句柄复用后的迟到通知。
+		void SetSecondaryCanvasPresentedCallback(std::function<void(HWND drawpad, std::uint64_t generation, bool presented)> callback) noexcept;
 		bool Start(const EnvironmentTarget& desktopTarget,
 			HostStyleCallbacks styleCallbacks = {},
 			HostStartOptions options = {},

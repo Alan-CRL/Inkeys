@@ -1589,6 +1589,9 @@ void PptInfo()
 				}
 			}
 		}
+		// 放映窗口可能在基础控制提交之后才取得、窗口化放映被拖到另一块屏，或放映在白板返回途中结束：
+		// 轮询时让画布跟随已提交工作区的宿主屏（只在几何不同时投递，切换进行中不动）。
+		RequestCanvasHostFollow();
 		const auto interval = session.active
 			? (sessionApi ? PptPageStateCheckInterval : chrono::milliseconds(50))
 			: PptIdleStateCheckInterval;

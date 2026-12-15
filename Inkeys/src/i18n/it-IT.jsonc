@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Disegno",
+      "MultiMonitorDrawing":
       {
-        "N": "Il disegno su più schermi non è ancora supportato",
-        "E": "Quando sono collegati più schermi, non è ancora possibile disegnare da uno schermo all'altro. Le prossime versioni miglioreranno questo aspetto."
+        "N": "Attiva il disegno su più schermi",
+        "E": "Disegna e mostra la lavagna su ogni schermo e continua a scrivere con il mouse da uno schermo all’altro. Se disattivato, si disegna solo sullo schermo principale (o sullo schermo della presentazione)."
       },
       "Section": "Informazioni sugli schermi",
       "Title": "Schermo {}",

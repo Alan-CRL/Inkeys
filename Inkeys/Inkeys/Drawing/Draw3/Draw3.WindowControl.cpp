@@ -54,6 +54,14 @@ namespace Inkeys::Drawing::Draw3
 		using Detail::kTouchpadNavigationMessage;
 		constexpr UINT kStartTouchpadNavigationMessage = WM_APP + 0x3D6;
 		std::atomic<UINT_PTR> nextTouchpadNavigationIdentity = 0;
+		// 多屏 5：附属窗口 owner 请求的序号，进程内单调（跳过 0），回执据此与请求一一对应。
+		std::atomic<std::uintptr_t> secondaryOwnerSequence = 0;
+		std::uintptr_t NextSecondaryOwnerSequence() noexcept
+		{
+			std::uintptr_t sequence = 0;
+			do sequence = secondaryOwnerSequence.fetch_add(1, std::memory_order_acq_rel) + 1; while (!sequence);
+			return sequence;
+		}
 		constexpr LONG_PTR kPromotedPointerSignatureMask = 0xFFFFFF00;
 		constexpr LONG_PTR kPromotedPointerSignature = 0xFF515700;
 		constexpr uint64_t kTouchInputBarrierKnownMask = uint64_t{ 1 } << 32u;
@@ -953,6 +961,83 @@ namespace Inkeys::Drawing::Draw3
 		return BindExternalWindow(window, false);
 	}
 
+	bool WindowController::AttachSecondaryWindow(HWND window, uint32_t target) noexcept
+	{
+		const HWND primary = Handle();
+		if (!window || !IsWindow(window) || target == 0 || !primary || window == primary ||
+			!externalWindow_.load(std::memory_order_acquire)) return false;
+		// 附属状态与主窗口共用设备表、派发深度与 owner 启停握手，因此必须与主窗口同属一个 owner 线程。
+		const DWORD ownerThread = GetWindowThreadProcessId(primary, nullptr);
+		if (!ownerThread || GetWindowThreadProcessId(window, nullptr) != ownerThread) return false;
+		std::shared_ptr<SecondaryWindowInput> state;
+		try { state = std::make_shared<SecondaryWindowInput>(); }
+		catch (const std::bad_alloc&) { return false; }
+		state->window = window;
+		state->target = target;
+		state->baseSequence = secondaryOwnerSequence.load(std::memory_order_acquire);
+		state->mouseInput.SetTarget(target);
+		for (HANDLE& event : state->ownerEvents)
+			if (!(event = CreateEventW(nullptr, TRUE, FALSE, nullptr))) return false;
+		// 与主窗口相同：多点与系统反馈策略须在首个接触前发布；只记录并恢复本对象装上的属性。
+		const HANDLE previousTabletProperty = GetPropW(window, MICROSOFT_TABLETPENSERVICE_PROPERTY);
+		const ATOM tabletPropertyAtom = GlobalAddAtom(MICROSOFT_TABLETPENSERVICE_PROPERTY);
+		SetLastError(ERROR_SUCCESS);
+		const bool tabletPropertyInstalled = SetPropW(window, MICROSOFT_TABLETPENSERVICE_PROPERTY,
+			reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(kTabletInputFlags))) != FALSE;
+		const DWORD tabletPropertyError = tabletPropertyInstalled ? ERROR_SUCCESS : GetLastError();
+		if (tabletPropertyAtom) GlobalDeleteAtom(tabletPropertyAtom);
+		if (!tabletPropertyInstalled)
+			LogWin32Error("Draw3.TabletInput.SetProp.Secondary", tabletPropertyError ? tabletPropertyError : ERROR_GEN_FAILURE);
+		state->previousTabletProperty.store(previousTabletProperty, std::memory_order_release);
+		state->tabletPropertyInstalled.store(tabletPropertyInstalled, std::memory_order_release);
+		if (!secondaryWindows_.Add(window, target, state))
+		{
+			RestoreSecondaryTabletProperty(*state);
+			return false;
+		}
+		// 登记后再启动生产者（跟随主窗口后端；期间主窗口的启停也会成组带上本窗口，两条路径在 owner 线程串行、幂等）。
+		// 跨线程时只投递不等待：Start 消息经产品转发要取 productCallMutex，调用方可能正持有它；
+		// owner 处理前到达的输入按未启动处理（只有光标，不出墨）。
+		const auto startSequence = static_cast<LPARAM>(NextSecondaryOwnerSequence());
+		if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId() && mouseDispatchDepth_ == 0)
+		{
+			if (HandleSecondaryWindowMessage(*state, window, Detail::kMouseInputOwnerMessage,
+				Detail::kMouseInputStart, startSequence) == 1) return true;
+		}
+		else if (PostMessageW(window, Detail::kMouseInputOwnerMessage, Detail::kMouseInputStart, startSequence)) return true;
+		(void)DetachSecondaryWindow(window);
+		return false;
+	}
+
+	bool WindowController::DetachSecondaryWindow(HWND window) noexcept
+	{
+		const auto state = secondaryWindows_.Find(window);
+		if (!state) return true;
+		// 先关准入（原子，跨线程安全），之后的 Down 一律拒收；退休标记阻止主窗口启动再次带上它。
+		state->retired.store(true, std::memory_order_release);
+		state->mouseInput.CloseAdmission();
+		// owner 上取消接触、释放捕获、恢复反馈与平板属性，并在确认后移出路由表。窗口正在销毁时不等到超时：
+		// 其 WM_DESTROY 收尾会发布回执；窗口一旦消失即按已销毁处理。
+		const auto result = SendSecondaryOwnerOperation(*state, Detail::kMouseInputStop);
+		if (result == Detail::OwnerAckResult::Rejected || result == Detail::OwnerAckResult::TimedOut)
+		{
+			// 未证明停产：保留登记并返回 false，迟到的 owner 消息仍会完成清理并自行移除。
+			LogWin32Error("Draw3.SecondaryInput.Detach", ERROR_TIMEOUT);
+			return false;
+		}
+		if (result == Detail::OwnerAckResult::WindowGone)
+			if (auto* input = inputCoordinator_.load(std::memory_order_acquire))
+			{
+				// 窗口已不存在：已无消息可产出，系统已释放捕获；若其 WM_DESTROY 未经本对象收尾，这里补发该窗口残留接触的终态。
+				LARGE_INTEGER now{};
+				QueryPerformanceCounter(&now);
+				input->CloseProducerContactsForTarget(state->target, now.QuadPart);
+			}
+		RestoreSecondaryTabletProperty(*state);
+		(void)secondaryWindows_.Remove(window, state.get());
+		return true;
+	}
+
 	bool WindowController::RetargetExternal(HWND window)
 	{
 		return BindExternalWindow(window, true);
@@ -1107,6 +1192,25 @@ namespace Inkeys::Drawing::Draw3
 		if (touchpadNavigationStoppedEvent_) CloseHandle(touchpadNavigationStoppedEvent_);
 		touchpadNavigationStoppedEvent_ = nullptr;
 		RestoreTabletInputProperty(window_.load(std::memory_order_acquire));
+		// 多屏 5：Host 已先停产（主窗口 Stop 成组停掉附属窗口）；这里只撤属性与路由，残留登记不跨 Host 代。
+		{
+			std::vector<std::shared_ptr<SecondaryWindowInput>> secondaries;
+			(void)secondaryWindows_.Snapshot(secondaries);
+			for (const auto& secondary : secondaries)
+			{
+				secondary->retired.store(true, std::memory_order_release);
+				secondary->mouseInput.CloseAdmission();
+				// 未证明停产（仍可能持有捕获或活动接触）的保留路由，投递 Stop 由 owner 收尾并自行移除。
+				if (!secondary->producersIdle.load(std::memory_order_acquire) && IsWindow(secondary->window))
+				{
+					(void)PostMessageW(secondary->window, Detail::kMouseInputOwnerMessage, Detail::kMouseInputStop,
+						static_cast<LPARAM>(NextSecondaryOwnerSequence()));
+					continue;
+				}
+				RestoreSecondaryTabletProperty(*secondary);
+				(void)secondaryWindows_.Remove(secondary->window, secondary.get());
+			}
+		}
 		inputCoordinator_.store(nullptr, std::memory_order_release);
 		activationAllowed_.store(false, std::memory_order_release);
 		penCursorSample_.Clear();
@@ -1146,7 +1250,12 @@ namespace Inkeys::Drawing::Draw3
 	{
 		if (!externalWindow_.load(std::memory_order_acquire) ||
 			window_.load(std::memory_order_acquire) != window)
+		{
+			// 多屏 5：已登记的附属画布窗口交给各自的生产者状态；空表时只读原子计数。
+			if (const auto secondary = secondaryWindows_.Find(window))
+				return HandleSecondaryWindowMessage(*secondary, window, message, wParam, lParam);
 			return DefWindowProcW(window, message, wParam, lParam);
+		}
 		return HandleWindowMessage(window, message, wParam, lParam);
 	}
 
@@ -1423,6 +1532,8 @@ namespace Inkeys::Drawing::Draw3
 	void WindowController::CloseMouseInputAdmission() noexcept
 	{
 		mouseInput_.CloseAdmission();
+		// 多屏 5：附属窗口的鼠标与 Pointer Down 同受此门（只写原子标志，不重入路由表）。
+		secondaryWindows_.ForEachLocked([](SecondaryWindowInput& state) noexcept { state.mouseInput.CloseAdmission(); });
 	}
 
 	WindowController::PointerDevice& WindowController::PointerDeviceFor(HANDLE handle, InputDeviceType type)
@@ -1550,10 +1661,11 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	void WindowController::FinishPointerContact(std::size_t index, ContactPhase phase, int64_t qpc,
-		uint64_t performance, UINT32 mask, bool windowCancel) noexcept
+		uint64_t performance, UINT32 mask, bool windowCancel, SecondaryWindowInput* secondary) noexcept
 	{
-		auto contact = pointerContacts_[index];
-		pointerContacts_.erase(pointerContacts_.begin() + index);
+		auto& contacts = secondary ? secondary->pointerContacts : pointerContacts_;
+		auto contact = contacts[index];
+		contacts.erase(contacts.begin() + index);
 		auto& snapshot = contact.last;
 		snapshot.qpc = qpc;
 		snapshot.phase = phase;
@@ -1593,25 +1705,32 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
-	void WindowController::CancelPointerContacts(HANDLE device, bool windowCleanup) noexcept
+	void WindowController::CancelPointerContacts(HANDLE device, bool windowCleanup,
+		SecondaryWindowInput* secondary) noexcept
 	{
 		LARGE_INTEGER now{};
 		QueryPerformanceCounter(&now);
-		for (auto i = pointerContacts_.size(); i > 0; --i)
-			if (!device || pointerContacts_[i - 1].device == device)
-				FinishPointerContact(i - 1, ContactPhase::Cancelled, now.QuadPart, 0, 0, windowCleanup);
+		auto& contacts = secondary ? secondary->pointerContacts : pointerContacts_;
+		for (auto i = contacts.size(); i > 0; --i)
+			if (!device || contacts[i - 1].device == device)
+				FinishPointerContact(i - 1, ContactPhase::Cancelled, now.QuadPart, 0, 0, windowCleanup, secondary);
 	}
 
 	bool WindowController::HandlePointerContact(HWND window, UINT message, UINT32 id, bool cancelled,
-		const POINTER_PEN_INFO* pen, const POINTER_TOUCH_INFO* touch, UINT32 cursorId, int64_t qpc)
+		const POINTER_PEN_INFO* pen, const POINTER_TOUCH_INFO* touch, UINT32 cursorId, int64_t qpc,
+		SecondaryWindowInput* secondary)
 	{
-		auto it = std::find_if(pointerContacts_.begin(), pointerContacts_.end(),
+		// 多屏 5：附属窗口使用自己的接触表、准入与启动时刻；快照带窗口序号，坐标仍是本窗口客户区。
+		auto& pointerContacts = secondary ? secondary->pointerContacts : pointerContacts_;
+		const auto& mouseInput = secondary ? secondary->mouseInput : mouseInput_;
+		const DWORD mouseStartTick = secondary ? secondary->mouseStartTick : mouseStartTick_;
+		auto it = std::find_if(pointerContacts.begin(), pointerContacts.end(),
 			[id](const auto& c) { return c.pointerId == id; });
 		const POINTER_INFO* info = pen ? &pen->pointerInfo : touch ? &touch->pointerInfo : nullptr;
 		cancelled = cancelled || (info && (info->pointerFlags & POINTER_FLAG_CANCELED));
 		const bool down = message == WM_POINTERDOWN;
 		const bool up = message == WM_POINTERUP;
-		const bool live = it != pointerContacts_.end();
+		const bool live = it != pointerContacts.end();
 		const bool switched = live && info && (info->sourceDevice != it->device ||
 			(pen != nullptr) != (it->type == InputDeviceType::Pen));
 		if (live && (down || cancelled || switched || (!info && up)))
@@ -1619,25 +1738,25 @@ namespace Inkeys::Drawing::Draw3
 			const auto performance = cancelled && info && !switched ?
 				PointerInput::PerformanceCount(info->PerformanceCount, it->performanceCount, qpc) : 0;
 			const UINT32 mask = pen ? pen->penMask : touch ? touch->touchMask : 0;
-			FinishPointerContact(it - pointerContacts_.begin(), ContactPhase::Cancelled, qpc, performance, mask);
-			it = pointerContacts_.end();
+			FinishPointerContact(it - pointerContacts.begin(), ContactPhase::Cancelled, qpc, performance, mask, false, secondary);
+			it = pointerContacts.end();
 		}
 		if (!info || cancelled) return live || info;
-		if (!down && it == pointerContacts_.end()) return up || (info->pointerFlags & POINTER_FLAG_INCONTACT);
+		if (!down && it == pointerContacts.end()) return up || (info->pointerFlags & POINTER_FLAG_INCONTACT);
 		if (!up && !(info->pointerFlags & POINTER_FLAG_INCONTACT))
 		{
-			if (it != pointerContacts_.end())
-				FinishPointerContact(it - pointerContacts_.begin(), ContactPhase::Cancelled, qpc);
+			if (it != pointerContacts.end())
+				FinishPointerContact(it - pointerContacts.begin(), ContactPhase::Cancelled, qpc, 0, 0, false, secondary);
 			return live;
 		}
 		auto* input = inputCoordinator_.load(std::memory_order_acquire);
 		if (!input) return true;
-		if (down && (!mouseInput_.Open() ||
-			static_cast<LONG>(static_cast<DWORD>(GetMessageTime()) - mouseStartTick_) < 0)) return true;
+		if (down && (!mouseInput.Open() ||
+			static_cast<LONG>(static_cast<DWORD>(GetMessageTime()) - mouseStartTick) < 0)) return true;
 		POINT origin{};
 		if (!ClientToScreen(window, &origin))
 		{
-			if (up) FinishPointerContact(it - pointerContacts_.begin(), ContactPhase::Cancelled, qpc);
+			if (up) FinishPointerContact(it - pointerContacts.begin(), ContactPhase::Cancelled, qpc, 0, 0, false, secondary);
 			return true;
 		}
 
@@ -1646,6 +1765,7 @@ namespace Inkeys::Drawing::Draw3
 		if (device.source.kind == SpeedEraser::SourceKind::TouchPad) return true;
 		ContactSnapshot snapshot;
 		snapshot.qpc = qpc;
+		snapshot.target = secondary ? secondary->target : 0;
 		snapshot.phase = down ? ContactPhase::Down : up ? ContactPhase::Up : ContactPhase::Move;
 		snapshot.source = down ? device.source : it->last.source;
 		if (down) snapshot.source.cursorId = cursorId;
@@ -1699,9 +1819,9 @@ namespace Inkeys::Drawing::Draw3
 		if (down)
 		{
 			// 先保留终态所需的绑定；同一 pointerId 可在 Up 后用于下一笔。
-			pointerContacts_.push_back({ id, info->sourceDevice, type, snapshot, performance,
+			pointerContacts.push_back({ id, info->sourceDevice, type, snapshot, performance,
 				pen ? ++nextPointerToken_ : 0, qpc });
-			it = pointerContacts_.end() - 1;
+			it = pointerContacts.end() - 1;
 			if (pen) NotifyPenFeedbackContact({ it->penToken, snapshot.source.contextId, id,
 				snapshot.source.generation, qpc, PenFeedbackPhase::Down });
 			const bool published = input->PublishDown(snapshot.source.contextId, id, type, snapshot);
@@ -1710,7 +1830,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (pen) NotifyPenFeedbackContact({ it->penToken, snapshot.source.contextId, id,
 					snapshot.source.generation, qpc, PenFeedbackPhase::Cancelled });
-				pointerContacts_.erase(it);
+				pointerContacts.erase(it);
 				return true;
 			}
 			if (touch) NotifyTouchContactBegin(true, static_cast<DWORD>(GetMessageTime()));
@@ -1721,13 +1841,14 @@ namespace Inkeys::Drawing::Draw3
 			if (performance) it->performanceCount = performance;
 			if (up)
 			{
-				FinishPointerContact(it - pointerContacts_.begin(), ContactPhase::Up, qpc, performance, mask);
+				FinishPointerContact(it - pointerContacts.begin(), ContactPhase::Up, qpc, performance, mask, false, secondary);
 				return true;
 			}
 			const bool published = input->PublishMove(snapshot.source.contextId, id, snapshot);
 			TracePointerPacket(id, snapshot, performance, mask, published);
 		}
-		if (pen)
+		// 附属窗口的样本坐标属于其客户区，主画布光标层不能直接使用；光标按目标显示前不发布。
+		if (pen && !secondary)
 		{
 			DrawingCursorSample sample;
 			sample.x = point.x;
@@ -1871,6 +1992,384 @@ namespace Inkeys::Drawing::Draw3
 			TRACKMOUSEEVENT tracking = { sizeof(TRACKMOUSEEVENT), TME_LEAVE, window, 0 };
 			trackingMouseLeave_ = TrackMouseEvent(&tracking) != FALSE;
 		}
+	}
+
+	void WindowController::SecondaryRtsSinkAdapter::NotifyTouchContactBegin() noexcept
+	{
+		owner_.NotifyTouchContactBegin();
+	}
+
+	void WindowController::SecondaryRtsSinkAdapter::NotifyTouchContactEnd() noexcept
+	{
+		owner_.NotifyTouchContactEnd();
+	}
+
+	Detail::OwnerAckResult WindowController::SendSecondaryOwnerOperation(SecondaryWindowInput& state, WPARAM operation) noexcept
+	{
+		using Result = Detail::OwnerAckResult;
+		const HWND window = state.window;
+		if (operation > Detail::kMouseInputDrain) return Result::Rejected;
+		if (!window || !IsWindow(window)) return Result::WindowGone;
+		const std::uintptr_t sequence = NextSecondaryOwnerSequence();
+		const auto request = static_cast<LPARAM>(sequence);
+		if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId())
+		{
+			// 外层输入回调尚未退栈时不能确认启停（与主窗口同一屏障）：改为投递，由 owner 退栈后执行，本次不算证明。
+			if (mouseDispatchDepth_ != 0)
+			{
+				(void)PostMessageW(window, Detail::kMouseInputOwnerMessage, operation, request);
+				return Result::Rejected;
+			}
+			return HandleSecondaryWindowMessage(state, window, Detail::kMouseInputOwnerMessage, operation, request) == 1
+				? Result::Confirmed : Result::Rejected;
+		}
+		const auto index = static_cast<std::size_t>(operation);
+		const HANDLE completed = state.ownerEvents[index];
+		if (!completed || !ResetEvent(completed)) return Result::Rejected;
+		// 与主窗口相同用 PostMessage：SendMessage 可能在 SetCapture 的 USER32 调用中重入。
+		// 已进入 WM_DESTROY 的窗口不再投递（会被丢弃），直接等它的最终回执；投递失败同样交给下面按回执或窗口消失裁决。
+		if (!state.destroying.load(std::memory_order_acquire))
+			(void)PostMessageW(window, Detail::kMouseInputOwnerMessage, operation, request);
+		// 超时重试时，上一次请求的迟到回执也会置位同一事件：只认序号不小于本请求的回执。
+		// 窗口在等待期间被销毁时，投递的请求随窗口丢弃；其 WM_DESTROY 收尾会发布回执，窗口消失则立即返回。
+		// 超时不是启停证明；调用方保留登记，迟到的 owner 消息仍按退休标记完成清理。
+		return Detail::WaitOwnerAck(sequence, 5000,
+			[&] { return state.ownerAcks[index].load(std::memory_order_acquire); },
+			[window] { return IsWindow(window) != FALSE; },
+			[completed](std::uint64_t milliseconds)
+			{
+				const DWORD waited = WaitForSingleObject(completed, static_cast<DWORD>(milliseconds));
+				if (waited == WAIT_OBJECT_0) (void)ResetEvent(completed);
+				return waited != WAIT_FAILED;
+			},
+			[] { return static_cast<std::uint64_t>(GetTickCount64()); });
+	}
+
+	bool WindowController::SyncSecondaryInput(SecondaryWindowInput& state, WPARAM operation) noexcept
+	{
+		const HWND window = state.window;
+		if (operation == Detail::kMouseInputStart)
+		{
+			// 只跟随主窗口实际选中的后端：RTS 或尚未启动时附属窗口只处理光标；已退休的不再启动。
+			if (state.compatibilitySelected || state.retired.load(std::memory_order_acquire) ||
+				!mouseCompatibilitySelected_.load(std::memory_order_acquire)) return true;
+			const bool pointer = pointerInputSelected_;
+			// 设备变化通知只用于取消失效设备的接触；注册失败不影响本窗口接收 WM_POINTER。
+			if (pointer && !DrawingPointerApi().notifications(window, FALSE))
+				LogWin32Error("Draw3.SecondaryInput.PointerNotifications", ERROR_GEN_FAILURE);
+			if (pointer && !state.pointerFeedbackSuppressed)
+				state.pointerFeedbackSuppressed = SuppressPointerFeedback(window);
+			// 启动时按住的键只在其抬起会送到本窗口时才记入隔离位：捕获在别的窗口（如主窗口正在画）或指针不在本窗口上时，
+			// 抬起送不到这里，隔离位会一直留着吞掉本窗口下一次真实点击。启动前排队的 Down 另由启动时刻拒收。
+			const HWND capture = GetCapture();
+			POINT cursor{};
+			const bool upReachesWindow = capture ? capture == window :
+				GetCursorPos(&cursor) && WindowFromPoint(cursor) == window;
+			const std::uint32_t held = !upReachesWindow ? 0u :
+				((GetKeyState(VK_LBUTTON) & 0x8000) ? decltype(state.mouseInput)::Left : 0u) |
+				((GetKeyState(VK_RBUTTON) & 0x8000) ? decltype(state.mouseInput)::Right : 0u);
+			state.producersIdle.store(false, std::memory_order_release);
+			state.pointerSelected = pointer;
+			state.mouseStartTick = GetTickCount();
+			state.mouseInput.Start(held);
+			state.compatibilitySelected = true;
+			return true;
+		}
+		// Stop 与 Drain：先完成本窗口全部接触的终态并释放捕获；Stop 另外关准入、恢复系统反馈。
+		if (operation == Detail::kMouseInputStop) state.mouseInput.CloseAdmission();
+		CancelPointerContacts(nullptr, false, &state);
+		CancelSecondaryMouse(state, false);
+		if (operation == Detail::kMouseInputStop)
+		{
+			RestorePointerFeedback(window, state.pointerFeedbackSuppressed);
+			state.pointerSelected = false;
+			state.compatibilitySelected = false;
+			const bool stopped = GetCapture() != window;
+			if (stopped) state.producersIdle.store(true, std::memory_order_release);
+			// Detach 的停产在 owner 上完成：撤属性并移出路由表（超时后迟到的消息同样走到这里）。
+			if (stopped && state.retired.load(std::memory_order_acquire))
+			{
+				RestoreSecondaryTabletProperty(state);
+				(void)secondaryWindows_.Remove(window, &state);
+			}
+			return stopped;
+		}
+		return GetCapture() != window;
+	}
+
+	bool WindowController::SyncSecondaryInputs(WPARAM operation) noexcept
+	{
+		if (secondaryWindows_.Size() == 0) return true;
+		std::vector<std::shared_ptr<SecondaryWindowInput>> states;
+		// 复制后在锁外处理：取消接触与释放捕获会同步重入窗口过程（及本路由表）。
+		if (!secondaryWindows_.Snapshot(states)) return operation == Detail::kMouseInputStart;
+		bool succeeded = true;
+		for (const auto& state : states)
+		{
+			if (!IsWindow(state->window)) continue; // 已销毁：WM_DESTROY 已在 owner 上清理。
+			// 附属窗口 Attach 时已与主窗口同属 overlay owner 线程。主窗口若换绑到别的线程，这里不能跨线程等待
+			// （本消息正持有产品转发锁，对方的 owner 消息也要取它）：不启动它，停产/排空按未证明处理。
+			if (GetWindowThreadProcessId(state->window, nullptr) != GetCurrentThreadId())
+			{
+				if (operation != Detail::kMouseInputStart)
+				{
+					LogWin32Error("Draw3.SecondaryInput.OwnerThread", ERROR_INVALID_THREAD_ID);
+					succeeded = false;
+				}
+				continue;
+			}
+			succeeded = SyncSecondaryInput(*state, operation) && succeeded;
+		}
+		return succeeded;
+	}
+
+	void WindowController::ReleaseSecondaryCapture(SecondaryWindowInput& state) noexcept
+	{
+		if (GetCapture() == state.window) (void)ReleaseCapture();
+	}
+
+	void WindowController::CancelSecondaryMouse(SecondaryWindowInput& state, bool captureLost) noexcept
+	{
+		LARGE_INTEGER qpc{};
+		QueryPerformanceCounter(&qpc);
+		if (auto* coordinator = inputCoordinator_.load(std::memory_order_acquire))
+		{
+			if (captureLost) state.mouseInput.CaptureLost(*coordinator, qpc.QuadPart);
+			else state.mouseInput.Cancel(*coordinator, qpc.QuadPart);
+		}
+		ReleaseSecondaryCapture(state); // 状态已清，WM_CAPTURECHANGED 同步重入不会产生第二终态。
+	}
+
+	void WindowController::HandleSecondaryCompatibilityMouse(SecondaryWindowInput& state, HWND window,
+		UINT message, WPARAM wParam, LPARAM lParam)
+	{
+		auto* coordinator = inputCoordinator_.load(std::memory_order_acquire);
+		if (!coordinator) return;
+		const bool down = message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN;
+		const bool up = message == WM_LBUTTONUP || message == WM_RBUTTONUP;
+		const auto button = message == WM_RBUTTONDOWN || message == WM_RBUTTONUP
+			? decltype(state.mouseInput)::Right : decltype(state.mouseInput)::Left;
+		// 任何 Up（含与启动同一 tick、下面会被丢弃的）都解除该键的启动隔离：它只说明那次按住已结束，不改变活动流。
+		if (up) state.mouseInput.ReleaseStartupButtons(button);
+		// 与主窗口相同：本窗口模式就绪前排队的 Down/Move/Up 不能改变新模式。
+		if (static_cast<LONG>(static_cast<DWORD>(GetMessageTime()) - state.mouseStartTick) <= 0) return;
+		LARGE_INTEGER qpc{};
+		QueryPerformanceCounter(&qpc);
+		// 保留带符号客户区坐标：落下窗口持有捕获，移到其他屏后仍按本窗口客户区继续上报。
+		const float x = static_cast<float>(GET_X_LPARAM(lParam));
+		const float y = static_cast<float>(GET_Y_LPARAM(lParam));
+		const bool isolateForSelection = mouseSelectionMode_.Isolates();
+		if (down)
+		{
+			// 启动时刻之后到达的 Down 是新的按下：启动时按住的那次必已抬起（Up 可能送到了别的窗口），解除残留的启动隔离。
+			state.mouseInput.ReleaseStartupButtons(button);
+			if (state.mouseInput.Down(*coordinator, button, x, y, qpc.QuadPart, isolateForSelection))
+			{
+				(void)SetCapture(window);
+				if (GetCapture() != window) state.mouseInput.CaptureLost(*coordinator, qpc.QuadPart);
+			}
+		}
+		else if (up) state.mouseInput.Up(*coordinator, button, x, y, qpc.QuadPart);
+		else if (message == WM_MOUSEMOVE)
+		{
+			const std::uint32_t held = ((wParam & MK_LBUTTON) ? decltype(state.mouseInput)::Left : 0u) |
+				((wParam & MK_RBUTTON) ? decltype(state.mouseInput)::Right : 0u);
+			state.mouseInput.Move(*coordinator, held, x, y, qpc.QuadPart, isolateForSelection);
+		}
+		if (!state.mouseInput.Active()) ReleaseSecondaryCapture(state);
+		// 光标样本不发布：坐标属于本窗口客户区，主画布光标层不能直接使用（按目标显示光标另行实现）。
+	}
+
+	void WindowController::RestoreSecondaryTabletProperty(SecondaryWindowInput& state) noexcept
+	{
+		if (!state.tabletPropertyInstalled.exchange(false, std::memory_order_acq_rel)) return;
+		const HANDLE previous = state.previousTabletProperty.exchange(nullptr, std::memory_order_acq_rel);
+		const HANDLE installed = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(kTabletInputFlags));
+		const HWND window = state.window;
+		// 与主窗口相同：HWND 已销毁或宿主后来改过属性时，不撤销别人的策略。
+		if (!window || !IsWindow(window) || GetPropW(window, MICROSOFT_TABLETPENSERVICE_PROPERTY) != installed)
+			return;
+		SetLastError(ERROR_SUCCESS);
+		const bool restored = previous
+			? SetPropW(window, MICROSOFT_TABLETPENSERVICE_PROPERTY, previous) != FALSE
+			: RemovePropW(window, MICROSOFT_TABLETPENSERVICE_PROPERTY) == installed;
+		const DWORD error = restored ? ERROR_SUCCESS : GetLastError();
+		if (!restored) LogWin32Error("Draw3.TabletInput.RestoreProp.Secondary", error ? error : ERROR_GEN_FAILURE);
+	}
+
+	LRESULT WindowController::HandleSecondaryWindowMessage(SecondaryWindowInput& state, HWND window,
+		UINT message, WPARAM wParam, LPARAM lParam)
+	{
+		if (message == Detail::kMouseInputOwnerMessage)
+		{
+			// lParam 是请求序号：不大于 baseSequence 的属于同一 HWND 先前的状态（已解除或重新附着前），不执行。
+			const auto sequence = static_cast<std::uintptr_t>(lParam);
+			if (wParam > Detail::kMouseInputDrain || sequence == 0 || sequence <= state.baseSequence) return 0;
+			const bool succeeded = mouseDispatchDepth_ == 0 && SyncSecondaryInput(state, wParam);
+			// 每种操作独立事件；回执带序号且只增不减，超时的旧请求不能冒充后来请求的确认。
+			const auto index = static_cast<std::size_t>(wParam);
+			const std::uint64_t ack = (static_cast<std::uint64_t>(sequence) << 1) | (succeeded ? 1u : 0u);
+			std::uint64_t current = state.ownerAcks[index].load(std::memory_order_acquire);
+			while ((current >> 1) < sequence && !state.ownerAcks[index].compare_exchange_weak(current, ack,
+				std::memory_order_acq_rel, std::memory_order_acquire)) {}
+			if (state.ownerEvents[index]) SetEvent(state.ownerEvents[index]);
+			return succeeded ? 1 : 0;
+		}
+		// 附属窗口与主窗口同一 owner 线程，共用启停屏障深度：输入回调未退栈时 owner 操作不会提前确认。
+		struct DispatchScope
+		{
+			unsigned& depth;
+			explicit DispatchScope(unsigned& value) noexcept : depth(value) { ++depth; }
+			~DispatchScope() { --depth; }
+		};
+		if (state.pointerSelected)
+		{
+			if (message == WM_POINTERDEVICECHANGE)
+			{
+				// 设备移除或映射变化：只取消本窗口来自该设备的接触（无句柄时全部）；共享设备表由主窗口维护。
+				if (wParam != PDC_ARRIVAL) CancelPointerContacts(reinterpret_cast<HANDLE>(lParam), false, &state);
+				return 0;
+			}
+			if (message == WM_POINTERCAPTURECHANGED ||
+				((message == WM_POINTERLEAVE || message == WM_POINTERENTER) && IS_POINTER_CANCELED_WPARAM(wParam)))
+			{
+				const auto id = GET_POINTERID_WPARAM(wParam);
+				const auto it = std::find_if(state.pointerContacts.begin(), state.pointerContacts.end(),
+					[id](const auto& item) { return item.pointerId == id; });
+				if (it != state.pointerContacts.end())
+				{
+					LARGE_INTEGER now{};
+					QueryPerformanceCounter(&now);
+					FinishPointerContact(it - state.pointerContacts.begin(), ContactPhase::Cancelled, now.QuadPart, 0, 0,
+						message == WM_POINTERCAPTURECHANGED, &state);
+					return 0;
+				}
+				if (message == WM_POINTERCAPTURECHANGED) return 0;
+			}
+			if (message == WM_CANCELMODE || message == WM_DESTROY || message == WM_CLOSE)
+				CancelPointerContacts(nullptr, true, &state);
+			if (message == WM_POINTERDOWN || message == WM_POINTERUPDATE || message == WM_POINTERUP ||
+				message == WM_POINTERENTER || message == WM_POINTERLEAVE)
+			{
+				DispatchScope dispatch(mouseDispatchDepth_);
+				LARGE_INTEGER arrival{};
+				QueryPerformanceCounter(&arrival);
+				const uint32_t pointerId = static_cast<uint32_t>(LOWORD(wParam));
+				POINTER_PEN_INFO penInfo{};
+				POINTER_TOUCH_INFO touchInfo{};
+				const PointerDetails details = QueryPointerDetails(pointerId, &penInfo);
+				const bool touchKnown = details.type == PT_TOUCH &&
+					DrawingPointerApi().touch(pointerId, &touchInfo) && touchInfo.pointerInfo.pointerType == PT_TOUCH;
+				if (message == WM_POINTERLEAVE)
+				{
+					if (details.cancelled)
+						HandlePointerContact(window, message, pointerId, true, nullptr, nullptr, 0, arrival.QuadPart, &state);
+				}
+				else if (message != WM_POINTERENTER || details.cancelled)
+				{
+					// 笔/触摸靠系统隐式捕获，后续消息一直发给落下所在的窗口；越出客户区的点按带符号坐标上报。
+					const bool consumed = HandlePointerContact(window, message, pointerId,
+						details.cancelled || IS_POINTER_CANCELED_WPARAM(wParam),
+						details.penInfoKnown ? &penInfo : nullptr, touchKnown ? &touchInfo : nullptr,
+						details.cursorId, arrival.QuadPart, &state);
+					if (message == WM_POINTERDOWN && details.type == PT_TOUCH &&
+						std::none_of(state.pointerContacts.begin(), state.pointerContacts.end(),
+							[pointerId](const auto& contact) { return contact.pointerId == pointerId; }))
+						NotifyTouchContactBegin(false, static_cast<DWORD>(GetMessageTime()));
+					// 已识别但读取失败的接触也不能交给 DefWindowProc 提升成另一条鼠标笔迹。
+					if (consumed) return 0;
+				}
+				const bool tracked = std::any_of(state.pointerContacts.begin(), state.pointerContacts.end(),
+					[pointerId](const auto& contact) { return contact.pointerId == pointerId; });
+				if (tracked || details.type == PT_PEN || details.type == PT_TOUCH) return 0;
+				return DefWindowProcW(window, message, wParam, lParam);
+			}
+		}
+		if (state.compatibilitySelected)
+		{
+			// Pointer 未选中时整个生命周期交默认处理，系统提升的单点鼠标只走下面一条 producer。
+			if (!state.pointerSelected && message >= WM_NCPOINTERUPDATE && message <= WM_POINTERROUTEDRELEASED)
+				return DefWindowProcW(window, message, wParam, lParam);
+			if (message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
+				message == WM_RBUTTONDOWN || message == WM_RBUTTONUP || message == WM_MOUSEMOVE)
+			{
+				DispatchScope dispatch(mouseDispatchDepth_);
+				if (state.pointerSelected)
+				{
+					// Pointer 已直接消费笔/触摸；只按提升签名和消息来源剔除残余提升消息。
+					const auto source = CurrentInputMessageSource().deviceType;
+					if (IsPromotedPointerMouseMessage(GetMessageExtraInfo()) ||
+						source == IMDT_TOUCH || source == IMDT_PEN) return 0;
+				}
+				HandleSecondaryCompatibilityMouse(state, window, message, wParam, lParam);
+				return 0;
+			}
+			if (message == WM_CANCELMODE || message == WM_KILLFOCUS ||
+				(message == WM_CAPTURECHANGED && reinterpret_cast<HWND>(lParam) != window) ||
+				(message == WM_SHOWWINDOW && !wParam) ||
+				(message == WM_WINDOWPOSCHANGED && lParam &&
+					(reinterpret_cast<const WINDOWPOS*>(lParam)->flags & SWP_HIDEWINDOW)) ||
+				(message == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE) ||
+				message == WM_DESTROY || message == WM_CLOSE)
+				CancelSecondaryMouse(state, message == WM_CAPTURECHANGED);
+		}
+		switch (message)
+		{
+		case WM_CLOSE:
+			// 生命周期归 Window Service；附属窗口不请求 Draw3 退出，也不自行销毁。
+			return 0;
+		case WM_SETCURSOR:
+			// 按目标显示的应用光标尚未实现：附属窗口始终显示系统箭头，避免橡皮/激光工具在本屏隐藏光标。
+			if (LOWORD(lParam) == HTCLIENT)
+			{
+				SetCursor(defaultCursor_ ? defaultCursor_ : LoadCursorW(nullptr, IDC_ARROW));
+				return TRUE;
+			}
+			break;
+		case WM_TABLET_QUERYSYSTEMGESTURESTATUS:
+			return static_cast<LRESULT>(kTabletInputFlags);
+		case WM_MOUSEACTIVATE:
+			// 附属画布只承载桌面绘制，不参与激活。
+			return MA_NOACTIVATE;
+		case WM_ERASEBKGND:
+			if (gpuTransparentComposition_.load(std::memory_order_acquire)) return 1;
+			break;
+		case WM_PAINT:
+			if (gpuTransparentComposition_.load(std::memory_order_acquire))
+			{
+				// 呈现由 Draw3 按目标提交；这里只确认无效区，避免 GDI 擦写透明表面。
+				ValidateRect(window, nullptr);
+				return 0;
+			}
+			break;
+		case WM_DISPLAYCHANGE:
+			// 与主窗口相同：共享设备表只标记失效，下一包原位重描述。
+			for (auto& device : pointerDevices_) device.stale = true;
+			break;
+		case WM_DESTROY:
+		{
+			// owner 上收尾：接触终态、捕获、系统反馈与平板属性，并移出路由表（HWND 值可能被新窗口复用）。
+			state.destroying.store(true, std::memory_order_release);
+			state.retired.store(true, std::memory_order_release);
+			state.mouseInput.CloseAdmission();
+			CancelPointerContacts(nullptr, true, &state);
+			CancelSecondaryMouse(state, false);
+			RestorePointerFeedback(window, state.pointerFeedbackSuppressed);
+			state.pointerSelected = false;
+			state.compatibilitySelected = false;
+			state.producersIdle.store(true, std::memory_order_release); // 销毁时系统释放捕获，接触均已终态。
+			RestoreSecondaryTabletProperty(state);
+			(void)secondaryWindows_.Remove(window, &state);
+			// 已投递的 owner 请求会随窗口丢弃：收尾完成后对全部操作发布最终回执（序号取最大），唤醒正在等待的 Detach。
+			for (std::size_t index = 0; index < std::size(state.ownerAcks); ++index)
+			{
+				state.ownerAcks[index].store((std::numeric_limits<std::uint64_t>::max)(), std::memory_order_release);
+				if (state.ownerEvents[index]) SetEvent(state.ownerEvents[index]);
+			}
+			break;
+		}
+		}
+		return DefWindowProcW(window, message, wParam, lParam);
 	}
 
 	HWND WindowController::Handle() const
@@ -2183,6 +2682,39 @@ namespace Inkeys::Drawing::Draw3
 		return speedEraserDisplayScale_;
 	}
 
+	void WindowController::SetMonitorDrawingScales(std::vector<MonitorDrawingScale> scales)
+	{
+		std::scoped_lock lock(speedEraserConfigMutex_);
+		monitorDrawingScales_ = std::move(scales);
+	}
+
+	std::vector<MonitorDrawingScale> WindowController::MonitorDrawingScalesSnapshot() const
+	{
+		std::scoped_lock lock(speedEraserConfigMutex_);
+		return monitorDrawingScales_;
+	}
+
+	void WindowController::SetDesktopDisplayLayout(DesktopDisplayLayout layout)
+	{
+		std::scoped_lock lock(speedEraserConfigMutex_);
+		desktopDisplayLayout_ = std::move(layout);
+	}
+
+	DesktopDisplayLayout WindowController::DesktopDisplayLayoutSnapshot() const
+	{
+		std::scoped_lock lock(speedEraserConfigMutex_);
+		return desktopDisplayLayout_;
+	}
+
+	void WindowController::SetProductPenWidthSelection(const Inkeys::Business::PenWidth::Selection& selection,
+		Inkeys::Business::PenWidth::Family family, bool known) noexcept
+	{
+		std::scoped_lock lock(productVisualStyleMutex_);
+		productVisualStyle_.penWidthSelection = selection;
+		productVisualStyle_.penWidthFamily = family;
+		productVisualStyle_.penWidthSelectionKnown = known;
+	}
+
 	void WindowController::SetSpeedEraserDeviceMode(SpeedEraser::DeviceMode mode)
 	{
 		{
@@ -2215,7 +2747,11 @@ namespace Inkeys::Drawing::Draw3
 		if (!Inkeys::Business::PenWidth::IsValidDip(widthDip)) widthDip = 3.0f;
 		{
 			std::scoped_lock lock(productVisualStyleMutex_);
-			productVisualStyle_ = { colorRgba, widthDip, context, shapeTool, shapeStyle };
+			// 笔宽选择由 SetProductPenWidthSelection 单独维护，整表更新时保留。
+			const auto selection = productVisualStyle_.penWidthSelection;
+			const auto family = productVisualStyle_.penWidthFamily;
+			const bool known = productVisualStyle_.penWidthSelectionKnown;
+			productVisualStyle_ = { colorRgba, widthDip, context, shapeTool, shapeStyle, selection, family, known };
 		}
 		RequestDrawingCursorRender();
 		RequestControlWake();
@@ -3343,6 +3879,8 @@ namespace Inkeys::Drawing::Draw3
 					mouseOwnerStopped_.store(false, std::memory_order_release);
 					mouseCompatibilitySelected_.store(true, std::memory_order_release);
 					succeeded = true;
+					// 多屏 5：附属画布窗口随主窗口选用同一后端（同一 owner 线程）。
+					(void)SyncSecondaryInputs(Detail::kMouseInputStart);
 				}
 			}
 			else if (mouseDispatchDepth_ == 0 && wParam == Detail::kMouseInputDrain)
@@ -3350,10 +3888,13 @@ namespace Inkeys::Drawing::Draw3
 				// 生产者仍在旧 HWND，先完成接触终态及捕获读回；停止证明另走 stop 回执。
 				CancelPointerContacts();
 				CancelMouseInput(window);
-				succeeded = GetCapture() != window;
+				const bool secondariesDrained = SyncSecondaryInputs(Detail::kMouseInputDrain);
+				succeeded = GetCapture() != window && secondariesDrained;
 			}
 			else if (mouseDispatchDepth_ == 0 && wParam == Detail::kMouseInputStop)
 			{
+				// 多屏 5：附属窗口先停产；任一未能释放捕获时整体不算停产证明。
+				const bool secondariesStopped = SyncSecondaryInputs(Detail::kMouseInputStop);
 				mouseInput_.CloseAdmission();
 				RestorePointerFeedback(window, pointerFeedbackSuppressed_);
 				if (pointerInputSelected_)
@@ -3365,7 +3906,7 @@ namespace Inkeys::Drawing::Draw3
 					RequestHapticPointerLeave();
 				}
 				CancelMouseInput(window);
-				if (GetCapture() != window)
+				if (GetCapture() != window && secondariesStopped)
 				{
 					mouseCompatibilitySelected_.store(false, std::memory_order_release);
 					mouseOwnerStopped_.store(true, std::memory_order_release);
@@ -3486,6 +4027,10 @@ namespace Inkeys::Drawing::Draw3
 			if (const auto handled = touchpadInteractionOwner_->Message(message, wParam, CanvasPanMode()))
 				return *handled ? 0 : DefWindowProcW(window, message, wParam, lParam);
 		}
+		// 多屏 5：主窗口销毁时附属窗口一并停产（同一 owner 线程）。任一未能证明停产时不发布主窗口停产，
+		// 后续 StopPointerInput 按未证明停产处理，不能跳过成组停止。
+		const bool secondariesStopped = message != WM_DESTROY ||
+			(mouseDispatchDepth_ == 0 && SyncSecondaryInputs(Detail::kMouseInputStop));
 		if (pointerInputSelected_)
 		{
 			if (message == WM_POINTERDEVICECHANGE)
@@ -3535,7 +4080,7 @@ namespace Inkeys::Drawing::Draw3
 				mouseInput_.CloseAdmission();
 				CancelMouseInput(window);
 				mouseCompatibilitySelected_.store(false, std::memory_order_release);
-				if (!mouseDispatchDepth_ && GetCapture() != window)
+				if (!mouseDispatchDepth_ && GetCapture() != window && secondariesStopped)
 					mouseOwnerStopped_.store(true, std::memory_order_release);
 			}
 		}
@@ -3557,6 +4102,16 @@ namespace Inkeys::Drawing::Draw3
 			CancelTouchpadNavigation();
 			if (message == WM_DESTROY)
 			{
+				// 多屏 5：本分支提前返回，下方鼠标兼容与 WM_DESTROY 收尾不会执行；任何后端都在此完成主窗口输入收尾
+				// （Pointer 已在上方处理），主窗口与全部附属窗口都证明停产后才发布停产确认。
+				if (mouseCompatibilitySelected_.load(std::memory_order_acquire))
+				{
+					mouseInput_.CloseAdmission();
+					CancelMouseInput(window);
+					mouseCompatibilitySelected_.store(false, std::memory_order_release);
+				}
+				if (!mouseDispatchDepth_ && GetCapture() != window && secondariesStopped)
+					mouseOwnerStopped_.store(true, std::memory_order_release);
 				touchpadNavigationAllowed_.store(false, std::memory_order_release);
 				if (touchpadDispatchDepth_) touchpadDeferredOperation_ = 2;
 				else HandleExternalMessage(window, kTouchpadNavigationMessage,
@@ -4001,7 +4556,7 @@ namespace Inkeys::Drawing::Draw3
 			exitRequested_.store(true, std::memory_order_release); // 通知主循环退出。
 			RequestControlWake();
 			const bool external = externalWindow_.load(std::memory_order_acquire);
-			if (compatibility && mouseDispatchDepth_ == 0 && GetCapture() != window)
+			if (compatibility && mouseDispatchDepth_ == 0 && GetCapture() != window && secondariesStopped)
 				mouseOwnerStopped_.store(true, std::memory_order_release);
 			if (!external)
 			{

@@ -3883,6 +3883,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	displaySubscription = Inkeys::Display::Subscribe([](Inkeys::Display::SnapshotPtr snapshot)
 		{
 			Inkeys::Drawing::Draw3::RequestShapeEditorRefresh();
+			if (snapshot)
+			{
+				// 多屏诊断：每次语义变化记录一次拓扑摘要（身份、几何、DPI、主屏），便于核对插拔与缩放变化。
+				std::string summary;
+				for (const auto& item : snapshot->monitors)
+					summary += std::format(" [{}{} ({},{} {}x{}) dpi={}{}]", utf16ToUtf8(item.identity),
+						item.identityWeak ? "(weak)" : "", item.bounds.left, item.bounds.top,
+						item.pixelWidth, item.pixelHeight, item.effectiveDpiX, item.primary ? " primary" : "");
+				Inkeys::Log::Info(Inkeys::Log::Module::Window, "显示快照 generation={} fallback={} monitors={}{}",
+					snapshot->generation, snapshot->fallback, snapshot->monitors.size(), summary);
+			}
+			// 分辨率、排列或主屏变化后，画布窗口对跟随宿主屏（只投递异步请求，不在回调里操作 HWND）。
+			RequestCanvasHostFollow();
 			const auto* monitor = snapshot ? snapshot->Primary() : nullptr;
 			if (!monitor)
 			{
@@ -4208,6 +4221,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		magnifierHost.beforeCreate = PrepareMagnifierWindow;
 		magnifierHost.created = MagnifierHostCreated;
 		magnifierHost.destroyed = ShutdownMagnifierWindow;
+		// 多屏 9：副屏放大镜照抄本规格创建，只设初始透明度，不重复初始化 Magnification 与全局句柄。
+		magnifierHost.secondaryCanvasCreated = SecondaryMagnifierHostCreated;
 		windowSpecs.push_back(std::move(magnifierHost));
 
 		Inkeys::Window::WindowSpec magnifierChildSpec;
@@ -4221,6 +4236,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		magnifierChildSpec.optional = true;
 		magnifierChildSpec.bindMessages = false;
 		magnifierChildSpec.created = MagnifierChildCreated;
+		magnifierChildSpec.secondaryCanvasCreated = SecondaryMagnifierChildCreated;
 		windowSpecs.push_back(std::move(magnifierChildSpec));
 
 		auto AddOverlayWindow = [&](Inkeys::Window::WindowRole role, const wchar_t* suffix,
@@ -4326,6 +4342,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				disableGestureFuc(hwnd);
 				createdDrawpadHwnd->store(hwnd, std::memory_order_release);
 			});
+		// 多屏 5：副屏 Drawpad 照抄本规格创建，只关闭边缘手势，不发布为主画布句柄。
+		windowSpecs.back().secondaryCanvasCreated = [](HWND hwnd) { Inkeys::Gesture::DisableEdgeGestures(hwnd, true); };
 		AddOverlayWindow(Inkeys::Window::WindowRole::PptBottomLeft,
 			L"Inkeys4.BottomLeft;", L"Inkeys Ppt Bottom Left",
 			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc("bottom-left"));
@@ -4434,10 +4452,33 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			[](void* context, HWND primary, DWORD setMask, DWORD clearMask) -> bool
 			{
 				auto* service = static_cast<Inkeys::Window::Service*>(context);
-				return service && primary == service->Handle(Inkeys::Window::WindowRole::Drawpad) &&
-					service->SetExtendedStyleFlags(Inkeys::Window::WindowRole::Drawpad, setMask, clearMask);
+				if (!service) return false;
+				if (primary == service->Handle(Inkeys::Window::WindowRole::Drawpad))
+					return service->SetExtendedStyleFlags(Inkeys::Window::WindowRole::Drawpad, setMask, clearMask);
+				// 多屏 5：副屏画布的呈现会话传入副屏 Drawpad；其他 HWND 仍立即拒绝，副屏的由 Window Service 在 owner 线程核对后执行。
+				const auto pairs = service->SecondaryCanvasPairs();
+				return primary && std::any_of(pairs.begin(), pairs.end(),
+					[primary](const Inkeys::Window::SecondaryCanvasPair& pair) { return pair.drawpad == primary; })
+					&& service->SetSecondaryExtendedStyleFlags(primary, setMask, clearMask);
 			}
 		};
+		// 多屏 5：带重定向表面的副屏 Drawpad 要等 Draw3 首帧呈现后才显示；Draw3 在绘制线程回报，
+		// Window Service 只接受当前副屏旁表中的 HWND。退出时在停止窗口服务之前清空。
+		Inkeys::Drawing::Draw3::SetSecondaryCanvasPresentedCallback([](HWND drawpad, std::uint64_t generation, bool presented)
+			{
+				// 多屏 6：同一回调覆盖副屏画布与副屏白板，按句柄所属旁表分发；两边都只接受自身快照中的（句柄, 代次）。
+				auto& service = Inkeys::Window::GetService();
+				bool whiteboard = false;
+				try
+				{
+					const auto boards = service.SecondaryWhiteboards();
+					whiteboard = std::any_of(boards.begin(), boards.end(),
+						[drawpad](const Inkeys::Window::SecondaryWhiteboardWindow& board) { return board.hwnd == drawpad; });
+				}
+				catch (...) {}
+				if (whiteboard) service.SetSecondaryWhiteboardPresented(drawpad, generation, presented);
+				else service.SetSecondaryCanvasPresented(drawpad, generation, presented);
+			});
 		Inkeys::Drawing::Draw3::HostStartOptions draw3StartOptions{};
 		draw3StartOptions.frameRate = configOnce.Drawing.FrameRate;
 		draw3StartOptions.inputPreference = static_cast<Inkeys::Drawing::Draw3::InputPreference>(draw3Config.InputMode.load());
@@ -4816,11 +4857,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	{ ShutdownTrace::Scope trace("main-stop-draw3"); Inkeys::Drawing::Draw3::StopProduct(); }
 	// 先停止主题变更生产者，再排空最后的配置 FIFO；窗口服务/渲染管线仍在，供 Setting 完成释放。
 	{ ShutdownTrace::Scope trace("main-setting"); Inkeys::UI::Setting::Shutdown(); }
+	// 多屏 5：停止窗口服务前先清空 Draw3 首帧回报，并注销显示订阅（Reset 等待在途回调退出），
+	// 之后不会再有外部线程向窗口服务投递副屏请求。
+	{ ShutdownTrace::Scope trace("main-secondary-presented-callback"); Inkeys::Drawing::Draw3::SetSecondaryCanvasPresentedCallback({}); }
+	{ ShutdownTrace::Scope trace("main-display-subscription"); displaySubscription.Reset(); }
 	{ ShutdownTrace::Scope trace("main-window"); Inkeys::Window::GetService().StopAndJoin(); }
 	{ ShutdownTrace::Scope trace("main-render-pipeline"); Inkeys::UI::RenderPipeline::Shutdown(); }
 	// 上述UI3初始化/input、state、PPT已join，配置/窗口/渲染已排空；此前只保存数值。
 	Inkeys::Business::PptWaitTrace::FlushAfterProducersJoined();
-	{ ShutdownTrace::Scope trace("main-display-subscription"); displaySubscription.Reset(); }
 	{ ShutdownTrace::Scope trace("main-display"); Inkeys::Display::Shutdown(); }
 	Inkeys::Drawing::Draw3::SetCanvasPanDiagnosticsEnabled(false);
 	{ ShutdownTrace::Scope trace("main-diagnostic-output"); (void)draw3DiagnosticOutput.Stop(); }

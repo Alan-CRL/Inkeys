@@ -548,6 +548,8 @@ namespace Inkeys::Drawing::Draw3
 			UINT lastCommittedRectCount = 0;
 			DirtyRegion* testCommitRects = nullptr; // 仅流水线自测记录实际调用的区域。
 			bool needsFullReadback = true;
+			// 最近一次 CompleteCommit 因窗口已改尺寸而未写入 USER32；辅助输出据此不确认上层已上屏。
+			bool lastCommitSkippedForResize = false;
 			bool committedFullFrameClean = false;
 			ULONGLONG lastPixelDiagnosticTick = 0;
 			POINT lastDestination{};
@@ -575,6 +577,8 @@ namespace Inkeys::Drawing::Draw3
 			{
 				bool ok = true;
 				bool notReady = false;
+				// 窗口已改尺寸而 DIB 仍是旧尺寸：本次未写入 USER32（不是失败，也不算成功上屏）。
+				bool skippedForResize = false;
 				double mapWaitMs = 0.0;
 				double rowsMs = 0.0;
 				double ulwMs = 0.0;
@@ -1016,6 +1020,7 @@ namespace Inkeys::Drawing::Draw3
 			Completion CompleteCommit(const Commit& commit, bool wait, CompletionPoint point)
 			{
 				Completion completion;
+				lastCommitSkippedForResize = false;
 				const RECT dirty = commit.region.Bounds();
 				const bool presentFull = commit.presentFull;
 				ID3D11Texture2D* staging = SlotTexture(commit.slot);
@@ -1107,6 +1112,18 @@ namespace Inkeys::Drawing::Draw3
 				}
 				POINT destinationPoint = { windowRect.left, windowRect.top };
 				SIZE destinationSize = { dibWidth, dibHeight };
+				// 系统已把窗口改成新尺寸（分辨率/DPI 变化或移屏）而 DIB 仍是旧尺寸时不提交：ULW 的 psize 会把旧尺寸
+				// 写回 HWND，随后的 WM_SIZE 被当作“与当前尺寸相同”而跳过重建（第3步 S3 遗留）。尺寸变化必然带来
+				// WM_SIZE 重建，这里只要求下一次整帧重读。检查与调用之间仍可能改尺寸，调用本身再带 ULW_EX_NORESIZE。
+				const auto skipForResize = [&]
+				{
+					needsFullReadback = true;
+					lastCommitSkippedForResize = true;
+					completion.skippedForResize = true;
+					return completion;
+				};
+				if (windowRect.right - windowRect.left != dibWidth || windowRect.bottom - windowRect.top != dibHeight)
+					return skipForResize();
 				POINT sourcePoint = { 0, 0 };
 				BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
 				lastDestination = destinationPoint;
@@ -1116,12 +1133,13 @@ namespace Inkeys::Drawing::Draw3
 				lastUpdateFlags = ULW_ALPHA;
 				UPDATELAYEREDWINDOWINFO update = {};
 				update.cbSize = sizeof(update);
-				update.pptDst = &destinationPoint;
+				// 只提交像素：位置由窗口线程管理（多屏移屏期间读到的旧位置不得写回），尺寸以 NORESIZE 校验。
+				update.pptDst = nullptr;
 				update.psize = &destinationSize;
 				update.hdcSrc = memoryDC;
 				update.pptSrc = &sourcePoint;
 				update.pblend = &blend;
-				update.dwFlags = ULW_ALPHA;
+				update.dwFlags = ULW_ALPHA | ULW_EX_NORESIZE;
 				const bool fullUpdate = presentFull || forceFullUlwUpdate;
 				const RECT fullDib{ 0, 0, dibWidth, dibHeight };
 				std::span<const RECT> commitRects(fullUpdate ? &fullDib : &dirty, 1);
@@ -1161,6 +1179,10 @@ namespace Inkeys::Drawing::Draw3
 					rowsFinishedTick - diagnosticTick, GetTickCount64() - ulwStartedTick, batch);
 				if (!updated)
 				{
+					RECT currentRect{};
+					if (GetWindowRect(window, &currentRect)
+						&& (currentRect.right - currentRect.left != dibWidth || currentRect.bottom - currentRect.top != dibHeight))
+						return skipForResize();
 					completion.ok = false;
 					Fail("UpdateLayeredWindowIndirect", dirty, presentFull, error,
 						error != ERROR_SUCCESS ? HRESULT_FROM_WIN32(error) : E_FAIL, batch);
@@ -4460,7 +4482,8 @@ namespace Inkeys::Drawing::Draw3
 			selectionRegion.Add(dirtyBounds);
 			succeeded = impl_->selectionUlwPresenter.PresentSync(
 				impl_->renderer->backBufferTexture.Get(), selectionRegion, presentFull, atomicLayers);
-			if (succeeded && commitLayers) commitLayers();
+			// 因改尺寸跳过的提交没有上屏，不能确认上层已提交；重建后的整帧会重新提交。
+			if (succeeded && commitLayers && !impl_->selectionUlwPresenter.lastCommitSkippedForResize) commitLayers();
 			impl_->lastObservation = impl_->selectionUlwPresenter.lastObservation;
 			if (diagnostics) diagnostics->placeholderPct = impl_->selectionUlwPresenter.committedPlaceholderPct;
 			if (!succeeded) impl_->SetFailure(E_FAIL);

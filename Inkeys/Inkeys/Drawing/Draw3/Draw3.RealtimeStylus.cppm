@@ -39,9 +39,13 @@ export namespace Inkeys::Drawing::Draw3
 		void SetRtsTraceEnabled(bool enabled) noexcept;
 #endif
 		// 按完整属性、基础 X/Y 各至多一次尝试；失败实例安全清理后才返回 false。
+		// 多屏 5：target 为该实例所绑画布窗口的序号（0 = 主窗口，附属窗口从 1 起）。同一进程可为每个画布窗口
+		// 各建一个实例，共用一个协调器：每个快照带 target，协调器按 (target, tcid, cid) 路由；本实例的复位与
+		// Shutdown 只取消自己 target 的生产者 contact，不影响其他窗口的笔画。附属实例的 sink 传
+		// WindowController::SecondaryRtsCursorSink()。
 		bool Initialize(HWND window, ContactInputCoordinator& coordinator,
 			DrawingCursorEventSink* drawingCursorSink = nullptr,
-			Shutdown::FailedCleanupSignal failedCleanup = {});
+			Shutdown::FailedCleanupSignal failedCleanup = {}, uint32_t target = 0);
 		// 先停止回调、移除插件，再取消生产者持有的 contact 并释放 COM。
 		void Shutdown() noexcept;
 		void Shutdown(Shutdown::FailedCleanupSignal failedCleanup) noexcept;
@@ -57,7 +61,7 @@ export namespace Inkeys::Drawing::Draw3
 	private:
 		bool InitializeAttempt(HWND window, ContactInputCoordinator& coordinator,
 			DrawingCursorEventSink* drawingCursorSink, Shutdown::FailedCleanupSignal failedCleanup,
-			bool basicPacketDescription);
+			bool basicPacketDescription, uint32_t target);
 		std::unique_ptr<RealTimeStylusInputImpl> impl_;
 	};
 

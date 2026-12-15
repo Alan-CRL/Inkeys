@@ -1234,8 +1234,77 @@ namespace Inkeys::Drawing::Draw3
 		ReleaseCanvasClearSnapshot(); // 与画布同尺寸，尺寸变化后不能再用。
 	}
 
+	std::unique_ptr<InkRenderer::SurfaceGroup> InkRenderer::CreateSurfaceGroup()
+	{
+		return std::make_unique<SurfaceGroup>();
+	}
+
+	void InkRenderer::SwapSurfaceGroup(SurfaceGroup& group) noexcept
+	{
+		using std::swap;
+		swap(backBufferTexture, group.backBufferTexture);
+		swap(layerL2Texture, group.layerL2Texture);
+		swap(layerL1, group.layerL1);
+		swap(layerL0, group.layerL0);
+		swap(laserCompositedColor, group.laserCompositedColor);
+		swap(laserStrokeCoverage, group.laserStrokeCoverage);
+		swap(backBufferRTV, group.backBufferRTV);
+		swap(layerL2RTV, group.layerL2RTV);
+		swap(viewportWidth, group.viewportWidth);
+		swap(viewportHeight, group.viewportHeight);
+		swap(shapeMaterialLayer_, group.shapeMaterialLayer);
+		swap(shapeCompositeLayer_, group.shapeCompositeLayer);
+		swap(shapeMaterialContent_, group.shapeMaterialContent);
+		swap(shapeCompositeContent_, group.shapeCompositeContent);
+		swap(l0Content_, group.l0Content);
+		swap(l1Content_, group.l1Content);
+		swap(stableLayerEpoch_, group.stableLayerEpoch);
+		swap(stableLayerOwnedEpoch_, group.stableLayerOwnedEpoch);
+		swap(backBufferFromSwapChain_, group.backBufferFromSwapChain);
+		swap(backBufferTargetSource_, group.backBufferTargetSource);
+		swap(backBufferTarget_, group.backBufferTarget);
+		swap(l2Size_, group.l2Size);
+		swap(l2Origin_, group.l2Origin);
+		swap(l2HorizontalBand_, group.l2HorizontalBand);
+		swap(l2VerticalBand_, group.l2VerticalBand);
+		swap(shapeRoundedCornerRadiusPixels_, group.shapeRoundedCornerRadiusPixels);
+		swap(laserStyleConstants_, group.laserStyleConstants);
+		swap(laserStyleGeneration_, group.laserStyleGeneration);
+		swap(canvasClearSnapshot_, group.canvasClearSnapshot);
+		swap(canvasClearSnapshotSRV_, group.canvasClearSnapshotSRV);
+		swap(laserLiveCoverage, group.laserLiveCoverage);
+		swap(laserBakeScratchColor_, group.laserBakeScratchColor);
+		swap(laserBakeBackupRect_, group.laserBakeBackupRect);
+		swap(laserUndoSavedCoverage_, group.laserUndoSavedCoverage);
+		swap(laserIncrementalCoverageEnabled_, group.laserIncrementalCoverageEnabled);
+		swap(laserIncrementalCoverageUnavailable_, group.laserIncrementalCoverageUnavailable);
+	}
+
+	void InkRenderer::BindSurfaceGroup(SurfaceGroup* group) noexcept
+	{
+		if (group == boundSurfaceGroup_) return;
+		if (context)
+		{
+			// 管线上仍绑着旧组的目标与资源：先解绑，避免下一组的写入与旧组资源读写冲突。
+			ID3D11ShaderResourceView* nullResources[] = {
+				nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+			context->OMSetRenderTargets(0, nullptr, nullptr);
+			context->VSSetShaderResources(0, ARRAYSIZE(nullResources), nullResources);
+			context->PSSetShaderResources(0, ARRAYSIZE(nullResources), nullResources);
+		}
+		// 先把当前换入的组换回它自己的存储（成员回到初始组），再换入目标组。
+		if (boundSurfaceGroup_) SwapSurfaceGroup(*boundSurfaceGroup_);
+		if (group) SwapSurfaceGroup(*group);
+		boundSurfaceGroup_ = group;
+		if (context && viewportWidth > 0.0f && viewportHeight > 0.0f) SetScreenSize(viewportWidth, viewportHeight);
+		// 激光样式常量缓冲是设备共享的：按组的常量不同，下一次使用须重新上传。
+		laserStyleCacheValid_ = false;
+	}
+
 	void InkRenderer::ReleaseResources()
 	{
+		// 多屏 5：设备资源释放前换回初始组；其他组由各自持有者在设备丢失时释放。
+		BindSurfaceGroup(nullptr);
 		debugFrameBrush_.Reset(); // 旧画刷会让旧 D2D 设备继续存活。
 		laserParticleSystem_.Release();
 		ReleaseSizeDependentResources();
@@ -3472,6 +3541,30 @@ namespace Inkeys::Drawing::Draw3
 					sweepRenderer.CreateOperatorLayerResources(768, 672, sweepLayer),
 					"sweep renderer resources")) return 1;
 				failures += RunSweepOnlyStrokeGeometryValidation(sweepRenderer, sweepLayer);
+			}
+			{
+				// 多屏 5：资源组切换。初始组与换入组各有独立的按尺寸资源，往返切换后各自保持原样。
+				InkRenderer groups;
+				groups.device = testDevice;
+				groups.context = testContext;
+				bool ok = groups.CreateFixedResources(D3D_DRIVER_TYPE_WARP) &&
+					groups.CreateSizeDependentResources(nullptr, 64, 48);
+				ID3D11Texture2D* const primaryL2 = groups.layerL2Texture.Get();
+				auto secondary = InkRenderer::CreateSurfaceGroup();
+				groups.BindSurfaceGroup(secondary.get());
+				ok = ok && !groups.layerL2Texture && groups.viewportWidth == 0.0f &&
+					groups.BoundSurfaceGroup() == secondary.get() &&
+					groups.CreateSizeDependentResources(nullptr, 32, 16);
+				ID3D11Texture2D* const secondaryL2 = groups.layerL2Texture.Get();
+				groups.BindSurfaceGroup(nullptr);
+				ok = ok && groups.layerL2Texture.Get() == primaryL2 && groups.viewportWidth == 64.0f &&
+					groups.viewportHeight == 48.0f && groups.L2Origin().x == 0 && secondaryL2 && secondaryL2 != primaryL2;
+				groups.BindSurfaceGroup(secondary.get());
+				ok = ok && groups.layerL2Texture.Get() == secondaryL2 && groups.viewportWidth == 32.0f;
+				groups.ReleaseSizeDependentResources();
+				groups.BindSurfaceGroup(nullptr);
+				ok = ok && groups.layerL2Texture.Get() == primaryL2 && !secondary->layerL2Texture;
+				check(ok, "surface groups keep independent size-dependent resources");
 			}
 			// 两种动态能力分支与 DEFAULT 都调用产品 Draw 方法，不通过测试替身模拟上传。
 			for (int mode = 0; mode < 3; ++mode)

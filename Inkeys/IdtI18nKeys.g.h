@@ -1119,11 +1119,12 @@ inline constexpr struct I18nKeyRoot
         } Position{};
         struct Node__SettingsUI__Monitor
         {
-            struct Node__SettingsUI__Monitor__MultiMonitorNotice
+            const char* DrawingSection = "SettingsUI/Monitor/DrawingSection";
+            struct Node__SettingsUI__Monitor__MultiMonitorDrawing
             {
-                const char* N = "SettingsUI/Monitor/MultiMonitorNotice/N";
-                const char* E = "SettingsUI/Monitor/MultiMonitorNotice/E";
-            } MultiMonitorNotice{};
+                const char* N = "SettingsUI/Monitor/MultiMonitorDrawing/N";
+                const char* E = "SettingsUI/Monitor/MultiMonitorDrawing/E";
+            } MultiMonitorDrawing{};
             const char* Section = "SettingsUI/Monitor/Section";
             const char* Title = "SettingsUI/Monitor/Title";
             const char* PrimaryTitle = "SettingsUI/Monitor/PrimaryTitle";

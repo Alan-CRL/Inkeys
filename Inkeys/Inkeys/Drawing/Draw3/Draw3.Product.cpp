@@ -126,6 +126,28 @@ namespace Inkeys::Drawing::Draw3
 		return !productStopping.load(std::memory_order_acquire) && productHost.RegisterEnvironmentTarget(target);
 	}
 
+	bool SetSecondaryCanvasTargets(std::vector<SecondaryCanvasTarget> targets) noexcept
+	{
+		std::scoped_lock callLock(productCallMutex);
+		return !productStopping.load(std::memory_order_acquire) && productHost.SetSecondaryCanvasTargets(std::move(targets));
+	}
+
+	std::uint64_t SecondaryCanvasTargetsPublishedRevision() noexcept
+	{
+		return productHost.SecondaryCanvasTargetsPublishedRevision();
+	}
+
+	std::uint64_t SecondaryCanvasTargetsAppliedRevision() noexcept
+	{
+		return productHost.SecondaryCanvasTargetsAppliedRevision();
+	}
+
+	void SetSecondaryCanvasPresentedCallback(std::function<void(HWND, std::uint64_t, bool)> callback) noexcept
+	{
+		// 不取 productCallMutex：清空可能发生在停止流程中，Host 内部锁已保证返回后无在途回调。
+		productHost.SetSecondaryCanvasPresentedCallback(std::move(callback));
+	}
+
 	bool UnregisterEnvironmentTarget(const EnvironmentTarget& target) noexcept
 	{
 		std::scoped_lock callLock(productCallMutex);
@@ -309,6 +331,9 @@ namespace Inkeys::Drawing::Draw3
 		merged.tool = state.tool;
 		merged.widthDip = state.widthDip;
 		merged.penWidthContext = state.penWidthContext;
+		merged.penWidthSelection = state.penWidthSelection;
+		merged.penWidthFamily = state.penWidthFamily;
+		merged.penWidthSelectionKnown = state.penWidthSelectionKnown;
 		merged.colorRgba = state.colorRgba;
 		// 图形构造与样式必须随绘制属性同代发布，不能遗留桥接中的旧工具参数。
 		merged.shapeTool = state.shapeTool;

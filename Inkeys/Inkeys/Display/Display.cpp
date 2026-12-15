@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cwctype>
 #include <deque>
 #include <memory>
 #include <limits>
@@ -100,6 +101,8 @@ namespace
 	std::mutex subscriberMutex;
 	std::mutex publicationMutex;
 	std::atomic<SnapshotPtr> currentSnapshot;
+	// 最近一次完整枚举失败（旧快照仅撤销了物理尺寸）时置位，5 秒定时器据此补做完整刷新。
+	std::atomic_bool enumerationRetryPending{ false };
 	std::vector<std::shared_ptr<Subscriber>> subscribers;
 	std::deque<Publication> pendingPublications;
 	bool publicationDrainActive = false;
@@ -206,7 +209,8 @@ namespace
 			left.orientation == right.orientation &&
 			left.primary == right.primary && left.fallback == right.fallback &&
 			left.targetIndex == right.targetIndex && EqualEdid(left.edid, right.edid) &&
-			EqualPhysicalSize(left.physicalSize, right.physicalSize);
+			EqualPhysicalSize(left.physicalSize, right.physicalSize) &&
+			left.identity == right.identity && left.identityWeak == right.identityWeak;
 	}
 
 	[[nodiscard]] bool EqualSnapshot(const Snapshot& left, const Snapshot& right)
@@ -740,6 +744,27 @@ namespace
 				monitor.orientation, snapshot.topology, mappingSetReliable);
 		}
 
+		{
+			// 身份只取本屏唯一映射的目标；映射不可靠时不借用别屏的 EDID/路径。
+			std::vector<MonitorIdentityInput> inputs(snapshot.monitors.size());
+			for (std::size_t index = 0; index < snapshot.monitors.size(); ++index)
+			{
+				const auto& monitor = snapshot.monitors[index];
+				auto& input = inputs[index];
+				input.edid = monitor.edid.valid ? &monitor.edid : nullptr;
+				if (monitor.targetIndex && *monitor.targetIndex < snapshot.activeTargets.size())
+					input.devicePath = snapshot.activeTargets[*monitor.targetIndex].monitorDevicePath;
+				input.deviceName = monitor.deviceName;
+				input.bounds = monitor.bounds;
+			}
+			auto identities = ResolveMonitorIdentities(inputs);
+			for (std::size_t index = 0; index < snapshot.monitors.size(); ++index)
+			{
+				snapshot.monitors[index].identity = std::move(identities[index].value);
+				snapshot.monitors[index].identityWeak = identities[index].weak;
+			}
+		}
+
 		auto primary = std::find_if(snapshot.monitors.begin(), snapshot.monitors.end(),
 			[](const MonitorInfo& monitor) { return monitor.primary; });
 		snapshot.primaryIndex = primary == snapshot.monitors.end() ? 0 :
@@ -760,6 +785,21 @@ namespace
 		return snapshot;
 	}
 
+	// 兜底校验只取几何/DPI/主屏，不读 EDID、不查 DisplayConfig，失败返回空。
+	[[nodiscard]] std::vector<TopologySample> SampleLiveTopology()
+	{
+		EnumContext context;
+		if (!EnumDisplayMonitors(nullptr, nullptr, CollectMonitor,
+			reinterpret_cast<LPARAM>(&context)) || context.monitors.empty())
+			return {};
+		std::vector<TopologySample> samples;
+		samples.reserve(context.monitors.size());
+		for (const auto& [handle, native] : context.monitors)
+			samples.push_back({ native.rcMonitor, QueryMonitorDpi(handle, native.szDevice).first,
+				(native.dwFlags & MONITORINFOF_PRIMARY) != 0, native.szDevice });
+		return samples;
+	}
+
 	[[nodiscard]] Snapshot MakeFallbackSnapshot()
 	{
 		Snapshot snapshot;
@@ -773,6 +813,9 @@ namespace
 		monitor.pixelHeight = monitor.bounds.bottom;
 		monitor.primary = true;
 		monitor.fallback = true;
+		// 枚举失败的回退快照只有主屏；弱身份，恢复正常枚举后以真实身份替换。
+		monitor.identity = L"fallback:primary";
+		monitor.identityWeak = true;
 		monitor.physicalSize = ResolvePhysicalSize(monitor.edid,
 			monitor.orientation, DisplayTopology::Unknown, false, true);
 		snapshot.virtualBounds = monitor.bounds;
@@ -1022,7 +1065,16 @@ namespace
 			else if (message == taskbarCreated && taskbarCreated) (void)Refresh(ChangeReason::Taskbar);
 			else if (message == WM_TIMER)
 			{
-				if (wParam == taskbarStructureTimer) (void)Refresh(ChangeReason::Taskbar);
+				if (wParam == taskbarStructureTimer)
+				{
+					// 显示器广播可能漏收：顺带轻量核对拓扑，与快照不一致（或仍是回退快照）时完整重枚举。
+					const auto current = currentSnapshot.load(std::memory_order_acquire);
+					const auto live = SampleLiveTopology();
+					// 完整枚举失败后的重试不依赖轻量采样是否成功；拓扑比较才要求采样非空。
+					const bool topologyChanged = current && (enumerationRetryPending.load(std::memory_order_acquire) ||
+						(!live.empty() && (current->fallback || !TopologyMatches(live, *current))));
+					(void)Refresh(topologyChanged ? ChangeReason::Display : ChangeReason::Taskbar);
+				}
 				else if (wParam == taskbarFallbackTimer) (void)Refresh(ChangeReason::TaskbarVisibility);
 				else if (wParam == taskbarCoalesceTimer)
 				{
@@ -1065,6 +1117,98 @@ namespace Inkeys::Display
 		return EqualSnapshot(*this, other);
 	}
 
+	const MonitorInfo* Snapshot::FindByIdentity(std::wstring_view identity) const noexcept
+	{
+		if (identity.empty()) return nullptr;
+		const auto iterator = std::find_if(monitors.begin(), monitors.end(),
+			[identity](const MonitorInfo& value) { return value.identity == identity; });
+		return iterator == monitors.end() ? nullptr : &*iterator;
+	}
+
+	std::vector<MonitorIdentity> ResolveMonitorIdentities(
+		std::span<const MonitorIdentityInput> inputs)
+	{
+		const auto hex = [](unsigned value, int digits)
+		{
+			std::wstring text(static_cast<std::size_t>(digits), L'0');
+			for (int index = digits - 1; index >= 0; --index, value >>= 4)
+				text[static_cast<std::size_t>(index)] = L"0123456789ABCDEF"[value & 0xFu];
+			return text;
+		};
+		std::vector<MonitorIdentity> result(inputs.size());
+		for (std::size_t index = 0; index < inputs.size(); ++index)
+		{
+			const auto& input = inputs[index];
+			auto& identity = result[index];
+			if (input.edid && input.edid->valid && !input.edid->manufacturerId.empty())
+			{
+				// 同型号同序列号的显示器换接口后仍是同一身份；无序列号时交给下方位置序号区分。
+				identity.value = L"edid:" + input.edid->manufacturerId + L"-" +
+					hex(input.edid->productCode, 4);
+				if (!input.edid->serialText.empty())
+				{
+					// 可逆转义：'%' → %25、'|' → %7C，不同序列号不会合并，也不会与序号分隔符混淆。
+					std::wstring serial;
+					for (const wchar_t value : input.edid->serialText)
+						serial += value == L'%' ? L"%25" : value == L'|' ? L"%7C" : std::wstring(1, value);
+					identity.value += L"-" + serial;
+				}
+				else if (input.edid->serialNumber) identity.value += L"-" + hex(input.edid->serialNumber, 8);
+			}
+			else if (!input.devicePath.empty())
+			{
+				identity.value = L"path:" + std::wstring(input.devicePath);
+				std::transform(identity.value.begin(), identity.value.end(), identity.value.begin(),
+					[](wchar_t value) { return static_cast<wchar_t>(towlower(value)); });
+			}
+			else
+			{
+				identity.value = L"name:" + std::wstring(input.deviceName);
+				identity.weak = true;
+			}
+		}
+		std::vector<bool> resolved(inputs.size());
+		for (std::size_t index = 0; index < inputs.size(); ++index)
+		{
+			if (resolved[index]) continue;
+			std::vector<std::size_t> group;
+			for (std::size_t other = index; other < inputs.size(); ++other)
+				if (!resolved[other] && result[other].value == result[index].value) group.push_back(other);
+			for (const auto member : group) resolved[member] = true;
+			if (group.size() < 2) continue;
+			std::stable_sort(group.begin(), group.end(), [&inputs](std::size_t left, std::size_t right)
+			{
+				const RECT& a = inputs[left].bounds;
+				const RECT& b = inputs[right].bounds;
+				return a.top != b.top ? a.top < b.top : a.left < b.left;
+			});
+			for (std::size_t order = 1; order < group.size(); ++order)
+				result[group[order]].value += L"|" + std::to_wstring(order + 1);
+		}
+		return result;
+	}
+
+	bool TopologyMatches(std::span<const TopologySample> live, const Snapshot& snapshot) noexcept
+	{
+		if (live.size() != snapshot.monitors.size()) return false;
+		std::vector<bool> used(snapshot.monitors.size());
+		for (const auto& sample : live)
+		{
+			bool matched = false;
+			for (std::size_t index = 0; index < snapshot.monitors.size() && !matched; ++index)
+			{
+				const auto& monitor = snapshot.monitors[index];
+				if (used[index] || !EqualRectValue(sample.bounds, monitor.bounds) ||
+					sample.dpiX != monitor.effectiveDpiX || sample.primary != monitor.primary ||
+					(!sample.deviceName.empty() && !EqualDeviceName(sample.deviceName, monitor.deviceName))) continue;
+				used[index] = true;
+				matched = true;
+			}
+			if (!matched) return false;
+		}
+		return true;
+	}
+
 	EdidInfo ParseEdid(std::span<const std::uint8_t> bytes,
 		std::wstring_view deviceId)
 	{
@@ -1082,6 +1226,38 @@ namespace Inkeys::Display
 		result.minorVersion = bytes[19];
 		result.rawPhysicalWidthCm = bytes[21];
 		result.rawPhysicalHeightCm = bytes[22];
+		// 制造商 ID 为大端 3×5 位压缩字母（1=A）；非法字母视为无制造商，不拼进身份。
+		const unsigned manufacturer = (static_cast<unsigned>(bytes[8]) << 8) | bytes[9];
+		std::wstring letters;
+		for (const unsigned shift : { 10u, 5u, 0u })
+		{
+			const unsigned letter = (manufacturer >> shift) & 0x1Fu;
+			if (letter < 1 || letter > 26) { letters.clear(); break; }
+			letters.push_back(static_cast<wchar_t>(L'A' + letter - 1));
+		}
+		result.manufacturerId = std::move(letters);
+		result.productCode = static_cast<std::uint16_t>(bytes[10] | (bytes[11] << 8));
+		result.serialNumber = static_cast<std::uint32_t>(bytes[12]) |
+			(static_cast<std::uint32_t>(bytes[13]) << 8) |
+			(static_cast<std::uint32_t>(bytes[14]) << 16) |
+			(static_cast<std::uint32_t>(bytes[15]) << 24);
+		// 0xFF 显示描述符携带文本序列号（最多 13 字符，以 0x0A 结束、空格补齐）。
+		for (std::size_t offset = 54; offset + 18 <= 126; offset += 18)
+		{
+			if (bytes[offset] != 0 || bytes[offset + 1] != 0 || bytes[offset + 2] != 0 ||
+				bytes[offset + 3] != 0xFF) continue;
+			std::wstring text;
+			for (std::size_t index = offset + 5; index < offset + 18; ++index)
+			{
+				const auto value = bytes[index];
+				if (value == 0x0A || value == 0) break;
+				if (value >= 0x20 && value < 0x7F) text.push_back(static_cast<wchar_t>(value));
+			}
+			while (!text.empty() && text.back() == L' ') text.pop_back();
+			while (!text.empty() && text.front() == L' ') text.erase(text.begin());
+			result.serialText = std::move(text);
+			break;
+		}
 		result.status = EdidStatus::Parsed;
 		result.valid = true;
 		return result;
@@ -1483,13 +1659,15 @@ namespace Inkeys::Display
 			{
 				const auto* source = next ? &*next : previous.get();
 				if (reason == ChangeReason::TaskbarVisibility && !source) return false;
-				auto candidate = (reason == ChangeReason::Taskbar || reason == ChangeReason::TaskbarVisibility) && source
+				const bool fullEnumeration = !((reason == ChangeReason::Taskbar || reason == ChangeReason::TaskbarVisibility) && source);
+				auto candidate = !fullEnumeration
 					? std::optional<Snapshot>(*source)
 #ifdef INKEYS_DISPLAY_TESTING
 					: refreshHooks && refreshHooks->enumerate ? refreshHooks->enumerate()
 #endif
 					: EnumerateSnapshot();
 				enumerationSucceeded = candidate.has_value();
+				if (fullEnumeration) enumerationRetryPending.store(!enumerationSucceeded, std::memory_order_release);
 				if (candidate)
 				{
 #ifdef INKEYS_DISPLAY_TESTING
@@ -1529,6 +1707,12 @@ namespace Inkeys::Display
 		// 快照先完整发布，再在所有内部锁之外通知订阅者。
 		if (drainPublications) DrainPublications();
 		return enumerationSucceeded;
+	}
+
+	void RequestRefresh(ChangeReason reason) noexcept
+	{
+		pendingRefreshRequests.fetch_or(RefreshRequest(reason), std::memory_order_acq_rel);
+		ScheduleDeferredRefresh();
 	}
 
 	void Shutdown() noexcept

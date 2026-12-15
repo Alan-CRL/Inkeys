@@ -10,6 +10,7 @@
 #include <mutex>
 #include <thread>
 #include <array>
+#include <variant>
 #include <limits>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,7 @@
 #include <vector>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <windows.h>
 
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.CanvasFrameView.h"
@@ -34,8 +36,13 @@
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Presentation.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.PresentationLayers.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.EnvironmentTransaction.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.DeviceJournal.h"
 
 import Inkeys.Window;
+import draw3.uink_draw3_v11;
+import draw3.uink_codec;
+import draw3.uink_store;
+import Inkeys.Drawing.Draw3.desktop_ink_snapshots;
 import Inkeys.Drawing.Draw3.canvas_command;
 import Inkeys.Drawing.Draw3.contact_input;
 import Inkeys.Drawing.Draw3.environments;
@@ -1729,6 +1736,420 @@ namespace
 			target.transform.dpiScale == 1.5f && world.x == -43.75f && world.y == 54.5f &&
 			screen.x + world.x == origin.x + point.x && screen.y + world.y == origin.y + point.y;
 	}
+}
+
+// 多屏 4：页级跨屏撤回顺序、设备表与按屏切换运行态的纯逻辑。
+int RunDraw3DeviceJournalTests()
+{
+	using namespace Inkeys::Drawing::Draw3;
+	int failures = 0;
+	const auto check = [&failures](bool condition, const char* name)
+	{
+		if (condition) return;
+		std::fprintf(stderr, "FAIL %s\n", name);
+		++failures;
+	};
+
+	PageDeviceJournal journal;
+	journal.Record({});
+	check(journal.Empty() && !journal.PeekUndo() && !journal.PeekRedo(), "empty device list is ignored");
+	journal.Record({ 0 });
+	journal.Record({ 0, 1 });
+	journal.Record({ 1 });
+	const auto* last = journal.PeekUndo();
+	check(last && last->devices == std::vector<std::uint64_t>{ 1 }, "undo targets the latest operation");
+	journal.CommitUndo();
+	const auto* grouped = journal.PeekUndo();
+	check(grouped && grouped->devices == std::vector<std::uint64_t>{ 0, 1 } && !grouped->clear,
+		"a cross-screen operation undoes both screens together");
+	journal.CommitUndo();
+	const auto* redo = journal.PeekRedo();
+	check(redo && redo->devices == std::vector<std::uint64_t>{ 0, 1 } && journal.Cursor() == 1,
+		"redo replays the grouped operation first");
+	journal.Record({ 2 }, true);
+	check(journal.Size() == 2 && !journal.PeekRedo() && journal.PeekUndo() && journal.PeekUndo()->clear,
+		"a new operation discards the redo branch and clear entries are marked");
+	journal.SetFloorAtCursor();
+	check(!journal.PeekUndo() && journal.Floor() == 2, "floor blocks undo before cold-read content");
+	journal.CommitUndo();
+	check(journal.Cursor() == 2, "commit undo at the floor is a no-op");
+	journal.Reset();
+	check(journal.Empty() && journal.Cursor() == 0 && journal.Floor() == 0, "reset clears entries, cursor and floor");
+
+	DeviceKeyTable table;
+	check(table.Ensure(L"edid:A") == 0 && table.Ensure(L"edid:B") == 1 && table.Ensure(L"edid:A") == 0,
+		"device keys are stable per identity and the first registered screen keeps the default key");
+	check(table.Find(L"edid:B") == 1 && !table.Find(L"edid:C") && table.Identity(1) && *table.Identity(1) == L"edid:B",
+		"device table finds keys and identities");
+	table.Restore({ { 5, L"edid:X" }, { 2, L"edid:Y" } });
+	check(table.Find(L"edid:Y") == 2 && table.Ensure(L"edid:Z") == 6, "restored tables continue allocating after the largest key");
+
+	struct State { int value = 0; };
+	State active{ 7 };
+	std::uint64_t device = 0;
+	std::vector<std::pair<std::uint64_t, State>> stash;
+	const auto empty = [] { return State{ -1 }; };
+	check(SwitchDeviceState(active, device, stash, 1, empty) && device == 1 && active.value == -1 && stash.size() == 1,
+		"switching to a new screen stashes the current state and starts empty");
+	active.value = 11;
+	check(SwitchDeviceState(active, device, stash, 0, empty) && device == 0 && active.value == 7,
+		"switching back restores the original screen state");
+	check(!SwitchDeviceState(active, device, stash, 0, empty) && active.value == 7, "switching to the active screen is a no-op");
+	check(SwitchDeviceState(active, device, stash, 1, empty) && active.value == 11 && stash.size() == 1,
+		"each screen keeps its own state across switches");
+	return failures;
+}
+
+// 多屏 8：UInk 按显示器拆分、身份匹配与合并读回。
+int RunDraw3UInkDisplaySplitTests()
+{
+	using namespace draw3::uink;
+	int failures = 0;
+	const auto check = [&failures](bool condition, const char* name)
+	{
+		if (condition) return;
+		std::fprintf(stderr, "FAIL %s\n", name);
+		++failures;
+	};
+	const auto guid = [](std::uint8_t value) { std::array<std::uint8_t, 16> bytes{}; bytes[0] = value; return UInkGuid(bytes); };
+	const auto stroke = [](std::initializer_list<std::pair<float, float>> points)
+	{
+		Draw3UInkStrokeSnapshot value;
+		for (const auto& [x, y] : points) value.points.push_back({ x, y, 3.0f });
+		return value;
+	};
+	const std::vector<Draw3UInkDisplayDevice> devices{
+		{ guid(1), "edid:A", 0, 0, 1920, 1080, 1.0f }, { guid(2), "edid:B", 1920, 0, 1920, 1080, 1.0f } };
+	Draw3UInkCanvasSnapshot page;
+	page.strokes.push_back(stroke({ { 100, 100 }, { 200, 200 } }));
+	page.strokes.push_back(stroke({ { 1800, 500 }, { 1900, 500 }, { 1950, 500 }, { 2100, 500 } }));
+	page.strokes.push_back(stroke({ { 2000, 600 }, { 2050, 650 } }));
+	const auto split = SplitDraw3PageByDisplay(page, devices, 0, 0);
+	check(split.size() == 2 && split[0].deviceGuid == guid(1) && split[1].deviceGuid == guid(2),
+		"split returns one page per display");
+	check(split[0].strokes.size() == 2 && split[1].strokes.size() == 2, "a crossing stroke yields one piece per display");
+	if (split.size() == 2 && split[0].strokes.size() == 2 && split[1].strokes.size() == 2)
+	{
+		const auto& left = split[0].strokes[1];
+		const auto& right = split[1].strokes[0];
+		check(left.group == 1u && right.group == 1u && split[0].strokes[0].group == 0u && split[1].strokes[1].group == 2u,
+			"pieces share the operation number and other strokes keep their order");
+		check(left.part == 0u && right.part == 1u && !split[0].strokes[0].part, "pieces are numbered in stroke order");
+		check(left.points.size() == 3 && left.points.back().x == 1950.0f
+			&& right.points.size() == 3 && right.points.front().x == -20.0f && right.points.back().x == 180.0f,
+			"pieces overlap one segment at the seam in display-local coordinates");
+	}
+	const std::vector<Draw3UInkCurrentDisplay> same{
+		{ "edid:A", 0, 0, 1920, 1080, 1.0f, true }, { "edid:B", 1920, 0, 1920, 1080, 1.0f, false } };
+	const auto match = MatchDraw3UInkDisplays(devices, same);
+	check(match.size() == 2 && match[0] == 0u && match[1] == 1u, "identities match their displays");
+	const auto merged = MergeDraw3PageDisplays(split, devices, match, same, 0, 0);
+	check(merged.strokes.size() == 3 && merged.strokes[1].points.size() == 4
+		&& merged.strokes[1].points[3].x == 2100.0f && merged.strokes[2].points[0].x == 2000.0f,
+		"merging restores the crossing stroke as one stroke in page order");
+
+	Draw3UInkCanvasSnapshot logged;
+	logged.operations.push_back(stroke({ { 10, 10 }, { 20, 20 } }));
+	logged.operations.push_back(Draw3UInkClearSnapshot{});
+	logged.operations.push_back(stroke({ { 2010, 10 }, { 2020, 20 } }));
+	const auto loggedSplit = SplitDraw3PageByDisplay(logged, devices, 0, 0);
+	check(loggedSplit.size() == 2 && loggedSplit[0].operations.size() == 2 && loggedSplit[1].operations.size() == 2,
+		"a page clear is written to every display");
+	const auto loggedMerged = MergeDraw3PageDisplays(loggedSplit, devices, match, same, 0, 0);
+	check(loggedMerged.operations.size() == 3 && std::holds_alternative<Draw3UInkClearSnapshot>(loggedMerged.operations[1]),
+		"clears with the same number merge into one page clear");
+	check(loggedMerged.intervalOrdinal == 1 && loggedMerged.strokes.size() == 1 && loggedMerged.strokes[0].points[0].x == 2010.0f
+		&& loggedSplit[1].strokes.size() == 1 && loggedSplit[0].strokes.empty() && loggedSplit[0].intervalOrdinal == 1,
+		"logged pages keep the current interval after the last clear");
+
+	const std::vector<Draw3UInkCurrentDisplay> onlyB{ { "edid:B", 0, 0, 1920, 1080, 1.0f, true } };
+	const auto missing = MatchDraw3UInkDisplays(devices, onlyB);
+	check(missing[1] == 0u && !missing[0], "a missing display stays hidden when the primary is already taken");
+	const std::vector<Draw3UInkCurrentDisplay> projector{ { "edid:P", 0, 0, 1280, 720, 1.0f, true } };
+	const auto fallback = MatchDraw3UInkDisplays(devices, projector);
+	check(fallback[0] == 0u && !fallback[1], "the saved primary falls back to the current primary");
+	const std::vector<Draw3UInkDisplayDevice> twins{
+		{ guid(1), "edid:M", 0, 0, 100, 100, 1.0f }, { guid(2), "edid:M", 100, 0, 100, 100, 1.0f } };
+	const std::vector<Draw3UInkCurrentDisplay> twinsNow{
+		{ "edid:M", 100, 0, 100, 100, 1.0f, false }, { "edid:M", 0, 0, 100, 100, 1.0f, true } };
+	const auto twinMatch = MatchDraw3UInkDisplays(twins, twinsNow);
+	check(twinMatch[0] == 1u && twinMatch[1] == 0u, "same-model displays pair by position order");
+
+	const std::vector<Draw3UInkDisplayDevice> one{ { guid(1), "edid:A", 0, 0, 1920, 1080, 1.0f } };
+	const std::vector<Draw3UInkCurrentDisplay> upgraded{ { "edid:A", 0, 0, 3840, 2160, 2.0f, true } };
+	Draw3UInkCanvasSnapshot single;
+	single.strokes.push_back(stroke({ { 100, 100 }, { 300, 100 } }));
+	const std::vector<std::optional<std::size_t>> oneMatch{ 0u };
+	const auto scaled = MergeDraw3PageDisplays(std::span<const Draw3UInkCanvasSnapshot>(&single, 1), one, oneMatch, upgraded, 0, 0);
+	check(scaled.strokes.size() == 1 && scaled.strokes[0].points[0].x == 200.0f && scaled.strokes[0].points[0].y == 200.0f
+		&& scaled.strokes[0].points[0].width == 6.0f, "positions follow the resolution and widths follow the scale");
+
+	// 私有分组字段 x-inkeys-group 经导出、编码、解码、导入保持不变（Ink 与 Clear）。
+	{
+		Draw3UInkCanvasSnapshot groupedPage;
+		auto first = stroke({ { 10, 10 }, { 20, 20 } }); first.group = 5u;
+		auto second = stroke({ { 30, 30 }, { 40, 40 } }); second.group = 7u;
+		groupedPage.operations.push_back(first);
+		groupedPage.operations.push_back(Draw3UInkClearSnapshot{ 0, 6u });
+		groupedPage.operations.push_back(second);
+		groupedPage.intervalOrdinal = 1;
+		groupedPage.pageGuid = guid(10);
+		const auto header = MakeDraw3UInkV11FileHeader(guid(9));
+		const auto exported = ExportDraw3PageToUInkV11(groupedPage);
+		bool roundTrip = false;
+		if (header.status == Draw3UInkExportStatus::Success && exported.status == Draw3UInkExportStatus::Success && exported.canvas)
+		{
+			// 与分页文件相同的写法：文件头前缀 + 一页。
+			auto bytes = EncodeUInkHeaderPrefix(header.header, header.headerExtension).bytes;
+			const auto pageBytes = EncodeUInkPage(*exported.canvas, true, true).bytes;
+			bytes.insert(bytes.end(), pageBytes.begin(), pageBytes.end());
+			const auto decoded = DecodeUInk(bytes);
+			if (decoded.document && decoded.document->canvases.size() == 1)
+			{
+				const auto imported = ImportUInkV11Page(decoded.document->canvases[0]);
+				if (imported.page && imported.page->operations.size() == 3)
+				{
+					const auto* a = std::get_if<Draw3UInkStrokeSnapshot>(&imported.page->operations[0]);
+					const auto* c = std::get_if<Draw3UInkClearSnapshot>(&imported.page->operations[1]);
+					const auto* d = std::get_if<Draw3UInkStrokeSnapshot>(&imported.page->operations[2]);
+					roundTrip = a && c && d && a->group == 5u && c->group == 6u && d->group == 7u;
+				}
+			}
+		}
+		check(roundTrip, "x-inkeys-group survives export, encode, decode and import");
+	}
+
+	// x-inkeys-part 与图形首部件的 x-inkeys-group 同样往返。
+	{
+		Draw3UInkCanvasSnapshot partPage;
+		auto piece = stroke({ { 10, 10 }, { 20, 20 } }); piece.group = 3u; piece.part = 2u;
+		auto line = stroke({ { 50, 50 }, { 80, 80 } }); line.style.kind = Draw3UInkStrokeKind::SolidLine; line.group = 4u;
+		partPage.strokes.push_back(piece);
+		partPage.strokes.push_back(line);
+		partPage.pageGuid = guid(11);
+		const auto header = MakeDraw3UInkV11FileHeader(guid(9));
+		const auto exported = ExportDraw3PageToUInkV11(partPage);
+		bool roundTrip = false;
+		if (header.status == Draw3UInkExportStatus::Success && exported.status == Draw3UInkExportStatus::Success && exported.canvas)
+		{
+			auto bytes = EncodeUInkHeaderPrefix(header.header, header.headerExtension).bytes;
+			const auto pageBytes = EncodeUInkPage(*exported.canvas, true, true).bytes;
+			bytes.insert(bytes.end(), pageBytes.begin(), pageBytes.end());
+			const auto decoded = DecodeUInk(bytes);
+			if (decoded.document && decoded.document->canvases.size() == 1)
+			{
+				const auto imported = ImportUInkV11Page(decoded.document->canvases[0]);
+				roundTrip = imported.page && imported.page->strokes.size() == 2
+					&& imported.page->strokes[0].group == 3u && imported.page->strokes[0].part == 2u
+					&& imported.page->strokes[1].shape && imported.page->strokes[1].group == 4u;
+			}
+		}
+		check(roundTrip, "x-inkeys-part and the shape root group survive a round trip");
+	}
+
+	// A→B→A：按段序拼回，不按设备顺序；B 不在场时 A 的两段保持独立，不连线。
+	{
+		Draw3UInkCanvasSnapshot back;
+		back.strokes.push_back(stroke({ { 1800, 500 }, { 2000, 500 }, { 2100, 500 }, { 1850, 600 }, { 1800, 600 } }));
+		const auto pieces = SplitDraw3PageByDisplay(back, devices, 0, 0);
+		check(pieces[0].strokes.size() == 2 && pieces[1].strokes.size() == 1, "a stroke that returns yields two pieces on the first display");
+		const auto joined = MergeDraw3PageDisplays(pieces, devices, match, same, 0, 0);
+		bool order = joined.strokes.size() == 1 && joined.strokes[0].points.size() == 5;
+		const float expected[5] = { 1800, 2000, 2100, 1850, 1800 };
+		for (std::size_t i = 0; order && i < 5; ++i) order = joined.strokes[0].points[i].x == expected[i];
+		check(order, "A-B-A pieces join back in stroke order");
+		const std::vector<std::optional<std::size_t>> onlyA{ 0u, std::nullopt };
+		const auto hidden = MergeDraw3PageDisplays(pieces, devices, onlyA, same, 0, 0);
+		check(hidden.strokes.size() == 2, "pieces separated by a missing display stay separate strokes");
+
+		Draw3UInkCanvasSnapshot reverse;
+		reverse.strokes.push_back(stroke({ { 2100, 500 }, { 1800, 500 } }));
+		const auto reversed = MergeDraw3PageDisplays(SplitDraw3PageByDisplay(reverse, devices, 0, 0), devices, match, same, 0, 0);
+		check(reversed.strokes.size() == 1 && reversed.strokes[0].points.size() == 2
+			&& reversed.strokes[0].points[0].x == 2100.0f && reversed.strokes[0].points[1].x == 1800.0f,
+			"a stroke from the second display back to the first keeps its direction");
+	}
+
+	// 副屏在主屏左侧（负坐标）：接缝点经局部坐标往返有浮点误差，仍拼成一笔。
+	{
+		const std::vector<Draw3UInkDisplayDevice> leftSide{
+			{ guid(1), "edid:L", -1920, 0, 1920, 1080, 1.0f }, { guid(2), "edid:P", 0, 0, 1920, 1080, 1.0f } };
+		const std::vector<Draw3UInkCurrentDisplay> leftNow{
+			{ "edid:L", -1920, 0, 1920, 1080, 1.0f, false }, { "edid:P", 0, 0, 1920, 1080, 1.0f, true } };
+		Draw3UInkCanvasSnapshot seam;
+		seam.strokes.push_back(stroke({ { 1800, 500 }, { 1919.9f, 500 }, { 1920.3f, 500 }, { 2000, 500 } }));
+		const auto pieces = SplitDraw3PageByDisplay(seam, leftSide, -1920, 0);
+		const auto joined = MergeDraw3PageDisplays(pieces, leftSide, MatchDraw3UInkDisplays(leftSide, leftNow), leftNow, -1920, 0);
+		check(joined.strokes.size() == 1 && joined.strokes[0].points.size() == 4, "seam rounding does not duplicate the overlap");
+	}
+
+	// 三屏横排：一步从左屏到右屏的段，中间屏也得到该段。
+	{
+		const std::vector<Draw3UInkDisplayDevice> three{ { guid(1), "edid:A", 0, 0, 1920, 1080, 1.0f },
+			{ guid(2), "edid:B", 1920, 0, 1920, 1080, 1.0f }, { guid(3), "edid:C", 3840, 0, 1920, 1080, 1.0f } };
+		const std::vector<Draw3UInkCurrentDisplay> threeNow{ { "edid:A", 0, 0, 1920, 1080, 1.0f, true },
+			{ "edid:B", 1920, 0, 1920, 1080, 1.0f, false }, { "edid:C", 3840, 0, 1920, 1080, 1.0f, false } };
+		Draw3UInkCanvasSnapshot jump;
+		jump.strokes.push_back(stroke({ { 100, 500 }, { 5000, 500 } }));
+		const auto pieces = SplitDraw3PageByDisplay(jump, three, 0, 0);
+		check(pieces.size() == 3 && pieces[1].strokes.size() == 1 && pieces[1].strokes[0].part == 1u
+			&& pieces[2].strokes.size() == 1 && pieces[2].strokes[0].part == 2u,
+			"a display crossed between two samples gets the segment");
+		const auto joined = MergeDraw3PageDisplays(pieces, three, MatchDraw3UInkDisplays(three, threeNow), threeNow, 0, 0);
+		check(joined.strokes.size() == 1 && joined.strokes[0].points.size() == 2 && joined.strokes[0].points[1].x == 5000.0f,
+			"the crossed segment joins back without duplicate points");
+	}
+
+	// 图形随显示变化：中心随分辨率，等比缩放，最终线宽只随缩放。
+	{
+		Draw3UInkCanvasSnapshot shapePage;
+		auto box = stroke({ { 100, 100 }, { 300, 100 } });
+		box.style.kind = Draw3UInkStrokeKind::Shape;
+		box.shape.emplace();
+		shapePage.strokes.push_back(box);
+		const auto moved = MergeDraw3PageDisplays(std::span<const Draw3UInkCanvasSnapshot>(&shapePage, 1), one, oneMatch, upgraded, 0, 0);
+		bool ok = moved.strokes.size() == 1 && moved.strokes[0].shape;
+		if (ok)
+		{
+			const auto& t = moved.strokes[0].shape->transform;
+			ok = t.m11 == 2.0f && t.m22 == 2.0f && t.dx == 0.0f && t.dy == 0.0f
+				&& moved.strokes[0].shape->style.width == box.shape->style.width
+				&& moved.strokes[0].points[0].x == 200.0f && moved.strokes[0].points[1].x == 600.0f
+				&& moved.strokes[0].points[0].y == 200.0f;
+		}
+		check(ok, "shapes scale about their center and keep the scale-only width");
+	}
+
+	// 布局变化后拼不上的两段：越过本屏边界的接缝点裁到边界，不画进对方屏。
+	{
+		Draw3UInkCanvasSnapshot cross;
+		cross.strokes.push_back(stroke({ { 1800, 500 }, { 1900, 500 }, { 1950, 500 }, { 2100, 500 } }));
+		const auto pieces = SplitDraw3PageByDisplay(cross, devices, 0, 0);
+		const std::vector<Draw3UInkCurrentDisplay> shifted{
+			{ "edid:A", 0, 0, 1920, 1080, 1.0f, true }, { "edid:B", 1920, 200, 1920, 1080, 1.0f, false } };
+		const auto apart = MergeDraw3PageDisplays(pieces, devices, MatchDraw3UInkDisplays(devices, shifted), shifted, 0, 0);
+		check(apart.strokes.size() == 2 && apart.strokes[0].points.back().x == 1920.0f && apart.strokes[0].points.back().y == 500.0f
+			&& apart.strokes[1].points.front().x == 1920.0f && apart.strokes[1].points.front().y == 700.0f,
+			"separated pieces are clipped at their display edge");
+		const std::vector<Draw3UInkDisplayDevice> three{ { guid(1), "edid:A", 0, 0, 1920, 1080, 1.0f },
+			{ guid(2), "edid:B", 1920, 0, 1920, 1080, 1.0f }, { guid(3), "edid:C", 3840, 0, 1920, 1080, 1.0f } };
+		const std::vector<Draw3UInkCurrentDisplay> middleDown{ { "edid:A", 0, 0, 1920, 1080, 1.0f, true },
+			{ "edid:B", 1920, 200, 1920, 1080, 1.0f, false }, { "edid:C", 3840, 0, 1920, 1080, 1.0f, false } };
+		Draw3UInkCanvasSnapshot jump;
+		jump.strokes.push_back(stroke({ { 100, 500 }, { 5000, 500 } }));
+		const auto through = MergeDraw3PageDisplays(SplitDraw3PageByDisplay(jump, three, 0, 0), three,
+			MatchDraw3UInkDisplays(three, middleDown), middleDown, 0, 0);
+		check(through.strokes.size() == 3 && through.strokes[0].points.back().x == 1920.0f
+			&& through.strokes[1].points.front().x == 1920.0f && through.strokes[1].points.back().x == 3840.0f
+			&& through.strokes[1].points.front().y == 700.0f && through.strokes[2].points.front().x == 3840.0f,
+			"a segment only passing through a display is clipped to that display");
+		const std::vector<Draw3UInkCurrentDisplay> firstDown{ { "edid:A", 0, 200, 1920, 1080, 1.0f, true },
+			{ "edid:B", 1920, 0, 1920, 1080, 1.0f, false }, { "edid:C", 3840, 0, 1920, 1080, 1.0f, false } };
+		const auto rest = MergeDraw3PageDisplays(SplitDraw3PageByDisplay(jump, three, 0, 0), three,
+			MatchDraw3UInkDisplays(three, firstDown), firstDown, 0, 0);
+		check(rest.strokes.size() == 2 && rest.strokes[0].points.back().x == 1920.0f && rest.strokes[0].points.back().y == 700.0f
+			&& rest.strokes[1].points.front().x == 1920.0f && rest.strokes[1].points.back().x == 5000.0f,
+			"pieces that still meet keep joining after an earlier piece is clipped");
+	}
+
+	// 多显示器落盘：拆分后按显式 Display 设备一次性发布，整读回来经身份匹配合并，与原页一致。
+	{
+		Draw3UInkCanvasSnapshot source;
+		source.pageGuid = guid(12);
+		source.pageNumber = 1;
+		source.strokes.push_back(stroke({ { 100, 100 }, { 200, 200 } }));
+		source.strokes.push_back(stroke({ { 1800, 500 }, { 1900, 500 }, { 1950, 500 }, { 2100, 500 } }));
+		auto twinDevices = devices;
+		twinDevices[0].scaleFactor = 1.5f;
+		Draw3UInkV11PageContext context;
+		context.implicitDevice = false;
+		context.displays = twinDevices;
+		const auto header = MakeDraw3UInkV11FileHeader(guid(13), context);
+		std::vector<UInkCanvas> canvases;
+		bool exported = header.status == Draw3UInkExportStatus::Success;
+		for (const auto& devicePage : SplitDraw3PageByDisplay(source, twinDevices, 0, 0))
+		{
+			auto page = ExportDraw3PageToUInkV11(devicePage, context);
+			exported = exported && page.status == Draw3UInkExportStatus::Success && page.canvas;
+			if (page.canvas) canvases.push_back(std::move(*page.canvas));
+		}
+		check(exported && canvases.size() == 2 && canvases[1].deviceGuid == guid(2), "device pages export with explicit displays");
+		wchar_t tempRoot[MAX_PATH]{};
+		GetTempPathW(MAX_PATH, tempRoot);
+		const auto directory = std::filesystem::path(tempRoot) / L"inkeys-mm8-store-test";
+		std::error_code ignored;
+		std::filesystem::remove_all(directory, ignored);
+		std::filesystem::create_directories(directory, ignored);
+		bool restored = false;
+		if (exported && canvases.size() == 2)
+		{
+			const auto write = PublishUInkSnapshotFile((directory / L"multi.uink").wstring(), header.header, header.headerExtension,
+				std::span<const UInkCanvas>(canvases));
+			check(write.success, "multi-display snapshot publishes");
+			uint64_t count = 0;
+			const auto read = ReadUInkStoreFile(write.publishedPath, {}, &count);
+			if (write.success && read.document && read.document->canvases.size() == 2 && count == 2)
+			{
+				const auto saved = ReadDraw3UInkDisplayDevices(read.document->headerExtension);
+				check(saved.size() == 2 && saved[0].identity == "edid:A" && saved[0].scaleFactor == 1.5f
+					&& saved[1].x == 1920 && saved[1].width == 1920, "displays read back with identity, geometry and scale");
+				std::vector<Draw3UInkCanvasSnapshot> pages(saved.size());
+				for (const auto& canvas : read.document->canvases)
+				{
+					const auto imported = ImportUInkV11Page(canvas);
+					for (std::size_t index = 0; index < saved.size() && imported.page; ++index)
+						if (imported.page->deviceGuid == saved[index].guid) pages[index] = *imported.page;
+				}
+				const std::vector<Draw3UInkCurrentDisplay> now{
+					{ "edid:A", 0, 0, 1920, 1080, 1.5f, true }, { "edid:B", 1920, 0, 1920, 1080, 1.0f, false } };
+				const auto merged = MergeDraw3PageDisplays(pages, saved, MatchDraw3UInkDisplays(saved, now), now, 0, 0);
+				restored = merged.strokes.size() == 2 && merged.strokes[1].points.size() == 4
+					&& merged.strokes[1].points[3].x == 2100.0f && merged.strokes[0].points[1].y == 200.0f
+					&& !merged.strokes[1].group && !merged.strokes[1].part;
+			}
+		}
+		check(restored, "a multi-display file merges back into the original page");
+		std::filesystem::remove_all(directory, ignored);
+	}
+
+	// 桌面拆分/合并：不在场的屏成为隐藏页，再次保存时随文件写回，屏回来后按组号排在当前页之后恢复。
+	{
+		Inkeys::Drawing::Draw3::DesktopInkDisplayLayout both;
+		both.displays = devices;
+		both.primary = { true, false };
+		Draw3UInkCanvasSnapshot desk;
+		desk.pageGuid = guid(14);
+		desk.pageNumber = 1;
+		desk.strokes.push_back(stroke({ { 100, 100 }, { 200, 200 } }));
+		desk.strokes.push_back(stroke({ { 1800, 500 }, { 1900, 500 }, { 1950, 500 }, { 2100, 500 } }));
+		desk.strokes.push_back(stroke({ { 2500, 600 }, { 2600, 650 } }));
+		std::vector<Draw3UInkDisplayDevice> savedDevices;
+		const auto savedPages = Inkeys::Drawing::Draw3::SplitDesktopInkPage(desk, both, savedDevices);
+		Inkeys::Drawing::Draw3::DesktopInkDisplayLayout onlyFirst;
+		onlyFirst.displays = { devices[0] };
+		onlyFirst.primary = { true };
+		const auto reduced = Inkeys::Drawing::Draw3::MergeDesktopInkPages(savedPages, savedDevices, onlyFirst);
+		check(reduced.page.strokes.size() == 2 && reduced.hidden.size() == 1 && reduced.hidden[0].device.identity == "edid:B"
+			&& reduced.hidden[0].page.strokes.size() == 2 && reduced.page.pageGuid == guid(14),
+			"a missing display becomes a hidden page and the rest stays visible");
+		auto withHidden = onlyFirst;
+		withHidden.hidden = reduced.hidden;
+		check(Inkeys::Drawing::Draw3::DesktopInkUsesDisplaySplit(withHidden) && Inkeys::Drawing::Draw3::DesktopInkUsesDisplaySplit(onlyFirst)
+			&& !Inkeys::Drawing::Draw3::DesktopInkUsesDisplaySplit(Inkeys::Drawing::Draw3::DesktopInkDisplayLayout{}),
+			"a known layout (even one display, D9) writes explicit display devices; an unknown layout keeps the old format");
+		std::vector<Draw3UInkDisplayDevice> againDevices;
+		const auto againPages = Inkeys::Drawing::Draw3::SplitDesktopInkPage(reduced.page, withHidden, againDevices);
+		check(againPages.size() == 2 && againDevices[1].guid == devices[1].guid && againPages[1].pageGuid == guid(14)
+			&& againPages[1].strokes.size() == 2 && againPages[1].strokes[0].group == 2u + 1u,
+			"hidden pages are written back after the current page with shifted groups");
+		const auto back = Inkeys::Drawing::Draw3::MergeDesktopInkPages(againPages, againDevices, both);
+		check(back.hidden.empty() && back.page.strokes.size() == 4 && back.page.strokes[3].points[0].x == 2500.0f,
+			"hidden ink returns when its display comes back");
+		check(Inkeys::Drawing::Draw3::DesktopInkDisplayGuid("edid:A") == Inkeys::Drawing::Draw3::DesktopInkDisplayGuid("edid:A")
+			&& !(Inkeys::Drawing::Draw3::DesktopInkDisplayGuid("edid:A") == Inkeys::Drawing::Draw3::DesktopInkDisplayGuid("edid:B")),
+			"display GUIDs follow the identity");
+	}
+	return failures;
 }
 
 int RunDraw3EnvironmentTests()

@@ -181,6 +181,8 @@ struct WorkspaceSceneSnapshot
 	bool committedMinimized;
 };
 WorkspaceSceneSnapshot GetWorkspaceSceneSnapshot() noexcept;
+// 显示变化后让桌面/PPT 画布窗口对跟随宿主屏（主屏或放映屏）；只投递异步请求，可在显示快照回调中调用。
+void RequestCanvasHostFollow() noexcept;
 struct CommittedWorkspaceStateSnapshot
 {
 	WorkspaceSceneSnapshot workspace;

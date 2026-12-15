@@ -7,12 +7,35 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 // 主栏跨显示器放置与任务栏位置过渡策略。
 export module Inkeys.UI.Bar.DisplayTransition;
 
+import Inkeys.Display;
+
 export namespace Inkeys::UI::Bar
 {
+	// 多屏 3：桌面主栏所在屏的解析结果；followPrimary 为真时应清空保存的句柄与身份（之后随主屏迁移）。
+	struct BarSceneMonitorResolution
+	{
+		const Inkeys::Display::MonitorInfo* monitor = nullptr;
+		HMONITOR handle = nullptr;
+		bool followPrimary = true;
+	};
+
+	// 句柄优先、身份兜底（句柄可能在拓扑变化后失效或被别的屏复用）；所在屏已移除或已成为主屏时改为跟随主屏，
+	// 满足“启动在主屏；仍在原主屏时随主屏变化迁到新主屏；所在屏移除回主屏”。
+	[[nodiscard]] inline BarSceneMonitorResolution ResolveBarSceneMonitor(
+		const Inkeys::Display::Snapshot& snapshot, HMONITOR handle, std::wstring_view identity) noexcept
+	{
+		const Inkeys::Display::MonitorInfo* monitor = handle ? snapshot.Find(handle) : nullptr;
+		if (monitor && !identity.empty() && monitor->identity != identity) monitor = nullptr;
+		if (!monitor && !identity.empty()) monitor = snapshot.FindByIdentity(identity);
+		if (monitor && !monitor->primary) return { monitor, monitor->handle, false };
+		return { snapshot.Primary(), nullptr, true };
+	}
+
 	struct BarDisplayPlacement
 	{
 		double startLocalCenterX = 0.0;

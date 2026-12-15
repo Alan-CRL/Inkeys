@@ -110,6 +110,9 @@ namespace Inkeys::Drawing::Draw3
 		std::uint32_t displayedHitMask = 0, beforeWithdrawMask = 0, afterWithdrawMask = ~0u, beforeResumeMask = ~0u;
 		SIZE client{};
 		RECT body{}, barBounds{}, leftPager{}, obstacle{}, cursorBounds{};
+		// 多屏隐藏自检：绘制线程每次发布当前页内容后写入当前页各设备画布未撤回的笔画数（键为设备键，主目标为 0），受 mutex 保护。
+		std::map<std::uint64_t, std::size_t> deviceActiveStrokes;
+		std::uint64_t deviceStrokeSamples = 0;
 	};
 	// 仅自检白板窗口处理消息期间绑定，真实 Move／Leave 不能覆盖用于验证的唯一悬停样本。
 	inline thread_local WhiteboardControlsTestProbe* isolatedHoverProbe = nullptr;

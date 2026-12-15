@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -492,6 +493,149 @@ namespace
 		input.Recycle(next);
 	}
 
+	// 多屏 5：每个画布窗口一组鼠标兼容生产者。各实例的 contactId 都从 1 起，靠 target 区分路由；
+	// 落下窗口持有捕获后，越到另一屏的点按该窗口客户区带符号坐标继续上报。
+	void TestPerWindowMouseProducers(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.EnableDiagnostics(true);
+		Mouse primary, secondary;
+		secondary.SetTarget(2);
+		primary.Start();
+		secondary.Start();
+		Expect(primary.Target() == 0 && secondary.Target() == 2, "mouse producers keep their window ordinal", failures);
+		Expect(primary.Down(input, Mouse::Left, 5, 6, 1, false), "primary window Down", failures);
+		const auto first = Take(input, failures);
+		Expect(secondary.Down(input, Mouse::Left, 7, 8, 2, false), "secondary window Down with the same contact id", failures);
+		const auto second = Take(input, failures);
+		if (!first || !second) return;
+		Expect(first.record->ContactId() == second.record->ContactId() &&
+			first.record->TabletContextId() == second.record->TabletContextId(),
+			"both windows reuse the compatibility identity", failures);
+		Expect(first.record->DownSnapshot().target == 0 && second.record->DownSnapshot().target == 2,
+			"Down snapshots carry the producing window", failures);
+		secondary.Move(input, Mouse::Left, -1900, 40, 3, false);
+		ContactSnapshot moved{}, untouched{};
+		Expect(input.TryReadSnapshot(second, moved) && moved.phase == ContactPhase::Move &&
+			moved.position.x == -1900 && moved.target == 2,
+			"captured secondary Move keeps signed client coordinates beyond its monitor", failures);
+		Expect(input.TryReadSnapshot(first, untouched) && untouched.phase == ContactPhase::Down &&
+			untouched.position.x == 5, "secondary Move cannot reach the primary stream", failures);
+		secondary.Up(input, Mouse::Left, -1901, 41, 4);
+		ExpectPhase(input, second, ContactPhase::Up, "secondary Up ends only its stream", failures);
+		ExpectPhase(input, first, ContactPhase::Down, "primary stream survives the secondary Up", failures);
+		primary.Stop(input, 5);
+		ExpectPhase(input, first, ContactPhase::Cancelled, "primary stop cancels its own stream", failures);
+		input.Recycle(first);
+		input.Recycle(second);
+		Expect(input.DiagnosticsSnapshot().occupiedSlots == 0, "per-window mouse streams fully recycled", failures);
+	}
+
+	// 多屏 5：启动时按住的键单独隔离：仍拒收 Down、由该键 Up 解除；附属窗口确认新按下后可单独解除，
+	// 不影响另一键的启动隔离，也不动选择隔离。
+	void TestStartupIsolationRelease(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.EnableDiagnostics(true);
+		Mouse mouse;
+		mouse.Start(Mouse::Left | Mouse::Right);
+		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 1, false), "startup-held left stays isolated", failures);
+		mouse.ReleaseStartupButtons(Mouse::Left);
+		Expect(mouse.Down(input, Mouse::Left, 1, 2, 2, false), "released startup isolation admits the new press", failures);
+		const auto left = Take(input, failures);
+		Expect(!mouse.Down(input, Mouse::Right, 3, 4, 3, false), "the other startup-held button stays isolated", failures);
+		ExpectPhase(input, left, ContactPhase::Down, "isolated right press does not hand over the left stream", failures);
+		mouse.Up(input, Mouse::Left, 5, 6, 4);
+		ExpectPhase(input, left, ContactPhase::Up, "left stream ends normally", failures);
+		if (left) input.Recycle(left);
+		mouse.Up(input, Mouse::Right, 0, 0, 5);
+		Expect(mouse.Down(input, Mouse::Right, 1, 1, 6, false), "an Up clears that button's startup isolation", failures);
+		const auto right = Take(input, failures);
+		mouse.Up(input, Mouse::Right, 1, 1, 7);
+		if (right) input.Recycle(right);
+		Expect(!mouse.Down(input, Mouse::Left, 1, 1, 8, true), "selection isolation begins", failures);
+		mouse.ReleaseStartupButtons(Mouse::Left | Mouse::Right);
+		Expect(!mouse.Down(input, Mouse::Left, 1, 1, 9, false), "startup release keeps selection isolation", failures);
+		mouse.Up(input, Mouse::Left, 1, 1, 10);
+		Expect(!mouse.Active() && input.DiagnosticsSnapshot().occupiedSlots == 0,
+			"startup isolation streams fully recycled", failures);
+	}
+
+	// 多屏 5：附属窗口 owner 握手的等待（假时钟，不真等）。窗口在等待前或等待中销毁时立即返回，不等到超时；
+	// 旧请求的迟到回执不能冒充本请求；WM_DESTROY 发布的最终回执直接确认。
+	void TestOwnerAckWait(int& failures)
+	{
+		using Detail::OwnerAckResult;
+		struct Fake
+		{
+			std::uint64_t ack = 0, clock = 0;
+			int alivePolls = 1 << 30, slices = 0;
+			OwnerAckResult Wait(std::uint64_t sequence, std::uint64_t timeout = 5000)
+			{
+				return Detail::WaitOwnerAck(sequence, timeout,
+					[this] { return ack; },
+					[this] { return alivePolls-- > 0; },
+					[this](std::uint64_t milliseconds) { ++slices; clock += milliseconds; return true; },
+					[this] { return clock; });
+			}
+		};
+		Fake gone;
+		gone.alivePolls = 0;
+		Expect(gone.Wait(7) == OwnerAckResult::WindowGone && gone.slices == 0 && gone.clock == 0,
+			"a window destroyed before the wait returns at once", failures);
+		Fake dying;
+		dying.alivePolls = 3; // 投递的 Stop 随窗口丢弃，回执永远不来
+		Expect(dying.Wait(7) == OwnerAckResult::WindowGone && dying.slices == 3 &&
+			dying.clock == 3 * Detail::kOwnerAckSliceMs, "a window destroyed during the wait returns within a few slices", failures);
+		Fake destroyed;
+		destroyed.ack = (std::numeric_limits<std::uint64_t>::max)(); // WM_DESTROY 收尾发布的最终回执
+		Expect(destroyed.Wait(7) == OwnerAckResult::Confirmed && destroyed.slices == 0,
+			"the final ack published by WM_DESTROY confirms the stop", failures);
+		Fake stale;
+		stale.ack = (6u << 1) | 1u; // 上一次请求（序号 6）的迟到回执
+		stale.alivePolls = 1 << 30;
+		Expect(stale.Wait(7, 100) == OwnerAckResult::TimedOut && stale.clock >= 100,
+			"a late ack of an older request does not confirm this request", failures);
+		Fake rejected;
+		rejected.ack = 7u << 1; // 本请求执行了但未能证明停产
+		Expect(rejected.Wait(7) == OwnerAckResult::Rejected, "an unsuccessful ack is not a confirmation", failures);
+		Fake newer;
+		newer.ack = (9u << 1) | 1u;
+		Expect(newer.Wait(7) == OwnerAckResult::Confirmed, "a newer successful ack covers this request", failures);
+	}
+
+	// 多屏 5：附属画布窗口的 HWND 路由表；主窗口不登记，HWND 与序号各自唯一，迟到的移除不能删掉新状态。
+	void TestWindowTargetRegistry(int& failures)
+	{
+		struct State { int value = 0; };
+		Detail::WindowTargetRegistry<State> registry;
+		const HWND a = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(0x1010));
+		const HWND b = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(0x2020));
+		auto stateA = std::make_shared<State>(State{ 1 });
+		auto stateB = std::make_shared<State>(State{ 2 });
+		Expect(registry.Size() == 0 && !registry.Find(a), "empty registry routes nothing", failures);
+		Expect(!registry.Add(a, 0, stateA), "ordinal 0 is reserved for the primary window", failures);
+		Expect(!registry.Add(nullptr, 1, stateA) && !registry.Add(a, 1, nullptr), "null window or state rejected", failures);
+		Expect(registry.Add(a, 1, stateA) && registry.Find(a) == stateA, "secondary window registered", failures);
+		Expect(!registry.Add(a, 3, stateB), "same HWND cannot attach twice", failures);
+		Expect(!registry.Add(b, 1, stateB), "same ordinal cannot attach twice", failures);
+		Expect(registry.Add(b, 2, stateB) && registry.Size() == 2 && registry.Find(b) == stateB,
+			"second secondary window registered", failures);
+		int closed = 0;
+		registry.ForEachLocked([&](State& state) { closed += state.value; });
+		Expect(closed == 3, "locked visitor reaches every secondary window", failures);
+		std::vector<std::shared_ptr<State>> snapshot;
+		Expect(registry.Snapshot(snapshot) && snapshot.size() == 2, "snapshot copies every state", failures);
+		auto replacement = std::make_shared<State>(State{ 4 });
+		Expect(registry.Remove(a, stateA.get()) && !registry.Find(a), "exact removal detaches the window", failures);
+		Expect(registry.Add(a, 1, replacement), "window can reattach after removal", failures);
+		Expect(!registry.Remove(a, stateA.get()) && registry.Find(a) == replacement,
+			"late removal of the old state keeps the reattached window", failures);
+		Expect(registry.Remove(a, nullptr) && registry.Remove(b, stateB.get()) && registry.Size() == 0 &&
+			!registry.Find(b), "registry empties", failures);
+		Expect(stateA.use_count() == 2, "snapshot keeps a removed state alive for in-flight work", failures);
+	}
+
 	// A2：准入拒收但仍按住的键使光标保持接触态（按画布帧率跟随、不出墨）；选择隔离不算接触。
 	void TestAdmissionRejectedCursorHeld(int& failures)
 	{
@@ -546,7 +690,11 @@ int RunDraw3MouseInputTests()
 	TestCanvasPanWorkspaceRestart(failures);
 	TestCanvasPanImmediateDownAndRapidRestart(failures);
 	TestCanvasPanCancellationAndWorkspaceReset(failures);
+	TestPerWindowMouseProducers(failures);
+	TestStartupIsolationRelease(failures);
+	TestOwnerAckWait(failures);
+	TestWindowTargetRegistry(failures);
 	TestContactAreaFormulaE(failures);
-	if (!failures) std::cout << "PASS Draw3 mouse input lifecycle, stop interleaving, canvas pan mode and contact area formula E\n";
+	if (!failures) std::cout << "PASS Draw3 mouse input lifecycle, stop interleaving, canvas pan mode, per-window producers and contact area formula E\n";
 	return failures;
 }

@@ -1029,7 +1029,15 @@ struct BarRenderLoopState
 	bool desktopSide = false;
 	bool desktopPrimarySide = false;
 	double desktopScreenX = 0.0, desktopScreenY = 0.0;
+	// 多屏 3：进入放映前主栏在其屏内的局部中心；恢复时在按身份找回的屏上重建，屏幕排列变化后仍落在原屏原处。
+	double desktopLocalX = 0.0, desktopLocalY = 0.0;
 	HMONITOR desktopMonitor = nullptr;
+	// 多屏 3：进入放映前主栏所在屏的身份；放映期间该屏重连或句柄被复用时，退出仍按身份找回。
+	std::wstring desktopMonitorIdentity;
+	// 放映场景接管主栏（自动居中底栏或已展开底栏跟随）时记录已跟随的放映窗口，迟到的放映窗口据此再次跟随。
+	bool pptSceneFollowsShow = false;
+	HWND pptSceneShowWindow = nullptr;
+	HMONITOR pptSceneShowMonitor = nullptr;
 	bool desktopRestorePending = false;
 	bool whiteboardDockAnimationActive = false;
 	bool taskbarDockAnimationActive = false;
@@ -11117,8 +11125,14 @@ BarRenderLoopCoordinator::RenderFrame(
 				state.desktopPrimarySide = state.barState.widgetPosition.primaryBar;
 				state.desktopScreenX = state.monitorOrigin.x + state.displayCenterX.val;
 				state.desktopScreenY = state.monitorOrigin.y + state.displayCenterY.val;
+				state.desktopLocalX = state.displayCenterX.val;
+				state.desktopLocalY = state.displayCenterY.val;
 				state.desktopMonitor = MonitorFromPoint(POINT{ static_cast<LONG>(state.desktopScreenX),
 					static_cast<LONG>(state.desktopScreenY) }, MONITOR_DEFAULTTONEAREST);
+				state.desktopMonitorIdentity.clear();
+				if (const auto display = Inkeys::Display::GetSnapshot())
+					if (const auto* info = display->Find(state.desktopMonitor))
+						state.desktopMonitorIdentity = info->identity;
 			}
 			state.pptDockPlacementPending = false;
 			state.whiteboardDockPlacementPending = false;
@@ -11138,7 +11152,16 @@ BarRenderLoopCoordinator::RenderFrame(
 				state.barState.widgetPosition.mainBar = state.desktopSide;
 				state.barState.widgetPosition.primaryBar = state.desktopPrimarySide;
 				state.mainBarLayoutSide = state.desktopSide;
-				UpdateSceneMonitor(state.desktopMonitor);
+				{
+					// 按身份找回进入放映前的屏（句柄可能已失效或被复用）；该屏已移除时回主屏。
+					HMONITOR restore = nullptr;
+					if (const auto display = Inkeys::Display::GetSnapshot(); display && !state.desktopMonitorIdentity.empty())
+						if (const auto* info = display->FindByIdentity(state.desktopMonitorIdentity)) restore = info->handle;
+					UpdateSceneMonitor(restore);
+				}
+				state.pptSceneFollowsShow = false;
+				state.pptSceneShowWindow = nullptr;
+				state.pptSceneShowMonitor = nullptr;
 				state.desktopRestorePending = true;
 			}
 			else if (transition == BarWorkspaceTransition::Enter
@@ -11165,13 +11188,21 @@ BarRenderLoopCoordinator::RenderFrame(
 				state.workspaceEntryRootTween = !alreadyCentered || side != static_cast<bool>(state.barState.widgetPosition.mainBar);
 				state.barState.widgetPosition.mainBar = side;
 				state.mainBarLayoutSide = side;
-				UpdatePptSceneMonitor(PptPresentationWindow());
+				state.pptSceneShowWindow = PptPresentationWindow();
+				state.pptSceneShowMonitor = state.pptSceneShowWindow && IsWindow(state.pptSceneShowWindow)
+					? MonitorFromWindow(state.pptSceneShowWindow, MONITOR_DEFAULTTONEAREST) : nullptr;
+				state.pptSceneFollowsShow = true;
+				UpdatePptSceneMonitor(state.pptSceneShowWindow);
 				state.pptDockPlacementPending = true;
 			}
 			else if (ShouldPlaceBarWorkspaceDock(state.barState.fold, owner_.bottomDockMode.load(memory_order_acquire)))
 			{
 				// 仅已有展开底栏跟随场景屏幕；普通底栏保留横向位置及展开方向。
-				UpdatePptSceneMonitor(PptPresentationWindow());
+				state.pptSceneShowWindow = PptPresentationWindow();
+				state.pptSceneShowMonitor = state.pptSceneShowWindow && IsWindow(state.pptSceneShowWindow)
+					? MonitorFromWindow(state.pptSceneShowWindow, MONITOR_DEFAULTTONEAREST) : nullptr;
+				state.pptSceneFollowsShow = true;
+				UpdatePptSceneMonitor(state.pptSceneShowWindow);
 				state.pptDockPlacementPending = true;
 			}
 			state.bottomDockSpring = {};
@@ -11181,6 +11212,21 @@ BarRenderLoopCoordinator::RenderFrame(
 			state.bottomDockProgrammaticHandoff = true;
 			state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 			state.presentDecision.RequireVisualRetry();
+		}
+		else if (state.pptSceneFollowsShow && workspace.committed == WorkspaceScene::Presentation)
+		{
+			// 多屏 3：基础控制先提交、同场稍后才取得（或换了）放映窗口，或窗口化放映被拖到另一块屏时，已接管的主栏继续跟随放映屏。
+			if (const HWND show = PptPresentationWindow(); show && IsWindow(show))
+			{
+				const HMONITOR monitor = MonitorFromWindow(show, MONITOR_DEFAULTTONEAREST);
+				if (show != state.pptSceneShowWindow || monitor != state.pptSceneShowMonitor)
+				{
+					state.pptSceneShowWindow = show;
+					state.pptSceneShowMonitor = monitor;
+					UpdatePptSceneMonitor(show);
+					state.pptDockPlacementPending = true;
+				}
+			}
 		}
 		owner_.directWindowDragPhase.store(BarDirectWindowDragPhase::Idle, memory_order_release);
 	}
@@ -11390,9 +11436,10 @@ BarRenderLoopCoordinator::RenderFrame(
 		const auto main = state.superellipseMap[BarUISetSuperellipseEnum::MainButton];
 		const double zoom = max(0.000001, static_cast<double>(state.barStyle.zoom));
 		const double half = main->GetW() * zoom / 2.0;
-		const double x = clamp(state.desktopScreenX, state.activeWorkArea.left + half,
+		// 在恢复到的屏上按进入前的屏内位置重建（放映期间该屏换了排列位置也不会被夹到边缘）。
+		const double x = clamp(state.monitorOrigin.x + state.desktopLocalX, state.activeWorkArea.left + half,
 			max(state.activeWorkArea.left + half, state.activeWorkArea.right - half));
-		const double y = clamp(state.desktopScreenY, state.activeWorkArea.top + half,
+		const double y = clamp(state.monitorOrigin.y + state.desktopLocalY, state.activeWorkArea.top + half,
 			max(state.activeWorkArea.top + half, state.activeWorkArea.bottom - half));
 		state.displayCenterX.SetDirect(x - state.monitorOrigin.x);
 		// ApplyDisplayTransition 可能已写入桌面目标；返回动画必须从最后成功显示的 Y 接续。

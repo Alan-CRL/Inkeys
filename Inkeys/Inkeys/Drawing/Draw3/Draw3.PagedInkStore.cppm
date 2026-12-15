@@ -74,6 +74,12 @@ export namespace Inkeys::Drawing::Draw3
 		std::optional<PagedInkBoundaryIdentity> previousIntervalOnDisk;
 		// 仅 Append：改动前的页修订。worker 只在盘上确认修订等于它时续接，snapshot 只含这一笔。
 		uint64_t baseRevision = 0;
+		// 多屏 8：同一页其他设备的画布（pageGuid 相同，deviceGuid 必填、互不相同且不同于主画布）。snapshot 是主画布，
+		// 显式设备文件里其 deviceGuid 可空（取存储的主设备）。页元数据（页号、slideId、binding 等）以主画布为准。
+		// Full：主画布与全部设备画布一次写入（写前登记）；文件中该页有、请求中没有的设备画布写空版本替代。
+		// Clear：每个画布都以 Clear 结束，一次写入；边界与区间语义只作用于主画布，设备画布带各自的完整内容。
+		// Append：各设备段一次续接（写前登记），主画布 strokes 可空；某设备画布尚不在文件中时以 AppendBaseMismatch 交给整页写入。
+		std::vector<draw3::uink::Draw3UInkCanvasSnapshot> deviceSnapshots;
 	};
 
 	struct PagedInkLoadRequest
@@ -119,6 +125,9 @@ export namespace Inkeys::Drawing::Draw3
 		uint64_t prefixSkippedBlocks = 0;
 		uint64_t tailSkippedBlocks = 0;
 		std::optional<draw3::uink::Draw3UInkCanvasSnapshot> snapshot;
+		// 多屏 8：读取成功时为该页其他设备的画布（deviceGuid 已填，整页内容，不做边界裁剪；整页写入替代过的设备为空页）。
+		// 任一设备画布读不出则整页失败；有跳过块时整页标记 readDegraded。
+		std::vector<draw3::uink::Draw3UInkCanvasSnapshot> deviceSnapshots;
 		std::optional<draw3::uink::UInkReadStatus> readStatus;
 		std::optional<draw3::uink::UInkReadSummary> readSummary;
 		draw3::uink::Draw3UInkV11FallbackCounts fallbackCounts;
@@ -240,7 +249,24 @@ export namespace Inkeys::Drawing::Draw3
 		// 桌面暂存即使恢复关闭也会写入，worker 在登记前取当前开关。
 		bool (*recoveryEnabled)(void*) noexcept = nullptr;
 		void* recoveryEnabledContext = nullptr;
+		// 多屏 8：pageContext 为显式设备（implicitDevice = false）时的主设备；空时取 displays 的第一个。
+		// 文件头把主设备排在第一位。之后可用 SetDisplayDevices 更换设备表。
+		std::optional<draw3::uink::UInkGuid> primaryDevice;
 	};
+
+	// 多屏 8：崩溃恢复读出的一页。snapshot 是主画布（隐式设备；显式时为与 primary 相同的设备，缺省为文件头的
+	// 第一个设备，即写入时的主设备），deviceSnapshots 是同页其他设备的画布。
+	struct PagedInkRecoveredPage
+	{
+		draw3::uink::Draw3UInkCanvasSnapshot snapshot;
+		std::vector<draw3::uink::Draw3UInkCanvasSnapshot> deviceSnapshots;
+	};
+
+	// 把恢复读取（ReadUInkStoreFilePrefix / ReadUInkStoreFile）的各画布按页分组导入，页序按各页首次出现的位置。
+	// 主画布导入失败的页跳过；设备画布导入失败的单个画布跳过。
+	std::vector<PagedInkRecoveredPage> ImportPagedInkRecoveredPages(const draw3::uink::UInkReadResult& read,
+		const draw3::uink::Draw3UInkV11ImportOptions& options = {},
+		const std::optional<draw3::uink::UInkGuid>& primaryDevice = std::nullopt) noexcept;
 
 	// 仅供无窗口测试。
 	struct PagedInkStoreTestHook
@@ -293,6 +319,13 @@ export namespace Inkeys::Drawing::Draw3
 		PagedInkAdmission RotateFile(const draw3::uink::UInkGuid& pageGuid, uint64_t loadGeneration,
 			uint64_t clearGeneration = 0) noexcept;
 		void Close(PagedInkCloseMode mode = PagedInkCloseMode::Drain);
+		// 多屏 8：更换文件的显示器设备表（线程安全，绘制线程可调）。primary 须在 devices 中，文件头把它排在第一位。
+		// 与当前文件头不同时，worker 在下一个安全点（处理下一个写入之前，或空闲时）整文件重写：各页各设备画布按原内容
+		// 读出写进新文件（隐式设备的旧画布归主设备；文件里仍有画布、却不在新表中的设备按原几何保留），原子替换后
+		// 重新登记文件身份。还没有文件时只更新之后建文件用的设备表。重写失败时等下一次成功写入后的空闲或下一次调用再试，
+		// 期间涉及未登记设备的写入以 FileWriteFailed 失败（页保脏）。设备无效、primary 不在其中或已关闭时返回 false。
+		bool SetDisplayDevices(std::vector<draw3::uink::Draw3UInkDisplayDevice> devices,
+			draw3::uink::UInkGuid primary) noexcept;
 
 		std::wstring FilePath() const;
 		bool PersistenceEnabled() const noexcept;

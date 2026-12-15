@@ -48,6 +48,15 @@ namespace Inkeys::Drawing::Draw3
 	void ServiceInputOwnerRequests(std::chrono::milliseconds timeout, bool (*closing)() = nullptr);
 	bool RegisterEnvironmentTarget(const EnvironmentTarget& target) noexcept;
 	bool UnregisterEnvironmentTarget(const EnvironmentTarget& target) noexcept;
+	// 多屏 5：附属画布目标（主画布窗口对以外，每块在场屏一对窗口）。产品在副屏窗口对创建、销毁或移屏后整体发布当前集合，
+	// 白板期间发布的是副屏白板窗口（多屏 6）。空集合表示只有主目标（单屏、开关关闭、PPT 期间）。绘制线程在空闲边界接管。
+	bool SetSecondaryCanvasTargets(std::vector<SecondaryCanvasTarget> targets) noexcept;
+	// 发布版本与已生效版本（见 Host::SecondaryCanvasTargetsAppliedRevision）：销毁撤下的附属窗口前等已生效版本追上。
+	std::uint64_t SecondaryCanvasTargetsPublishedRevision() noexcept;
+	std::uint64_t SecondaryCanvasTargetsAppliedRevision() noexcept;
+	// 多屏 5：附属画布首帧呈现（true）/会话退休（false）通知，在绘制线程调用；传空清除，返回后不再有在途调用。
+	// generation 为该副屏 Drawpad 发布时的窗口代次，产品据此排除句柄复用后的迟到通知。
+	void SetSecondaryCanvasPresentedCallback(std::function<void(HWND drawpad, std::uint64_t generation, bool presented)> callback) noexcept;
 	bool StartProduct(const EnvironmentTarget& desktopTarget,
 		HostStyleCallbacks callbacks = {},
 		HostStartOptions options = {},

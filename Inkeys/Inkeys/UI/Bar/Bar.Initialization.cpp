@@ -75,14 +75,17 @@ bool BarUISetClass::InitializeStartupPlacement(Inkeys::UI::StartupPlacement plac
 void BarUISetClass::PublishDisplaySnapshot(
 	Inkeys::Display::SnapshotPtr snapshot) noexcept
 {
-	const auto* monitor = snapshot
-		? snapshot->Find(Inkeys::UI::Bar::PptSceneMonitor()) : nullptr;
-	if (!monitor && snapshot) monitor = snapshot->Primary();
-	if (!monitor) return;
-	const double desktopDockLine = Inkeys::Display::ResolveDesktopBottomDockLine(*monitor);
-	const bool protectBottomEdge = Inkeys::Display::ShouldProtectTaskbarBottomEdge(*monitor);
+	if (!snapshot) return;
 	{
+		// 场景屏在发布锁内解析：拖动/放映线程与显示订阅线程并发发布时，后写入者总是基于最新的场景选择。
 		lock_guard lock(pendingDisplayPublishMutex);
+		// 迟到回调可能携带更早代次的快照（缺少刚重连的屏），会误把场景身份清回主屏：一律以最新快照解析。
+		if (const auto latest = Inkeys::Display::GetSnapshot(); latest && latest->generation > snapshot->generation)
+			snapshot = latest;
+		const auto* monitor = Inkeys::UI::Bar::ResolveSceneMonitor(*snapshot);
+		if (!monitor) return;
+		const double desktopDockLine = Inkeys::Display::ResolveDesktopBottomDockLine(*monitor);
+		const bool protectBottomEdge = Inkeys::Display::ShouldProtectTaskbarBottomEdge(*monitor);
 		// 档位在发布锁内读取：渲染线程先写 applied 再发布，任何晚到的旧档计算都无法覆盖新档倍率。
 		const auto& sizeMetrics = ResolveBarSizeMetrics(NormalizeBarSizeMode(
 			barStyle.appliedSizeMode.load(memory_order_acquire)));

@@ -4,6 +4,7 @@
 #include "IdtConfiguration.h"
 #include "IdtDraw.h"
 #include "IdtPlug-in.h"
+#include "IdtMagnification.h"
 #include "Inkeys/Business/LegacyDrawState.hpp"
 #include "Inkeys/Business/PenToolState.hpp"
 #include "Inkeys/Business/PptSession.h"
@@ -12,6 +13,7 @@
 #include "Inkeys/Drawing/Draw3/Draw3.PresentationState.h"
 #include "Inkeys/Window/Window.Legacy.hpp"
 #include "Inkeys/Window/Window.DiagnosticSnapshot.h"
+#include "Inkeys/Helper/ShutdownSupervisor.h"
 
 #include <algorithm>
 #include <array>
@@ -34,6 +36,7 @@ import Inkeys.UI.Setting;
 import Inkeys.UI.Ppt;
 import Inkeys.UI.Freeze;
 import Inkeys.Window;
+import Inkeys.Display;
 import Inkeys.UI.Bar.A2;
 import Inkeys.Plugin.Policy;
 
@@ -447,6 +450,338 @@ namespace
 		std::scoped_lock lock(workspaceHandoffMutex);
 		return workspaceHandoff;
 	}
+	// 主画布窗口对的宿主屏（多屏 2）：PPT 工作区为放映窗口所在屏，否则为主屏；其他屏的画布窗口对由每屏窗口
+	// （多屏 5）各自覆盖所在屏。快照不可信（回退快照）或处于启动故障隔离子进程（窗口须留在屏外）时返回空，表示保持当前几何。
+	[[nodiscard]] Inkeys::Window::WorkspaceCanvasBounds ResolveCanvasHostBounds(Workspace workspace,
+		const std::optional<Inkeys::Business::PptSessionToken>& session) noexcept
+	{
+		if (Inkeys::Shutdown::IsAuthorizedStartupFailureChild()) return {};
+		const auto snapshot = Inkeys::Display::GetSnapshot();
+		if (!snapshot || snapshot->fallback) return {};
+		const Inkeys::Display::MonitorInfo* monitor = nullptr;
+		if (workspace == Workspace::Presentation && session && session->active && session->showWindow)
+			if (const HWND show = reinterpret_cast<HWND>(session->showWindow); IsWindow(show))
+				monitor = snapshot->Find(MonitorFromWindow(show, MONITOR_DEFAULTTONEAREST));
+		if (!monitor) monitor = snapshot->Primary();
+		if (!monitor) return {};
+		return { monitor->bounds.left, monitor->bounds.top, monitor->bounds.right, monitor->bounds.bottom };
+	}
+	// 多屏 5：副屏画布只在桌面工作区使用；PPT 放映（D10）、白板以及离开桌面的切换途中只保留主画布对。
+	[[nodiscard]] bool SecondaryCanvasesSuppressed(const WorkspaceHandoff& scene) noexcept
+	{
+		return scene.committed != Workspace::Desktop || (scene.pending && scene.desired != Workspace::Desktop)
+			|| Inkeys::UI::Bar::PptPresentationActive();
+	}
+	// 主画布对宿主屏以外的每块在场屏一对（复制模式同矩形只算一块）；开关关闭、回退快照或启动故障隔离子进程时为空。
+	[[nodiscard]] std::vector<Inkeys::Window::SecondaryCanvasRequest> ResolveSecondaryCanvasRequests(const WorkspaceHandoff& scene)
+	{
+		std::vector<Inkeys::Window::SecondaryCanvasRequest> desired;
+		if (!Inkeys::MultiMonitorDrawingEnabled() || Inkeys::Shutdown::IsAuthorizedStartupFailureChild()) return desired;
+		const auto snapshot = Inkeys::Display::GetSnapshot();
+		if (!snapshot || snapshot->fallback || snapshot->monitors.size() < 2) return desired;
+		// 切换途中取目的工作区的宿主屏（准备阶段会把主画布对移过去），否则取已提交工作区。
+		const Workspace hostWorkspace = scene.pending ? scene.desired : scene.committed;
+		std::optional<Inkeys::Business::PptSessionToken> session;
+		if (hostWorkspace == Workspace::Presentation) session = Inkeys::Business::CapturePptInputSession();
+		const auto host = ResolveCanvasHostBounds(hostWorkspace, session);
+		if (host.Empty()) return desired;
+		const RECT hostRect = host.Rect();
+		for (const auto& monitor : snapshot->monitors)
+		{
+			RECT overlap{};
+			if (monitor.identity.empty() || IntersectRect(&overlap, &monitor.bounds, &hostRect)) continue;
+			if (std::any_of(desired.begin(), desired.end(), [&](const Inkeys::Window::SecondaryCanvasRequest& item)
+				{ return EqualRect(&item.bounds, &monitor.bounds) != FALSE; })) continue;
+			desired.push_back({ monitor.identity, monitor.bounds });
+		}
+		return desired;
+	}
+	[[nodiscard]] bool SameSecondaryCanvasRequests(const std::vector<Inkeys::Window::SecondaryCanvasRequest>& left,
+		const std::vector<Inkeys::Window::SecondaryCanvasRequest>& right) noexcept
+	{
+		return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(),
+			[](const auto& a, const auto& b) { return a.identity == b.identity && EqualRect(&a.bounds, &b.bounds) && a.retiring == b.retiring; });
+	}
+	struct SecondaryCanvasRequestState
+	{
+		std::mutex mutex;
+		std::vector<Inkeys::Window::SecondaryCanvasRequest> requested;
+		Inkeys::Window::CommandReceipt receipt;
+		std::chrono::steady_clock::time_point requestedAt{};
+		bool requestedOnce = false;
+	} secondaryCanvasRequests;
+	// 最近一次成功发布给 Draw3 的附属目标。
+	struct PublishedSecondaryTarget
+	{
+		std::wstring identity;
+		RECT bounds{};
+		HWND primary = nullptr, auxiliary = nullptr;
+		std::uint64_t generation = 0;
+		bool whiteboard = false;
+		[[nodiscard]] bool operator==(const PublishedSecondaryTarget& other) const noexcept
+		{
+			return identity == other.identity && EqualRect(&bounds, &other.bounds) && primary == other.primary
+				&& auxiliary == other.auxiliary && generation == other.generation && whiteboard == other.whiteboard;
+		}
+	};
+	// 多屏 6 跟进：附属窗口（副屏画布对的 Drawpad、副屏白板）退休记账。窗口先从 Draw3 发布中撤出，记下撤出它的发布版本 R；
+	// Draw3 已生效版本追上 R（撤下的会话都已释放）且不在同一轮时才从请求中去掉、销毁。退休中的（HWND, 代次）不再发布，
+	// 同身份的新窗口要等旧窗口从窗口快照消失（销毁命令完成）后才请求创建。
+	struct SecondaryRetirement
+	{
+		std::wstring identity;
+		RECT bounds{};
+		HWND hwnd = nullptr;
+		std::uint64_t generation = 0;
+		bool whiteboard = false;
+		bool withdrawn = false;      // 已有不含它的发布（revision 有效）；否则仍在当前发布中，等下一次发布撤出
+		std::uint64_t revision = 0;
+		std::uint64_t iteration = 0; // 取得 revision 时的状态线程轮次
+	};
+	// 以下全部受 secondaryCanvasRequests.mutex 保护（显示回调、PPT 轮询与状态线程都会规划副屏画布对）。
+	struct SecondaryPublicationState
+	{
+		std::vector<PublishedSecondaryTarget> targets;
+		std::uint64_t host = 0;
+		bool valid = false;
+		std::uint64_t iteration = 0; // 状态线程每轮开头递增
+		std::vector<SecondaryRetirement> retirements;
+	} secondaryPublication;
+	[[nodiscard]] HWND SecondaryWindowHandle(const Inkeys::Window::SecondaryCanvasPair& pair) noexcept { return pair.drawpad; }
+	[[nodiscard]] HWND SecondaryWindowHandle(const Inkeys::Window::SecondaryWhiteboardWindow& window) noexcept { return window.hwnd; }
+	[[nodiscard]] bool SecondaryRetiring(HWND hwnd, std::uint64_t generation) noexcept
+	{
+		const auto& entries = secondaryPublication.retirements;
+		return std::any_of(entries.begin(), entries.end(),
+			[&](const SecondaryRetirement& item) { return item.hwnd == hwnd && item.generation == generation; });
+	}
+	[[nodiscard]] bool SecondaryReleased(const SecondaryRetirement& item) noexcept
+	{
+		return item.withdrawn && item.iteration < secondaryPublication.iteration
+			&& Inkeys::Drawing::Draw3::SecondaryCanvasTargetsAppliedRevision() >= item.revision;
+	}
+	// 由期望集合与窗口快照得出发给窗口服务的请求：不再期望或移屏失败的窗口转入退休；未释放的退休窗口以 retiring 项
+	// 原样留住（隐藏、不移屏），已释放的从请求中去掉（销毁）；身份仍被旧窗口占着的期望项本轮不建。
+	template <typename Window>
+	[[nodiscard]] std::vector<Inkeys::Window::SecondaryCanvasRequest> PlanSecondaryRequests(bool whiteboard,
+		const std::vector<Inkeys::Window::SecondaryCanvasRequest>& desired, const std::vector<Window>& windows)
+	{
+		auto& state = secondaryPublication;
+		auto& retirements = state.retirements;
+		// 旧窗口已从快照消失（销毁完成，或窗口服务兜底退休）：出列，同身份此后可以新建。
+		std::erase_if(retirements, [&](const SecondaryRetirement& item)
+		{
+			return item.whiteboard == whiteboard && std::none_of(windows.begin(), windows.end(), [&](const Window& window)
+				{ return SecondaryWindowHandle(window) == item.hwnd && window.generation == item.generation; });
+		});
+		for (const auto& window : windows)
+		{
+			const HWND hwnd = SecondaryWindowHandle(window);
+			if (SecondaryRetiring(hwnd, window.generation)) continue;
+			if (!window.geometryFailed && std::any_of(desired.begin(), desired.end(),
+				[&](const Inkeys::Window::SecondaryCanvasRequest& item) { return item.identity == window.identity; })) continue;
+			// 不在当前发布中：最近一次发布已不含它（或从未发布），以当前发布版本为 R。
+			const bool published = std::any_of(state.targets.begin(), state.targets.end(),
+				[&](const PublishedSecondaryTarget& target) { return target.primary == hwnd && target.generation == window.generation; });
+			retirements.push_back({ window.identity, window.bounds, hwnd, window.generation, whiteboard, !published,
+				published ? 0 : Inkeys::Drawing::Draw3::SecondaryCanvasTargetsPublishedRevision(), state.iteration });
+		}
+		std::vector<Inkeys::Window::SecondaryCanvasRequest> request;
+		for (const auto& item : retirements)
+			if (item.whiteboard == whiteboard && !SecondaryReleased(item))
+				request.push_back({ item.identity, item.bounds, true });
+		for (const auto& item : desired)
+			if (std::none_of(retirements.begin(), retirements.end(),
+				[&](const SecondaryRetirement& old) { return old.whiteboard == whiteboard && old.identity == item.identity; }))
+				request.push_back(item);
+		return request;
+	}
+	// 多屏 5：按当前显示快照与工作区请求副屏画布窗口对；只入队不等待，可在显示快照回调中调用。
+	// 期望未变且已达成（或仍在执行）时不重发；同一期望失败或未达成时每秒最多重发一次。
+	void UpdateSecondaryCanvasPairs() noexcept
+	{
+		try
+		{
+			// 显示回调、PPT 轮询与状态线程都会调用：读工作区、更新抑制、发出期望集合放在同一临界区，
+			// 先读到旧工作区的调用不能在后读到新工作区的调用之后覆盖抑制状态或期望集合。
+			std::scoped_lock lock(secondaryCanvasRequests.mutex);
+			const auto scene = ReadWorkspaceHandoff();
+			auto& service = Inkeys::Window::GetService();
+			service.SetSecondaryCanvasesSuppressed(SecondaryCanvasesSuppressed(scene));
+			const auto pairs = service.SecondaryCanvasPairs();
+			// 多屏 6 跟进：不再期望或移屏失败的窗口对先退休（隐藏并撤出发布），Draw3 确认释放后才销毁。
+			auto desired = PlanSecondaryRequests(false, ResolveSecondaryCanvasRequests(scene), pairs);
+			auto& state = secondaryCanvasRequests;
+			const auto phase = state.receipt.Phase();
+			const bool pending = phase == Inkeys::Window::CommandPhase::Queued || phase == Inkeys::Window::CommandPhase::Executing;
+			const bool same = state.requestedOnce && SameSecondaryCanvasRequests(desired, state.requested);
+			if (same && pending) return;
+			if (!pending)
+			{
+				// 多屏 9：主放大镜存在时，缺放大镜的副屏对也算未达成，按既有节奏重发让窗口服务补建。
+				const bool magnifierExpected = service.Handle(Inkeys::Window::WindowRole::MagnifierHost) != nullptr;
+				const bool satisfied = pairs.size() == desired.size() && std::all_of(desired.begin(), desired.end(),
+					[&](const Inkeys::Window::SecondaryCanvasRequest& item)
+					{
+						return std::any_of(pairs.begin(), pairs.end(), [&](const Inkeys::Window::SecondaryCanvasPair& pair)
+							{ return pair.identity == item.identity && EqualRect(&pair.bounds, &item.bounds) && pair.retiring == item.retiring
+								&& (item.retiring || (!pair.geometryFailed && (!magnifierExpected || pair.magnifierHost))); });
+					});
+				if (satisfied)
+				{
+					state.requested = std::move(desired);
+					state.requestedOnce = true;
+					return;
+				}
+			}
+			const auto now = std::chrono::steady_clock::now();
+			if (same && now - state.requestedAt < std::chrono::seconds(1)) return;
+			// 多屏 9：增删、移屏副屏窗口前定格必须完全退出——拓扑变化时先请求退出定格，再等协调线程处理完全部请求、
+			// 确认各屏放大镜都已撤下后才发出请求，避免窗口线程销毁控件时协调线程仍向它提交源矩形。
+			// 同一期望的重发同样要过这道检查（但不重复退出定格）。
+			if (!same && Inkeys::UI::Freeze::IsActive())
+				(void)Inkeys::UI::Freeze::DeactivateIfRevision(Inkeys::UI::Freeze::Snapshot().revision);
+			if (Inkeys::UI::Freeze::IsActive() || !MagnifierGroupIdleAndConcealed()) return;
+			state.receipt = service.RequestSecondaryCanvasPairs(desired);
+			state.requested = std::move(desired);
+			state.requestedAt = now;
+			state.requestedOnce = true;
+		}
+		catch (...) {}
+	}
+	// 多屏 6：白板已提交且不在切换中时，副屏白板替代桌面画布对成为 Draw3 附属目标（二者从不同时发布）。
+	[[nodiscard]] bool SecondaryWhiteboardsActive(const WorkspaceHandoff& scene) noexcept
+	{
+		return scene.committed == Workspace::Whiteboard && !scene.pending;
+	}
+	// 主白板所在屏（主屏）以外的每块在场屏一个副屏白板；开关关闭、单屏或回退快照时为空。
+	[[nodiscard]] std::vector<Inkeys::Window::SecondaryCanvasRequest> ResolveSecondaryWhiteboardRequests(const WorkspaceHandoff& scene) noexcept
+	{
+		try { return SecondaryWhiteboardsActive(scene) ? ResolveSecondaryCanvasRequests(scene) : std::vector<Inkeys::Window::SecondaryCanvasRequest>{}; }
+		catch (...) { return {}; }
+	}
+	// 多屏 5/6：把附属目标整体发布给 Draw3。白板期间发布期望集合内的副屏白板（Whiteboard/OpaqueWindow）；
+	// 否则发布桌面画布对（PPT 与切换途中为空集合，与原来一致）。只由状态线程调用；内容或 Host 代次变化时才发布。
+	// 多屏 6 跟进：退休中（含移屏失败）的（HWND, 代次）一律不发布；发布成功后给本次撤下的退休窗口记下发布版本 R。
+	void PublishSecondaryCanvasTargets(std::uint64_t hostGeneration, const WorkspaceHandoff& scene,
+		const std::vector<Inkeys::Window::SecondaryCanvasRequest>& whiteboardDesired) noexcept
+	{
+		try
+		{
+			// 与规划共用一把锁：标记退休与“撤出它的发布版本”必须对应同一份发布记录。
+			std::scoped_lock lock(secondaryCanvasRequests.mutex);
+			auto& state = secondaryPublication;
+			auto& service = Inkeys::Window::GetService();
+			const auto publishable = [](HWND hwnd, std::uint64_t generation, bool retiring, bool geometryFailed)
+			{ return !retiring && !geometryFailed && !SecondaryRetiring(hwnd, generation); };
+			std::vector<PublishedSecondaryTarget> next;
+			if (SecondaryWhiteboardsActive(scene))
+			{
+				for (const auto& board : service.SecondaryWhiteboards())
+					if (publishable(board.hwnd, board.generation, board.retiring, board.geometryFailed)
+						&& std::any_of(whiteboardDesired.begin(), whiteboardDesired.end(),
+							[&](const Inkeys::Window::SecondaryCanvasRequest& item) { return item.identity == board.identity; }))
+						next.push_back({ board.identity, board.bounds, board.hwnd, nullptr, board.generation, true });
+			}
+			else if (!SecondaryCanvasesSuppressed(scene))
+				for (const auto& pair : service.SecondaryCanvasPairs())
+					if (publishable(pair.drawpad, pair.generation, pair.retiring, pair.geometryFailed))
+						next.push_back({ pair.identity, pair.bounds, pair.drawpad, pair.presentation, pair.generation, false });
+			if (state.valid && state.host == hostGeneration && next == state.targets) return;
+			using namespace Inkeys::Drawing::Draw3;
+			const auto stampWithdrawn = [&state]
+			{
+				const auto revision = SecondaryCanvasTargetsPublishedRevision();
+				for (auto& item : state.retirements)
+					if (!item.withdrawn) { item.withdrawn = true; item.revision = revision; item.iteration = state.iteration; }
+			};
+			std::vector<SecondaryCanvasTarget> targets;
+			targets.reserve(next.size());
+			for (const auto& item : next)
+				targets.push_back({ item.identity, item.whiteboard
+					? EnvironmentTarget{ Bridge::Workspace::Whiteboard, item.primary, nullptr, TargetPresentationKind::OpaqueWindow, item.generation }
+					: EnvironmentTarget{ Bridge::Workspace::Desktop, item.primary, item.auxiliary, TargetPresentationKind::TransparentOverlay, item.generation },
+					item.bounds });
+			if (!SetSecondaryCanvasTargets(std::move(targets)))
+			{
+				// 下一轮重试发布。Host 未运行时不存在附属会话（已生效版本即发布版本）：按“已全部撤出”记账；
+				// Host 仍在运行（产品正在停止）时 Draw3 可能仍持有上次发布的目标，记录保持不变，等它停下。
+				state.valid = false;
+				if (!ProductHost().Running())
+				{
+					state.targets.clear();
+					stampWithdrawn();
+				}
+				return;
+			}
+			Inkeys::Log::Info(Inkeys::Log::Module::Window, "副屏附属目标已发布 kind={} count={} host={}",
+				SecondaryWhiteboardsActive(scene) ? "whiteboard" : "desktop", next.size(), hostGeneration);
+			state.targets = std::move(next);
+			state.host = hostGeneration;
+			state.valid = true;
+			// 等待撤出的退休窗口都不在本次发布中：记下本次版本 R，Draw3 已生效版本追上 R 后才销毁。
+			stampWithdrawn();
+		}
+		catch (...) {}
+	}
+	// 副屏白板请求记录（去重与重发节奏同副屏画布对；受 secondaryCanvasRequests.mutex 保护）。
+	struct SecondaryWhiteboardRequestState
+	{
+		std::vector<Inkeys::Window::SecondaryCanvasRequest> requested;
+		Inkeys::Window::CommandReceipt receipt;
+		std::chrono::steady_clock::time_point requestedAt{};
+		bool requestedOnce = false;
+	} secondaryWhiteboardRequests;
+	// 多屏 6：按期望集合请求副屏白板窗口（只入队不等待）。不再期望（离开白板、候选重建、拔屏）或移屏失败的窗口
+	// 先退休：隐藏并撤出 Draw3 发布，Draw3 确认释放后才销毁（见 PlanSecondaryRequests）。
+	void UpdateSecondaryWhiteboards(const std::vector<Inkeys::Window::SecondaryCanvasRequest>& desired) noexcept
+	{
+		try
+		{
+			std::scoped_lock lock(secondaryCanvasRequests.mutex);
+			auto& state = secondaryWhiteboardRequests;
+			auto& service = Inkeys::Window::GetService();
+			const auto windows = service.SecondaryWhiteboards();
+			const auto request = PlanSecondaryRequests(true, desired, windows);
+			const auto phase = state.receipt.Phase();
+			const bool pending = phase == Inkeys::Window::CommandPhase::Queued || phase == Inkeys::Window::CommandPhase::Executing;
+			const bool same = state.requestedOnce && SameSecondaryCanvasRequests(request, state.requested);
+			if (same && pending) return;
+			if (!pending)
+			{
+				const bool satisfied = windows.size() == request.size() && std::all_of(request.begin(), request.end(),
+					[&](const Inkeys::Window::SecondaryCanvasRequest& item)
+					{
+						return std::any_of(windows.begin(), windows.end(), [&](const Inkeys::Window::SecondaryWhiteboardWindow& window)
+							{ return window.identity == item.identity && EqualRect(&window.bounds, &item.bounds)
+								&& window.retiring == item.retiring && (item.retiring || !window.geometryFailed); });
+					});
+				if (satisfied)
+				{
+					state.requested = request;
+					state.requestedOnce = true;
+					return;
+				}
+			}
+			const auto now = std::chrono::steady_clock::now();
+			if (same && now - state.requestedAt < std::chrono::seconds(1)) return;
+			state.receipt = service.RequestSecondaryWhiteboards(request);
+			state.requested = request;
+			state.requestedAt = now;
+			state.requestedOnce = true;
+		}
+		catch (...) {}
+	}
+	// 状态线程每轮开头调用：推进退休判定的轮次（同一轮内撤出的窗口不会在该轮销毁）。
+	void AdvanceSecondaryIteration() noexcept
+	{
+		try
+		{
+			std::scoped_lock lock(secondaryCanvasRequests.mutex);
+			++secondaryPublication.iteration;
+		}
+		catch (...) {}
+	}
 	void ProjectWorkspaceHandoffLocked() noexcept
 	{
 		whiteboardInputEpoch.store(workspaceHandoff.revision, std::memory_order_release);
@@ -735,6 +1070,10 @@ namespace
 		state.cursorSettings.highlightDotFillOpacity = CursorModel::NormalizeCursorOpacityPercent(
 			CursorModel::CursorStyle::HighlightDot, cursor.HighlightDotFillOpacity.load());
 		state.widthDip = GetPenWidthMetrics(stateMode).resolvedWidthDip;
+		// 多屏 5：同时下发笔宽选择与族别，Draw3 在跨屏画布上按落笔屏的上下文重新解析预设宽度。
+		state.penWidthSelection = GetPenWidthSelection(stateMode);
+		state.penWidthFamily = GetPenWidthFamily(stateMode);
+		state.penWidthSelectionKnown = true;
 		state.colorRgba = ColorRefToRgba(GetPenColor(stateMode));
 		state.shapeTool = GetShapeToolSpec(stateMode);
 		state.shapeStyle = GetShapeStyle(stateMode);
@@ -1690,6 +2029,45 @@ WorkspaceSceneSnapshot GetWorkspaceSceneSnapshot() noexcept
 	};
 	return { project(scene.desired), project(scene.committed),
 		scene.revision, scene.pending, scene.minimized, scene.committedMinimized };
+}
+
+void RequestCanvasHostFollow() noexcept
+{
+	// 多屏 5：显示变化与 PPT 轮询同时让副屏画布窗口对跟随（只入队，不在回调里操作 HWND）。
+	UpdateSecondaryCanvasPairs();
+	// 显示快照回调只投递请求：按已提交工作区计算宿主屏，与画布当前几何不同时异步移屏，执行前再核对目标未变。
+	// 工作区切换进行中不跟随：切换每轮按最新快照重算策略里的宿主屏，由准备阶段移屏。
+	try
+	{
+		const auto resolve = []
+		{
+			const auto scene = ReadWorkspaceHandoff();
+			if (scene.pending) return Inkeys::Window::WorkspaceCanvasBounds{};
+			std::optional<Inkeys::Business::PptSessionToken> session;
+			if (scene.committed == Workspace::Presentation) session = Inkeys::Business::CapturePptInputSession();
+			return ResolveCanvasHostBounds(scene.committed, session);
+		};
+		const auto target = resolve();
+		if (target.Empty()) return;
+		auto& service = Inkeys::Window::GetService();
+		// 定格画面来自移屏前的取景范围：几何将变化时先退出定格，避免旧画面显示在新位置。
+		const auto deactivateFreezeIfMoving = [&]
+		{
+			if (Inkeys::UI::Freeze::IsActive())
+				(void)Inkeys::UI::Freeze::DeactivateIfRevision(Inkeys::UI::Freeze::Snapshot().revision);
+		};
+		const HWND drawpad = service.Handle(Inkeys::Window::WindowRole::Drawpad);
+		const HWND presentation = service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation);
+		const RECT bounds = target.Rect();
+		RECT current{}, auxiliary{};
+		if (!drawpad || !GetWindowRect(drawpad, &current)) return;
+		const bool auxiliaryMatches = !presentation || (GetWindowRect(presentation, &auxiliary) && EqualRect(&auxiliary, &bounds));
+		if (EqualRect(&current, &bounds) && auxiliaryMatches) return;
+		deactivateFreezeIfMoving();
+		(void)service.RequestSetBounds(Inkeys::Window::WindowRole::Drawpad, bounds,
+			[resolve, target] { return resolve() == target; });
+	}
+	catch (...) {}
 }
 
 CommittedWorkspaceStateSnapshot GetCommittedWorkspaceStateSnapshot()
@@ -4883,6 +5261,8 @@ namespace Inkeys::Drawing::Draw3
 		WhiteboardWindowIdentity retired;
 		std::uint64_t replied = 0;
 		std::optional<WorkspaceHandoff> recreationRetry;
+		// 多屏 6 跟进：提交前等副屏白板退休的截止时刻（见 PollHost 的 Committed 分支）。
+		std::optional<std::chrono::steady_clock::time_point> secondaryRetireDeadline;
 		using LogClock = std::chrono::steady_clock;
 		LogClock::time_point logStarted;
 		Bridge::Workspace logSource = Bridge::Workspace::Desktop;
@@ -5254,6 +5634,17 @@ namespace Inkeys::Drawing::Draw3
 			case Step::Committed:
 				if (!status.retirementPending)
 				{
+					// 多屏 6 跟进：候选提交与关闭都会连带销毁挂在旧主白板下的副屏白板。此时期望集合已为空（重建中或离开途中），
+					// 状态线程每轮先撤出发布、待 Draw3 确认释放后销毁；这里等它们全部退休再提交，超时才交给窗口层兜底销毁。
+					if ((recreate || (!entering && !minimize)) && !service.SecondaryWhiteboards().empty())
+					{
+						const auto now = std::chrono::steady_clock::now();
+						if (!secondaryRetireDeadline) secondaryRetireDeadline = now + std::chrono::seconds(2);
+						if (now < *secondaryRetireDeadline) break;
+						Log::Warn(Log::Module::Window, "[WhiteboardWindow] secondary whiteboards not retired before commit tx={} count={}",
+							request.id, service.SecondaryWhiteboards().size());
+					}
+					secondaryRetireDeadline.reset();
 					request.destination = status.destination;
 					Dispatch({recreate ? Candidate(WhiteboardCandidateAction::Commit) : Native(Action::Commit)}, [this](bool ok)
 					{
@@ -5363,6 +5754,7 @@ namespace Inkeys::Drawing::Draw3
 		s.replied = 0;
 		s.retryPlainWindow = s.plainWindow = s.externalFreezeClosed = false;
 		s.windowStep.reset();
+		s.secondaryRetireDeadline.reset();
 		s.result = Result::Pending;
 		if (s.retryDestroy && s.entering)
 		{
@@ -5436,6 +5828,21 @@ void StateMonitoring()
 		snapshot = ProductRuntimeSnapshot();
 		const bool runtimeChanged = snapshot.runtimeRevision != runtimeRevision;
 		runtimeRevision = snapshot.runtimeRevision;
+		// 多屏 5：工作区或宿主屏变化后副屏画布窗口对随之增删（PPT/白板期间隐藏），再把当前集合发布给 Draw3。
+		// 放在各分支之前：切换开始的这一轮即标记隐藏，窗口 owner 在执行准备命令的同一轮末尾收敛。
+		// 多屏 6 跟进：每轮先规划（转入退休、销毁已确认释放的窗口），再发布（撤出退休窗口并记下版本）；
+		// 撤出与销毁至少相隔一轮，且销毁要等 Draw3 已生效版本追上撤出它的版本。
+		AdvanceSecondaryIteration();
+		UpdateSecondaryCanvasPairs();
+		{
+			// 多屏 6：白板已提交时副屏白板替代桌面画布对。
+			// 白板候选重建（换掉无重定向位）期间先撤出并退休挂在旧白板下的副屏，重建完成后按新白板重新请求。
+			const auto scene = ReadWorkspaceHandoff();
+			const auto whiteboardDesired = rebuildingBoard ? std::vector<Inkeys::Window::SecondaryCanvasRequest>{}
+				: ResolveSecondaryWhiteboardRequests(scene);
+			UpdateSecondaryWhiteboards(whiteboardDesired);
+			PublishSecondaryCanvasTargets(snapshot.hostGeneration, scene, whiteboardDesired);
+		}
 		if (rebuildingBoard)
 		{
 			rebuildingBoard = whiteboardSwitch.Tick() == WhiteboardEnvironmentSwitch::Result::Pending;
@@ -5575,6 +5982,26 @@ void StateMonitoring()
 				if (returningPptEpoch != request.revision) continue;
 				switchRequest.presentation = returningPptPage;
 			}
+			if (request.desired != Workspace::Whiteboard)
+			{
+				// 多屏 2：离开白板前先把（隐藏中的）画布窗口对移到目标工作区的宿主屏（PPT 为放映屏），
+				// 目标首帧按新几何准备；SetBounds 自带成对回滚，失败时本轮重试。
+				std::optional<Inkeys::Business::PptSessionToken> session;
+				if (request.desired == Workspace::Presentation) session = Inkeys::Business::CapturePptInputSession();
+				const auto host = ResolveCanvasHostBounds(request.desired, session);
+				const HWND drawpad = service.Handle(WindowRole::Drawpad);
+				const HWND auxiliary = service.Handle(WindowRole::DrawpadPresentation);
+				RECT primary{}, presentation{};
+				const RECT target = host.Rect();
+				if (!host.Empty() && drawpad && auxiliary && GetWindowRect(drawpad, &primary) && GetWindowRect(auxiliary, &presentation)
+					&& (!EqualRect(&primary, &target) || !EqualRect(&presentation, &target))
+					&& !service.SetBounds(WindowRole::Drawpad, target))
+				{
+					// 计入原生准备的退避与失败预算，持续失败时按既有通知与重试处理，不让返回请求无限挂起。
+					FailWorkspaceRequest(request.revision, WorkspaceFailureKind::NativePrepare);
+					continue;
+				}
+			}
 			{
 				// 只恢复工具，工作区及页面由 S2 绘制线程在 T2 发布。
 				std::scoped_lock lock(stateModeTransitionMutex);
@@ -5706,13 +6133,15 @@ void StateMonitoring()
 		const bool protectedExit = request.desired != Workspace::Whiteboard &&
 			Draw3RecoveryNeedsUiRelease(snapshot, desired);
 		const bool safeRelease = stoppedOrFatalSafetyExit || protectedExit;
-		const WorkspaceWindowPolicy policy{ request.revision, false,
+		WorkspaceWindowPolicy policy{ request.revision, false,
 			desired.selectionMode, basicControl || safeRelease || (
 				desired.selectionMode && snapshot.workspace == request.desired &&
 				!Inkeys::Drawing::Draw3::DrawpadHasVisibleContent(snapshot.currentPageHasContent, snapshot.laserVisible) &&
 				snapshot.auxiliaryFullFrameClean
 				&& Inkeys::Drawing::Draw3::HostModeUsesAuxiliarySelection(snapshot.presentationMode)), false,
 			Inkeys::Drawing::Draw3::HostModeUsesAuxiliarySelection(snapshot.presentationMode) };
+		// 准备阶段把画布窗口对移到目标工作区的宿主屏（PPT 为放映屏）；显示变化使策略不同，会取消并重新准备。
+		policy.canvasBounds = ResolveCanvasHostBounds(request.desired, preparedSession);
 		const auto nativeGuard = [epoch = request.revision, safeRelease, expected = snapshot.recovery,
 			revision = desired.revision, generation = snapshot.hostGeneration, request, desired, preparedSession]() noexcept
 		{

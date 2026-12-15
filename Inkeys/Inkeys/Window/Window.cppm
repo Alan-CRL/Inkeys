@@ -192,6 +192,14 @@ export namespace Inkeys::Window
 		std::uint64_t primaryGeneration, auxiliaryGeneration;
 	};
 
+	// 画布窗口对应覆盖的屏幕矩形（物理像素）；全 0 表示保持当前几何。
+	struct WorkspaceCanvasBounds
+	{
+		LONG left = 0, top = 0, right = 0, bottom = 0;
+		[[nodiscard]] bool Empty() const noexcept { return right <= left || bottom <= top; }
+		[[nodiscard]] RECT Rect() const noexcept { return { left, top, right, bottom }; }
+		bool operator==(const WorkspaceCanvasBounds&) const = default;
+	};
 	struct WorkspaceWindowPolicy
 	{
 		std::uint64_t revision = 0;
@@ -201,6 +209,8 @@ export namespace Inkeys::Window
 		bool minimized = false;
 		// 主呈现实际为 ULW 时为 false：桌面/PPT 选择态由穿透的 Drawpad 承担，交接不显示辅助前置窗。
 		bool auxiliarySelection = true;
+		// 目标工作区的画布宿主屏（桌面为主屏，PPT 为放映屏）；准备阶段把画布窗口对移到这里。
+		WorkspaceCanvasBounds canvasBounds{};
 		bool operator==(const WorkspaceWindowPolicy&) const = default;
 	};
 	struct WorkspaceWindowSurface
@@ -446,6 +456,8 @@ export namespace Inkeys::Window
 		std::function<WhiteboardCursor(WhiteboardPointer, bool)> whiteboardCursor;
 		std::function<void(HWND, RECT, UINT)> whiteboardGeometryChanged;
 		std::function<void(WhiteboardIntentEvent)> whiteboardIntent;
+		// 多屏 5：按本规格复制创建副屏画布窗口时代替 created 调用（不重复主画布的句柄发布与启动握手）。
+		std::function<void(HWND)> secondaryCanvasCreated;
 	};
 
 	enum class CommandPhase { Queued, Executing, Committed, Rejected, Expired, Cancelled };
@@ -509,6 +521,45 @@ export namespace Inkeys::Window
 		std::uint64_t published = 0, coalesced = 0, stale = 0, executed = 0;
 		std::uint64_t boundsChanges = 0, visibilityChanges = 0, promotes = 0;
 		std::size_t queueDepth = 0, maxQueueDepth = 0;
+	};
+
+	// 多屏 5：主画布窗口对以外每块在场屏一对副屏画布窗口（旁表记录，不占角色槽）。
+	// identity 为显示器身份（Inkeys.Display），bounds 为该屏的虚拟桌面物理像素矩形。
+	struct SecondaryCanvasRequest
+	{
+		std::wstring identity;
+		RECT bounds{};
+		// 退休中：已有同身份窗口则原样保留并隐藏（不移屏、不补建放大镜），没有则不新建。
+		// 产品在 Draw3 确认释放前用它留住窗口，确认后从请求中去掉才销毁。
+		bool retiring = false;
+	};
+	struct SecondaryCanvasPair
+	{
+		std::wstring identity;
+		RECT bounds{};
+		HWND drawpad = nullptr;
+		HWND presentation = nullptr;
+		// 副屏 Drawpad 的窗口代次，与主目标使用 WindowGeneration(Drawpad) 同义。
+		std::uint64_t generation = 0;
+		// 多屏 9：该屏的定格放大镜宿主与控件（主放大镜存在时随画布对一并建、移、销毁；建窗失败时为空）。
+		HWND magnifierHost = nullptr;
+		HWND magnifierChild = nullptr;
+		// 放大镜宿主的窗口代次：定格步骤在 owner 线程执行前按（宿主, 代次）核对身份。
+		std::uint64_t magnifierGeneration = 0;
+		// 退休中（见 SecondaryCanvasRequest::retiring）或移屏失败（保留旧窗口、按旧几何隐藏）：都不显示，产品须撤出发布后再销毁重建。
+		bool retiring = false;
+		bool geometryFailed = false;
+	};
+	// 多屏 6：主白板以外每块在场屏一个副屏白板窗口（旁表记录，不占角色槽）。窗口以主白板为 owner，
+	// 无任务栏按钮、不激活；generation 为该窗口代次，Draw3 目标与首帧回报都按它核对。
+	struct SecondaryWhiteboardWindow
+	{
+		std::wstring identity;
+		RECT bounds{};
+		HWND hwnd = nullptr;
+		std::uint64_t generation = 0;
+		bool retiring = false;       // 同 SecondaryCanvasPair
+		bool geometryFailed = false;
 	};
 
 	// 回执只持有独立完成状态；Service 停止后仍可确认超时命令是否已经退休。
@@ -631,6 +682,37 @@ export namespace Inkeys::Window
 			DrawpadSurfaceVisibility visibility,
 			std::function<bool()> stillDesired = {}, std::optional<DrawpadSurfaceHandoff> handoff = {});
 		[[nodiscard]] bool SetBounds(WindowRole role, const RECT& bounds, std::function<bool()> stillDesired = {});
+		// 只入队、不等待也不在 owner 线程内联执行：供显示快照回调等不得直接操作 HWND 的场合；执行前再核对 stillDesired。
+		[[nodiscard]] bool RequestSetBounds(WindowRole role, const RECT& bounds, std::function<bool()> stillDesired = {});
+		// 多屏 5：在 overlay owner 线程按显示器身份增删、移屏副屏画布窗口对。只入队不等待（可在显示快照回调中调用），
+		// 新请求取代仍在排队的旧请求。窗口照抄主画布对规格，两窗都以主 DrawpadPresentation 为 owner。
+		// 移屏失败时保留旧窗口（标记 geometryFailed 并隐藏）、回执失败，不直接销毁：销毁前须由产品先从 Draw3 撤出。
+		[[nodiscard]] CommandReceipt RequestSecondaryCanvasPairs(std::vector<SecondaryCanvasRequest> desired);
+		// 任意线程：owner 线程最近一次发布的副屏画布窗口对。
+		[[nodiscard]] std::vector<SecondaryCanvasPair> SecondaryCanvasPairs() const;
+		// PPT 放映、白板或工作区切换期间隐藏全部副屏画布（D10）；只记值并唤醒 owner，任意线程可调用。
+		void SetSecondaryCanvasesSuppressed(bool suppressed) noexcept;
+		// 副屏 Drawpad 首帧已呈现。带重定向表面的窗口（非分层且无 NOREDIRECTIONBITMAP）此后才允许显示。
+		// generation 为该副屏 Drawpad 的窗口代次（SecondaryCanvasPair::generation）；与当前快照不符的通知忽略。
+		void SetSecondaryCanvasPresented(HWND drawpad, std::uint64_t generation, bool presented) noexcept;
+		// 副屏 Drawpad 的扩展样式（Draw3 呈现会话用），在其 owner 线程执行；不是副屏 Drawpad 时返回 false。
+		[[nodiscard]] bool SetSecondaryExtendedStyleFlags(HWND drawpad, DWORD setMask, DWORD clearMask);
+		// 多屏 9：在 owner 线程显示或隐藏某副屏的定格放大镜宿主与控件（定格事务用，与主放大镜的 Show/Hide 对应）。
+		// 执行前核对（宿主, 代次）仍是当前副屏放大镜；显示前把宿主排在该屏画布对下层窗口之下并核对，失败时保持隐藏。
+		// 不是当前副屏放大镜宿主时返回 false；白板或退出期间拒绝显示。
+		[[nodiscard]] bool SetSecondaryMagnifierVisible(HWND host, std::uint64_t generation, bool visible);
+		// 多屏 9：在 owner 线程对副屏放大镜执行一步定格操作（透明度、过滤表、源矩形、同步重绘），执行前同样核对身份。
+		// operation 收到 (宿主, 控件)，返回该步是否成功；身份不符时不调用并返回 false。
+		[[nodiscard]] bool RunSecondaryMagnifierStep(HWND host, std::uint64_t generation, std::function<bool(HWND, HWND)> operation);
+		// 多屏 6：在 overlay owner 线程按显示器身份增删、移屏副屏白板窗口。只入队不等待，新请求取代排队中的旧请求。
+		// owner 为当前主白板；没有主白板时只销毁。WS_EX_NOREDIRECTIONBITMAP 与主白板一致，窗口过程与主白板规格相同。
+		// 退休项与移屏失败的处理同 RequestSecondaryCanvasPairs。
+		[[nodiscard]] CommandReceipt RequestSecondaryWhiteboards(std::vector<SecondaryCanvasRequest> desired);
+		// 任意线程：owner 线程最近一次发布的副屏白板窗口。
+		[[nodiscard]] std::vector<SecondaryWhiteboardWindow> SecondaryWhiteboards() const;
+		// Draw3 首帧回报（任意线程）：副屏白板窗口只在其当前代次报告首帧后才随主白板显示，不豁免无重定向表面的窗口。
+		// 与当前快照（句柄与代次）不符的通知忽略。
+		void SetSecondaryWhiteboardPresented(HWND hwnd, std::uint64_t generation, bool presented) noexcept;
 		// 这些入口仅 try-copy 固定快照，返回 0/nullopt 时调用方保留候选并 Retry。
 		[[nodiscard]] SurfacePresentationLease TryAcquirePresentationLease(WindowRole first, WindowRole second = WindowRole::Count) noexcept;
 		[[nodiscard]] std::uint64_t PublishCandidate(const WindowCandidate& candidate);

@@ -13,11 +13,13 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 #include <windows.h>
 #include "Draw3.Bridge.h"
 #include "Draw3.HiddenWindowTest.h"
 #include "Draw3.EnvironmentTransaction.h"
 #include "Draw3.EnvironmentTarget.h"
+#include "Draw3.DeviceJournal.h"
 #include <functional>
 #include "Draw3.Recovery.h"
 #include "Draw3.HapticRequest.h"
@@ -188,10 +190,15 @@ export namespace Inkeys::Drawing::Draw3
 		void* recoveryContext = nullptr;
 		// 崩溃恢复的桌面区间装入：绘制线程空闲时取走待装入的快照（只读原子量后才加锁），装入后回报结果。
 		// 第三个参数：上一区间（desktop\ 下最近一次 Clear 的快照，可空），装入后作为跨 Clear 撤回点。
+		// 第四个参数（多屏 8）：同页其他设备（副屏）的画布。
+		// 第五个参数：文件头登记的显示器设备（含本次不在场的屏），装入前先登记，副屏画布才能写回本进程文件。
 		bool (*takeDesktopRecovery)(void*, draw3::uink::Draw3UInkCanvasSnapshot&,
-			std::optional<draw3::uink::Draw3UInkCanvasSnapshot>&) noexcept = nullptr;
+			std::optional<draw3::uink::Draw3UInkCanvasSnapshot>&, std::vector<draw3::uink::Draw3UInkCanvasSnapshot>&,
+			std::vector<draw3::uink::Draw3UInkDisplayDevice>&) noexcept = nullptr;
 		void (*desktopRecoveryInstalled)(void*, bool) noexcept = nullptr;
-		bool (*takeWhiteboardRecovery)(void*, std::vector<draw3::uink::Draw3UInkCanvasSnapshot>&, std::size_t&) noexcept = nullptr;
+		// 多屏 8：每页带同页其他设备（副屏）的画布。
+		bool (*takeWhiteboardRecovery)(void*, std::vector<PagedInkRecoveredPage>&, std::size_t&,
+			std::vector<draw3::uink::Draw3UInkDisplayDevice>&) noexcept = nullptr;
 		void (*whiteboardRecoveryInstalled)(void*, bool) noexcept = nullptr;
 		// 装入成功后的落盘结果（scene 0 桌面、1 白板）：装入的墨迹已由本进程确认写盘才报 true，恢复方据此结算旧记录。
 		// 文件失败报 false（保持未结算）。只报一次。
@@ -221,6 +228,29 @@ export namespace Inkeys::Drawing::Draw3
 		Haptics::ITraceSink* hapticTrace = nullptr;
 	};
 
+	// 多屏 8：由桌面画布窗口的显示布局构造保存/读回用的 DesktopInkDisplayLayout（显示器 GUID 按身份确定），
+	// 附带隐藏页；布局未知时为空。Host 的崩溃恢复读上一区间留档时也用它。
+	std::shared_ptr<const DesktopInkDisplayLayout> MakeDesktopInkDisplayLayout(const DesktopDisplayLayout& display,
+		const std::vector<DesktopInkHiddenDisplay>& hidden) noexcept;
+
+	// 多屏 5：附属画布目标（其他屏的一对窗口）在绘制循环中的绑定，由 Host 在绘制线程发布。
+	// session 与 surfaces 归 Host 所有，指针在下一次发布前有效；ordinal 对应输入的 ContactSnapshot::target。
+	struct SecondaryTargetBinding
+	{
+		std::uint32_t ordinal = 0;
+		std::wstring identity;
+		RECT bounds{};
+		HWND window = nullptr;
+		TransparentPresentationController* session = nullptr;
+		InkRenderer::SurfaceGroup* surfaces = nullptr;
+		std::uint64_t generation = 0; // 会话（重）建立的代次；变化时该目标须整页重绘
+		// 该代次首帧呈现成功后通知产品（BlurBehind 等后端须收到通知才显示窗口）；Host 持有、绘制线程调用。
+		void (*presented)(void* context, HWND window, std::uint64_t windowGeneration, bool presented) noexcept = nullptr;
+		void* presentedContext = nullptr;
+		std::uint64_t windowGeneration = 0; // 产品发布时该窗口的代次，随通知原样带回
+		Bridge::Workspace workspace = Bridge::Workspace::Desktop; // 多屏 6：目标所属工作区（桌面画布或白板窗口），只在同一工作区参与绘制
+	};
+
 	// 协调窗口请求、三层画布和多 contact 实时绘制循环。
 	// 多指绘图按工具的子项位；激光笔仍由 SetLaserMultiTouchDrawingEnabled 控制。
 	inline constexpr uint32_t kMultiTouchToolPen = 1u, kMultiTouchToolHighlighter = 2u,
@@ -241,6 +271,12 @@ export namespace Inkeys::Drawing::Draw3
 		InputWidthModeSettings GetInputWidthModeSettings() const noexcept;
 		// 通用偏好成组发布，仅由之后开始的独立笔画锁存。
 		void SetCanvasPanInertiaOptions(CanvasPanInertiaOptions options) noexcept;
+		// 多屏 5：只在绘制线程调用（Host 的 PumpBridgeState），下一帧边界生效。
+		void SetSecondaryTargets(std::vector<SecondaryTargetBinding> targets);
+		// 多屏 6：按当前工作区筛出参与绘制的附属目标（绘制循环每圈开头调用，工作区变化时重筛）。
+		void SyncSecondaryWorkspace(Bridge::Workspace workspace);
+		// Host 有待推进的附属目标工作（挂起释放、初始化重试）：绘制循环空闲时按固定间隔醒来。
+		void SetSecondaryHostRetryPending(bool pending) noexcept { secondaryHostRetryPending_ = pending; }
 		void SetLiveTaperOptions(LiveTaperOptions options) noexcept;
 		void SetGeneralDrawingOptions(bool multiTouchEnabled, InkPredictionMode predictionMode) noexcept;
 		// 控制倒转 Pen 是否在画笔/荧光笔下临时作为橡皮；只影响之后开始的笔画。
@@ -320,6 +356,26 @@ export namespace Inkeys::Drawing::Draw3
 		InkRenderer& renderer_;
 		std::shared_ptr<TargetPresentationSessions> sessions_;
 		TransparentPresentationController& presentation_;
+		std::vector<SecondaryTargetBinding> secondaryTargets_; // 多屏 5：绘制线程；只含当前工作区的目标（见 SyncSecondaryWorkspace）
+		std::vector<SecondaryTargetBinding> allSecondaryTargets_; // 多屏 6：Host 发布的全部目标（桌面画布与白板窗口）
+		Bridge::Workspace secondaryWorkspace_ = Bridge::Workspace::Desktop;
+		bool secondaryHostRetryPending_ = false; // 多屏 5：绘制线程
+		// 多屏 5：显示器身份 → 设备键（主目标恒为默认设备键 0，附属目标按身份分配、同一身份始终同一设备画布），
+		// 以及每个附属设备最近一次的显示器描述（留档登记 Display 设备用，屏暂时不在场时沿用）。
+		// 多屏：设备键按显示器 GUID 登记（表内身份为 "guid:<十六进制>"），运行中绑定的屏与文件读回的设备画布
+		// 因此得到同一个键；显示器身份 → 键另有缓存，供每帧查找（不分配）。
+		DeviceKeyTable secondaryDeviceKeys_;
+		std::map<std::uint64_t, draw3::uink::Draw3UInkDisplayDevice> secondaryDeviceDescriptors_;
+		std::map<std::wstring, std::uint64_t> secondaryIdentityKeys_;
+		DeviceKey DeviceForSecondary(const SecondaryTargetBinding& binding);
+		std::optional<std::uint64_t> FindSecondaryDeviceKey(const std::wstring& identity) const noexcept;
+		// 文件读回的设备（可能本次尚未出现）：按 GUID 取得设备键；descriptor 非空时记下其描述（不覆盖已在场屏的描述）。
+		std::uint64_t EnsureSecondaryDeviceForGuid(const draw3::uink::UInkGuid& guid,
+			const draw3::uink::Draw3UInkDisplayDevice* descriptor = nullptr);
+		// 多屏 5：当前处理的画布目标尺寸。附属目标作用域内为其资源组尺寸，否则为主窗口客户区（与以前一致）。
+		std::optional<WindowSize> targetSizeOverride_;
+		std::optional<float> targetDpiScale_; // 多屏 6：附属目标作用域内该屏的 DPI 倍率（白板背景图案间距按屏）
+		WindowSize TargetSize() const noexcept { return targetSizeOverride_ ? *targetSizeOverride_ : window_.Size(); }
 		StrokeModelConfiguration configuration_;
 		DrawingControllerRuntimeObserver observer_;
 		InputWidthModeSettingsState inputWidthModeSettings_;

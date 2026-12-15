@@ -791,7 +791,7 @@ namespace draw3::uink
 			void PackInk(const UInkInk& ink)
 			{
 				uint32_t count = 8 + static_cast<uint32_t>(ink.renderOnlyWhenLatest +
-					ink.nib.has_value() + ink.cap.has_value());
+					ink.nib.has_value() + ink.cap.has_value() + ink.inkeysGroup.has_value());
 				packer_.pack_map(count);
 				PackKey("type"); packer_.pack_fix_uint16(kInkType);
 				PackKey("contentId"); packer_.pack_fix_uint32(ink.contentId);
@@ -835,6 +835,19 @@ namespace draw3::uink
 					}
 				}
 				PackOptionalInt32("cap", ink.cap);
+				PackInkeysGroupExtra(ink.inkeysGroup, ink.inkeysPart);
+			}
+
+			// 多屏 8：TYPE-4 私有字段，键带 x-inkeys- 前缀；其他读取器按 extra 忽略。
+			// part 只随 group 写，且为 0 时省略。
+			void PackInkeysGroupExtra(const std::optional<uint64_t>& group, const std::optional<uint32_t>& part = std::nullopt)
+			{
+				if (!group) return;
+				const bool writePart = part && *part != 0;
+				PackKey("extra");
+				packer_.pack_map(1 + static_cast<uint32_t>(writePart));
+				PackKey("x-inkeys-group"); packer_.pack_fix_uint64(*group);
+				if (writePart) { PackKey("x-inkeys-part"); packer_.pack_fix_uint32(*part); }
 			}
 
 			enum class PresetIntegerWidth { Generic, Int32, UInt32 };
@@ -1275,7 +1288,7 @@ namespace draw3::uink
 			{
 				uint32_t count = 5 + static_cast<uint32_t>(shape.stroke.has_value() +
 					shape.fill.has_value() + shape.renderOnlyWhenLatest +
-					shape.object.has_value());
+					shape.object.has_value() + shape.inkeysGroup.has_value());
 				packer_.pack_map(count);
 				PackKey("type"); packer_.pack_fix_uint16(kShapeType);
 				PackKey("contentId"); packer_.pack_fix_uint32(shape.contentId);
@@ -1289,6 +1302,7 @@ namespace draw3::uink
 					PackKey("renderOnlyWhenLatest"); packer_.pack_true();
 				}
 				if (shape.object) { PackKey("object"); PackShapeObject(*shape.object); }
+				PackInkeysGroupExtra(shape.inkeysGroup);
 			}
 
 			bool ValidateMedia(const UInkMedia& media)
@@ -1350,10 +1364,11 @@ namespace draw3::uink
 
 			void PackClear(const UInkClear& clear)
 			{
-				packer_.pack_map(3);
+				packer_.pack_map(3 + static_cast<uint32_t>(clear.inkeysGroup.has_value()));
 				PackKey("type"); packer_.pack_fix_uint16(kClearType);
 				PackKey("contentId"); packer_.pack_fix_uint32(clear.contentId);
 				PackKey("undoId"); packer_.pack_fix_uint32(clear.undoId);
+				PackInkeysGroupExtra(clear.inkeysGroup);
 			}
 
 			bool ValidateContent(const UInkContent& content)

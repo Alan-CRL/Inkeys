@@ -527,6 +527,8 @@ GROUP(UI, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, TopSleepTime, 3) \
 			/* 桌面/PPT 绘制时 Drawpad 保留底行与 NonRude（兼容自动隐藏任务栏升起，但无法屏蔽边缘手势）；默认全屏。 */ \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DesktopCanvasNonFullscreen, false) \
+			/* 多显示器绘图：每块显示器各有画布与白板、可跨屏书写；关闭后只在主屏（放映时为放映屏）绘图；重启生效，运行期读 configOnce。 */ \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, MultiMonitorDrawing, true) \
 			GROUP(Setting, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DarkMode, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, EntryAnimation, 1) \
@@ -1019,6 +1021,12 @@ bool ReadImpl(const std::vector<std::string>& paths, bool readOnly = false);
 	// 全局配置集合
 	export inline Config config{}; // 实时配置集
 	export inline Config configOnce{}; // 首次启动配置集
+
+	// 多显示器绘图开关（重启生效）：运行期一律读启动时冻结的 configOnce，设置页修改只影响下次启动。
+	export [[nodiscard]] inline bool MultiMonitorDrawingEnabled() noexcept
+	{
+		return configOnce.UI.MultiMonitorDrawing.load();
+	}
 }
 
 #undef INKEYS_CONFIG_SCHEMA

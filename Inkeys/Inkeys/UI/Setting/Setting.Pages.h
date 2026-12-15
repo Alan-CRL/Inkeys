@@ -382,6 +382,8 @@ namespace Inkeys::UI::Setting::Design
 		LogLimitDraft logRetention, logMaxSize;
 		// 教学安全模式：崩溃重启后自动恢复墨迹。放在末尾，避免打乱上方字段的位置初始化。
 		bool crashRecoverInk = true;
+		// 显示器页：启用多显示器绘图（重启生效）。同样放在末尾，理由同上。
+		bool multiMonitorDrawing = true;
 	};
 
 	struct GeneralEvents
@@ -399,6 +401,7 @@ namespace Inkeys::UI::Setting::Design
 		bool topIntervalChanged = false;
 		bool rightClickCloseChanged = false;
 		bool desktopCanvasNonFullscreenChanged = false;
+		bool multiMonitorDrawingChanged = false;
 		bool safetyModeChanged = false;
 		bool crashRecoverInkChanged = false;
 		bool allowMultipleInstancesChanged = false;

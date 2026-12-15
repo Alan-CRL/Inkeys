@@ -941,6 +941,8 @@ namespace Inkeys::UI::PageControl
 		}
 
 		struct LayoutMonitorInfo { RECT bounds; float dpiScale; float uiScale; };
+		// 最近一次放映所在屏：放映结束时会话立即清空，退场动画仍需按放映屏计算终点。
+		std::atomic<HMONITOR> lastSlideshowMonitor{ nullptr };
 
 		[[nodiscard]] LayoutMonitorInfo LayoutMonitor() noexcept
 		{
@@ -950,9 +952,26 @@ namespace Inkeys::UI::PageControl
 				return {{-30000,-30000,-28080,-28920},dpiScale,uiScale>0?uiScale:dpiScale};
 			}
 			const auto snapshot = Inkeys::Display::GetSnapshot();
-			if (const auto* monitor = snapshot ? snapshot->Primary() : nullptr)
+			const auto* monitor = snapshot ? snapshot->Primary() : nullptr;
+			// PPT 放映期间翻页控件跟随放映窗口所在屏（与主栏进入放映时移到放映屏一致）；白板按主屏。
+			// 放映结束后仍沿用最近一次放映屏（翻页窗此时只剩退场动画或隐藏），避免退场途中滑向主屏边缘。
+			if (snapshot && !Inkeys::UI::Bar::WhiteboardActive())
 			{
-				// 分页仍按主屏布局，DPI 必须来自同一显示快照；退场 HWND 可能已移到邻屏。
+				HMONITOR scene = nullptr;
+				if (Inkeys::UI::Bar::PptPresentationActive())
+				{
+					// 放映中缓存本场实际使用的屏（无放映窗口时为主屏），退场动画沿用同一块屏。
+					if (const HWND show = Inkeys::UI::Bar::PptPresentationWindow(); show && IsWindow(show))
+						scene = MonitorFromWindow(show, MONITOR_DEFAULTTONEAREST);
+					else if (monitor) scene = monitor->handle;
+					lastSlideshowMonitor.store(scene, std::memory_order_relaxed);
+				}
+				else scene = lastSlideshowMonitor.load(std::memory_order_relaxed);
+				if (const auto* found = scene ? snapshot->Find(scene) : nullptr) monitor = found;
+			}
+			if (monitor)
+			{
+				// DPI 必须来自同一显示快照与同一块屏；退场 HWND 可能已移到邻屏。
 				const UINT dpi = monitor->effectiveDpiX
 					? monitor->effectiveDpiX : USER_DEFAULT_SCREEN_DPI;
 				const double userZoom = std::clamp(static_cast<double>(Inkeys::config.UI.Bar.Zoom2), 0.5, 2.0);

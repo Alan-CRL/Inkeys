@@ -8549,6 +8549,277 @@ namespace Inkeys::Drawing::Draw3
 		return failures ? 1 : 0;
 	}
 
+	// 多屏 5/7：本机可能只有一块屏。Window Service 按主画布规格在主 Drawpad 右侧紧贴建一对不可见副屏窗口，
+	// 发布为附属目标，经真实 Host/DrawingController 验证副屏落笔、跨屏拆段、成组撤回/重做、清空与撤回清空、撤下目标。
+	// 各设备画布内容由绘制线程写入 WhiteboardControlsTestProbe::deviceActiveStrokes（键 0 为主目标）。
+	static void RunSecondaryTargetHiddenTest(int& failures)
+	{
+		using Role = Inkeys::Window::WindowRole;
+		const int failuresBefore = failures;
+		constexpr int kWidth = 320, kHeight = 240;
+		Inkeys::Window::Service service(64);
+		StyleContext style{ &service };
+		WhiteboardControlsTestProbe probe;
+		struct PresentedState
+		{
+			std::mutex mutex;
+			HWND window = nullptr;
+			bool presented = false;
+			unsigned presentations = 0, retirements = 0;
+		} presented;
+		struct StopBeforeWindowDestruction
+		{
+			Inkeys::Window::Service& service;
+			~StopBeforeWindowDestruction()
+			{
+				SetSecondaryCanvasPresentedCallback({});
+				StopProduct();
+				service.StopAndJoin();
+			}
+		} stopGuard{ service }; // 声明在探针与回调状态之后：任何早退都先真 Stop，再销毁回调上下文和 HWND。
+		const std::wstring suffix = std::to_wstring(GetCurrentProcessId()) + L".MultiMonitor";
+		std::vector<Inkeys::Window::WindowSpec> specs;
+		specs.push_back(MakeHiddenSpec(Role::MagnifierHost,
+			L"Inkeys.Draw3.Hidden.Magnifier." + suffix, DefWindowProcW, kWidth, kHeight));
+		specs.push_back(MakeHiddenSpec(Role::DrawpadPresentation,
+			L"Inkeys.Draw3.Hidden.Presentation." + suffix, DefWindowProcW, kWidth, kHeight));
+		specs.push_back(MakeHiddenSpec(Role::Drawpad,
+			L"Inkeys.Draw3.Hidden.Drawpad." + suffix, HiddenDrawpadWindowProc, kWidth, kHeight));
+		if (!Check(service.Start(specs), "MM00 create invisible legacy Window Service", failures)) return;
+		const HWND drawpad = service.Handle(Role::Drawpad);
+		const HWND presentation = service.Handle(Role::DrawpadPresentation);
+		POINT primaryOrigin{};
+		RECT primaryClient{};
+		if (!Check(drawpad && presentation && ClientToScreen(drawpad, &primaryOrigin) &&
+			GetClientRect(drawpad, &primaryClient) && primaryClient.right == kWidth && primaryClient.bottom == kHeight,
+			"MM00 primary hidden HWNDs", failures)) return;
+		// 副屏紧贴主窗口右侧且不相交：主窗口内越过右边界的点（鼠标捕获下的带符号坐标）正好落在副屏客户区。
+		const RECT secondaryBounds{ primaryOrigin.x + kWidth, primaryOrigin.y, primaryOrigin.x + 2 * kWidth, primaryOrigin.y + kHeight };
+
+		// 主 Drawpad 走原有样式回调；副屏 Drawpad 与产品相同，交给 Window Service 在 owner 线程按副屏旁表核对后写入。
+		const HostStyleCallbacks callbacks{ &style, [](void* context, HWND hwnd, DWORD setMask, DWORD clearMask) -> bool
+		{
+			auto* styles = static_cast<StyleContext*>(context);
+			if (!styles || !styles->service || !hwnd) return false;
+			if (hwnd == styles->service->Handle(Inkeys::Window::WindowRole::Drawpad))
+				return ApplyDrawpadStyle(context, hwnd, setMask, clearMask);
+			const auto pairs = styles->service->SecondaryCanvasPairs();
+			return std::any_of(pairs.begin(), pairs.end(),
+				[hwnd](const Inkeys::Window::SecondaryCanvasPair& pair) { return pair.drawpad == hwnd; }) &&
+				styles->service->SetSecondaryExtendedStyleFlags(hwnd, setMask, clearMask);
+		} };
+		HostStartOptions options{ HostPresentationMode::UlwDirtyRect };
+		options.allowDirectComposition = false;
+		options.enableHiddenTestContactInjection = true;
+		// 副屏窗口的输入跟随主窗口后端：鼠标兼容后端下可向副屏 HWND 投递真实 WM_LBUTTON*，由其生产者锁存目标序号。
+		options.inputPreference = InputPreference::MouseCompatibility;
+		options.hiddenTestControls = &probe;
+		if (!Check(StartProduct(TestDesktopTarget(service, drawpad, presentation), callbacks, options),
+			"MM01 real Host starts", failures)) return;
+		// 本线程是 Host 的输入 owner：副屏窗口的输入挂接与解除都在等待期间的 owner 服务里执行。
+		const auto waitOwner = [](auto&& predicate, std::chrono::milliseconds timeout)
+		{
+			return WaitUntil([&] { ServiceInputOwnerRequests(2ms); return predicate(); }, timeout);
+		};
+		Bridge::ProductState state;
+		state.tool = Bridge::Tool::Pen;
+		state.selectionMode = false;
+		state.autoSaveEnabled = false;
+		// 识别类纠正会把直笔改写为图形（图形不参与跨屏拆段）；本用例只验证普通笔迹。
+		state.shapeCorrection = state.lineStraightening = state.dwellCorrection = false;
+		PublishProductState(state);
+		if (!Check(waitOwner([]
+		{
+			const auto snapshot = ProductHost().RuntimeSnapshot();
+			return !snapshot.selectionMode && snapshot.workspace == Bridge::Workspace::Desktop &&
+				snapshot.readyOutputTarget == HostOutputTarget::PrimaryDrawpad &&
+				snapshot.readyOutputRevision == snapshot.requestedOutputRevision &&
+				snapshot.inputMode == HostInputMode::Win32Mouse;
+		}, 3s), "MM02 primary drawing output ready on the mouse compatibility backend", failures)) return;
+
+		const std::wstring identity = L"inkeys-hidden-test:secondary." + suffix;
+		std::vector<Inkeys::Window::SecondaryCanvasRequest> requests(1);
+		requests.front().identity = identity;
+		requests.front().bounds = secondaryBounds;
+		const auto createReceipt = service.RequestSecondaryCanvasPairs(std::move(requests));
+		Inkeys::Window::SecondaryCanvasPair pair;
+		if (!Check(WaitUntil([&]
+		{
+			const auto pairs = service.SecondaryCanvasPairs();
+			if (pairs.size() != 1 || !pairs.front().drawpad || !pairs.front().presentation) return false;
+			pair = pairs.front();
+			return true;
+		}, 3s) && createReceipt.Phase() != Inkeys::Window::CommandPhase::Rejected && pair.identity == identity,
+			"MM03 Window Service creates a secondary pair from the primary specs", failures)) return;
+		POINT secondaryOrigin{};
+		RECT secondaryClient{};
+		if (!Check(ClientToScreen(pair.drawpad, &secondaryOrigin) && GetClientRect(pair.drawpad, &secondaryClient) &&
+			secondaryOrigin.x == secondaryBounds.left && secondaryOrigin.y == secondaryBounds.top &&
+			secondaryClient.right == kWidth && secondaryClient.bottom == kHeight &&
+			GetWindowThreadProcessId(pair.drawpad, nullptr) == GetWindowThreadProcessId(drawpad, nullptr) &&
+			!IsWindowVisible(pair.drawpad) && !IsWindowVisible(pair.presentation),
+			"MM03 secondary pair is invisible, on the primary owner thread and disjoint beside the primary", failures)) return;
+		{
+			std::scoped_lock lock(presented.mutex);
+			presented.window = pair.drawpad;
+		}
+		SetSecondaryCanvasPresentedCallback([&presented](HWND window, std::uint64_t, bool shown)
+		{
+			std::scoped_lock lock(presented.mutex);
+			if (window != presented.window) return;
+			presented.presented = shown;
+			++(shown ? presented.presentations : presented.retirements);
+		});
+		SecondaryCanvasTarget secondary;
+		secondary.identity = pair.identity;
+		secondary.target = { Bridge::Workspace::Desktop, pair.drawpad, pair.presentation,
+			TargetPresentationKind::TransparentOverlay, pair.generation };
+		secondary.bounds = pair.bounds;
+		if (!Check(SetSecondaryCanvasTargets({ secondary }), "MM04 publish the secondary target", failures)) return;
+		if (!Check(waitOwner([&] { std::scoped_lock lock(presented.mutex); return presented.presented; }, 5s),
+			"MM04 secondary session binds and presents its first frame", failures)) return;
+		// 挂接在 owner 服务中投递 Start 到副屏窗口线程；再跨过若干消息时间刻度，之后投递的鼠标消息才不算挂接前的旧输入。
+		(void)waitOwner([] { return false; }, 150ms);
+
+		struct DeviceStrokes { std::size_t primary = 0, secondary = 0, devices = 0; std::uint64_t samples = 0; };
+		constexpr std::size_t kAnySecondary = (std::numeric_limits<std::size_t>::max)();
+		const auto strokes = [&]
+		{
+			DeviceStrokes result;
+			std::scoped_lock lock(probe.mutex);
+			for (const auto& [device, count] : probe.deviceActiveStrokes)
+				(device == kDefaultDeviceKey.Value() ? result.primary : result.secondary) += count;
+			result.devices = probe.deviceActiveStrokes.size();
+			result.samples = probe.deviceStrokeSamples;
+			return result;
+		};
+		const auto strokesAre = [&](std::size_t primary, std::size_t secondaryCount)
+		{
+			const auto now = strokes();
+			// kAnySecondary：撤下目标后只约束主屏（不在场屏设备画布的去留不属本用例）。
+			return now.primary == primary && (secondaryCount == kAnySecondary || now.secondary == secondaryCount);
+		};
+		const auto reportStrokes = [&](const char* name)
+		{
+			const auto now = strokes();
+			std::fprintf(stderr, "[Draw3Hidden] %s primary=%zu secondary=%zu devices=%zu samples=%llu\n",
+				name, now.primary, now.secondary, now.devices, static_cast<unsigned long long>(now.samples));
+		};
+		// 一条命令只发布一次；等对应计数恰好加一且各设备笔画数到位。
+		const auto command = [&](Bridge::CommandType type, std::size_t primary, std::size_t secondaryCount, const char* name)
+		{
+			const auto before = ProductHost().RuntimeSnapshot();
+			const auto counter = [type](const HostRuntimeSnapshot& snapshot)
+			{
+				return type == Bridge::CommandType::Undo ? snapshot.undoCommandCount :
+					type == Bridge::CommandType::Redo ? snapshot.redoCommandCount : snapshot.clearCommandCount;
+			};
+			const bool applied = PublishProductCommand(type) == Bridge::CommandResult::Accepted && waitOwner([&]
+			{
+				return counter(ProductHost().RuntimeSnapshot()) == counter(before) + 1 && strokesAre(primary, secondaryCount);
+			}, 3s);
+			if (!applied) reportStrokes(name);
+			return Check(applied, name, failures);
+		};
+
+		// b) 副屏落笔：真实鼠标消息投递到副屏 HWND。鼠标兼容生产者按消息时间拒收挂接前排队的输入，
+		// Down 未受理时整笔不生效（Move/Up 无活动接触），跨过一个刻度后重投。
+		const auto postSecondary = [&](UINT message, WPARAM buttons, int x, int y)
+		{
+			return PostMessageW(pair.drawpad, message, buttons, MAKELPARAM(x, y)) != FALSE;
+		};
+		bool secondaryStroke = false;
+		for (int attempt = 0; attempt < 5; ++attempt)
+		{
+			const auto before = ProductHost().RuntimeSnapshot();
+			if (!(postSecondary(WM_LBUTTONUP, 0, 40, 60) && postSecondary(WM_LBUTTONDOWN, MK_LBUTTON, 40, 60) &&
+				postSecondary(WM_MOUSEMOVE, MK_LBUTTON, 100, 90) && postSecondary(WM_MOUSEMOVE, MK_LBUTTON, 160, 120) &&
+				postSecondary(WM_LBUTTONUP, 0, 160, 120))) break;
+			// 只有 Down 从未受理才重投；已受理的一笔等它走完，不能叠出第二笔。
+			if (!waitOwner([&] { return ProductHost().RuntimeSnapshot().inputDownPublished > before.inputDownPublished; }, 500ms))
+			{
+				(void)waitOwner([] { return false; }, 100ms);
+				continue;
+			}
+			secondaryStroke = waitOwner([&]
+			{
+				const auto snapshot = ProductHost().RuntimeSnapshot();
+				return snapshot.inputTerminalPublished > before.inputTerminalPublished &&
+					snapshot.inputRecycled > before.inputRecycled;
+			}, 3s);
+			break;
+		}
+		if (!Check(secondaryStroke, "MM05 real mouse messages on the secondary HWND reach Draw3", failures)) return;
+		if (!Check(waitOwner([&] { return strokesAre(0, 1) && ProductHost().RuntimeSnapshot().canUndo; }, 3s),
+			"MM06 secondary stroke lands only in the secondary device canvas", failures))
+		{
+			reportStrokes("MM06");
+			return;
+		}
+		command(Bridge::CommandType::Undo, 0, 0, "MM07 Undo removes the secondary stroke");
+		Check(waitOwner([] { return ProductHost().RuntimeSnapshot().canRedo; }, 2s),
+			"MM07 Redo becomes available for the secondary stroke", failures);
+		command(Bridge::CommandType::Redo, 0, 1, "MM07 Redo restores the secondary stroke");
+
+		// c) 主屏落笔并越过右边界进入副屏（鼠标捕获下的越界坐标）：主屏保留整笔，副屏设备画布得到一段，撤回/重做成组。
+		const auto sendPrimary = [&](HiddenTestContactPhase phase, int x, int y)
+		{
+			DWORD_PTR accepted = 0;
+			return SendMessageTimeoutW(drawpad, kDraw3HiddenTestContactMessage,
+				static_cast<WPARAM>(phase) | kHiddenTestMouseFlag, MAKELPARAM(x, y),
+				SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000, &accepted) != 0 && accepted == 0;
+		};
+		const auto beforeCross = ProductHost().RuntimeSnapshot();
+		const bool crossPosted = sendPrimary(HiddenTestContactPhase::Down, 200, 120) &&
+			sendPrimary(HiddenTestContactPhase::Move, 250, 120) && sendPrimary(HiddenTestContactPhase::Move, 300, 121) &&
+			sendPrimary(HiddenTestContactPhase::Move, 350, 122) && sendPrimary(HiddenTestContactPhase::Move, 400, 123) &&
+			sendPrimary(HiddenTestContactPhase::Up, 420, 124);
+		if (!Check(crossPosted && waitOwner([&]
+		{
+			return ProductHost().RuntimeSnapshot().inputRecycled > beforeCross.inputRecycled && strokesAre(1, 2);
+		}, 3s), "MM08 primary keeps the full stroke and the secondary device canvas gets the crossing piece", failures))
+		{
+			reportStrokes("MM08");
+			return;
+		}
+		command(Bridge::CommandType::Undo, 0, 1, "MM09 one Undo removes the stroke from both monitors");
+		command(Bridge::CommandType::Redo, 1, 2, "MM09 one Redo restores the stroke on both monitors");
+
+		// d) 清空覆盖全部屏；撤回清空把主屏与副屏一并装回。
+		command(Bridge::CommandType::Clear, 0, 0, "MM10 Clear empties the primary and the secondary device canvases");
+		command(Bridge::CommandType::Undo, 1, 2, "MM11 one Undo after Clear restores both monitors");
+
+		// e) 撤下副屏目标（发布空集合），再与产品断开显示器时相同撤下副屏窗口；主屏随后照常书写。
+		if (!Check(SetSecondaryCanvasTargets({}), "MM12 publish an empty secondary target set", failures)) return;
+		Check(waitOwner([&] { std::scoped_lock lock(presented.mutex); return !presented.presented && presented.retirements > 0; }, 5s),
+			"MM12 Host retires the secondary session", failures);
+		const auto removeReceipt = service.RequestSecondaryCanvasPairs({});
+		Check(waitOwner([&]
+		{
+			return service.SecondaryCanvasPairs().empty() && !IsWindow(pair.drawpad) && !IsWindow(pair.presentation);
+		}, 3s) && removeReceipt.Phase() != Inkeys::Window::CommandPhase::Rejected,
+			"MM13 Window Service destroys the secondary pair", failures);
+		const auto beforeLate = ProductHost().RuntimeSnapshot();
+		const bool latePosted = sendPrimary(HiddenTestContactPhase::Down, 60, 60) &&
+			sendPrimary(HiddenTestContactPhase::Move, 120, 90) && sendPrimary(HiddenTestContactPhase::Move, 180, 110) &&
+			sendPrimary(HiddenTestContactPhase::Up, 200, 120);
+		// 主屏新增一笔；撤回只作用于主屏（已无附属目标参与排序）。
+		if (!Check(latePosted && waitOwner([&]
+		{
+			const auto snapshot = ProductHost().RuntimeSnapshot();
+			return snapshot.running && snapshot.inputRecycled > beforeLate.inputRecycled && strokesAre(2, kAnySecondary);
+		}, 3s), "MM14 primary drawing keeps working after the secondary target is removed", failures))
+			reportStrokes("MM14");
+		command(Bridge::CommandType::Undo, 1, kAnySecondary, "MM15 Undo after removal acts on the primary");
+		Check(ProductRunning() && !IsWindowVisible(drawpad) && !IsWindowVisible(presentation),
+			"MM16 Host stays running and fixture windows stay invisible", failures);
+		SetSecondaryCanvasPresentedCallback({});
+		StopProduct();
+		service.StopAndJoin();
+		Check(!IsWindow(drawpad) && !IsWindow(presentation), "MM16 Window Service destroys the multi-monitor fixture", failures);
+		if (failures == failuresBefore) Report("PASS", "MM secondary target drawing, cross-monitor split, grouped history, clear and removal");
+	}
+
 	int RunHiddenWindowIntegrationTest(bool eraserOnly) noexcept
 	{
 		// 隐藏验收不能弹出 CRT 调试对话框，所有断言改写入测试 stderr。
@@ -8755,6 +9026,8 @@ namespace Inkeys::Drawing::Draw3
 			Check(!IsWindow(legacyMagnifierHost) &&
 				!IsWindow(legacyPresentation) && !IsWindow(legacyDrawpad),
 				"Window Service destroys legacy-compatible hidden HWNDs", failures);
+			// 多屏 5/7：附属画布目标（隐藏副屏窗口）放在全部单屏用例之后，独立建窗与启停。
+			RunSecondaryTargetHiddenTest(failures);
 		}
 		catch (...)
 		{

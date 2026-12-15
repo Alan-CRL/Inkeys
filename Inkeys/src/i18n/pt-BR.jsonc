@@ -1116,10 +1116,11 @@
     },
     "Monitor":
     {
-      "MultiMonitorNotice":
+      "DrawingSection": "Desenho",
+      "MultiMonitorDrawing":
       {
-        "N": "O desenho em várias telas ainda não é compatível",
-        "E": "Quando várias telas estão conectadas, ainda não é possível desenhar de uma tela para outra. Versões futuras vão melhorar isso."
+        "N": "Ativar desenho em várias telas",
+        "E": "Desenhe e exiba o quadro branco em todas as telas, e continue escrevendo com o mouse de uma tela para outra. Se desativado, o desenho só funciona na tela principal (ou na tela da apresentação de slides)."
       },
       "Section": "Informações das telas",
       "Title": "Tela {}",

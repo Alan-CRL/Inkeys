@@ -77,6 +77,7 @@ int RunWhiteboardUiTests();
 int RunFreezeStateTests();
 int RunMagnifierCoordinatorTests();
 int RunDisplayTests();
+int RunDisplayProbe();
 int RunBarDisplayTransitionTests();
 int RunBarBottomDockTests();
 int RunDraw3HapticTests();
@@ -93,6 +94,9 @@ int RunCanvasDebugTests();
 int RunDraw3DirtyRegionTests();
 int RunDraw3SpatialIndexTests();
 int RunDraw3EnvironmentTests();
+int RunDraw3DeviceJournalTests();
+int RunDraw3UInkDisplaySplitTests();
+int RunDraw3CrossMonitorSplitTests();
 int RunDraw3CanvasPanTests();
 int RunDraw3FrameLatencyGateTests();
 int RunDraw3UlwReadbackPacingTests();
@@ -1793,6 +1797,8 @@ int main(int argc, char** argv)
 	// 窗口契约可单独复跑，避免定位 USER32 交错时重复耗时的算法矩阵。
 	if (argc == 2 && std::string_view(argv[1]) == "--window-contract-only")
 		return RunWindowTests();
+	if (argc == 2 && std::string_view(argv[1]) == "--display-probe")
+		return RunDisplayProbe();
 	if ((argc == 2 && std::string_view(argv[1]) == "--setting-font-benchmark-only")
 		|| (argc == 3 && std::string_view(argv[2]) == "--setting-font-benchmark-only"))
 		return RunSettingFontBenchmarkTests();
@@ -1812,6 +1818,10 @@ int main(int argc, char** argv)
 	bool draw3DirtyRegionOnly = false;
 	bool draw3SpatialIndexOnly = false;
 	bool canvasPanOnly = false;
+	bool displayOnly = false;
+	bool barDisplayTransitionOnly = false;
+	bool deviceJournalOnly = false;
+	bool crossMonitorSplitOnly = false;
 	bool frameLatencyGateOnly = false;
 	bool ulwReadbackPacingOnly = false;
 	bool compositionClockOnly = false;
@@ -1843,6 +1853,10 @@ int main(int argc, char** argv)
 		draw3DirtyRegionOnly |= argument == "--draw3-dirty-region-only";
 		draw3SpatialIndexOnly |= argument == "--draw3-spatial-index-only";
 		canvasPanOnly |= argument == "--canvas-pan-only";
+		displayOnly |= argument == "--display-only";
+		barDisplayTransitionOnly |= argument == "--bar-display-transition-only";
+		deviceJournalOnly |= argument == "--draw3-device-journal-only";
+		crossMonitorSplitOnly |= argument == "--draw3-cross-monitor-split-only";
 		frameLatencyGateOnly |= argument == "--frame-latency-gate-only";
 		ulwReadbackPacingOnly |= argument == "--ulw-readback-pacing-only";
 		compositionClockOnly |= argument == "--composition-clock-only";
@@ -1901,6 +1915,10 @@ int main(int argc, char** argv)
 	if (draw3DirtyRegionOnly) return RunDraw3DirtyRegionTests() == 0 ? 0 : 1;
 	if (draw3SpatialIndexOnly) return RunDraw3SpatialIndexTests() == 0 ? 0 : 1;
 	if (canvasPanOnly) return RunDraw3CanvasPanTests() == 0 ? 0 : 1;
+	if (displayOnly) return RunDisplayTests() == 0 ? 0 : 1;
+	if (barDisplayTransitionOnly) return RunBarDisplayTransitionTests() == 0 ? 0 : 1;
+	if (deviceJournalOnly) return RunDraw3DeviceJournalTests() + RunDraw3UInkDisplaySplitTests() == 0 ? 0 : 1;
+	if (crossMonitorSplitOnly) return RunDraw3CrossMonitorSplitTests() == 0 ? 0 : 1;
 	if (frameLatencyGateOnly) return RunDraw3FrameLatencyGateTests() == 0 ? 0 : 1;
 	if (ulwReadbackPacingOnly) return RunDraw3UlwReadbackPacingTests() == 0 ? 0 : 1;
 	if (compositionClockOnly) return RunDraw3CompositionClockTests() == 0 ? 0 : 1;
@@ -1994,6 +2012,9 @@ int main(int argc, char** argv)
 	failureCount += RunDraw3DirtyRegionTests();
 	failureCount += RunDraw3SpatialIndexTests();
 	failureCount += RunDraw3EnvironmentTests();
+	failureCount += RunDraw3DeviceJournalTests();
+	failureCount += RunDraw3UInkDisplaySplitTests();
+	failureCount += RunDraw3CrossMonitorSplitTests();
 	failureCount += RunDraw3CanvasPanTests();
 	failureCount += RunDraw3FrameLatencyGateTests();
 	failureCount += RunDraw3UlwReadbackPacingTests();
