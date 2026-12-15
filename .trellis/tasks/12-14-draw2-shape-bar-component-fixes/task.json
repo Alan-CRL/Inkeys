@@ -20,7 +20,8 @@
   "subtasks": [],
   "children": [
     "12-14-shape-color-sync",
-    "12-14-bar-instance-independence"
+    "12-14-bar-instance-independence",
+    "12-15-component-page-second-round"
   ],
   "parent": null,
   "relatedFiles": [],

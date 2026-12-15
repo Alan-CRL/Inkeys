@@ -1,6 +1,7 @@
 # 组件页布局与体验优化
 
 > 2026-12-14 起作为 `12-14-draw2-shape-bar-component-fixes` 的第三部分执行（任务仍挂在 `11-29-component-page-polish` 下，不迁移）。调查记录：`research/layout-current-state.md`。
+> 2026-12-15：用户实测后提出第二轮调整，见 `12-15-component-page-second-round`；其 R1 取代本任务 R2（列表改为伸到窗口底边，主栏浮在列表之上），其余要求保持。
 
 ## Goal
 

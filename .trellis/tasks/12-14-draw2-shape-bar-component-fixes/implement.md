@@ -8,6 +8,8 @@
 2. [ ] `12-14-bar-instance-independence`：改动集中在 IdtState 读取接口、主栏读取点和白板按钮，独立。
 3. [ ] `12-01-component-page-layout-refine`：改动集中在组件页与 `Bar.ContentInstance.cpp` 的预览相机。放在第 1 步之后，以便核对“组件页不出现形状颜色块”。
 
+4. [ ] `12-15-component-page-second-round`（2026-12-15 新增）：在第 3 步已提交（f9fdb993）的基础上继续，改动集中在组件页、`Bar.ContentInstance.cpp`、绘制/形状面板共享代码与面板配置。
+
 第 2、3 步都会碰 `Bar.Host.Test.cpp`，但用例不重叠，按顺序串行实施，不并行写同一文件。
 
 ## 集成验证
