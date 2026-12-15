@@ -5144,31 +5144,31 @@ SettingSessionCoroutine RunSettingSession()
 				{
 					const auto& component = I18nKey.SettingsUI.Component;
 					Design::PageHeader(IA(component.N).c_str());
-					Inkeys::UI::Setting::ComponentEditor::Draw(contentWindow, QueueConfigWrite,
-						pageTransition.Opacity(), blockContentInput || holdingPage);
-					// 标题与主栏预览固定在页面上方，其余内容放进内层滚动视口：外层内容恰好填满正文视口而不再滚动，
-					// 拖动滚动与滚轮自然落到内层。预览随 More 多行变高时内层同帧变矮。
-					float componentPageBottom = 0.0F;
+					// 标题下是组件列表（内层滚动视口），主栏预览固定在页面底部：外层内容恰好填满正文视口而不再滚动，
+					// 拖动滚动与滚轮自然落到内层。列表下沿停在预览主栏本体上方一个行距，属性面板与 More 向上展开时盖在列表之上。
+					// 覆盖区的悬停须在列表提交前归还给预览，列表控件才不会与面板同时受理。
+					Inkeys::UI::Setting::ComponentEditor::ClaimOverlayHover();
+					float componentPageBottom = 0.0F, componentPageLeft = 0.0F, componentPreviewBottom = 0.0F;
 					{
 						const float libraryWidth = ImGui::GetContentRegionAvail().x;
-						// 分割线与侧栏分割线同色、同为 1 DIP（按缩放换算成像素），宽度与下方卡片左右对齐。
-						const ImVec2 dividerOrigin = ImGui::GetCursorScreenPos();
-						const float dividerTop = std::floor(dividerOrigin.y), dividerHeight = Design::Pixels(1.0F);
-						ImGui::GetWindowDrawList()->AddRectFilled({ dividerOrigin.x, dividerTop },
-							{ dividerOrigin.x + libraryWidth, dividerTop + dividerHeight }, Widgets::Color(ImFluentCol_DividerStrokeDefault));
-						ImGui::SetCursorScreenPos({ dividerOrigin.x, dividerTop + dividerHeight });
-						// 与其他页面一致：滚动区伸到正文窗口右缘与底边（滚动条贴窗口右缘），底部留白放进滚动内容。
+						const ImVec2 libraryOrigin = ImGui::GetCursorScreenPos();
+						componentPageLeft = libraryOrigin.x;
+						// 与其他页面一致：滚动区伸到正文窗口右缘（滚动条贴窗口右缘），底部留白放进滚动内容。
 						// 子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框，在 EndChild 后恢复。
 						const ImRect parentClip = ImGui::GetCurrentWindow()->ClipRect;
 						const ImRect outer = contentWindow->OuterRectClipped;
 						ImGui::PushClipRect(parentClip.Min, outer.Max, false);
 						// 按外层未滚动时的位置计算：旧滚动值（如外层测高滞后的一帧）不会让高度多算，外层下一帧即回到 0。
-						const float libraryTop = ImGui::GetCursorScreenPos().y + contentWindow->Scroll.y;
+						const float libraryTop = libraryOrigin.y + contentWindow->Scroll.y;
 						componentPageBottom = std::floor(contentWindow->InnerRect.Max.y - contentWindow->WindowPadding.y) - 1.0F
 							- contentWindow->Scroll.y;
-						const float libraryHeight = std::floor(contentWindow->Pos.y + contentWindow->Size.y - libraryTop);
+						// 预览块贴底：垃圾桶胶囊下沿到正文底边留一个行距（与列表到主栏的间隙一致）。
+						// 主栏本体顶取上一帧（相机只增不减）；首帧无预览时列表先铺满，下一帧即让出预览区。
+						componentPreviewBottom = Inkeys::UI::Setting::ComponentEditor::BlockBottom(contentWindow->InnerRect.Max.y);
+						const float previewBodyTop = componentPreviewBottom - Inkeys::UI::Setting::ComponentEditor::ReservedHeight();
+						const float libraryHeight = std::floor(previewBodyTop - Design::Pixels(Design::RowGap) - libraryTop);
 						const float libraryRight = contentWindow->Pos.x + contentWindow->Size.x;
-						Design::BeginScrollChild("##component-library", { (std::max)(libraryWidth, libraryRight - dividerOrigin.x),
+						Design::BeginScrollChild("##component-library", { (std::max)(libraryWidth, libraryRight - libraryOrigin.x),
 							(std::max)(Design::Pixels(1.0F), libraryHeight) }, ImGuiChildFlags_None, ImGuiWindowFlags_None, false, false, false,
 							Design::PageScrollbarAlpha(pageMotion) * pageTransition.Opacity());
 						// 内容宽度固定为页面宽度：无论滚动条是否出现，卡片都与其他页面同宽。
@@ -5386,6 +5386,10 @@ SettingSessionCoroutine RunSettingSession()
 					ImGui::Dummy({ 0.0F, contentWindow->WindowPadding.y });
 					ImGui::EndChild();
 					ImGui::PopClipRect();
+					// 主栏预览贴页面底部（胶囊下沿到正文底边一个行距），在列表之后提交以盖住列表。
+					ImGui::SetCursorScreenPos({ componentPageLeft, ImGui::GetCursorScreenPos().y });
+					Inkeys::UI::Setting::ComponentEditor::Draw(contentWindow, QueueConfigWrite,
+						pageTransition.Opacity(), blockContentInput || holdingPage, componentPreviewBottom);
 					// 伸进 gutter/底部内边距的部分不计入页面内容范围，外层不产生横向或纵向滚动。
 					{
 						auto* page = ImGui::GetCurrentWindow();

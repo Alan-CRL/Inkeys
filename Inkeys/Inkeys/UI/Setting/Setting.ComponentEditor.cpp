@@ -104,6 +104,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			bool dirty = true;
 			double fixedUntil = 0;
 			ImVec2 lastMouse{};
+			// 上一帧预览块左上角（屏幕坐标）：组件列表先于预览提交，列表前的覆盖层命中判定用它换算本地坐标。
+			std::optional<ImVec2> lastOrigin;
 			std::optional<ImVec2> cursorStart, cursorEnd;
 			float trashAmount = 0;
 			bool trashEnabled = false, trashHot = false;
@@ -384,7 +386,42 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		e.dirty = true;
 		Wake();
 	}
-	void Draw(ImGuiWindow* scroll, void (*queueWrite)(), float pageOpacity, bool inputBlocked)
+	float ReservedHeight()
+	{
+		if (!editor || editor->visible.bounds.bottom <= 0) return 0;
+		const auto& e = *editor;
+		return (std::max)(0.f, e.visible.bounds.bottom - e.instance.Geometry().body.top);
+	}
+	float BlockBottom(float edge)
+	{
+		const float gap = Design::Pixels(Design::RowGap);
+		if (!editor || editor->visible.bounds.bottom <= 0) return std::floor(edge - gap);
+		// 胶囊在主栏下方预留区居中（TrashBounds），块底低于胶囊下沿的余量越出到正文底部内边距里。
+		const auto& e = *editor;
+		const float reserve = (std::max)(0.f, e.visible.bounds.bottom - e.instance.Geometry().body.bottom);
+		const float capsule = (std::min)(Design::Pixels(36), reserve);
+		return std::floor(edge - gap + (reserve - capsule) / 2);
+	}
+	void ClaimOverlayHover()
+	{
+		// 面板与 More 向上展开时覆盖在组件列表上（预览在列表之后绘制）；命中按上一帧呈现几何判定。
+		auto* page = ImGui::GetCurrentWindow();
+		if (!editor || !editor->previewReady || !editor->lastOrigin || !page) return;
+		auto &e = *editor;
+		auto &g = *ImGui::GetCurrentContext();
+		if (e.instance.OpenPanel() == PreviewPanel::None && !e.instance.MoreExpanded()) return;
+		bool underPage = false;
+		for (auto* w = g.HoveredWindow; w && !underPage; w = w->ParentWindow) underPage = w != page && w->ParentWindow == page;
+		if (!underPage) return;
+		const ImVec2 mouse = ImGui::GetIO().MousePos;
+		if (!ImGui::IsMousePosValid(&mouse)) return;
+		const ImVec2 offset = Offset(*e.lastOrigin, e.visible);
+		if (e.instance.HitTest({mouse.x - offset.x, mouse.y - offset.y}, true).kind == PreviewHitKind::Empty) return;
+		// 本帧悬停归页面窗口：列表控件不再悬停与受理按下，预览按页面窗口悬停接收输入。
+		g.HoveredWindow = page;
+		g.HoveredWindowUnderMovingWindow = page;
+	}
+	void Draw(ImGuiWindow* scroll, void (*queueWrite)(), float pageOpacity, bool inputBlocked, float bottom)
 	{
 		auto &e = Session();
 		auto &io = ImGui::GetIO();
@@ -404,7 +441,10 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			Wake();
 			return;
 		}
-		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		// 预览块固定在页面底部：块底对齐 bottom。相机只增不减，块高取上一帧；首帧按高度上限估计，下一帧即落定。
+		const float heightLimit = (std::max)(Design::Pixels(80), scroll->InnerClipRect.GetHeight() * 0.5f);
+		const float blockHeight = e.visible.extent.height > 0 ? e.visible.extent.height : heightLimit;
+		ImVec2 origin{ImGui::GetCursorScreenPos().x, std::floor(bottom - blockHeight)};
 		ImVec2 mouse = io.MousePos;
 		const float width = std::floor(ImGui::GetContentRegionAvail().x);
 		if (width < 1)
@@ -417,14 +457,16 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		PreviewInputs in;
 		in.time = std::chrono::steady_clock::now();
 		in.width = width;
-		// 预览固定在页面上方，下方组件库独立滚动；预览（含 More 多行扩展）最多占正文视口一半。
-		in.height = (std::max)(Design::Pixels(80), scroll->InnerClipRect.GetHeight() * 0.5f);
+		// 预览固定在页面底部，上方组件列表独立滚动；预览（含 More 多行扩展）最多占正文视口一半。
+		in.height = heightLimit;
 		in.targetHeight = Design::Pixels(64);
 		// 提示浮窗按设置窗口的系统 DIP 缩放，不随预览（主栏）缩放与尺寸档位变化。
 		in.hintScale = Design::Pixels(1.0F);
 		in.sizeMode = published->sizeMode;
-		// 预览块上方到正文可视区上沿（标题栏下沿）的空间，属性面板可以向上越界覆盖页面标题。
+		// 预览块上方到正文可视区上沿（标题栏下沿）的空间，属性面板可以向上越界覆盖组件列表与页面标题。
 		in.overflowTop = (std::max)(0.f, std::floor(origin.y - window->ClipRect.Min.y));
+		// 预览的绘制与指针判定共用的宿主裁剪：上沿为页面可视区上沿，下沿放宽到正文窗口外框（块底可越进底部内边距）。
+		const ImRect hostClip(window->ClipRect.Min, scroll->OuterRectClipped.Max);
 		in.drawPenContext = ReadPenWidthContext();
 		in.iconOrder = config.UI.Bar.IconOrder.load();
 		in.edgeLighting = cfg.EdgeLighting.Enable.load();
@@ -470,7 +512,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		const bool panelOpen = e.instance.OpenPanel() != PreviewPanel::None;
 		const PreviewPointerLocation pressLocation{local,
 			panelOpen ? PanelArea(e.visible) : LocalRect({origin, {origin.x + width, origin.y + e.visible.extent.height}}, offset),
-			LocalRect(window->ClipRect, offset)};
+			LocalRect(hostClip, offset)};
 		const bool over = windowHovered && pressLocation.ClippedIn() && pressLocation.InsidePreview();
 		const bool free = ImGui::GetActiveID() == 0 || ImGui::GetActiveID() == e.capture;
 		if (over && free) in.pointer = local;
@@ -504,7 +546,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		}
 		const bool hadPress = e.input.drag.Phase() != DragPhase::Idle;
 		if (e.input.DismissPanelOnPress(e.instance, inputBlocked, io.MouseClicked[0], io.MouseClicked[1],
-			windowHovered, pressLocation))
+			windowHovered, pressLocation, settingsRect.Contains(mouse)))
 		{
 			if (hadPress && e.input.drag.Phase() == DragPhase::Idle)
 			{
@@ -513,7 +555,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			}
 			e.dirty = true;
 		}
-		if (e.input.drag.Phase() == DragPhase::Idle && !cancelled && over && free && !ImGui::IsAnyItemHovered() && leftPress)
+		// 预览在组件列表之后提交，本帧悬停 ID 已包含列表项；不看上一帧（否则刚从卡片移入覆盖面板时首击被挡）。
+		if (e.input.drag.Phase() == DragPhase::Idle && !cancelled && over && free && ImGui::GetCurrentContext()->HoveredId == 0 && leftPress)
 		{
 			if (presentedHit.kind == PreviewHitKind::Boundary)
 				e.fixedUntil = now + 0.8;
@@ -570,21 +613,31 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			}
 		}
 		e.previewReady = !inputBlocked;
+		// 块高随本帧相机落定后重新贴底（块高变化只发生在进入页面或 More 多行扩展时，最多滞后一帧）。
+		origin.y = std::floor(bottom - e.visible.extent.height);
+		e.lastOrigin = origin;
 		offset = Offset(origin, e.visible);
 		local = {mouse.x - offset.x, mouse.y - offset.y};
 		const auto hit = e.instance.HitTest(local, e.input.PanelDragging());
+		// 预览画在组件列表之后建立的透明子窗口里：子窗口晚于列表绘制，向上展开的面板与 More 盖在列表之上；
+		// 子窗口不接收鼠标，悬停与按下仍按页面窗口和几何判定（覆盖区由 ClaimOverlayHover 在列表前归还）。
+		ImGui::SetCursorScreenPos(offset);
 		Design::PageBlockScope previewBlock("##component-preview-block");
-		auto* list = window->DrawList;
+		// 块底可越进正文底部内边距（胶囊到底边留一个行距）：子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框。
+		ImGui::PushClipRect(hostClip.Min, hostClip.Max, false);
+		ImGui::BeginChild("##component-preview-layer", {width, (std::max)(1.f, std::ceil(e.visible.bounds.bottom))}, ImGuiChildFlags_None,
+			ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar
+			| ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings);
+		auto* list = ImGui::GetWindowDrawList();
 		const int imageBegin = list->VtxBuffer.Size;
-		// 连同块上方的越界区一起贴出（无面板时该区透明），面板覆盖在页面标题之上。
+		// 连同块上方的越界区一起贴出（无面板时该区透明），面板覆盖在组件列表与页面标题之上。
 		e.preview.Image(list, offset, PanelArea(e.visible));
 		const int imageEnd = list->VtxBuffer.Size;
-		ImGui::Dummy({width, e.visible.extent.height + Design::Pixels(Design::RowGap)});
 		const bool dragging = DragActive();
 		const bool release = pointer == e.input.drag.PointerId() && ImGui::IsMouseReleased(0);
 		const auto &palette = Design::GetPalette();
 		const auto &keys = I18nKey.SettingsUI.Component;
-		const PreviewPointerLocation dropLocation{local, e.visible.bounds, LocalRect(window->ClipRect, offset)};
+		const PreviewPointerLocation dropLocation{local, e.visible.bounds, LocalRect(hostClip, offset)};
 		const bool clipped = dropLocation.ClippedIn();
 		const auto *from = std::get_if<Position>(&e.source);
 		const auto* panelFrom = e.input.PanelSource();
@@ -688,9 +741,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				};
 				const auto a = follow(e.cursorStart, insertLine->first), b = follow(e.cursorEnd, insertLine->second);
 				const float thickness = Design::Pixels(3);
-				window->DrawList->AddLine(a, b, palette.accent, thickness);
+				list->AddLine(a, b, palette.accent, thickness);
 				for (auto point : {a, b})
-					window->DrawList->AddCircleFilled(point, thickness / 2, palette.accent);
+					list->AddCircleFilled(point, thickness / 2, palette.accent);
 			}
 			else
 			{
@@ -792,6 +845,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			}
 			Wake();
 		}
+		// 先结束预览层子窗口，区块收尾（入场位移与整体透明度）回到页面窗口执行，并覆盖本帧建立的子窗口。
+		ImGui::EndChild();
+		ImGui::PopClipRect();
 		FinishPreviewBlock(previewBlock, *list, imageBegin, imageEnd, pageOpacity);
 		// 唤醒仍归宿主（输入、拖动、垃圾桶、推进与两个期限）；管线尚有出帧需求（失败重试、调试末帧等）时同样唤醒。
 		if (e.dirty || dragging || e.trashAmount > 0 || frame.active || frame.hintDeadline || frame.panelDeadline
