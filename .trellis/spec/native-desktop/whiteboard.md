@@ -596,6 +596,11 @@ Correct：`解析墨迹 → 同一渲染目标上按同一视口垫背景栈（�
 
 - 关闭 → `NotifyWhiteboardWindowCloseRequested()`，最小化 → `NotifyWhiteboardWindowViewRequested(true)`，都进入 S4 的环境切换事务；主题 → 控制器的 `SetWhiteboardTheme` 画布命令，携带页身份与 `requireSceneMatch`。翻页动作绑定已受理批次的页代次与页号。
 
+#### 3.9 主栏实例的工具读取与白板按钮（2026-12-14）
+
+- 桌面栏、白板栏、组件页预览是三个独立的 `BarUISetClass`，按钮列表各一份，只共用组件顺序配置。工具高亮一律经 `GetBarWorkspaceStateModeSnapshot(policy.TrimForWhiteboard())` 读取实例所属工作区：白板栏读白板工作区；桌面栏读已提交的非白板工作区（否则取目标工作区，再否则 `CurrentPrimaryWorkspace()`）；该工作区是实时工作区时读实时值，否则读 `workspaceStateModes` 记忆，从未进入过时取与 `RestoreWorkspaceStateModeLocked` 相同的默认值（白板软笔、其余选择）。进出白板的交接期两边都不借用对方的实时工具。新增主栏读取点不得再用 `GetStateModeSnapshot()`/`GetCommittedStateModeSnapshot()` 投影按钮状态（桌面栏有限变更 `CurrentUi3FiniteMutation()` 期间除外）。
+- 白板按钮按实例固定语义（`ResolveBarWhiteboardButtonActionFor`）：桌面栏只进入/恢复，白板已请求或进入中再按为 None；白板栏只退出，退出已请求后再按为 None。失败回滚的取消（`requested && failureRevision`）两边都保留。跨实例防连击由进程级 `WhiteboardRequestGuard()` 负责：只有解析为 Open/Close/Restore 的按下才计时（None 不占窗口），窗口取 `BarToggleMergeWindow`（300 ms）与系统 `GetDoubleClickTime()` 的较大者，早于已记录时刻的采样视为窗口内；记录（时间、来源实例、按下位置）成组读写；失败取消不受窗口限制。对面实例在窗口内、落在那一击附近（取系统双击矩形与 4 倍拖动阈值的较大者）的主按钮按下一律吞掉，不产生任何按钮语义（如退出后第二击落到桌面栏“定格”）。白板窗口每次进入都新建白板栏，“选择/拖动”与白板按钮的首帧内容在 `PresetInitialization` 按实例策略给出（白板栏即“拖动”“关闭白板”），不从桌面内容过渡。桌面栏在涉及白板的交接期优先读已属于非白板工作区的实时工具；渲染帧用 `GetBarWorkspaceStateSnapshot` 同时取场景与工具。
+
 ### 4. Validation & Error Matrix
 
 | 条件 | 必须行为 |

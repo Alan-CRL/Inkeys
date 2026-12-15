@@ -265,6 +265,8 @@ struct BarExternalSnapshot
 	double geometryScroll{};
 	bool geometryScrollDragging{};
 	bool geometryPressCancelled{};
+	// 形状面板颜色块调色层开合（worker 写入，渲染侧按快照呈现）。
+	bool geometryPaletteOpen{};
 	int eraserAttributeHover{};
 	int eraserAttributePress{};
 	int recallAttributeHover{};
@@ -317,6 +319,13 @@ void BarUISetClass::PublishExternalRenderSnapshot()
 	using namespace Inkeys::UI::Bar;
 	// 白板工作树不出帧：悬停提示来源请求在发布时应用，快照 hint* 与原即时写入相同（布局校验在锁外）。
 	ApplyHoverHintRequest();
+	// 形状面板已收起：在 worker 侧（权威）一并收起调色层与其打开的取色器再发布；
+	// 渲染对象上的收起不会回传，不在这里收就会在下次打开形状面板时带回旧浮层。
+	if (!barState.geometryAttribute)
+	{
+		geometryAttribute.paletteOpen_ = false;
+		if (barState.drawAttributeBar.colorPickerForGeometry && barState.drawAttributeBar.colorPickerOpen) CloseColorPicker(false);
+	}
 	// 只复制逻辑值和配置，不能把 UI3 图元、闭包或缓存传给设备线程。
 	std::lock_guard publication(externalSnapshotMutex);
 	std::lock_guard layoutLock(barButtonSet.presentationMutex);
@@ -329,8 +338,8 @@ void BarUISetClass::PublishExternalRenderSnapshot()
 	auto next = std::make_shared<BarExternalSnapshot>();
 	next->interaction = barState;
 	next->presentation = barButtonSet.ReadPresentationEnvironment();
-	// 活动白板的按键与属性面板必须消费同一共享工具，交接期间桌面仍可保有旧记忆。
-	next->tool = policy.TrimForWhiteboard() ? GetStateModeSnapshot() : GetCommittedStateModeSnapshot();
+	// 每个主栏实例只读自己所属工作区的工具：进出白板的交接期间，白板栏不借用桌面的实时工具，反之亦然。
+	next->tool = GetBarWorkspaceStateModeSnapshot(policy.TrimForWhiteboard());
 	auto layout = barButtonSet.ReadBarLayout();
 	next->layout = layout ? std::move(*layout) :
 		FromConfig(Inkeys::config.GetBarLayout(), barButtonSet.GetLayoutCatalog(), AppliedSizeMode());
@@ -381,6 +390,7 @@ void BarUISetClass::PublishExternalRenderSnapshot()
 	next->geometryScroll = geometryAttribute.scrollRequest_.load();
 	next->geometryScrollDragging = geometryAttribute.scrollDragging_.load();
 	next->geometryPressCancelled = geometryAttribute.pressCancelled_.load();
+	next->geometryPaletteOpen = geometryAttribute.paletteOpen_.load();
 	next->eraserAttributeHover = eraserAttribute.hovered_.load();
 	next->eraserAttributePress = eraserAttribute.pressed_.load();
 	next->recallAttributeHover = recallAttribute.hovered_.load();
@@ -467,6 +477,7 @@ void BarUISetClass::ApplyExternalFeedback(const BarExternalSnapshot& inputs)
 	geometryAttribute.scrollRequest_ = inputs.geometryScroll;
 	geometryAttribute.scrollDragging_ = inputs.geometryScrollDragging;
 	geometryAttribute.pressCancelled_ = inputs.geometryPressCancelled;
+	geometryAttribute.paletteOpen_ = inputs.geometryPaletteOpen;
 	eraserAttribute.hovered_ = inputs.eraserAttributeHover;
 	eraserAttribute.pressed_ = inputs.eraserAttributePress;
 	recallAttribute.hovered_ = inputs.recallAttributeHover;
@@ -3087,9 +3098,10 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::WakeAndSnapshot(
 	}
 	else
 	{
-		const auto committed = GetCommittedWorkspaceStateSnapshot();
-		state.stateModeSnapshot = committed.state;
-		state.workspaceSnapshot = committed.workspace;
+		// 桌面栏只读自己所属的主工作区（桌面/放映）：退出白板尚未提交时不显示白板的工具；场景与工具同源。
+		const auto owned = GetBarWorkspaceStateSnapshot(owner_.policy.TrimForWhiteboard());
+		state.stateModeSnapshot = owned.state;
+		state.workspaceSnapshot = owned.workspace;
 	}
 	const auto& stateMode = state.stateModeSnapshot;
 	frame.stateMode = stateMode.StateModeSelect;
@@ -3560,9 +3572,11 @@ void BarRenderLoopCoordinator::SubmitTargetsAndLayout(
 			&& !stateMode.laserActive
 			&& thicknessSliderRange.supported
 			&& state.barState.drawAttribute && !state.barState.fold;
-	bool colorPickerAvailable =
-		stateMode.StateModeSelect == StateModeSelectEnum::IdtPen
-			&& state.barState.drawAttribute && !state.barState.fold;
+	// 取色器按打开来源归属：绘制属性（画笔）或形状面板“自定义”（形状）。
+	bool colorPickerAvailable = !state.barState.fold
+		&& (state.barState.drawAttributeBar.colorPickerForGeometry
+			? stateMode.StateModeSelect == StateModeSelectEnum::IdtShape && state.barState.geometryAttribute
+			: stateMode.StateModeSelect == StateModeSelectEnum::IdtPen && state.barState.drawAttribute);
 	if (!colorPickerAvailable
 		&& (state.barState.drawAttributeBar.colorPickerOpen
 			|| owner_.colorPicker.colorPickerPointerPressed
@@ -3766,6 +3780,7 @@ void BarRenderLoopCoordinator::SubmitTargetsAndLayout(
 		}
 		if (drawAttributeSideChanged
 			&& state.barState.drawAttributeBar.colorPickerOpen
+			&& !state.barState.drawAttributeBar.colorPickerForGeometry
 			&& owner_.colorPicker.colorPickerMarkerVisible)
 		{
 			// 色板纵向语义随展开方向翻转，选点同步镜像以保持当前颜色不变。
@@ -5743,11 +5758,20 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			+ customSwatch->w.val / 2.0;
 		// 与绘制属性同向：primaryBar 时向下，倒转后向上；不按屏幕边夹紧，可越出可视区。
 		bool openBelowSwatch = state.barState.widgetPosition.primaryBar;
+		double anchorTop = customSwatch->inhY, anchorHeight = customSwatch->h.val;
+		// 形状面板打开的取色器锚定到形状面板“自定义”色块，展开方向随形状面板。
+		if (state.barState.drawAttributeBar.colorPickerForGeometry)
+			if (const auto anchor = owner_.geometryAttribute.CustomColorAnchor())
+			{
+				swatchCenterX = (anchor->left + anchor->right) / 2.0;
+				anchorTop = anchor->top; anchorHeight = anchor->Height();
+				openBelowSwatch = owner_.geometryAttribute.OpensBelow();
+			}
 		double targetPickerLeft =
 			swatchCenterX - ColorPickerPanelWidth / 2.0;
 		double targetPickerTop = openBelowSwatch
-			? customSwatch->inhY + customSwatch->h.val + BarColorPickerPanelGap
-			: customSwatch->inhY - BarColorPickerPanelGap
+			? anchorTop + anchorHeight + BarColorPickerPanelGap
+			: anchorTop - BarColorPickerPanelGap
 				- ColorPickerPanelHeight;
 		double targetPickerCenterX = targetPickerLeft
 			+ ColorPickerPanelWidth / 2.0;
@@ -5755,9 +5779,9 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			+ ColorPickerPanelHeight / 2.0;
 		// 紧凑态贴在入口外侧，下方展开时直接从圆形入口下缘出现。
 		double compactPickerCenterY = openBelowSwatch
-			? customSwatch->inhY + customSwatch->h.val
+			? anchorTop + anchorHeight
 				+ BarColorPickerPanelGap + BarColorPickerCompactHeight / 2.0
-			: customSwatch->inhY - BarColorPickerPanelGap
+			: anchorTop - BarColorPickerPanelGap
 				- BarColorPickerCompactHeight / 2.0;
 		double pickerCenterX = swatchCenterX
 			+ (targetPickerCenterX - swatchCenterX) * pickerProgress;

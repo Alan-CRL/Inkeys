@@ -350,7 +350,7 @@ namespace Inkeys::UI::Bar
 		expect(!owner.geometryAttribute.Active(), "content transition settles before next timer");
 
 		const auto disabledOpacity = [&] { return ThemeMaterial::DisabledContentOpacity(owner.barStyle.darkStyle ? 0.0 : 1.0); };
-		expect(catalog.size() == 35 && GeometryImplementedCategoryCount == 20 && GeometryControlCount == 70, "35 catalog tools, 20 enabled presets and derived parameter/segment controls");
+		expect(catalog.size() == 35 && GeometryImplementedCategoryCount == 20 && GeometryControlCount == 83, "35 catalog tools, 20 enabled presets and derived parameter/segment/color controls");
 		for (int i = 0; i < GeometryCategoryCount; ++i)
 		{
 			expect(catalog[i].key && catalog[i].resource && !ShapeCategoryLabel(i).empty(), "every catalog entry has stable UI key resource and label");
@@ -1327,7 +1327,7 @@ namespace Inkeys::UI::Bar
 				const bool constraintOption = i >= GeometryTriangleModeBegin && i <= GeometryTrapezoidMode;
 				const std::array<Auxiliary,3> bits{Auxiliary::Center,Auxiliary::Foci,Auxiliary::Diagonals};
 				const bool matchingCategory = std::any_of(catalog.begin(),catalog.end(),[&](const auto& entry){return entry.preset==wanted && entry.category==presented.category;});
-				const bool shown = (i < GeometryCategoryCount && catalog[i].category == presented.category) || i == GeometryCloseButton || i >= GeometrySegmentBegin
+				const bool shown = (i < GeometryCategoryCount && catalog[i].category == presented.category) || i == GeometryCloseButton || (i >= GeometrySegmentBegin && i < GeometrySegmentEnd) || i == GeometryColorButton
 					|| ((i == GeometryCircleCenter || i == GeometryCircleBox) && matchingCategory && wanted == PresetKind::Circle)
 					|| (i >= GeometrySidesBegin && i < GeometrySidesBegin+(wanted == PresetKind::RegularPolygon ? GeometrySidesCount : 6) && matchingCategory && GetToolCapabilities(wanted).regularSides)
 					|| (auxiliaryOption && matchingCategory && stroke && (SupportedAuxiliary(wanted) & bits[i-GeometryAuxBegin]) != Auxiliary::None)
@@ -1467,8 +1467,9 @@ namespace Inkeys::UI::Bar
 		for (int i = 0; i < GeometryCategoryCount; ++i) if (!catalog[i].preset) expect(futurePixelCases[i] > 0, "all fifteen future resources have real emitted pixel evidence");
 		report << "Complete production scene configurations=" << sceneCases << " AA pixel cases=" << antialiasAccepted << '\n'; caseContext = "animated attributes";
 		const auto attributes = BarGeometryAttributeTestAccess::Attributes(owner.geometryAttribute);
-		expect(attributes.size() == 11 && attributes[2]->preset == BarButtonPresetEnum::Divider && attributes[7]->preset == BarButtonPresetEnum::Divider,
-			"attributes retain two style entries with synchronized divider slots");
+		expect(attributes.size() == 13 && attributes[1]->preset == BarButtonPresetEnum::Divider && attributes[4]->preset == BarButtonPresetEnum::Divider
+			&& attributes[9]->preset == BarButtonPresetEnum::Divider,
+			"attributes lead with the color block and retain two style entries with synchronized divider slots");
 		expect(std::find_if(attributes.begin(),attributes.end(),[&](const auto& item)
 		{ return item.get() == &BarGeometryAttributeTestAccess::Button(owner.geometryAttribute,GeometryStyleBegin+2); }) == attributes.end(),
 			"legacy mixed mode has no attribute list entry");

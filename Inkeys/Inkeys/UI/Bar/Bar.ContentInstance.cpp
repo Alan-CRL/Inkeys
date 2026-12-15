@@ -1760,7 +1760,7 @@ namespace Inkeys::UI::Bar
 					const auto preset = ShapeCategoryCatalog()[item].preset;
 					return preset && set(shape.preset, *preset);
 				}
-				if (item >= GeometrySegmentBegin && item < GeometryControlCount)
+				if (item >= GeometrySegmentBegin && item < GeometrySegmentEnd)
 					return set(shape.page, GeometryCategoryList(static_cast<Category>(item - GeometrySegmentBegin)));
 				return false;
 			}

@@ -187,6 +187,10 @@ struct CommittedWorkspaceStateSnapshot
 	StateModeClass state;
 };
 CommittedWorkspaceStateSnapshot GetCommittedWorkspaceStateSnapshot();
+// 主栏实例按所属工作区读取工具（白板栏 / 桌面栏），三处主栏互不借用对方工作区的实时工具。
+// 带场景的版本供渲染帧使用：场景与工具在同一次调用里取得。
+CommittedWorkspaceStateSnapshot GetBarWorkspaceStateSnapshot(bool whiteboard);
+StateModeClass GetBarWorkspaceStateModeSnapshot(bool whiteboard);
 std::uint64_t WorkspaceTransitionFailureRevision() noexcept;
 bool RetryWorkspaceTransitionIfRevision(std::uint64_t revision) noexcept;
 bool CancelFailedWhiteboardTransitionIfRevision(std::uint64_t revision) noexcept;

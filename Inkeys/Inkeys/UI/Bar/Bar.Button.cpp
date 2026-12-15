@@ -75,8 +75,9 @@ bool BarButtonClass::TransitionContent(
 		if (compactMultilineLabel && name.size.val > 9.0) name.size.SetDirect(9.0);
 	}
 	bool changed = false;
+	// 立即模式（首次投影、换语言）图标也零时长切换，不经缩放中点。
 	if (iconKind == ButtonIconKindEnum::Svg && !iconResourceName.empty())
-		changed |= icon.TransitionToResource(L"UI", iconResourceName);
+		changed |= icon.TransitionToResource(L"UI", iconResourceName, immediateLabel ? std::optional<double>(0.0) : std::nullopt);
 	// 跨字族切换不能在新字体下等待旧语言文字的淡出中点。
 	changed |= immediateLabel ? name.SetStringImmediate(label) : name.TransitionToString(label);
 	return changed;
@@ -252,6 +253,7 @@ void BarButtonSetClass::PresetInitialization()
 {
 	const COLORREF defaultButtonFill = GetThemeColor(ThemeColorEnum::Surface);
 	const COLORREF defaultIconColor = GetThemeColor(ThemeColorEnum::IconPrimary);
+	contentProjected_ = false;
 
 	// 分隔线
 	{
@@ -300,9 +302,11 @@ void BarButtonSetClass::PresetInitialization()
 			obj->hide = false;
 		}
 
+		// 首帧内容按实例策略给出：白板窗口每次进入都新建白板栏，一出现就是“拖动”，不从桌面的“选择”过渡。
+		const auto selectStyle = Inkeys::UI::Bar::ResolveSelectStyle(owner_.policy.TrimForWhiteboard(), false, true);
 		{
 			obj->name.Initialization(0.0, 0.0, 0.0, 0.0,
-				IW(I18nKey.UI.Bar.MainButtons.SelectLabel), 0.0);
+				selectStyle.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), 0.0);
 			obj->name.enable.Initialization(true);
 		}
 		{
@@ -311,7 +315,7 @@ void BarButtonSetClass::PresetInitialization()
 		}
 		{
 			obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
-			obj->icon.InitializationFromResource(L"UI", L"barSelect");
+			obj->icon.InitializationFromResource(L"UI", selectStyle.icon);
 			obj->icon.enable.Initialization(true);
 		}
 
@@ -600,9 +604,11 @@ void BarButtonSetClass::PresetInitialization()
 			obj->hide = false;
 		}
 
+		// 白板栏的白板按钮首帧即为“关闭白板”，不从桌面的“白板”过渡。
+		const auto whiteboardStyle = Inkeys::UI::Bar::ResolveWhiteboardStyle(owner_.policy.TrimForWhiteboard(), false, false);
 		{
 			obj->name.Initialization(0.0, 0.0, 0.0, 0.0,
-				IW(I18nKey.UI.Bar.MainButtons.WhiteboardLabel), 0.0);
+				whiteboardStyle.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), 0.0);
 			obj->name.enable.Initialization(true);
 		}
 		{
@@ -612,18 +618,33 @@ void BarButtonSetClass::PresetInitialization()
 		}
 		{
 			obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
-			obj->icon.InitializationFromResource(L"UI", L"barWhiteboard");
+			obj->icon.InitializationFromResource(L"UI", whiteboardStyle.icon);
 			obj->icon.enable.Initialization(true);
 		}
 
 		{
-			obj->clickFunc = [](BarUISetClass&) -> void
+			obj->clickFunc = [](BarUISetClass& owner) -> void
 				{
 					auto& service = Inkeys::Window::GetService();
 					const auto failure = WorkspaceTransitionFailureRevision();
 					// 回滚后活动环境已恢复，按钮仍按失败请求的工作区版本处理取消。
-					Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(failure ? (failure & 1U) != 0 : WhiteboardRequested(),
-						service.WhiteboardWindowMinimized(), failure,
+					const bool requested = failure ? (failure & 1U) != 0 : WhiteboardRequested();
+					const bool minimized = service.WhiteboardWindowMinimized();
+					const bool whiteboardInstance = owner.policy.TrimForWhiteboard();
+					// 双击保护跨桌面栏与白板栏：只有会真正进入/退出/恢复的按下才计时，窗口内的再次触发一律忽略；
+					// 不产生动作的按下（如白板已请求时再按桌面栏）不占用窗口；失败回滚的取消不受限。
+					if (!(requested && failure))
+					{
+						const auto action = Inkeys::UI::Bar::ResolveBarWhiteboardButtonActionFor(whiteboardInstance, requested, minimized);
+						// 记下这一击的位置：对面主栏只吞落在它附近的第二击。
+						POINT cursor{};
+						(void)GetCursorPos(&cursor);
+						if (action == Inkeys::UI::Bar::BarWhiteboardButtonAction::None
+							|| !Inkeys::UI::Bar::WhiteboardRequestGuard().TryBegin(whiteboardInstance, cursor.x, cursor.y,
+								Inkeys::UI::Bar::WhiteboardDoubleClickWindow(GetDoubleClickTime()))) return;
+					}
+					Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(whiteboardInstance, requested,
+						minimized, failure,
 						[] { (void)RequestWhiteboardWindowView(false); },
 						[](bool active) { RequestWhiteboardActive(active); },
 						[](std::uint64_t failure) { (void)CancelFailedWhiteboardTransitionIfRevision(failure); });
@@ -1009,6 +1030,9 @@ BarPresentationEnvironment BarButtonSetClass::ReadPresentationEnvironment() cons
 void BarButtonSetClass::ApplyMainPresentationLocked(const StateModeClass& stateMode, bool immediateLabel)
 {
 	if (!preset[(int)BarButtonPresetEnum::Draw]) return;
+	// 首次投影直接落定（文字与图标都不过渡）：新建的白板栏不会从初始化内容变到实际内容。
+	immediateLabel = immediateLabel || !contentProjected_;
+	contentProjected_ = true;
 	// 所有动态网格共用这一组输入，内容缓存不能短路几何投影。
 	const auto env = externalPresentation_ ? *externalPresentation_ : ReadPresentationEnvironment();
 	const bool whiteboard = env.whiteboard;
@@ -1183,7 +1207,7 @@ void BarButtonSetClass::RefreshLocalizedText()
 	registrationsLock.unlock();
 	// 复用当前业务状态投影，立即替换动态文案而不重新触发工具动作。
 	if (owner_.policy.workspaceTrim != Inkeys::UI::Bar::BarWorkspaceTrim::Page)
-		ApplyMainPresentationLocked(GetStateModeSnapshot(), true);
+		ApplyMainPresentationLocked(GetBarWorkspaceStateModeSnapshot(owner_.policy.TrimForWhiteboard()), true);
 }
 
 void BarButtonSetClass::UpdateDrawButtonStyle(const StateModeClass& stateMode, bool immediateLabel)
@@ -1456,7 +1480,7 @@ void BarButtonSetClass::Load()
 	const auto model = committed ? std::move(*committed) : FromConfig(Inkeys::config.GetBarLayout(), GetLayoutCatalog(), size);
 	unique_lock lock(presentationMutex);
 	LoadLayoutLocked(model);
-	ApplyMainPresentationLocked(GetStateModeSnapshot());
+	ApplyMainPresentationLocked(GetBarWorkspaceStateModeSnapshot(owner_.policy.TrimForWhiteboard()));
 }
 
 void BarButtonSetClass::LoadLayoutLocked(const Inkeys::UI::Bar::BarLayoutModel& model)

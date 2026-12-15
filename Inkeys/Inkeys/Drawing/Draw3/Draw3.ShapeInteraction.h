@@ -69,7 +69,16 @@ namespace Inkeys::Drawing::Draw3
 		std::uint64_t revision, const draw3::shapes::BuildOptions& options = {})
 	{
 		if (action.kind == ShapeUiActionKind::SetStyle)
-			return draw3::shapes::RestyleShape(before,action.style,revision,options);
+		{
+			// 形状只有一种颜色：以修改前可见的那一面为准（与浮条取色源一致），线框与填充同色同透明度，
+			// 切换线框/填充不会露出旧的或默认的另一面颜色。
+			auto style = action.style;
+			const bool strokeVisible = before.style.stroke;
+			const auto rgb = strokeVisible ? style.strokeRgb : style.fillRgb;
+			const auto opacity = strokeVisible ? style.strokeOpacity : style.fillOpacity;
+			style.strokeRgb = style.fillRgb = rgb; style.strokeOpacity = style.fillOpacity = opacity;
+			return draw3::shapes::RestyleShape(before,style,revision,options);
+		}
 		if (action.kind == ShapeUiActionKind::SetSides)
 			return draw3::shapes::SetRegularSides(before,action.sides,revision);
 		if (action.kind == ShapeUiActionKind::SetConstraint)

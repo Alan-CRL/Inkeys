@@ -414,7 +414,7 @@ namespace Inkeys::Drawing::Draw3
 			std::memcpy(id.data(), &guid, id.size());
 			ShapeStyle style;
 			style.stroke = true; style.fill = false;
-			style.strokeRgb = penStyle.fallbackRgb; style.strokeOpacity = penStyle.opacity;
+			style.strokeRgb = style.fillRgb = penStyle.fallbackRgb; style.strokeOpacity = style.fillOpacity = penStyle.opacity;
 			style.width = width; style.linePattern = LinePattern::Solid;
 			const CV::ShapeGeometry& geometry = winner.geometry;
 			const Vec2 center{ geometry.center.x, geometry.center.y };
@@ -614,7 +614,7 @@ namespace Inkeys::Drawing::Draw3
 			std::memcpy(id.data(), &guid, id.size());
 			ShapeStyle style;
 			style.stroke = true; style.fill = false;
-			style.strokeRgb = penStyle.fallbackRgb; style.strokeOpacity = penStyle.opacity;
+			style.strokeRgb = style.fillRgb = penStyle.fallbackRgb; style.strokeOpacity = style.fillOpacity = penStyle.opacity;
 			style.width = width; style.linePattern = pattern;
 			style.arrowHeadLength = headLength; style.arrowHeadWidth = headWidth;
 			if (!tipAtEnd) std::swap(start, end);
@@ -641,7 +641,7 @@ namespace Inkeys::Drawing::Draw3
 			std::memcpy(id.data(), &guid, id.size());
 			ShapeStyle style;
 			style.stroke = true; style.fill = false;
-			style.strokeRgb = penStyle.fallbackRgb; style.strokeOpacity = penStyle.opacity;
+			style.strokeRgb = style.fillRgb = penStyle.fallbackRgb; style.strokeOpacity = style.fillOpacity = penStyle.opacity;
 			style.width = width; style.linePattern = pattern;
 			if (pattern == LinePattern::Dashed && dash > 0.0f && gap > 0.0f) FitDashedStyle(style, start, end, dash, gap);
 			std::optional<ShapeObject> object = MakePresetShape({ PresetKind::Line, CreationMode::Drag },

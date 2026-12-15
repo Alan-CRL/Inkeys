@@ -497,7 +497,9 @@ void BarUISetClass::UpdateRendering(bool updateState)
 	{
 		lock_guard<mutex> lock(updateRenderingMutex);
 		// 按钮、面板归位和粗细文字使用同一工具代次，再统一发布渲染请求。
-		const auto stateMode = (policy.TrimForWhiteboard() || Inkeys::UI::UI3::CurrentUi3FiniteMutation()) ? GetStateModeSnapshot() : GetCommittedStateModeSnapshot();
+		// 每个实例只读所属工作区的工具；桌面栏的有限变更仍读实时值（变更正作用于当前工作区）。
+		const auto stateMode = !policy.TrimForWhiteboard() && Inkeys::UI::UI3::CurrentUi3FiniteMutation()
+			? GetStateModeSnapshot() : GetBarWorkspaceStateModeSnapshot(policy.TrimForWhiteboard());
 		barButtonSet.StateUpdate(stateMode);
 		// 仅在画笔模式刷新粗细文字，收起过程中保留最后一次有效显示。
 		if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)

@@ -861,19 +861,28 @@ int RunBarBottomDockTests()
 	TestDetachSeedFromSuccessfulShape();
 	using namespace Inkeys::UI::Bar;
 	{
-		int restored = 0, requests = 0;
+		int restored = 0, requests = 0, cancels = 0;
 		bool requested = true;
 		const auto restore = [&] { ++restored; return false; };
 		const auto request = [&](bool active) { ++requests; requested = active; };
-		DispatchBarWhiteboardButtonAction(requested, true, restore, request);
+		const auto cancel = [&](std::uint64_t) { ++cancels; };
+		DispatchBarWhiteboardButtonAction(false, requested, true, 0, restore, request, cancel);
 		Check(restored == 1 && requests == 0 && requested,
 			"minimized whiteboard restores the current workspace and never falls back on restore failure");
-		DispatchBarWhiteboardButtonAction(requested, false, restore, request);
+		// 桌面栏的白板按钮只进入/恢复：白板已请求时再按不退出（双击第二击没有反向语义）。
+		DispatchBarWhiteboardButtonAction(false, requested, false, 0, restore, request, cancel);
+		Check(restored == 1 && requests == 0 && requested,
+			"desktop whiteboard button never closes a requested whiteboard");
+		DispatchBarWhiteboardButtonAction(true, requested, false, 0, restore, request, cancel);
 		Check(restored == 1 && requests == 1 && !requested,
-			"expanded whiteboard keeps its original close action");
-		DispatchBarWhiteboardButtonAction(requested, false, restore, request);
-		Check(restored == 1 && requests == 2 && requested,
-			"inactive whiteboard keeps its original open action");
+			"whiteboard bar button keeps its close action");
+		// 白板栏的按钮只退出：退出已请求后再按不重新进入。
+		DispatchBarWhiteboardButtonAction(true, requested, false, 0, restore, request, cancel);
+		Check(restored == 1 && requests == 1 && !requested,
+			"whiteboard bar button never reopens after exit was requested");
+		DispatchBarWhiteboardButtonAction(false, requested, false, 0, restore, request, cancel);
+		Check(restored == 1 && requests == 2 && requested && cancels == 0,
+			"inactive whiteboard keeps the desktop open action");
 	}
 	// 新桌面线与场景 inset 共享生产策略，输入捕获也必须使用相同线。
 	const RECT taskbarMonitor{ -1920, -200, 0, 880 };

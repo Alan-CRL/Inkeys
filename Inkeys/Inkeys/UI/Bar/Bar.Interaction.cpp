@@ -2290,6 +2290,11 @@ namespace Inkeys::UI::Bar
 		// 与既有画笔按钮共用异步保存，图形面板不能在输入 worker 同步写盘。
 		return SetInteractionPenWidthPresetIfRevision(barOwner, preset, revision, save);
 	}
+	bool ApplyBarPenColorIfRevision(BarUISetClass& barOwner, COLORREF color, std::uint64_t revision, bool save)
+	{
+		// 与绘制属性色块共用异步保存；按下时 revision 守卫，旧帧点击不改色。
+		return SetInteractionPenColor(barOwner, color, save, revision);
+	}
 
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 	bool RunUi3BottomDockInteractionSequence(BarUISetClass& owner,
@@ -4232,6 +4237,18 @@ void BarUISetClass::CloseColorPicker(bool cancelCapture)
 	picker.colorPickerPointerCapture = false;
 }
 
+void BarUISetClass::ToggleGeometryColorPicker(bool below)
+{
+	auto& picker = barState.drawAttributeBar;
+	if (picker.colorPickerOpen && picker.colorPickerForGeometry) { CloseColorPicker(false); return; }
+	if (picker.colorPickerOpen) CloseColorPicker(false);
+	// 先写来源再打开：渲染线程按来源取可用条件与锚点，不会把形状入口当成绘制属性入口。
+	picker.colorPickerForGeometry = true;
+	picker.colorPickerOpen = true;
+	const COLORREF color = GetPenColor() & 0x00FFFFFF;
+	colorPicker.ProjectColor(color, IsBarPresetColor(color), below, true);
+}
+
 void BarUISetClass::CollapseAuxiliaryPanels(bool cancelCapture)
 {
 	geometryAttribute.Close(*this);
@@ -5444,13 +5461,11 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 					&& barState.drawAttributeBar.thicknessOverflowPinned
 					&& barState.drawAttributeBar.thicknessOverflowHintPresent;
 			case IndependentHoverTargetEnum::DrawAttributeColorPickerTone:
-				return stateMode.StateModeSelect == StateModeSelectEnum::IdtPen
-					&& !barState.fold
+				return ColorPickerAvailable()
 					&& barState.drawAttributeBar.colorPickerOpen
 					&& !barUISet.colorPicker.colorPickerTonePress;
 			case IndependentHoverTargetEnum::DrawAttributeColorPickerClose:
-				return stateMode.StateModeSelect == StateModeSelectEnum::IdtPen
-					&& !barState.fold
+				return ColorPickerAvailable()
 					&& barState.drawAttributeBar.colorPickerOpen
 					&& !barUISet.colorPicker.colorPickerClosePress;
 			default:
@@ -5526,8 +5541,11 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 
 	bool ColorPickerAvailable()
 	{
-		return stateMode.StateModeSelect == StateModeSelectEnum::IdtPen
-			&& barState.drawAttribute && !barState.fold;
+		// 取色器按打开来源归属：绘制属性（画笔）或形状面板“自定义”（形状）。
+		if (barState.fold) return false;
+		return barState.drawAttributeBar.colorPickerForGeometry
+			? stateMode.StateModeSelect == StateModeSelectEnum::IdtShape && barState.geometryAttribute
+			: stateMode.StateModeSelect == StateModeSelectEnum::IdtPen && barState.drawAttribute;
 	}
 
 	bool IsColorPickerOccludingPoint(int clientX, int clientY)
@@ -5547,10 +5565,17 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		return menu && IsPresentedBarVisualHit(barUISet, menu, clientX, clientY);
 	}
 
+	// 色板纵向语义随展开方向翻转；形状面板来源按形状面板实际呈现的展开侧（空间不足时会反向）。
+	bool ColorPickerOpensBelow()
+	{
+		return barState.drawAttributeBar.colorPickerForGeometry
+			? barUISet.geometryAttribute.PresentationSnapshot().below : static_cast<bool>(barState.widgetPosition.primaryBar);
+	}
+
 	void ProjectCurrentColorPickerPoint()
 	{
 		const COLORREF color = GetPenColor() & 0x00FFFFFF;
-		barUISet.colorPicker.ProjectColor(color, IsBarPresetColor(color), barState.widgetPosition.primaryBar, true);
+		barUISet.colorPicker.ProjectColor(color, IsBarPresetColor(color), ColorPickerOpensBelow(), true);
 	}
 
 	static bool HasButtonGesture(const GestureUpdate& update, GestureKind kind, std::uint64_t target)
@@ -5575,7 +5600,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
   auto input = [&] {
    const double zoom = (std::max)(.000001, static_cast<double>(barStyle.zoom));
    ColorPickerPointer point; point.frame = externalFrame ? component.Presented() : component.Snapshot();
-   point.frame.below = barState.widgetPosition.primaryBar;
+   point.frame.below = ColorPickerOpensBelow();
    const auto& bounds = point.frame.palette.boundsDip;
    const double left = externalFrame ? bounds.left : static_cast<double>(palette->inhX);
    const double top = externalFrame ? bounds.top : static_cast<double>(palette->inhY);
@@ -6292,6 +6317,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 									ClosePenTypeMenu();
 									CloseDrawAttributeTooltips();
 									CloseThicknessSlider(true);
+									barState.drawAttributeBar.colorPickerForGeometry = false;
 									barState.drawAttributeBar.colorPickerOpen = true;
 									ProjectCurrentColorPickerPoint();
 								}
@@ -6805,6 +6831,17 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 					if (HitPresentedButton(*temp, msg) || doubleClickContinuation)
 					{
 						continueFlag = false;
+						// 跨实例双击保护：对面主栏刚发出白板进入/退出时，双击间隔内落在那一击附近的按下只吞掉，不触发任何按钮。
+						// 容差取系统双击矩形与 4 倍拖动阈值的较大者（触摸双击的落点偏差大于鼠标）。
+						if (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONDBLCLK)
+						{
+							const POINT screen = BarPointerScreenPoint(barUISet, msg);
+							if (Inkeys::UI::Bar::WhiteboardRequestGuard().SuppressesOtherInstance(barUISet.policy.TrimForWhiteboard(), screen.x, screen.y,
+								(std::max)(GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CXDRAG) * 4),
+								(std::max)(GetSystemMetrics(SM_CYDOUBLECLK), GetSystemMetrics(SM_CYDRAG) * 4),
+								Inkeys::UI::Bar::WhiteboardDoubleClickWindow(GetDoubleClickTime())))
+								break;
+						}
 						if (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONDBLCLK)
 						{
 							const auto fixtureAction = temp->preset == BarButtonPresetEnum::Draw
@@ -9190,7 +9227,7 @@ namespace
 					// 换档时收起附属面板（与桌面换档同一入口）：白板内容状态归本 worker，随后发布的快照带出收起结果。
 					if (owner_->AppliedSizeMode() != sizeBefore) owner_->CollapseAuxiliaryPanelsForSizeSwitch(false);
 					owner_->barButtonSet.Load();
-					owner_->barButtonSet.StateUpdate(owner_->policy.TrimForWhiteboard() ? GetStateModeSnapshot() : GetCommittedStateModeSnapshot());
+					owner_->barButtonSet.StateUpdate(GetBarWorkspaceStateModeSnapshot(owner_->policy.TrimForWhiteboard()));
 					sharedRevision_ = revision;
 				}
 				const int panel = panelRequest_.exchange(-1);

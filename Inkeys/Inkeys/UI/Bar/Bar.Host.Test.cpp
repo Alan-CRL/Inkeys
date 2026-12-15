@@ -4484,7 +4484,8 @@ namespace Inkeys::UI::Bar
 			owner->barButtonSet.PresetInitialization();
 			owner->barButtonSet.RegisterBuiltInComponents();
 			owner->barButtonSet.Load();
-			const auto tool = GetStateModeSnapshot();
+			// 白板实例按自己的工作区读取工具（与外部快照同源），按钮状态与呈现一致。
+			const auto tool = GetBarWorkspaceStateModeSnapshot(true);
 			owner->barButtonSet.StateUpdate(tool);
 			owner->barState.fold = false;
 			owner->barState.widgetPosition.mainBar = true;
