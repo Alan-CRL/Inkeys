@@ -998,3 +998,26 @@ Fixed the PPT page-control long-press self-release: Draw3's routine Recovering o
 ### Status
 
 [OK] **Completed**
+
+
+## Session 207: PPT long-press View.Next stall A/B/v2 experiment
+<!-- trellis-session: v=2 fp=f0a29c62f1354cc6 -->
+
+**Date**: 2026-12-16
+**Task**: PPT long-press View.Next stall A/B/v2 experiment
+**Branch**: `refactoring/draw`
+
+### Summary
+
+Three device runs on a 30+ step animation slide located the occasional 0.2-1.1 s View.Next stall during PPT button long-press: it happens only when an owner Office call (observe, descriptor, ROT, annotation) is in flight while Office plays animations (owner idle 0/132 slow, owner active 22/406). Skipping only the per-step observation did not help (3.5% vs 3.4%); a full owner quiet window removed the stalls (0/76) but slowed each Next to ~54 ms and kept the waiting prompt up. Temporary switches reverted, rebuilt EXE embeds the HEAD PptCOM.dll (B92C8100), spec note added to ppt-interop/com-contract.md, follow-up planning task 12-16-ppt-longpress-owner-yield opened.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e70c84bc8` | docs(spec): note that concurrent owner Office calls stall View.Next during animations |
+| `c5399a9ea` | chore(task): record the PPT long-press View.Next stall experiment |
+
+### Status
+
+[OK] **Completed**
