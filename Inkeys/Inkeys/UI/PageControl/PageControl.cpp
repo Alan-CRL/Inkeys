@@ -409,6 +409,7 @@ namespace Inkeys::UI::PageControl
 			std::uint64_t touchGeneration = 0;
 			std::uintptr_t nextSerial = 0;
 			std::uint64_t semanticRevision = 0;
+			std::uint64_t pressRevision = 0;
 			std::uint64_t captureTicket = 0;
 			POINT dragStartScreen{};
 			bool dragCandidate = false;
@@ -484,7 +485,7 @@ namespace Inkeys::UI::PageControl
 			WorkspaceMode mode=WorkspaceMode::Hidden;
 			PageControlSurfaceBudget budget;
 			bool visible=false,locked=true;
-			std::uint64_t pptSession=0,semanticRevision=0,pptLayoutEpoch=0;
+			std::uint64_t pptSession=0,semanticRevision=0,pressRevision=0,pptLayoutEpoch=0;
 			PptRecovery::State pptRecovery;
 			bool nativePending = false;
 			std::uint64_t nativePublicationRevision = 0;
@@ -510,14 +511,26 @@ namespace Inkeys::UI::PageControl
 		// 旧 registration 的取消回调可能晚到，代次和内存均保留到共享 worker 排空。
 		std::vector<std::unique_ptr<InputRegistrationContext>> inputContexts;
 		std::uint64_t inputSemanticRevision=0;
+		std::uint64_t inputPressRevision=0;
+		// 同会话换页的例行恢复在呈现后清除，按压身份只保留真实故障。
+		[[nodiscard]] constexpr PptRecovery::State PressRecoveryIdentity(const PptRecovery::State& value) noexcept
+		{
+			return value.kind == PptRecovery::Kind::None || value.kind == PptRecovery::Kind::Recovering
+				? PptRecovery::State{} : value;
+		}
 		void CommitInputPresentationLocked(std::size_t index,WorkspaceMode mode,
 			const PageControlSurfaceBudget& budget,bool visible,bool locked,std::uint64_t pptSession,std::uint64_t pptLayoutEpoch=0,PptRecovery::State pptRecovery={},std::uint64_t nativePublicationRevision=0)
 		{
 			const auto& previous=inputPresentations[index];
-			const bool same=previous.mode==mode
-				&&(mode!=WorkspaceMode::PptCompact||(previous.pptSession==pptSession&&previous.pptLayoutEpoch==pptLayoutEpoch&&previous.pptRecovery==pptRecovery));
-			const auto identity=same&&previous.semanticRevision?previous.semanticRevision:++inputSemanticRevision;
-			inputPresentations[index]={mode,budget,visible,locked,pptSession,identity,pptLayoutEpoch,pptRecovery,false,nativePublicationRevision};
+			const bool sameScope=previous.mode==mode
+				&&(mode!=WorkspaceMode::PptCompact||(previous.pptSession==pptSession&&previous.pptLayoutEpoch==pptLayoutEpoch));
+			// 新 Down 按原始恢复状态退休，已接纳的按压可以跨同会话的例行恢复。
+			const bool sameSemantic=sameScope&&(mode!=WorkspaceMode::PptCompact||previous.pptRecovery==pptRecovery);
+			const bool samePress=sameScope&&(mode!=WorkspaceMode::PptCompact
+				||PressRecoveryIdentity(previous.pptRecovery)==PressRecoveryIdentity(pptRecovery));
+			const auto semanticRevision=sameSemantic&&previous.semanticRevision?previous.semanticRevision:++inputSemanticRevision;
+			const auto pressRevision=samePress&&previous.pressRevision?previous.pressRevision:++inputPressRevision;
+			inputPresentations[index]={mode,budget,visible,locked,pptSession,semanticRevision,pressRevision,pptLayoutEpoch,pptRecovery,false,nativePublicationRevision};
 		}
 		InputPresentation InputSnapshot(std::size_t index)
 		{std::scoped_lock lock(inputSnapshotMutex);auto input=inputPresentations[index];
@@ -3011,7 +3024,8 @@ namespace Inkeys::UI::PageControl
 				const auto livePpt = Snapshot();
 				if(state.pointerActive&&(state.pressedMode!=committed.mode||::WhiteboardSwitching()
 					||(state.pressedMode==WorkspaceMode::PptCompact&&(state.pressedPptSession!=livePpt.layout.session
-						||state.pressedPptLayoutEpoch!=livePpt.layout.epoch||state.pressedPptRecovery!=livePpt.recovery)))){
+						||state.pressedPptLayoutEpoch!=livePpt.layout.epoch
+						||PressRecoveryIdentity(state.pressedPptRecovery)!=PressRecoveryIdentity(livePpt.recovery))))){
 					auto cancel=event;cancel.message=WM_CANCELMODE;PageControlInputEvent(cancel,context);return;
 				}
 				const POINT screen=event.screenPoint;
@@ -3049,14 +3063,16 @@ namespace Inkeys::UI::PageControl
 					return;
 				}
 				if (state.dragPending) return;
-				const POINT local{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
 				const auto logical = (event.logicalPointValid?std::optional<POINT>(event.logicalPoint):std::nullopt);
+				auto hit = static_cast<WidgetId>(event.hitButtonId);
 				if (state.pressStarted.time_since_epoch().count() != 0)
 				{
 					const WidgetId expected = state.pressedNext
 						? NextWidget : PreviousWidget;
-					const bool sameDirectionHit = logical.has_value()
-						&& static_cast<WidgetId>(event.hitButtonId) == expected;
+					// 页面准备或自动重试会禁用按钮，已接纳的长按仍按已提交几何判断是否移出。
+					if (state.pointerActive && !hit && logical && state.scene.CommittedButtonContains(expected,*logical))
+						hit = expected;
+					const bool sameDirectionHit = logical.has_value() && hit == expected;
 					if (!ShouldKeepPptLongPressTracking(true,
 						state.pointerActive, sameDirectionHit))
 					{
@@ -3066,7 +3082,7 @@ namespace Inkeys::UI::PageControl
 						state.repeatTiming = {};
 					}
 				}
-				if (logical) state.scene.ApplyPointer(Inkeys::UI::Bar::BarSurfacePointerEventKind::Move,static_cast<WidgetId>(event.hitButtonId),event.screenPoint);
+				if (logical) state.scene.ApplyPointer(Inkeys::UI::Bar::BarSurfacePointerEventKind::Move,hit,event.screenPoint);
 				else state.scene.PointerLeave();
 				return;
 			}
@@ -3201,13 +3217,18 @@ namespace Inkeys::UI::PageControl
 				{
 
 					const POINT local{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-					const bool acceptInput = !committed.locked&&committed.visible&&state.pressedMode==committed.mode
+					const bool acceptRelease = !committed.locked&&committed.visible&&state.pressedMode==committed.mode
 						&&ResolvePptWindowMode(SurfaceFor(index),livePpt)==state.pressedMode
 						&&!::WhiteboardSwitching()
-						&&(state.pressedMode!=WorkspaceMode::PptCompact||(state.pressedPptSession==livePpt.layout.session&&state.pressedPptLayoutEpoch==livePpt.layout.epoch&&state.pressedPptRecovery==livePpt.recovery));
+						&&(state.pressedMode!=WorkspaceMode::PptCompact||(state.pressedPptSession==livePpt.layout.session&&state.pressedPptLayoutEpoch==livePpt.layout.epoch));
+					// 拖动完成沿用已接纳按压的身份，按钮点击仍校验原始恢复状态。
+					const bool acceptDrag = acceptRelease&&(state.pressedMode!=WorkspaceMode::PptCompact
+						||PressRecoveryIdentity(state.pressedPptRecovery)==PressRecoveryIdentity(livePpt.recovery));
+					const bool acceptInput = acceptRelease&&(state.pressedMode!=WorkspaceMode::PptCompact
+						||state.pressedPptRecovery==livePpt.recovery);
 					const bool sameLayout=state.dragStartLayout.session==livePpt.layout.session
 						&&state.dragStartLayout.epoch==livePpt.layout.epoch;
-					if(acceptInput&&sameLayout&&ShouldStartPptDragOnRelease(state.pressedMode,state.dragRegion,
+					if(acceptDrag&&sameLayout&&ShouldStartPptDragOnRelease(state.pressedMode,state.dragRegion,
 						state.dragging,state.dragPending,state.dragStartScreen,event.screenPoint,
 						GetSystemMetrics(SM_CXDRAG),GetSystemMetrics(SM_CYDRAG))){
 						// Move 可合并，Up 的末段位移仍必须进入相同候选/成对提交事务。
@@ -3226,7 +3247,7 @@ namespace Inkeys::UI::PageControl
 					else state.scene.CancelPointer();
 					UiDiag::Log(SurfaceName(index),hwnd,"button_release",clicked==Inkeys::UI::Bar::BarSurfaceNoButton?"no_button_click":"button_activated",message,&diagnosticSample,"clicked=%u hit=%u should_invoke=%d",static_cast<unsigned>(clicked),static_cast<unsigned>(event.hitButtonId),shouldInvokeClick);
 					hadDragTracking = state.dragging || state.dragPending;
-					dragEnded = acceptInput && sameLayout && state.dragging;
+					dragEnded = acceptDrag && sameLayout && state.dragging;
 					state.pointerActive=false;
 					state.dragging = false;
 					state.dragPending = false;
@@ -3357,7 +3378,8 @@ namespace Inkeys::UI::PageControl
 			const auto ppt = Snapshot();
 			const bool enabled=input.visible&&!input.locked&&ResolvePptDirectionPressPolicy(input.mode,ppt.longPressEnabled).trackLongPress
 				&&ppt.presentationVisible&&!ppt.whiteboardCovered&&!::WhiteboardSwitching()
-				&&state.pressedPptSession==ppt.layout.session&&state.pressedPptLayoutEpoch==ppt.layout.epoch;
+				&&state.pressedPptSession==ppt.layout.session&&state.pressedPptLayoutEpoch==ppt.layout.epoch
+				&&PressRecoveryIdentity(state.pressedPptRecovery)==PressRecoveryIdentity(ppt.recovery);
 			if(!enabled){state.pressStarted={};state.lastRepeat={};return std::chrono::steady_clock::time_point::max();}
 			if(state.pressStarted.time_since_epoch().count()==0)return std::chrono::steady_clock::time_point::max();
 			const bool repeated=state.lastRepeat.time_since_epoch().count()!=0;
@@ -3395,7 +3417,7 @@ namespace Inkeys::UI::PageControl
 			// capture/准入失败可能尚未建立 Session，也须释放该 client 已申请的直接指针租约。
 			client.mouse.EndTouch(client.touchGeneration);
 			client.session.Reset();client.mouseGesture.Reset();client.rawTracking=false;
-			client.captureTicket=0;client.semanticRevision=0;client.dragCandidate=false;client.touchRoute={};
+			client.captureTicket=0;client.semanticRevision=0;client.pressRevision=0;client.dragCandidate=false;client.touchRoute={};
 			KillTimer(hwnd,PointerTimer);
 		}
 
@@ -3403,10 +3425,11 @@ namespace Inkeys::UI::PageControl
 		{
 			const auto input=InputSnapshot(index);
 			const auto ppt = Snapshot();
-			return input.visible&&!input.locked&&input.semanticRevision==pointerClients[index].semanticRevision
+			return input.visible&&!input.locked&&input.pressRevision==pointerClients[index].pressRevision
 				&&ResolvePptWindowMode(SurfaceFor(index),ppt)==input.mode
 				&&!::WhiteboardSwitching()
-				&&(input.mode!=WorkspaceMode::PptCompact||(input.pptSession==ppt.layout.session&&input.pptLayoutEpoch==ppt.layout.epoch&&input.pptRecovery==ppt.recovery));
+				&&(input.mode!=WorkspaceMode::PptCompact||(input.pptSession==ppt.layout.session&&input.pptLayoutEpoch==ppt.layout.epoch
+					&&PressRecoveryIdentity(input.pptRecovery)==PressRecoveryIdentity(ppt.recovery)));
 		}
 
 		void DrainPointerMouse(HWND hwnd, std::size_t index)
@@ -3488,7 +3511,7 @@ namespace Inkeys::UI::PageControl
 					if(GetCapture()==hwnd){nativeCaptureTickets[index]=0;releasingPageCapture=true;ReleaseCapture();releasingPageCapture=false;}
 					return false;
 				}
-				++client.nextSerial;client.semanticRevision=input.semanticRevision;
+				++client.nextSerial;client.semanticRevision=input.semanticRevision;client.pressRevision=input.pressRevision;
 				client.captureTicket=nativeCaptureTickets[index];client.dragStartScreen=pointer.screen;
 				client.dragCandidate=ResolveWorkspaceInputPolicy(input.mode).drag&&CanStartPptDrag(region)
 					&&(region!=PptPointerRegion::Background||sample.primaryBackground);
@@ -5587,6 +5610,216 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			Check(InputSnapshot(0).semanticRevision==event.semanticRevision,"PPT page revisions preserve the session input identity");
 			const auto repeatTime=surfaces[0].pressStarted+surfaces[0].repeatTiming.initialDelay;
 			(void)PageControlInputTick(repeatTime,context);Check(pptNext==2,"PPT repeat survives normal page revisions");
+			{
+				const auto savedRecovery=publishedPpt.recovery;
+				const auto savedPointerRevision=pointerClients[0].pressRevision;
+				const auto savedNavigation=lastControlNavigation.load(std::memory_order_acquire);
+				const auto savedActivity=idleFade[0].activity.load(std::memory_order_acquire);
+				const auto savedExternalTurn=idleFade[0].consumedExternalTurn.load(std::memory_order_acquire);
+				const auto savedPptNext=pptNext;
+				const auto savedPressed=idleFade[0].pressed.load(std::memory_order_acquire);
+				const auto savedHovered=idleFade[0].hovered.load(std::memory_order_acquire);
+				PptDragCommitTracker savedDragTracker;
+				{std::scoped_lock lock(dragCommitMutex);savedDragTracker=dragCommitTrackers[0];}
+				auto savedSurface=std::move(surfaces[0]);
+				auto& state=surfaces[0];
+				state=SurfaceState{};
+				InputPresentation savedPresentation;
+				std::uint64_t savedSemanticCounter,savedPressCounter;
+				{
+					std::scoped_lock lock(inputSnapshotMutex);
+					savedPresentation=inputPresentations[0];
+					savedSemanticCounter=inputSemanticRevision;
+					savedPressCounter=inputPressRevision;
+				}
+				const auto commitInput=[&]{
+					std::scoped_lock lock(inputSnapshotMutex);
+					CommitInputPresentationLocked(0,savedPresentation.mode,savedPresentation.budget,
+						savedPresentation.visible,savedPresentation.locked,publishedPpt.layout.session,
+						publishedPpt.layout.epoch,publishedPpt.recovery,savedPresentation.nativePublicationRevision);
+				};
+				// 复用离屏场景的配置与提交入口，所有事件从对应的已提交命中帧采样。
+				const auto commitScene=[&](auto time){
+					const auto content=BuildPageContent(0,WorkspaceMode::PptCompact,publishedPpt,{},BarSizeMode::Large);
+					Check(state.scene.ConfigurePagination(content),"PPT recovery fixture configures pagination");
+					(void)state.scene.Advance(time,true);
+					state.scene.CommitPresented();
+				};
+				Check(state.scene.SetBounds({200,100,200+static_cast<LONG>(PptControlLongSideDip),
+					100+static_cast<LONG>(PptControlShortSideDip)},1),"PPT recovery fixture sets surface bounds");
+				commitScene(origin+2s);
+				POINT nextPoint{},previousPoint{};
+				const bool nextPointFound=state.scene.CommittedButtonPoint(NextWidget,nextPoint);
+				const bool previousPointFound=state.scene.CommittedButtonPoint(PreviousWidget,previousPoint);
+				Check(nextPointFound&&previousPointFound,"normal PPT frame has two enabled direction buttons");
+				const auto sampleAt=[&](POINT screen){
+					const auto bounds=state.scene.PresentationBounds();
+					return state.scene.SamplePointer({screen.x-bounds.left,screen.y-bounds.top});
+				};
+				const auto normalHit=sampleAt(nextPoint);
+				Check(normalHit.valid&&normalHit.hit==NextWidget,"normal PPT frame samples an eligible Next Down");
+				auto queuedDown=event;
+				queuedDown.hitButtonId=normalHit.hit;queuedDown.logicalPoint=normalHit.logical;
+				queuedDown.logicalPointValid=normalHit.valid;queuedDown.screenPoint=nextPoint;
+				queuedDown.presentedRevision=normalHit.revision;
+				PageControlInputEvent(queuedDown,context);
+				const auto pressStarted=state.pressStarted;
+				const auto nextRepeat=pressStarted+state.repeatTiming.initialDelay;
+				const auto pressedPptNext=pptNext;
+				Check(pressedPptNext==savedPptNext+1&&state.pointerActive&&pressStarted.time_since_epoch().count()!=0,
+					"normal sampled Down starts the long press and invokes Next");
+				pointerClients[0].pressRevision=savedPresentation.pressRevision;
+				const PptRecovery::State recovering{PptRecovery::Kind::Recovering,publishedPpt.layout.session,publishedPpt.targetRevision,1};
+				publishedPpt.recovery=recovering;
+				// 未提交新帧时，旧按压仍有效，新 Down 仍受原始恢复状态约束。
+				Check(NativePointerCurrent(0),"PPT press survives live recovery before the frame commits");
+				PageControlInputEvent(queuedDown,context);
+				Check(pptNext==pressedPptNext&&state.pressStarted==pressStarted,
+					"new PPT Down is rejected when recovery changes before the frame commits");
+				commitScene(origin+3s);
+				commitInput();
+				const auto recoveringInput=InputSnapshot(0);
+				Check(recoveringInput.semanticRevision!=queuedDown.semanticRevision
+					&&recoveringInput.pressRevision==savedPresentation.pressRevision&&recoveringInput.pptRecovery==recovering
+					&&!recoveringInput.nativePending&&recoveringInput.visible&&!recoveringInput.locked,
+					"PPT recovery frame advances Down admission but preserves the accepted press revision");
+				Check(NativePointerCurrent(0),"PPT press survives the committed page recovery frame");
+				const auto inside=sampleAt(nextPoint);
+				const auto outside=sampleAt(previousPoint);
+				Check(inside.valid&&!inside.hit&&inside.revision!=normalHit.revision
+					&&state.scene.CommittedButtonContains(NextWidget,inside.logical),
+					"recovery frame disables Next but retains its committed geometry");
+				Check(outside.valid&&!outside.hit&&!state.scene.CommittedButtonContains(NextWidget,outside.logical)
+					&&state.scene.CommittedButtonContains(PreviousWidget,outside.logical),
+					"recovery frame samples a disabled Previous point outside Next geometry");
+				auto move=queuedDown;
+				move.message=WM_MOUSEMOVE;move.hitButtonId=inside.hit;move.touch=true;
+				move.logicalPoint=inside.logical;move.logicalPointValid=inside.valid;move.presentedRevision=inside.revision;
+				publishedPpt.recovery.kind=PptRecovery::Kind::Failed;
+				Check(!NativePointerCurrent(0),"PPT press is invalidated by a canvas fault");
+				publishedPpt.recovery=savedRecovery;
+				Check(NativePointerCurrent(0),"PPT press remains current after page recovery clears");
+				PageControlInputEvent(move,context);
+				Check(state.pointerActive&&state.pressStarted==pressStarted,
+					"queued empty-hit Move inside Next keeps the long press after live recovery clears");
+				(void)PageControlLongPressTick(nextRepeat,context);
+				Check(pptNext==pressedPptNext+1,"PPT repeat continues after consuming the recovery frame Move");
+				publishedPpt.recovery=recovering;
+				(void)PageControlLongPressTick(state.lastRepeat+state.repeatTiming.repeatInterval,context);
+				Check(pptNext==pressedPptNext+2&&state.pressStarted==pressStarted,
+					"PPT repeat continues while live recovery is routine");
+				move.logicalPoint=outside.logical;move.logicalPointValid=outside.valid;
+				move.screenPoint=previousPoint;move.hitButtonId=outside.hit;move.presentedRevision=outside.revision;
+				PageControlInputEvent(move,context);
+				Check(state.pressStarted.time_since_epoch().count()==0,
+					"Move outside Next stops the long press during recovery");
+				auto cancel=queuedDown;cancel.message=WM_CANCELMODE;
+				PageControlInputEvent(cancel,context);
+				const auto beforeStaleDown=pptNext;
+				PageControlInputEvent(queuedDown,context);
+				Check(pptNext==beforeStaleDown&&!state.pointerActive&&state.pressStarted.time_since_epoch().count()==0,
+					"queued normal-frame button Down cannot start a press on the committed recovery frame");
+				POINT dragPoint{};
+				const bool dragPointFound=state.scene.CommittedButtonPoint(DragWidget,dragPoint);
+				const auto dragHit=sampleAt(dragPoint);
+				Check(dragPointFound&&dragHit.valid&&dragHit.hit==DragWidget&&dragHit.revision==inside.revision,
+					"committed PPT recovery frame still hits the drag handle");
+				auto dragDown=queuedDown;
+				dragDown.semanticRevision=recoveringInput.semanticRevision;dragDown.presentedRevision=dragHit.revision;
+				dragDown.hitButtonId=dragHit.hit;dragDown.logicalPoint=dragHit.logical;
+				dragDown.logicalPointValid=dragHit.valid;dragDown.screenPoint=dragPoint;
+				const auto savedLayout=publishedPpt.layout;
+				const auto savedPublication=publishedRevision.load();
+				const auto savedDirect=directMoveRevision.load();
+				const auto savedBudget=groupLayoutBudget;
+				NativePairMove savedNativeMove;
+				{std::scoped_lock lock(nativePairMoveMutex);savedNativeMove=nativePairMoves[0];}
+				std::uint64_t savedHandOff;
+				{
+					std::scoped_lock lock(dragCommitMutex);
+					savedHandOff=handedOffDragVersions[0];
+					dragCommitTrackers[0]={};
+				}
+				const auto savedPositionCallback=pptCallbacks.commitPosition;
+				pptCallbacks.commitPosition={};
+				const bool savedMonitor=hiddenTestMonitorEnabled.exchange(true);
+				const auto savedDpi=hiddenTestDpi.exchange(USER_DEFAULT_SCREEN_DPI);
+				const auto savedUi=hiddenTestUiScale.exchange(1.5F);
+				PageControlInputEvent(dragDown,context);
+				{
+					std::scoped_lock lock(dragCommitMutex);
+					Check(state.pointerActive&&(state.dragPending||state.dragging)&&pptNext==beforeStaleDown
+						&&state.pressedPptRecovery==recovering&&dragCommitTrackers[0].ownsLayout
+						&&!dragCommitTrackers[0].released&&!dragCommitTrackers[0].pending,
+						"current recovery-frame drag handle Down starts tracking before any displacement");
+				}
+				// 只清除实时恢复，模拟同一场次的 Up 先于清除帧提交到达。
+				publishedPpt.recovery=savedRecovery;
+				auto dragUp=dragDown;dragUp.message=WM_LBUTTONUP;
+				dragUp.screenPoint.x+=120;dragUp.screenPoint.y-=70;
+				PageControlInputEvent(dragUp,context);
+				{
+					std::scoped_lock lock(dragCommitMutex);
+					const auto& released=dragCommitTrackers[0];
+					Check(!state.pointerActive&&!state.dragPending&&!state.dragging&&pptNext==beforeStaleDown
+						&&released.ownsLayout&&released.released&&released.pending&&released.persistencePending
+						&&released.revision>savedDirect&&publishedPpt.layout.pairVersions[0]==released.revision
+						&&!SameDragPairPosition(0,released.layout,savedLayout)&&publishedRevision.load()==savedPublication+1,
+						"drag Up after recovery clears publishes the last displacement and requests position persistence");
+					dragCommitTrackers[0]=savedDragTracker;
+					handedOffDragVersions[0]=savedHandOff;
+				}
+				{std::scoped_lock lock(nativePairMoveMutex);nativePairMoves[0]=savedNativeMove;}
+				publishedPpt.layout=savedLayout;
+				publishedRevision.store(savedPublication);
+				directMoveRevision.store(savedDirect);
+				groupLayoutBudget=savedBudget;
+				pptCallbacks.commitPosition=savedPositionCallback;
+				hiddenTestMonitorEnabled.store(savedMonitor);
+				hiddenTestDpi.store(savedDpi);
+				hiddenTestUiScale.store(savedUi);
+				commitScene(origin+4s);
+				commitInput();
+				const auto clearedInput=InputSnapshot(0);
+				const auto clearedHit=sampleAt(nextPoint);
+				Check(clearedInput.semanticRevision!=queuedDown.semanticRevision
+					&&clearedInput.semanticRevision!=recoveringInput.semanticRevision
+					&&clearedInput.pressRevision==savedPresentation.pressRevision&&clearedInput.pptRecovery==savedRecovery
+					&&!clearedInput.nativePending&&clearedHit.valid&&clearedHit.hit==NextWidget&&clearedHit.revision!=inside.revision,
+					"cleared PPT frame restores the Next hit and raw recovery but retires the old Down revision");
+				PageControlInputEvent(queuedDown,context);
+				Check(pptNext==beforeStaleDown&&!state.pointerActive&&state.pressStarted.time_since_epoch().count()==0,
+					"queued normal-frame Down is rejected after both recovery commits");
+
+				auto freshDown=queuedDown;
+				freshDown.semanticRevision=clearedInput.semanticRevision;freshDown.presentedRevision=clearedHit.revision;
+				freshDown.logicalPoint=clearedHit.logical;freshDown.logicalPointValid=clearedHit.valid;
+				PageControlInputEvent(freshDown,context);
+				Check(pptNext==beforeStaleDown+1&&state.pointerActive&&state.pressStarted.time_since_epoch().count()!=0,
+					"fresh Next Down establishes an active press after recovery");
+				const auto faultRepeat=state.pressStarted+state.repeatTiming.initialDelay;
+				const auto beforeFault=pptNext;
+				publishedPpt.recovery=recovering;publishedPpt.recovery.kind=PptRecovery::Kind::Failed;
+				(void)PageControlLongPressTick(faultRepeat,context);
+				Check(pptNext==beforeFault&&state.pressStarted.time_since_epoch().count()==0,
+					"live PPT fault stops the next repeat before native pointer cancellation");
+				publishedPpt.recovery=savedRecovery;
+				PageControlInputEvent(cancel,context);
+				{
+					std::scoped_lock lock(inputSnapshotMutex);
+					inputPresentations[0]=savedPresentation;
+					inputSemanticRevision=savedSemanticCounter;
+					inputPressRevision=savedPressCounter;
+				}
+				state=std::move(savedSurface);
+				idleFade[0].pressed.store(savedPressed,std::memory_order_release);
+				idleFade[0].hovered.store(savedHovered,std::memory_order_release);
+				pointerClients[0].pressRevision=savedPointerRevision;
+				lastControlNavigation.store(savedNavigation,std::memory_order_release);
+				idleFade[0].activity.store(savedActivity,std::memory_order_release);
+				idleFade[0].consumedExternalTurn.store(savedExternalTurn,std::memory_order_release);
+				pptNext=savedPptNext;
+			}
 
 			WhiteboardPages pages;
 			WhiteboardCallbacks callbacks;

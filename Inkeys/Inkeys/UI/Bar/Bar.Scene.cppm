@@ -182,6 +182,7 @@ export namespace Inkeys::UI::Bar
 		std::function<bool(POINT)> CommittedScreenHit() const;
 		POINT CommittedLogicalOrigin() const noexcept;
 		bool CommittedButtonPoint(BarSurfaceButtonId, POINT& screen) const noexcept;
+		[[nodiscard]] bool CommittedButtonContains(BarSurfaceButtonId id, POINT logical) const noexcept;
 		void AcceptHitLayout(const PageSurfaceHitLayout&) noexcept;
 		// 图层批次受理（白板翻页块）：命中与面板几何落到同一版；像素已在光栅成功时由表面帧管线受理。
 		void AcceptBatchHitLayout(const PageSurfaceHitLayout&) noexcept;

@@ -1234,6 +1234,19 @@ namespace Inkeys::UI::Bar
 		screen = {point.x+frame.logical.left, point.y+frame.logical.top};
 		return true;
 	}
+	bool BarPageSurface::CommittedButtonContains(BarSurfaceButtonId id, POINT logical) const noexcept
+	{
+		std::scoped_lock lock(impl_->inputMutex);
+		const auto& frame = impl_->committed;
+		if (!frame.enabled || !id || id > frame.buttons.size()) return false;
+		auto button = frame.buttons[id-1];
+		if (!button.visible) return false;
+		const double x = logical.x/frame.scale, y = logical.y/frame.scale;
+		const int panel = id<=5 ? 0 : id<=8 ? 1 : 2;
+		if (impl_->FrontPanel(frame,x,y) != panel) return false;
+		button.enabled = true;
+		return HitTestButton(button,x,y);
+	}
 	void BarPageSurface::WithdrawHitLayout() noexcept
 	{
 		// 隐藏帧同样占用一个版本；迟到的旧可见候选不能重新生效。
