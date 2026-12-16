@@ -950,3 +950,27 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 205: PPT 翻页打断放映动画：改回直连翻页
+<!-- trellis-session: v=2 fp=118d70f87a6b7c38 -->
+
+**Date**: 2026-12-16
+**Task**: PPT 翻页打断放映动画：改回直连翻页
+**Branch**: `refactoring/draw`
+
+### Summary
+
+盘点中期重构收尾剩余事项；对比 Inkeys2 20261019a 查明动画中翻页被 PptCOM owner 邮箱排在观察之后。按用户裁定改为调用线程直连 View.Next/Previous（rootGate 与 owner 场次推进/换窗/释放互斥），删除结束页预检、polling 与 ROT 让出，换页事件发布同场 TransientBusy 待定防墨迹错页。子代理并行实现，Codex Sol 两轮复核问题已修（第三轮因额度用尽未跑），构建与托管测试通过，用户 PowerPoint 实机通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f6cd11f5c` | fix(ppt): turn slides directly so page turns interrupt animations |
+| `e633af555` | docs(spec): document direct PPT page turns and the same-session pending state |
+| `6a83b57ee` | chore(task): record the PPT page-turn interrupt task |
+
+### Status
+
+[OK] **Completed**

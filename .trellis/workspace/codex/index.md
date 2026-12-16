@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 204
-- **Last Active**: 2026-12-12
+- **Total Sessions**: 205
+- **Last Active**: 2026-12-16
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~952 | Active |
+| `journal-3.md` | ~976 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 205 | 2026-12-16 | PPT 翻页打断放映动画：改回直连翻页 | `f6cd11f5c`, `e633af555`, `6a83b57ee` | `refactoring/draw` |
 | 204 | 2026-12-12 | 形状纠正收尾：停留门槛减半、全分支审查与回找连通性 | `bcacff07` | `feature/recognition` |
 | 203 | 2026-12-10 | 停留纠正 | `c6d23a1b`, `7cd7f340`, `1c6846ca` | `feature/recognition` |
 | 202 | 2026-12-10 | 识别线程优先级、接触暂停与平移不作废 | `7f4e0821`, `34ba42de` | `feature/recognition` |
