@@ -29,6 +29,10 @@ namespace PptCOM
         private long stateRevision;
         private string fingerprint;
         private string serialized = string.Empty;
+        // 上次实际发布的活动页由 owner 预先序列化成“同场忙碌”形状；换页事件只引用纯值，不在回调里序列化。
+        private string pendingDescriptorJson;
+        private long pendingSession;
+        private long pendingBinding;
 
         public SlideShowSessionCache()
         {
@@ -142,6 +146,20 @@ namespace PptCOM
             lock (gate) { ++generation; }
         }
 
+        // 换页事件：先让换页前开始的 owner 读取失效；本场已发布活动页时改发同场 TransientBusy，
+        // native 按同场 busy 只暂停墨迹输入、保留画布与页码，直到 owner 发布新页。
+        public void MarkPagePending()
+        {
+            lock (gate)
+            {
+                ++generation;
+                // 非 Active、本场尚无发布或绑定已变时不能借用旧描述符，只推进代次。
+                if (!knownActive || lifecycle != "Active" || pendingDescriptorJson == null ||
+                    pendingSession != session || pendingBinding != binding) return;
+                CommitLocked(BuildContent(session, binding, lifecycle, "Unknown", pendingDescriptorJson));
+            }
+        }
+
         public SlideShowObservationStamp Capture()
         {
             lock (gate)
@@ -178,6 +196,7 @@ namespace PptCOM
                 pageStatus = "Unknown";
             }
             string descriptorJson = PresentationDescriptorJson.Serialize(descriptor);
+            string pendingJson = stamp.Lifecycle == "Active" ? SerializePendingDescriptor(descriptor) : null;
             lock (gate)
             {
                 // COM 读取期间发生 Begin/End/换页时，旧结果不能复活旧场次或旧页。
@@ -193,17 +212,49 @@ namespace PptCOM
                     }
                     window = descriptor.slideShowHwnd;
                 }
-                string content = "\"showSessionRevision\":" + stamp.Session.ToString(CultureInfo.InvariantCulture) +
-                    ",\"bindingRevision\":" + stamp.Binding.ToString(CultureInfo.InvariantCulture) +
-                    ",\"lifecycle\":\"" + stamp.Lifecycle + "\",\"pageStatus\":\"" + pageStatus +
-                    "\",\"descriptor\":" + descriptorJson + "}";
-                if (fingerprint == content) return true;
-                ++stateRevision;
-                serialized = "{\"schemaVersion\":1,\"stateRevision\":" +
-                    stateRevision.ToString(CultureInfo.InvariantCulture) + "," + content;
-                fingerprint = content;
+                pendingDescriptorJson = pendingJson;
+                pendingSession = stamp.Session;
+                pendingBinding = stamp.Binding;
+                CommitLocked(BuildContent(stamp.Session, stamp.Binding, stamp.Lifecycle, pageStatus, descriptorJson));
                 return true;
             }
+        }
+
+        // 与 PresentationDescriptorReader 的既有 busy 形状一致：保留页码、HWND、进程与文稿身份，去掉 SlideID。
+        private static string SerializePendingDescriptor(PresentationDescriptorValue descriptor)
+        {
+            try
+            {
+                PresentationDescriptorValue pending = descriptor.Clone();
+                pending.status = "TransientBusy";
+                pending.currentSlideId = null;
+                pending.slideIds = new int[0];
+                return PresentationDescriptorJson.Serialize(pending);
+            }
+            catch
+            {
+                // 备用形状失败只放弃换页待定发布，不能改变本次正常发布结果。
+                return null;
+            }
+        }
+
+        private static string BuildContent(long showSession, long bindingRevision,
+            string showLifecycle, string pageStatus, string descriptorJson)
+        {
+            return "\"showSessionRevision\":" + showSession.ToString(CultureInfo.InvariantCulture) +
+                ",\"bindingRevision\":" + bindingRevision.ToString(CultureInfo.InvariantCulture) +
+                ",\"lifecycle\":\"" + showLifecycle + "\",\"pageStatus\":\"" + pageStatus +
+                "\",\"descriptor\":" + descriptorJson + "}";
+        }
+
+        // 调用方须持有 gate；内容未变时不推进 stateRevision。
+        private void CommitLocked(string content)
+        {
+            if (fingerprint == content) return;
+            ++stateRevision;
+            serialized = "{\"schemaVersion\":1,\"stateRevision\":" +
+                stateRevision.ToString(CultureInfo.InvariantCulture) + "," + content;
+            fingerprint = content;
         }
 
         public string GetSince(long afterRevision)
@@ -299,21 +350,6 @@ namespace PptCOM
         private int ownerThreadId;
 
         public bool IsOwner { get { return Thread.CurrentThread.ManagedThreadId == ownerThreadId; } }
-
-        internal bool HasPendingNavigationRequests
-        {
-            get
-            {
-                lock (gate)
-                {
-                    // 只检查只读操作类型；不增加 request 锁、COM 访问、分配或日志。
-                    foreach (SlideShowExitRequest request in exits)
-                        if (request.Operation == SlideShowOwnerOperation.Next ||
-                            request.Operation == SlideShowOwnerOperation.Previous) return true;
-                    return false;
-                }
-            }
-        }
 
         public void Start()
         {

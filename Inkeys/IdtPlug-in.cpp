@@ -656,7 +656,7 @@ void GetPptState()
 	}
 }
 
-void NextPptSlides(int check)
+void NextPptSlides()
 {
 	// 放映操作（含只推进动画的按键）先让图形编辑框失焦并落定，再执行放映命令。
 	Inkeys::Drawing::Draw3::RequestShapeEditorFocusLoss();
@@ -670,7 +670,8 @@ void NextPptSlides(int check)
 	try
 	{
 		PptPerf::Scope callTrace(PptPerfRecorder(), "native-com", PptPerf::current, PptPerf::current.parent != 0);
-		pptCom->NextSlideShow((bool)(check == -1));
+		// 结束放映页可以绘制，不再拦截翻过结束页；check 仅为保持 COM 签名，固定传 false。
+		pptCom->NextSlideShow(false);
 		// void 接口只证明已返回，不能将 managed 超时/拒绝冒充 Office 执行成功。
 		callTrace.Result("returned");
 	}
@@ -850,7 +851,7 @@ namespace
 		else if (command == PptUiBusinessCommand::Next && PptInfoState.CurrentPage > 0)
 		{
 			if (pptFocusTestHooks) ++pptFocusTestHooks->next;
-			else NextPptSlides(PptInfoState.CurrentPage);
+			else NextPptSlides();
 		}
 		else if (command == PptUiBusinessCommand::Next)
 			PptPerfRecorder().Instant("native-discard", PptPerf::current, "no-page");

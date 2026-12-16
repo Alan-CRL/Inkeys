@@ -135,7 +135,8 @@ namespace PptCOM
         internal delegate int AcquireRot(out IRunningObjectTable table);
         private readonly AcquireRot runningObjectTableProvider;
         private readonly Action<object> rotTemporaryReleaser;
-        private bool rotScanDeferredLastPass;
+        // 翻页直连在调用线程借用 pptSlideShowWindow；owner 替换或释放该 root 时必须持同一把锁。
+        private readonly object rootGate = new object();
         private readonly SlideShowSessionCache slideShowSession = new SlideShowSessionCache();
         private readonly SlideShowOwnerMailbox slideShowOwner = new SlideShowOwnerMailbox();
         private readonly object annotationToolLock = new object();
@@ -158,10 +159,6 @@ namespace PptCOM
         private unsafe int* pptTotalPage;
         private unsafe int* pptCurrentPage;
         private unsafe int* offSignal;
-
-        // 结束界面轮询（0正常页 1/2末页或结束放映页）
-        //（2设定为运行一次不被检查的翻页，虽然我也不知道当时写这个是为了特判什么情况 hhh）
-        private int polling = 0;
 
         private bool forcePolling = false; // 强制轮询标志
         private bool bindingEvents; // 是否已绑定事件
@@ -534,7 +531,6 @@ namespace PptCOM
                 using (PptPerfTrace.Begin("cleanup-invalidate"))
                 {
                     InvalidatePresentationDescriptor();
-                    rotScanDeferredLastPass = false;
                 }
                 using (PptPerfTrace.Begin("cleanup-annotation-reset"))
                 lock (annotationToolLock)
@@ -549,15 +545,19 @@ namespace PptCOM
                     ManagedLog.Channel(ManagedLog.LevelDebug, "try CLEAN");
 
                 // owner 已停止旧请求；每个 root 只配平本模块持有的一次取得，不清空共享 RCW 计数。
-                using (PptPerfTrace.Begin("cleanup-release-window")) SafeRelease((object)pptSlideShowWindow);
-                using (PptPerfTrace.Begin("cleanup-release-presentation")) SafeRelease((object)pptActivePresentation);
-                using (PptPerfTrace.Begin("cleanup-release-application")) SafeRelease((object)pptApplication);
-
-                using (PptPerfTrace.Begin("cleanup-reset-roots"))
+                // 翻页直连可能正借用放映窗口：释放与清空 root 须等它结束（锁内不做其他 COM 读取）。
+                lock (rootGate)
                 {
-                    pptSlideShowWindow = null;
-                    pptActivePresentation = null;
-                    pptApplication = null;
+                    using (PptPerfTrace.Begin("cleanup-release-window")) SafeRelease((object)pptSlideShowWindow);
+                    using (PptPerfTrace.Begin("cleanup-release-presentation")) SafeRelease((object)pptActivePresentation);
+                    using (PptPerfTrace.Begin("cleanup-release-application")) SafeRelease((object)pptApplication);
+
+                    using (PptPerfTrace.Begin("cleanup-reset-roots"))
+                    {
+                        pptSlideShowWindow = null;
+                        pptActivePresentation = null;
+                        pptApplication = null;
+                    }
                 }
 
                 // 重置指针为 -1 (外部程序约定的结束标志)
@@ -880,7 +880,9 @@ namespace PptCOM
         // 回调参数属于事件适配器的借用；只发提示，不跨回调持有或释放 WnObj。
         private void SlideShowChange(object WnObj)
         {
-            slideShowSession.PageChanged();
+            // SlideShowNextSlide 在换页前触发（上一页同样触发，只推进动画不触发）：
+            // 立即发布同场待定，native 按同场 busy 只暂停墨迹输入，直到 owner 观察到新页。
+            slideShowSession.MarkPagePending();
             Interlocked.Exchange(ref showObservationPending, 1);
             RequestPresentationDescriptorRefresh();
         }
@@ -955,28 +957,16 @@ namespace PptCOM
 
         private object GetAnyActivePowerPoint(object targetApp, out int bestPriority, out int targetPriority)
         {
-            bool deferred;
-            return ScanActivePowerPoint(targetApp, null, out bestPriority, out targetPriority, out deferred);
+            return ScanActivePowerPoint(targetApp, out bestPriority, out targetPriority);
         }
-        private static bool DeferRotScan(Func<bool> pending, ref object bestApp,
-            ref int bestPriority, ref int targetPriority, ref bool deferred)
-        {
-            if (pending == null || !pending()) return false;
-            // best 只是列表别名；取消选择后由原 finally 释放每笔取得，绝不转移部分结果。
-            bestApp = null;
-            bestPriority = targetPriority = 0;
-            deferred = true;
-            return true;
-        }
-        private object ScanActivePowerPoint(object targetApp, Func<bool> pending,
-            out int bestPriority, out int targetPriority, out bool deferred)
+        private object ScanActivePowerPoint(object targetApp,
+            out int bestPriority, out int targetPriority)
         {
             IRunningObjectTable rot = null;
             IEnumMoniker enumMoniker = null;
 
             object bestApp = null;
 
-            deferred = false;
             bestPriority = 0;
             targetPriority = 0;
             int highestPriority = 0;
@@ -985,17 +975,14 @@ namespace PptCOM
 
             try
             {
-                if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                 int hr = runningObjectTableProvider == null
                     ? GetRunningObjectTable(0, out rot) : runningObjectTableProvider(out rot);
                 PptComDiagnostics.Acquired(rot, "ROT.table");
                 if (hr != 0 || rot == null) return null;
 
-                if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                 rot.EnumRunning(out enumMoniker);
                 PptComDiagnostics.Acquired(enumMoniker, "ROT.enumerator");
                 if (enumMoniker == null) return null;
-                if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
 
                 IMoniker[] moniker = new IMoniker[1];
                 IntPtr fetched = IntPtr.Zero;
@@ -1018,11 +1005,9 @@ namespace PptCOM
                     try
                     {
                         PptComDiagnostics.Acquired(moniker[0], "ROT.moniker");
-                        if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                         CreateBindCtx(0, out bindCtx);
                         PptComDiagnostics.Acquired(bindCtx, "ROT.bind-context");
                         moniker[0].GetDisplayName(bindCtx, null, out displayName);
-                        if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
 
                         bool looksLikePresentationFile = LooksLikePresentationFile(displayName);
                         bool isApplicationMoniker = ContainsMoniker(applicationMonikersFromProgIds, displayName);
@@ -1035,7 +1020,6 @@ namespace PptCOM
                         {
                             rot.GetObject(moniker[0], out comObject);
                             PptComDiagnostics.Acquired(comObject, "ROT.object");
-                            if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                             if (comObject != null)
                             {
                                 if (isApplicationMoniker)
@@ -1057,7 +1041,6 @@ namespace PptCOM
                             else { }
                         }
 
-                        if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                         // COM 对象去重检查
                         bool isDuplicate = false;
                         if (candidateApp != null)
@@ -1082,7 +1065,6 @@ namespace PptCOM
                             }
                         }
 
-                        if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                         if (candidateApp != null && !isDuplicate)
                         {
                             int currentPriority = 0;
@@ -1104,7 +1086,6 @@ namespace PptCOM
                                 }
                                 catch { }
 
-                                if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                                 if (activePres != null)
                                 {
                                     currentPriority = 1;
@@ -1118,7 +1099,6 @@ namespace PptCOM
                                     {
                                     }
 
-                                    if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                                     if (ssWindow != null)
                                     {
                                         currentPriority = 2;
@@ -1136,7 +1116,6 @@ namespace PptCOM
                                             }
                                             catch { }
 
-                                            if (DeferRotScan(pending, ref bestApp, ref bestPriority, ref targetPriority, ref deferred)) return null;
                                             if (isActive)
                                             {
                                                 currentPriority = 3;
@@ -1236,24 +1215,9 @@ namespace PptCOM
         {
             int bestPriority, targetPriority;
             object bestApp;
-            SlideShowObservationStamp stamp = slideShowSession.Capture();
-            bool healthy = CanDeferRotDiscovery(stamp);
-            bool forceFull = healthy && rotScanDeferredLastPass;
-            if (forceFull)
-                using (PptPerfTrace.Begin("rot-forced", stamp)) { }
-            Func<bool> pending = healthy && !forceFull ? (Func<bool>)(() =>
-                CanDeferRotDiscovery(stamp) && slideShowOwner.HasPendingNavigationRequests) : null;
-            bool deferred;
             using (PptPerfTrace.Begin("rot"))
-                bestApp = ScanActivePowerPoint((object)pptApplication, pending,
-                    out bestPriority, out targetPriority, out deferred);
-            // 最多连续让出一次；下次到期必须完整尝试，避免持续导航饿死应用发现。
-            rotScanDeferredLastPass = deferred;
-            if (deferred)
-            {
-                using (PptPerfTrace.Begin("rot-deferred", stamp)) { }
-                return; // scanner 已释放全部临时取得；随后仍完整 Observe，再处理邮箱。
-            }
+                bestApp = ScanActivePowerPoint((object)pptApplication,
+                    out bestPriority, out targetPriority);
             try
             {
                 bool rebind = bestApp != null && (pptApplication == null || pptActivePresentation == null);
@@ -1271,22 +1235,6 @@ namespace PptCOM
                 Interlocked.Exchange(ref showObservationPending, 1);
             }
             finally { SafeRelease(bestApp); }
-        }
-
-        private bool CanDeferRotDiscovery(SlideShowObservationStamp expected)
-        {
-            SlideShowObservationStamp current = slideShowSession.Capture();
-            // 只授权推迟发现，不是命令准入证明；完整现场观察仍不可省略。
-            if ((object)pptApplication == null || (object)pptActivePresentation == null ||
-                (object)pptSlideShowWindow == null || current.Lifecycle != "Active" ||
-                current.Session != expected.Session || current.Binding != expected.Binding ||
-                presentationDescriptorRetryUtc != DateTime.MaxValue) return false;
-            bool validDescriptor;
-            lock (presentationDescriptorLock)
-                validDescriptor = presentationDescriptorCache.bindingRevision == current.Binding &&
-                    (presentationDescriptorCache.status == "StableSlideIds" ||
-                        presentationDescriptorCache.status == "PageIndexFallback");
-            return validDescriptor && slideShowSession.Matches(current.Session);
         }
 
         private static bool IsMissingComMember(Exception error)
@@ -1393,11 +1341,16 @@ namespace PptCOM
                 {
                     using (PptPerfTrace.Begin("observe-session-commit"))
                     {
-                        if (!slideShowSession.ObserveWindow(stamp, binding, false, false, 0)) return true;
                         // Count=0 才是明确结束；先废弃场次，再释放旧窗口，不凭旧 Active 可读推断仍放映。
-                        object oldWindow = (object)pptSlideShowWindow;
-                        pptSlideShowWindow = null;
-                        using (PptPerfTrace.Begin("observe-retired-window-release")) SafeRelease(oldWindow);
+                        // 场次变化与清空窗口在同一次 rootGate 内完成，翻页直连锁内复核时两者一致。
+                        // 锁顺序固定为 rootGate → 会话缓存 gate（与直连相同）；锁内只做纯值提交与释放。
+                        lock (rootGate)
+                        {
+                            if (!slideShowSession.ObserveWindow(stamp, binding, false, false, 0)) return true;
+                            object oldWindow = (object)pptSlideShowWindow;
+                            pptSlideShowWindow = null;
+                            using (PptPerfTrace.Begin("observe-retired-window-release")) SafeRelease(oldWindow);
+                        }
                         *pptCurrentPage = *pptTotalPage = -1;
                         Interlocked.Exchange(ref slideShowHwndCache, 0);
                         PublishSlideShowLifecycle();
@@ -1453,20 +1406,23 @@ namespace PptCOM
                     replaced = !AreComObjectsEqual((object)pptSlideShowWindow, freshWindow);
                 using (PptPerfTrace.Begin("observe-session-commit"))
                 {
-                    if (!slideShowSession.ObserveWindow(stamp, binding, true, replaced, hwnd)) return true;
-                    if (replaced)
+                    // 场次推进与换窗在同一次 rootGate 内完成：翻页直连锁内复核场次时，窗口一定属于该场次。
+                    // 锁顺序固定为 rootGate → 会话缓存 gate（与直连相同）；锁内只做纯值提交与释放。
+                    lock (rootGate)
                     {
-                        object oldWindow = (object)pptSlideShowWindow;
-                        pptSlideShowWindow = freshWindow;
-                        PptComDiagnostics.Transfer((object)pptSlideShowWindow, "root.window");
-                        freshWindow = null; // 只在实际安装时转移；同 identity 的临时返回仍在 finally 释放。
-                        using (PptPerfTrace.Begin("observe-retired-window-release")) SafeRelease(oldWindow);
+                        if (!slideShowSession.ObserveWindow(stamp, binding, true, replaced, hwnd)) return true;
+                        if (replaced)
+                        {
+                            object oldWindow = (object)pptSlideShowWindow;
+                            pptSlideShowWindow = freshWindow;
+                            PptComDiagnostics.Transfer((object)pptSlideShowWindow, "root.window");
+                            freshWindow = null; // 只在实际安装时转移；同 identity 的临时返回仍在 finally 释放。
+                            using (PptPerfTrace.Begin("observe-retired-window-release")) SafeRelease(oldWindow);
+                        }
                     }
                     bool changed = *pptCurrentPage != current || *pptTotalPage != total || replaced;
                     *pptCurrentPage = current;
                     *pptTotalPage = total;
-                    if (endScreen) { if (polling == 0) polling = 1; }
-                    else polling = current >= total ? 2 : 0;
                     Interlocked.Exchange(ref slideShowHwndCache, hwnd);
                     if (changed || stamp.Lifecycle != "Active") RequestPresentationDescriptorRefresh();
                 }
@@ -1507,7 +1463,6 @@ namespace PptCOM
             slideShowOwner.Start();
             forcePolling = true;
             *pptCurrentPage = *pptTotalPage = -1;
-            polling = 0;
             try
             {
                 while (Thread.VolatileRead(ref *offSignal) == 0)
@@ -1795,16 +1750,6 @@ namespace PptCOM
             }
             finally { using (PptPerfTrace.Begin("read-current-slide-release")) SafeRelease(slide); }
         }
-        private int GetCurrentSlideIndex(object window)
-        {
-            object view = null;
-            try
-            {
-                view = presentationAccessor.GetProperty(window, "View");
-                return GetCurrentSlideIndexFromView(view);
-            }
-            finally { SafeRelease(view); }
-        }
         private int GetTotalSlideIndex(object presentation)
         {
             object slides = null;
@@ -1920,27 +1865,12 @@ namespace PptCOM
             if (request.Operation == SlideShowOwnerOperation.ExitShow)
                 return SlideShowSessionExit.Execute(request, slideShowSession, window, presentationAccessor,
                     captured => ResolveSlideShowHwnd((object)pptApplication, (object)pptActivePresentation, captured));
+            // 翻页已改为调用线程直连（NavigateSlideShow），不应再进入 owner 邮箱。
+            if (request.Operation == SlideShowOwnerOperation.Next ||
+                request.Operation == SlideShowOwnerOperation.Previous) return 0;
             object temporary = null;
             try
             {
-                if (request.Operation == SlideShowOwnerOperation.Next)
-                {
-                    bool endPage = false;
-                    try { using (PptPerfTrace.Begin("command-precheck")) GetCurrentSlideIndex(window); }
-                    catch (Exception error)
-                    {
-                        uint code;
-                        if (TryGetBusyComErrorCode(error, out code)) throw;
-                        endPage = true;
-                    }
-                    // 保留旧 Next(check) 末页保护：结束页必须明确 check，polling=1 还须能读到当前页。
-                    if (endPage && !request.Check) return 0;
-                    if (polling == 1)
-                    {
-                        try { using (PptPerfTrace.Begin("command-precheck")) GetCurrentSlideIndex(window); }
-                        catch { return 0; }
-                    }
-                }
                 if (request.Operation == SlideShowOwnerOperation.Activate)
                 {
                     if (!slideShowSession.IsCurrent(stamp)) return 0;
@@ -1948,18 +1878,9 @@ namespace PptCOM
                     return 1;
                 }
                 using (PptPerfTrace.Begin("view-get"))
-                temporary = presentationAccessor.GetProperty(window,
-                    request.Operation == SlideShowOwnerOperation.View ? "SlideNavigation" : "View");
+                temporary = presentationAccessor.GetProperty(window, "SlideNavigation");
                 if (!slideShowSession.IsCurrent(stamp) || !slideShowSession.Matches(request.Session)) return 0;
-                if (request.Operation == SlideShowOwnerOperation.View)
-                    presentationAccessor.SetProperty(temporary, "Visible", true);
-                else
-                {
-                    using (PptPerfTrace.Begin("invoke"))
-                    presentationAccessor.InvokeMethod(temporary,
-                        request.Operation == SlideShowOwnerOperation.Next ? "Next" : "Previous");
-                    if (request.Operation == SlideShowOwnerOperation.Next && polling != 0) polling = 1;
-                }
+                presentationAccessor.SetProperty(temporary, "Visible", true);
                 Interlocked.Exchange(ref showObservationPending, 1);
                 RequestPresentationDescriptorRefresh();
                 return 1;
@@ -1968,10 +1889,64 @@ namespace PptCOM
             finally { SafeRelease(temporary); }
         }
 
+        // 翻页直连：在调用线程上直接对 owner 持有的放映窗口取 View 并翻页，不进 owner 邮箱、
+        // 不等 owner 手里的观察或维护（Office 播动画时每次往返都很慢，排队会让翻页赶不上打断动画）。
+        // 返回 1=已调用 Office；0=场次不匹配或无放映窗口，未调用；-1=Office 调用抛异常（不重试）。
+        private int NavigateSlideShow(SlideShowOwnerOperation operation)
+        {
+            long id = Interlocked.Increment(ref pptOwnerDiagnosticSequence);
+            long started = Stopwatch.GetTimestamp();
+            SlideShowObservationStamp stamp = slideShowSession.Capture();
+            PptPerfSpan perf = PptPerfTrace.Begin("managed-request", operation, id, stamp);
+            int result = 0;
+            try
+            {
+                if (!slideShowSession.Matches(stamp.Session)) return result = 0;
+                // 持 rootGate 借用放映窗口 root；owner 替换/释放该 root 时会等这里结束。
+                lock (rootGate)
+                {
+                    // owner 先推进场次再持锁换窗：锁内复核场次，避免旧按下落到刚装入的新场次窗口。
+                    if (!slideShowSession.Matches(stamp.Session)) return result = 0;
+                    object window = (object)pptSlideShowWindow;
+                    if (window == null) return result = 0;
+                    object view = null;
+                    try
+                    {
+                        // View 是本次独立取得的临时对象，必须在 finally 中恰好释放一次；禁止链式 window.View.Next()。
+                        using (PptPerfTrace.Begin("view-get"))
+                            view = presentationAccessor.GetProperty(window, "View");
+                        using (PptPerfTrace.Begin("invoke"))
+                            presentationAccessor.InvokeMethod(view,
+                                operation == SlideShowOwnerOperation.Next ? "Next" : "Previous");
+                        result = 1;
+                    }
+                    catch { result = -1; }
+                    finally { SafeRelease(view); }
+                }
+                return result;
+            }
+            finally
+            {
+                perf.SetResult(result);
+                perf.Dispose();
+                TracePptOwnerDiagnostic("direct id=" + id.ToString(CultureInfo.InvariantCulture) +
+                    " session=" + stamp.Session.ToString(CultureInfo.InvariantCulture) +
+                    " operation=" + operation + " result=" + result.ToString(CultureInfo.InvariantCulture) +
+                    " ms=" + DiagnosticMilliseconds(started).ToString("F3", CultureInfo.InvariantCulture));
+                // 锁外只写纯值并唤醒 owner：随后照常观察并发布新页。
+                if (result == 1)
+                {
+                    Interlocked.Exchange(ref showObservationPending, 1);
+                    RequestPresentationDescriptorRefresh();
+                }
+            }
+        }
+
+        // check 仅为保持 COM 方法签名而保留：结束放映页可绘制，不再拦截翻过结束页。
         public void NextSlideShow(bool check)
-        { RequestOwnerCommand(slideShowSession.Capture(), SlideShowOwnerOperation.Next, check); }
+        { NavigateSlideShow(SlideShowOwnerOperation.Next); }
         public void PreviousSlideShow()
-        { RequestOwnerCommand(slideShowSession.Capture(), SlideShowOwnerOperation.Previous, false); }
+        { NavigateSlideShow(SlideShowOwnerOperation.Previous); }
         public void EndSlideShow()
         { RequestOwnerCommand(slideShowSession.Capture(), SlideShowOwnerOperation.ExitShow, false); }
         public void ViewSlideShow()
@@ -2008,70 +1983,6 @@ namespace PptCOM
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maximum);
 
-        // Test
-        private void DiagnoseComStatus()
-        {
-            ManagedLog.Channel(ManagedLog.LevelDebug, "============== COM 对象存活诊断开始 ==============");
-
-            // 1. 检查 Application
-            try
-            {
-                if (pptApplication == null)
-                {
-                    ManagedLog.Channel(ManagedLog.LevelDebug, "❌ pptApplication: NULL (空引用)");
-                }
-                else
-                {
-                    // 尝试访问一个简单属性，如 Caption 或 Version
-                    string temp = pptApplication.Caption;
-                    ManagedLog.Channel(ManagedLog.LevelDebug, "✅ pptApplication: ALIVE (存活)");
-                }
-            }
-            catch (Exception ex)
-            {
-                ManagedLog.Channel(ManagedLog.LevelDebug, $"❌ pptApplication: DEAD (已失效) -> {ex.GetType().Name}");
-            }
-
-            // 2. 检查 ActivePresentation
-            try
-            {
-                if (pptActivePresentation == null)
-                {
-                    ManagedLog.Channel(ManagedLog.LevelDebug, "❌ pptActivePresentation: NULL (空引用)");
-                }
-                else
-                {
-                    // 尝试访问 Name
-                    string temp = pptActivePresentation.Name;
-                    ManagedLog.Channel(ManagedLog.LevelDebug, "✅ pptActivePresentation: ALIVE (存活)");
-                }
-            }
-            catch (Exception ex)
-            {
-                ManagedLog.Channel(ManagedLog.LevelDebug, $"❌ pptActivePresentation: DEAD (已失效) -> {ex.GetType().Name}");
-            }
-
-            // 3. 检查 SlideShowWindow
-            try
-            {
-                if (pptSlideShowWindow == null)
-                {
-                    ManagedLog.Channel(ManagedLog.LevelDebug, "⚠️ pptSlideShowWindow: NULL (当前无窗口)");
-                }
-                else
-                {
-                    // 尝试访问 Height
-                    int temp = pptSlideShowWindow.Active;
-                    ManagedLog.Channel(ManagedLog.LevelDebug, "✅ pptSlideShowWindow: ALIVE (存活)");
-                }
-            }
-            catch (Exception ex)
-            {
-                ManagedLog.Channel(ManagedLog.LevelDebug, $"❌ pptSlideShowWindow: DEAD (已失效) -> {ex.GetType().Name}");
-            }
-
-            ManagedLog.Channel(ManagedLog.LevelDebug, "==================================================");
-        }
     }
 }
 

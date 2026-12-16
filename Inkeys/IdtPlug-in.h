@@ -43,7 +43,7 @@ wstring GetPptComVersion();
 // -------------------------
 // Ppt 主项
 
-void NextPptSlides(int check);
+void NextPptSlides();
 void PreviousPptSlides();
 void EndPptShow();
 void FocusPptShow();

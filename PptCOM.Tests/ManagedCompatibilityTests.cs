@@ -95,6 +95,12 @@ namespace PptCOM.Tests
                 Accessor.Acquired.TryGetValue(name, out acquired);
                 return acquired - Accessor.ReleaseCount(name);
             }
+            public int AcquiredCount(string name)
+            {
+                int acquired;
+                Accessor.Acquired.TryGetValue(name, out acquired);
+                return acquired;
+            }
             public int Current { get { return Marshal.ReadInt32(slots, 4); } }
             public int Total { get { return Marshal.ReadInt32(slots, 0); } }
             public void Stop() { Marshal.WriteInt32(slots, 8, 1); }
@@ -210,38 +216,30 @@ namespace PptCOM.Tests
         {
             using (var h = new ServerHarness())
             {
-                Check(h.Command(SlideShowOwnerOperation.Next) == 1 &&
-                    h.Command(SlideShowOwnerOperation.Previous) == 1 &&
-                    h.Command(SlideShowOwnerOperation.View) == 1 &&
-                    h.Outstanding("view") == 0 && h.Outstanding("current") == 0 &&
+                // 翻页已改为调用线程直连；即使旧请求误入邮箱，owner 也不再调用 Office 翻页。
+                int invoked = h.Accessor.Invoked.Count;
+                Check(h.Command(SlideShowOwnerOperation.Next) == 0 &&
+                    h.Command(SlideShowOwnerOperation.Previous) == 0 &&
+                    h.Accessor.Invoked.Count == invoked && h.AcquiredCount("view") == 0,
+                    "owner mailbox no longer executes Next/Previous");
+                Check(h.Command(SlideShowOwnerOperation.View) == 1 &&
                     h.Outstanding("navigation") == 0,
-                    "owner commands release View/SlideNavigation temporaries");
-                foreach (string stage in new[] { "window.View", "view.Previous", "window.SlideNavigation", "navigation.Visible" })
+                    "owner View command releases SlideNavigation temporary");
+                foreach (string stage in new[] { "window.SlideNavigation", "navigation.Visible" })
                 {
                     h.Accessor.FailureStage = stage;
                     h.Accessor.Failure = new COMException("failed");
-                    h.Command(stage.IndexOf("Navigation", StringComparison.OrdinalIgnoreCase) >= 0 ?
-                        SlideShowOwnerOperation.View : SlideShowOwnerOperation.Previous);
-                    Check(h.Outstanding("view") == 0 && h.Outstanding("navigation") == 0,
+                    h.Command(SlideShowOwnerOperation.View);
+                    Check(h.Outstanding("navigation") == 0,
                         stage + " command failure balances temporaries");
                 }
-                h.Accessor.FailureStage = "view.Slide";
-                h.Set("polling", 2);
-                int before = h.Accessor.Invoked.Count;
-                Check(h.Command(SlideShowOwnerOperation.Next, false) == 0 && h.Accessor.Invoked.Count == before,
-                    "unchecked Next is still blocked on end screen");
-                Check(h.Command(SlideShowOwnerOperation.Next, true) == 1,
-                    "checked Next with polling2 preserves end-screen advance");
-                h.Set("polling", 1);
-                Check(h.Command(SlideShowOwnerOperation.Next, true) == 0,
-                    "polling1 still requires a readable current page before advancing");
                 h.Accessor.FailureStage = null;
                 long beforeRetiredEvent = h.State.Capture().Generation;
                 h.Call("DispatchBoundEvent", 0L, 2011);
                 h.Call("DispatchBoundEvent", 0L, 2014);
                 Check(h.State.Capture().Generation == beforeRetiredEvent,
                     "callbacks from retired binding cannot publish Begin or End to new binding");
-                var request = new SlideShowExitRequest(h.State.Capture(), SlideShowOwnerOperation.Previous, false);
+                var request = new SlideShowExitRequest(h.State.Capture(), SlideShowOwnerOperation.View, false);
                 h.State.PageChanged();
                 Check((int)h.Call("ExecuteOwnerCommand", request) == 0, "queued stale generation is rejected");
                 int windowAcquisitions = h.Outstanding("window");
@@ -257,6 +255,272 @@ namespace PptCOM.Tests
                 h.Call("BindEvents");
                 Check((bool)h.Get("forcePolling") && !(bool)h.Get("bindingEvents"),
                     "unavailable PIA event wrapper leaves independent polling enabled");
+            }
+        }
+
+        private static void TestDirectNavigation()
+        {
+            using (var h = new ServerHarness())
+            {
+                // 不启动 owner 循环和邮箱：翻页若仍排队，邮箱会直接拒绝而不会调用 Office。
+                Check(h.State.Matches(h.State.Capture().Session) && h.Outstanding("window") == 1,
+                    "direct navigation fixture starts with an active session and one held window root");
+                h.Set("showObservationPending", 0);
+                h.Set("presentationDescriptorRefreshPending", 0);
+                h.Accessor.Operations.Clear();
+                h.Server.NextSlideShow(false);
+                Check(string.Join("|", h.Accessor.Operations.ToArray()) == "window.View|view.Next" &&
+                    h.AcquiredCount("view") == 1 && h.Accessor.ReleaseCount("view") == 1,
+                    "direct Next gets View, invokes once and releases View once without end-screen precheck");
+                Check((int)h.Get("showObservationPending") == 1 &&
+                    (int)h.Get("presentationDescriptorRefreshPending") == 1,
+                    "successful direct Next requests a fresh owner observation and descriptor refresh");
+                h.Accessor.Operations.Clear();
+                h.Server.PreviousSlideShow();
+                Check(string.Join("|", h.Accessor.Operations.ToArray()) == "window.View|view.Previous" &&
+                    h.AcquiredCount("view") == 2 && h.Accessor.ReleaseCount("view") == 2 &&
+                    string.Join("|", h.Accessor.Invoked.ToArray()) == "view.Next|view.Previous",
+                    "direct Previous gets View, invokes once and releases View once");
+                Check(h.Outstanding("window") == 1 && h.Accessor.ReleaseCount("window") == 0,
+                    "direct navigation borrows the owner window root without releasing it");
+            }
+            using (var h = new ServerHarness())
+            {
+                h.State.Observe(1, false, 0);
+                Check(!h.State.Matches(h.State.Capture().Session),
+                    "inactive fixture no longer matches the captured session");
+                h.Set("showObservationPending", 0);
+                h.Accessor.Operations.Clear();
+                Check((int)h.Call("NavigateSlideShow", SlideShowOwnerOperation.Next) == 0 &&
+                    (int)h.Call("NavigateSlideShow", SlideShowOwnerOperation.Previous) == 0 &&
+                    h.Accessor.Operations.Count == 0 && h.Accessor.Invoked.Count == 0 &&
+                    (int)h.Get("showObservationPending") == 0,
+                    "session mismatch returns 0 without touching Office or requesting observation");
+            }
+            foreach (string stage in new[] { "window.View", "view.Previous" })
+                using (var h = new ServerHarness())
+                {
+                    h.Set("showObservationPending", 0);
+                    h.Accessor.FailureStage = stage;
+                    h.Accessor.Failure = new COMException("busy", unchecked((int)0x8001010A));
+                    h.Accessor.Operations.Clear();
+                    int result = (int)h.Call("NavigateSlideShow", SlideShowOwnerOperation.Previous);
+                    bool viewAcquired = stage == "view.Previous";
+                    Check(result == -1 &&
+                        string.Join("|", h.Accessor.Operations.ToArray()) ==
+                            (viewAcquired ? "window.View|view.Previous" : "window.View") &&
+                        h.Accessor.Invoked.Count == 0 && h.Outstanding("view") == 0 &&
+                        h.Accessor.ReleaseCount("view") == (viewAcquired ? 1 : 0) &&
+                        (int)h.Get("showObservationPending") == 0,
+                        stage + " busy failure returns -1, releases View once and never retries");
+                }
+        }
+
+        private static void TestDirectNavigationWhileOwnerBusy()
+        {
+            using (var h = new ServerHarness())
+            using (var entered = new ManualResetEvent(false))
+            using (var release = new ManualResetEvent(false))
+            {
+                bool blocked = false;
+                // owner 卡在观察中的一次 Office 读取；直连翻页不能排在它后面。
+                h.Accessor.BeforeAccess = delegate(string stage)
+                {
+                    if (stage != "view.State" || blocked) return;
+                    blocked = true;
+                    entered.Set();
+                    release.WaitOne(3000);
+                };
+                int result = -2;
+                Thread service = new Thread(delegate() { h.Server.PptComService(); });
+                Thread client = null;
+                try
+                {
+                    service.Start();
+                    Check(entered.WaitOne(1000), "owner-busy fixture blocks the owner inside an Office read");
+                    client = new Thread(delegate()
+                    { result = (int)h.Call("NavigateSlideShow", SlideShowOwnerOperation.Next); });
+                    client.Start();
+                    Check(client.Join(1000) && result == 1 &&
+                        h.Accessor.Invoked.FindAll(value => value == "view.Next").Count == 1,
+                        "direct Next invokes Office once while the owner is still blocked");
+                }
+                finally
+                {
+                    release.Set();
+                    h.Accessor.BeforeAccess = null;
+                    h.Stop();
+                    if (client != null) client.Join(2000);
+                    service.Join(3000);
+                }
+            }
+        }
+
+        private static void TestCleanupWaitsForNavigationBorrow()
+        {
+            using (var h = new ServerHarness())
+            {
+                object gate = h.Get("rootGate");
+                Check(gate != null, "rootGate exists for direct navigation borrows");
+                if (gate == null) return; // 上一行已计失败；避免空锁异常中断后续用例。
+                long binding = (long)h.Get("presentationBindingRevision");
+                Thread cleanup = new Thread(delegate() { h.Call("FullCleanup", false); });
+                cleanup.IsBackground = true;
+                // 测试线程持锁模拟在途直连翻页；cleanup 已开始但必须等借用结束才释放 root。
+                Monitor.Enter(gate);
+                try
+                {
+                    cleanup.Start();
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+                    while ((long)h.Get("presentationBindingRevision") == binding && DateTime.UtcNow < deadline)
+                        Thread.Sleep(1);
+                    Check((long)h.Get("presentationBindingRevision") != binding,
+                        "cleanup has started and invalidated the binding before reaching root release");
+                    bool waited = !cleanup.Join(200);
+                    Check(waited && h.Accessor.ReleaseCount("window") == 0 &&
+                        h.Accessor.ReleaseCount("presentation") == 0 && h.Accessor.ReleaseCount("application") == 0 &&
+                        h.Get("pptSlideShowWindow") != null,
+                        "FullCleanup waits for an in-flight navigation borrow before releasing roots");
+                }
+                finally { Monitor.Exit(gate); }
+                Check(cleanup.Join(3000) && h.Accessor.ReleaseCount("window") == 1 &&
+                    h.Accessor.ReleaseCount("presentation") == 1 && h.Accessor.ReleaseCount("application") == 1 &&
+                    h.Get("pptSlideShowWindow") == null,
+                    "FullCleanup releases each root once after the borrow ends");
+            }
+            using (var h = new ServerHarness())
+            using (var entered = new ManualResetEvent(false))
+            using (var release = new ManualResetEvent(false))
+            {
+                // 生产直连卡在 Office 的 Next 里：cleanup 必须等它返回，证明生产路径确实持有 rootGate。
+                h.Accessor.BeforeAccess = delegate(string stage)
+                {
+                    if (stage != "view.Next") return;
+                    entered.Set();
+                    release.WaitOne(3000);
+                };
+                int result = -2;
+                long binding = (long)h.Get("presentationBindingRevision");
+                Thread client = new Thread(delegate()
+                { result = (int)h.Call("NavigateSlideShow", SlideShowOwnerOperation.Next); });
+                Thread cleanup = new Thread(delegate() { h.Call("FullCleanup", false); });
+                client.IsBackground = cleanup.IsBackground = true;
+                h.Accessor.ReleaseOrder.Clear();
+                try
+                {
+                    client.Start();
+                    Check(entered.WaitOne(1000), "production navigation is blocked inside the Office Next call");
+                    cleanup.Start();
+                    // cleanup 先失效 binding 再取 rootGate：确认它已真正开始，再断言它被借用挡住（避免未调度造成假通过）。
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+                    while ((long)h.Get("presentationBindingRevision") == binding && DateTime.UtcNow < deadline)
+                        Thread.Sleep(1);
+                    Check((long)h.Get("presentationBindingRevision") != binding,
+                        "cleanup has started while production navigation is still inside Office");
+                    Check(!cleanup.Join(200) && h.Accessor.ReleaseCount("window") == 0 &&
+                        h.Get("pptSlideShowWindow") != null,
+                        "FullCleanup waits while production navigation still borrows the window root");
+                }
+                finally
+                {
+                    release.Set();
+                    h.Accessor.BeforeAccess = null;
+                }
+                // 两个线程分别等待退出，避免断言短路后夹具先于后台 cleanup 释放。
+                bool clientDone = client.Join(5000);
+                bool cleanupDone = cleanup.Join(5000);
+                string releases = string.Join("|", h.Accessor.ReleaseOrder.ToArray());
+                Check(clientDone && cleanupDone && result == 1 &&
+                    h.Accessor.ReleaseCount("view") == 1 && h.Accessor.ReleaseCount("window") == 1 &&
+                    releases.IndexOf("view", StringComparison.Ordinal) >= 0 &&
+                    releases.IndexOf("view", StringComparison.Ordinal) < releases.IndexOf("window", StringComparison.Ordinal),
+                    "navigation releases View before cleanup releases the window once: " + releases);
+            }
+            using (var h = new ServerHarness())
+            {
+                // 场次在锁外核对通过后、取得 rootGate 前结束：锁内复核必须拒绝，不能触碰（可能已换装的）窗口。
+                object gate = h.Get("rootGate");
+                Check(gate != null && h.State.Matches(h.State.Capture().Session),
+                    "session-race fixture starts with an active session");
+                if (gate == null) return;
+                int result = -2;
+                Thread client = new Thread(delegate()
+                { result = (int)h.Call("NavigateSlideShow", SlideShowOwnerOperation.Next); });
+                client.IsBackground = true;
+                h.Accessor.Operations.Clear();
+                Monitor.Enter(gate);
+                try
+                {
+                    client.Start();
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+                    while ((client.ThreadState & ThreadState.WaitSleepJoin) == 0 && DateTime.UtcNow < deadline)
+                        Thread.Sleep(1);
+                    Check((client.ThreadState & ThreadState.WaitSleepJoin) != 0,
+                        "navigation passed the outer session check and waits for rootGate");
+                    h.State.Observe(1, false, 0);
+                }
+                finally { Monitor.Exit(gate); }
+                bool clientDone = client.Join(5000);
+                Check(clientDone && result == 0 && h.Accessor.Operations.Count == 0 &&
+                    h.Accessor.Invoked.Count == 0,
+                    "session ended while waiting for rootGate rejects navigation without touching Office");
+            }
+        }
+
+        private static void TestPageChangeEventMarksPending()
+        {
+            using (var h = new ServerHarness())
+            {
+                long binding = (long)h.Get("presentationBindingRevision");
+                var queue = (Queue<SlideShowExitRequest>)typeof(SlideShowOwnerMailbox)
+                    .GetField("exits", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(h.Get("slideShowOwner"));
+                h.Call("RefreshPresentationDescriptorIfNeeded", true);
+                var valid = Json(h.Server.GetSlideShowState(0));
+                var validDescriptor = (Dictionary<string, object>)valid["descriptor"];
+                Check((string)valid["lifecycle"] == "Active" && (string)valid["pageStatus"] == "Valid" &&
+                    (string)validDescriptor["status"] == "StableSlideIds" && validDescriptor["currentSlideId"] != null,
+                    "page-pending fixture first publishes a valid stable page");
+                long validRevision = Convert.ToInt64(valid["stateRevision"]);
+                long generation = h.State.Capture().Generation;
+                h.Set("showObservationPending", 0);
+                h.Call("DispatchBoundEvent", binding, 2013);
+                string changed = h.Server.GetSlideShowState(validRevision);
+                var pending = Json(changed.Length != 0 ? changed : h.Server.GetSlideShowState(0));
+                var pendingDescriptor = (Dictionary<string, object>)pending["descriptor"];
+                Check(changed.Length != 0 && (string)pending["lifecycle"] == "Active" &&
+                    Convert.ToInt64(pending["showSessionRevision"]) == Convert.ToInt64(valid["showSessionRevision"]) &&
+                    Convert.ToInt64(pending["bindingRevision"]) == binding &&
+                    (string)pending["pageStatus"] == "Unknown" &&
+                    (string)pendingDescriptor["status"] == "TransientBusy" &&
+                    pendingDescriptor["currentSlideId"] == null &&
+                    ((System.Collections.ArrayList)pendingDescriptor["slideIds"]).Count == 0 &&
+                    Convert.ToInt32(pendingDescriptor["currentPage"]) == Convert.ToInt32(validDescriptor["currentPage"]) &&
+                    Convert.ToInt32(pendingDescriptor["totalPage"]) == Convert.ToInt32(validDescriptor["totalPage"]) &&
+                    Convert.ToInt64(pendingDescriptor["slideShowHwnd"]) == Convert.ToInt64(validDescriptor["slideShowHwnd"]) &&
+                    (string)pendingDescriptor["fullName"] == (string)validDescriptor["fullName"],
+                    "SlideShowNextSlide publishes the same-session TransientBusy shape over the last valid page");
+                Check(h.State.Capture().Generation > generation && (int)h.Get("showObservationPending") == 1 &&
+                    queue.Count == 0,
+                    "page-change event advances generation and requests observation without touching the owner mailbox");
+
+                h.Call("RefreshPresentationDescriptorIfNeeded", true);
+                Check((string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "Valid",
+                    "the next owner observation publishes the new page as Valid again");
+
+                // 换页前已开始的读取途中收到换页事件：旧结果不得覆盖待定状态。
+                bool fired = false;
+                h.Accessor.BeforeAccess = delegate(string stage)
+                {
+                    if (stage != "view.Slide" || fired) return;
+                    fired = true;
+                    h.Call("DispatchBoundEvent", binding, 2013);
+                };
+                h.Call("RefreshPresentationDescriptorIfNeeded", true);
+                h.Accessor.BeforeAccess = null;
+                var raced = Json(h.Server.GetSlideShowState(0));
+                Check(fired && (string)raced["pageStatus"] == "Unknown" &&
+                    (string)((Dictionary<string, object>)raced["descriptor"])["status"] == "TransientBusy",
+                    "an observation started before the page-change event cannot overwrite the pending state");
             }
         }
 
@@ -919,7 +1183,7 @@ namespace PptCOM.Tests
                 var mailbox = (SlideShowOwnerMailbox)h.Get("slideShowOwner");
                 var queue = (Queue<SlideShowExitRequest>)typeof(SlideShowOwnerMailbox)
                     .GetField("exits", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(mailbox);
-                queue.Enqueue(new SlideShowExitRequest(h.State.Capture(), SlideShowOwnerOperation.Next, true));
+                queue.Enqueue(new SlideShowExitRequest(h.State.Capture(), SlideShowOwnerOperation.View, false));
                 h.Set("showObservationPending", 1);
                 h.Accessor.Operations.Clear();
                 Thread service = new Thread(delegate() { h.Server.PptComService(); });
@@ -927,11 +1191,11 @@ namespace PptCOM.Tests
                 {
                     service.Start();
                     DateTime deadline = DateTime.UtcNow.AddSeconds(2);
-                    while (!h.Accessor.Operations.Contains("view.Next") && DateTime.UtcNow < deadline)
+                    while (!h.Accessor.Operations.Contains("navigation.Visible") && DateTime.UtcNow < deadline)
                         Thread.Sleep(5);
                     int observed = h.Accessor.Operations.IndexOf("view.Slide");
-                    int next = h.Accessor.Operations.IndexOf("view.Next");
-                    Check(observed >= 0 && next > observed,
+                    int command = h.Accessor.Operations.IndexOf("navigation.Visible");
+                    Check(observed >= 0 && command > observed,
                         "real service refreshes session/page evidence before executing an already queued command");
                 }
                 finally
@@ -996,18 +1260,18 @@ namespace PptCOM.Tests
                     service.Start();
                     Check(entered.WaitOne(1000), "owner priority fixture blocks observation before maintenance");
                     ((SlideShowOwnerMailbox)h.Get("slideShowOwner")).MaintenanceCompleted();
-                    client = new Thread(delegate() { h.Server.NextSlideShow(true); result = 1; });
+                    client = new Thread(delegate() { h.Server.ViewSlideShow(); result = 1; });
                     client.Start();
                     Thread.Sleep(50);
                     release.Set();
-                    Check(client.Join(3000) && result == 1, "queued Next completes on the real owner");
+                    Check(client.Join(3000) && result == 1, "queued View completes on the real owner");
                     DateTime deadline = DateTime.UtcNow.AddSeconds(2);
                     while (!h.Accessor.Operations.Contains("slides.Item:1") &&
                         DateTime.UtcNow < deadline) Thread.Sleep(5);
-                    int next = h.Accessor.Operations.IndexOf("view.Next");
+                    int command = h.Accessor.Operations.IndexOf("navigation.Visible");
                     int full = h.Accessor.Operations.IndexOf("slides.Item:1");
-                    Check(next >= 0 && full >= 0 && next < full,
-                        "real service drains bounded Next before nonessential full descriptor maintenance");
+                    Check(command >= 0 && full >= 0 && command < full,
+                        "real service drains a bounded mailbox command before nonessential full descriptor maintenance");
                     Check(h.Accessor.IsBalanced() || h.Outstanding("application") == 1,
                         "command-priority run preserves acquisition/release accounting");
                 }
@@ -1140,7 +1404,7 @@ namespace PptCOM.Tests
                         h.Outstanding("application") == 1 && h.Outstanding("presentation") == 1 && h.Outstanding("window") == 1,
                         "substage timing releases original acquisitions child-first without releasing borrowed roots");
                 }
-                snapshot = observed + ":" + h.Current + ":" + h.Total + ":" + h.Get("polling") + ":" +
+                snapshot = observed + ":" + h.Current + ":" + h.Total + ":" +
                     stamp.Lifecycle + ":" + stamp.Generation + ":" + stamp.Session + ":" + stamp.Binding + ":" + stamp.Window +
                     "\n" + operations + "\n" + releases + "\n" + PerfLedger(h.Accessor.Acquired) + "\n" +
                     PerfLedger(h.Accessor.Released) + "\n" + h.Accessor.ReleaseErrors;
@@ -1212,8 +1476,8 @@ namespace PptCOM.Tests
             using (PptPerfTrace.UseTestOutput(false, silent))
             using (var h = new ServerHarness())
             {
-                h.Observe(); h.Command(SlideShowOwnerOperation.Next, true);
-                Check(silent.ToString().Length == 0, "disabled perf output is silent on real observe/command paths");
+                h.Observe(); h.Server.NextSlideShow(false); h.Command(SlideShowOwnerOperation.View);
+                Check(silent.ToString().Length == 0, "disabled perf output is silent on real observe/direct navigation/command paths");
             }
             var output = new System.IO.StringWriter();
             using (PptPerfTrace.UseTestOutput(true, output))
@@ -1233,9 +1497,9 @@ namespace PptCOM.Tests
                 {
                     h.Accessor.BeforeAccess = delegate(string stage)
                     {
-                        if (stage == "view.Previous") Check(release.WaitOne(3000), "waiter timeout releases the simulated Office call");
+                        if (stage == "navigation.Visible") Check(release.WaitOne(3000), "waiter timeout releases the simulated Office call");
                     };
-                    var client = new Thread(delegate() { h.Server.PreviousSlideShow(); release.Set(); });
+                    var client = new Thread(delegate() { h.Server.ViewSlideShow(); release.Set(); });
                     client.Start();
                     DateTime deadline = DateTime.UtcNow.AddSeconds(2);
                     bool queued = false;
@@ -1245,7 +1509,7 @@ namespace PptCOM.Tests
                     Check(client.Join(3000), "timed-out native waiter returns before late owner completion");
                     h.Accessor.BeforeAccess = null;
                 }
-                var stoppedClient = new Thread(delegate() { h.Server.NextSlideShow(true); });
+                var stoppedClient = new Thread(delegate() { h.Server.ViewSlideShow(); });
                 stoppedClient.Start();
                 DateTime stopDeadline = DateTime.UtcNow.AddSeconds(2);
                 bool pendingStop = false;
@@ -1254,27 +1518,44 @@ namespace PptCOM.Tests
                 mailbox.Stop();
                 Check(stoppedClient.Join(3000), "stop drains the request without starting Office");
                 mailbox.Start();
-                var cancelledRequest = new SlideShowExitRequest(h.State.Capture(), SlideShowOwnerOperation.Previous, false);
+                var cancelledRequest = new SlideShowExitRequest(h.State.Capture(), SlideShowOwnerOperation.View, false);
                 cancelledRequest.DiagnosticId = long.MaxValue;
                 var cancelledClient = new Thread(delegate() { Check(mailbox.Request(cancelledRequest, 1) == -1, "queued short timeout remains cancelled"); });
                 cancelledClient.Start();
                 Check(cancelledClient.Join(3000), "queued request expires without an owner execution");
                 h.Call("ProcessSlideShowExitRequests");
-                h.Server.NextSlideShow(true); // owner旁路仍有request/owner，不伪造排队事件。
+                h.Server.ViewSlideShow(); // owner旁路仍有request/owner，不伪造排队事件。
+                h.Server.NextSlideShow(false); // 翻页直连只有request/view-get/invoke，不经邮箱与owner。
                 h.Accessor.FailureStage = "view.Next";
                 h.Accessor.Failure = new COMException("busy", unchecked((int)0x8001010A));
-                Check(h.Command(SlideShowOwnerOperation.Next, true) == -1, "perf leaves actual command HRESULT behavior unchanged");
+                Check((int)h.Call("NavigateSlideShow", SlideShowOwnerOperation.Next) == -1,
+                    "perf leaves actual direct navigation HRESULT behavior unchanged");
                 h.Accessor.FailureStage = null;
                 mailbox.Stop();
             }
             var records = PerfRecords(output.ToString());
             CheckPerfPairs(records);
             foreach (string stage in new[] { "observe", "descriptor-fast", "descriptor-full", "caption", "annotation",
-                "managed-request", "mailbox-wait", "owner", "command-precheck", "view-get", "invoke" })
+                "managed-request", "mailbox-wait", "owner", "view-get", "invoke" })
                 Check(HasPerfStage(records, stage, "begin"), "real perf coverage for " + stage);
             Check(HasPerfStage(records, "mailbox-enqueue", "instant") && HasPerfStage(records, "mailbox-dequeue", "instant") &&
                 HasPerfStage(records, "mailbox-complete", "instant") && HasPerfStage(records, "mailbox-stop-drain", "instant") &&
                 HasPerfStage(records, "mailbox-skipped", "instant"), "actual queue transitions include stop and queued-timeout terminal states");
+            // 直连翻页只产生 managed-request/view-get/invoke，不再有邮箱、owner 与结束页预检区段。
+            var direct = new List<string>();
+            bool directSuccess = false, directFailure = false;
+            foreach (var record in records)
+            {
+                if (record["op"] != "Next") continue;
+                direct.Add(record["stage"]);
+                if (record["stage"] != "managed-request" || record["event"] != "end") continue;
+                if (record["result"] == "1") directSuccess = true;
+                if (record["result"] == "-1") directFailure = true;
+            }
+            Check(direct.Contains("managed-request") && direct.Contains("view-get") && direct.Contains("invoke") &&
+                !direct.Contains("mailbox-wait") && !direct.Contains("mailbox-enqueue") && !direct.Contains("owner") &&
+                !direct.Contains("command-precheck") && directSuccess && directFailure,
+                "direct navigation perf records request/view/invoke and results without mailbox, owner or precheck stages");
             Dictionary<string, string> timedOut = null, lateOwner = null;
             foreach (var record in records)
             {
@@ -1289,8 +1570,9 @@ namespace PptCOM.Tests
                 "perf output never includes document paths or titles");
             using (PptPerfTrace.UseTestOutput(true, new ThrowingCleanupWriter()))
             using (var h = new ServerHarness())
-                Check(h.Observe() && h.Command(SlideShowOwnerOperation.Next, true) == 1,
-                    "throwing perf sink cannot change real command execution or cleanup");
+                Check(h.Observe() && (int)h.Call("NavigateSlideShow", SlideShowOwnerOperation.Next) == 1 &&
+                    h.Command(SlideShowOwnerOperation.View) == 1,
+                    "throwing perf sink cannot change real direct navigation, command execution or cleanup");
         }
 
 
@@ -1320,7 +1602,6 @@ namespace PptCOM.Tests
                         },
                         () => { ++pointReleases; h.Accessor.Release(acquisition); }, delegate { }));
                 }
-                h.Set("rotScanDeferredLastPass", true);
                 h.Set("annotationToolSession", 9L);
                 h.Set("annotationToolBinding", 8L);
                 h.Set("annotationToolWindow", 7L);
@@ -1341,7 +1622,7 @@ namespace PptCOM.Tests
                         "cleanup telemetry never reads Office properties to produce a marker");
                     Check(h.Get("pptApplication") == null && h.Get("pptActivePresentation") == null &&
                         h.Get("pptSlideShowWindow") == null && h.Current == -1 && h.Total == -1 &&
-                        !(bool)h.Get("rotScanDeferredLastPass") && !(bool)h.Get("bindingEvents") &&
+                        !(bool)h.Get("bindingEvents") &&
                         (bool)h.Get("forcePolling") && (long)h.Get("annotationToolSession") == 0 &&
                         (long)h.Get("annotationToolBinding") == 0 && (long)h.Get("annotationToolWindow") == 0 &&
                         (int)h.Get("annotationToolCache") == 0,
@@ -1428,7 +1709,6 @@ namespace PptCOM.Tests
             public readonly ServerHarness Harness;
             public readonly List<FakeNode> Rows = new List<FakeNode>();
             public readonly List<string> Steps = new List<string>();
-            public Action<string> OnStep;
             public string FailAt;
             public int AcquireHresult, ObjectCalls, BindContextsSeen, BindContextReleases, ReleaseErrors;
             private readonly Dictionary<object, int> received = new Dictionary<object, int>();
@@ -1442,7 +1722,6 @@ namespace PptCOM.Tests
             private void Step(string name)
             {
                 Steps.Add(name);
-                if (OnStep != null) OnStep(name);
                 if (FailAt == name) throw new COMException("fixture failure", unchecked((int)0x80004005));
             }
             private T Receive<T>(T value)
@@ -1530,11 +1809,6 @@ namespace PptCOM.Tests
             public void NoteChangeTime(int cookie, ref RotFileTime time) { throw new NotSupportedException(); }
             public int GetTimeOfLastChange(RotMoniker moniker, out RotFileTime time) { time = new RotFileTime(); return 0; }
         }
-        private sealed class TriggerRotWriter : System.IO.StringWriter
-        {
-            public Action<string> Written;
-            public override void WriteLine(string value) { if (Written != null) Written(value); base.WriteLine(value); }
-        }
         private static void WithRotFixture(Action<ServerHarness, RotFixture> test)
         {
             RotFixture fixture = null;
@@ -1547,71 +1821,34 @@ namespace PptCOM.Tests
                 test(h, fixture);
                 Check(fixture.Balanced(), "every ROT/enum/moniker receipt is released exactly once");
                 Check(fixture.BindContextReleases == fixture.BindContextsSeen,
-                    "every actual nonnull CreateBindCtx receipt has one successful Marshal release on normal/deferred/error paths");
+                    "every actual nonnull CreateBindCtx receipt has one successful Marshal release on normal/error paths");
             }
         }
-        private static object ScanRot(ServerHarness h, Func<bool> pending, out bool deferred)
+        private static object ScanRot(ServerHarness h)
         {
-            object[] args = { h.Graph.Application, pending, 0, 0, false };
-            object result = h.Call("ScanActivePowerPoint", args);
-            deferred = (bool)args[4];
-            if (deferred) Check(result == null && (int)args[2] == 0 && (int)args[3] == 0,
-                "deferred discovery never transfers a partial winner or its priorities");
-            return result;
-        }
-        private static Queue<SlideShowExitRequest> RotQueue(ServerHarness h)
-        {
-            return (Queue<SlideShowExitRequest>)typeof(SlideShowOwnerMailbox)
-                .GetField("exits", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(h.Get("slideShowOwner"));
-        }
-        private static void QueueRotNavigation(ServerHarness h, SlideShowOwnerOperation op)
-        {
-            var mailbox = (SlideShowOwnerMailbox)h.Get("slideShowOwner");
-            var gate = typeof(SlideShowOwnerMailbox).GetField("gate", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(mailbox);
-            lock (gate) RotQueue(h).Enqueue(new SlideShowExitRequest(h.State.Capture(), op, false));
+            object[] args = { h.Graph.Application, 0, 0 };
+            return h.Call("ScanActivePowerPoint", args);
         }
         private static void CheckRotRoots(ServerHarness h)
         {
             Check(h.Outstanding("application") == 1 && h.Outstanding("presentation") == 1 && h.Outstanding("window") == 1,
                 "discovery temporaries are released without releasing any borrowed bound root");
         }
-        private static void TestRotYieldOwnership()
+        private static void TestRotScanOwnership()
         {
-            int checkpoints = 0;
             WithRotFixture((h, f) =>
             {
-                bool deferred;
-                object winner = ScanRot(h, () => { ++checkpoints; return false; }, out deferred);
-                Check(!deferred && ReferenceEquals(winner, h.Graph.Application), "complete scanner transfers its one winning acquisition");
+                object winner = ScanRot(h);
+                Check(ReferenceEquals(winner, h.Graph.Application), "complete scanner transfers its one winning acquisition");
                 h.Accessor.Release(winner); CheckRotRoots(h);
             });
-            for (int stop = 1; stop <= checkpoints; ++stop)
-            {
-                int selected = stop;
-                WithRotFixture((h, f) =>
-                {
-                    int visited = 0; bool deferred;
-                    ScanRot(h, () => ++visited == selected, out deferred);
-                    Check(deferred, "every reached safe scanner checkpoint can defer"); CheckRotRoots(h);
-                });
-            }
             WithRotFixture((h, f) =>
             {
-                f.Rows.Add(h.Graph.Presentation); bool pending = false, deferred;
-                f.OnStep = stage => { if (stage == "next:1") pending = true; };
-                ScanRot(h, () => pending, out deferred);
-                Check(deferred && f.ObjectCalls == 1, "pending after partial winner unwinds even the newly returned next moniker");
-                CheckRotRoots(h);
-            });
-            WithRotFixture((h, f) =>
-            {
-                f.Rows.Add(h.Graph.Presentation); bool pending = false, deferred;
-                var saved = ManagedLog.TestOutput;
-                var writer = new TriggerRotWriter { Written = line => { if (line.Contains("Deduplication")) pending = true; } };
-                try { ManagedLog.TestOutput = writer; PptComDiagnostics.SetEnabled(true); ScanRot(h, () => pending, out deferred); }
-                finally { PptComDiagnostics.SetEnabled(false); ManagedLog.TestOutput = saved; }
-                Check(deferred && f.ObjectCalls == 2, "same-identity duplicate and selected list receipt are each released once on defer");
-                CheckRotRoots(h);
+                f.Rows.Add(h.Graph.Presentation);
+                object winner = ScanRot(h);
+                Check(ReferenceEquals(winner, h.Graph.Application) && f.ObjectCalls == 2,
+                    "same-identity duplicate list receipt is released once while the winner transfers once");
+                h.Accessor.Release(winner); CheckRotRoots(h);
             });
             WithRotFixture((h, f) =>
             {
@@ -1620,179 +1857,71 @@ namespace PptCOM.Tests
                 pres.Properties["Application"] = app; app.Properties["ActivePresentation"] = pres;
                 pres.Properties["SlideShowWindow"] = window; window.Properties["Active"] = -1;
                 f.Rows.Add(pres); f.Rows.Add(pres);
-                bool pending = false, deferred;
-                f.OnStep = stage => { if (stage == "next:2") pending = true; };
-                ScanRot(h, () => pending, out deferred);
-                Check(deferred && f.ObjectCalls == 2 && h.Outstanding("other-app") == 0 &&
-                    h.Outstanding("other-pres") == 0 && h.Outstanding("other-window") == 0,
-                    "defer after a higher-priority replacement releases both selected aliases and every list acquisition");
+                object winner = ScanRot(h);
+                Check(winner != null && f.ObjectCalls == 3, "complete scan with a higher-priority candidate selects one winner");
+                h.Accessor.Release(winner);
+                Check(h.Outstanding("other-app") == 0 && h.Outstanding("other-pres") == 0 && h.Outstanding("other-window") == 0,
+                    "a higher-priority replacement releases every list acquisition except the one transferred winner");
                 CheckRotRoots(h);
             });
             WithRotFixture((h, f) =>
             {
-                bool pending = false, deferred;
-                f.OnStep = stage => { if (stage == "next:end") pending = true; };
-                object winner = ScanRot(h, () => pending, out deferred);
-                Check(!deferred && winner != null, "a request arriving after enumeration completion does not discard complete discovery");
-                h.Accessor.Release(winner); CheckRotRoots(h);
-            });
-            WithRotFixture((h, f) =>
-            {
-                f.AcquireHresult = unchecked((int)0x80004005); bool deferred;
-                Check(ScanRot(h, () => false, out deferred) == null && !deferred,
+                f.AcquireHresult = unchecked((int)0x80004005);
+                Check(ScanRot(h) == null,
                     "failed GetROT with nonnull receipt still unwinds its outer finally"); CheckRotRoots(h);
             });
             WithRotFixture((h, f) =>
             {
-                f.FailAt = "name:0"; bool deferred;
-                Check(ScanRot(h, () => false, out deferred) == null && !deferred &&
+                f.FailAt = "name:0";
+                Check(ScanRot(h) == null &&
                     f.BindContextsSeen == 1 && f.BindContextReleases == 1,
                     "display-name failure still releases the actual bind context received before the error");
                 CheckRotRoots(h);
             });
             WithRotFixture((h, f) =>
             {
-                f.FailAt = "object:0"; bool deferred;
-                Check(ScanRot(h, () => false, out deferred) == null && !deferred,
+                f.FailAt = "object:0";
+                Check(ScanRot(h) == null,
                     "object acquisition failure after receiving an object releases the receipt"); CheckRotRoots(h);
             });
             WithRotFixture((h, f) =>
             {
-                var saved = ManagedLog.TestOutput; bool deferred; object winner;
-                try { ManagedLog.TestOutput = new ThrowingCleanupWriter(); PptComDiagnostics.SetEnabled(true); winner = ScanRot(h, () => false, out deferred); }
+                var saved = ManagedLog.TestOutput; object winner;
+                try { ManagedLog.TestOutput = new ThrowingCleanupWriter(); PptComDiagnostics.SetEnabled(true); winner = ScanRot(h); }
                 finally { PptComDiagnostics.SetEnabled(false); ManagedLog.TestOutput = saved; }
-                Check(winner != null && !deferred, "throwing scan diagnostics cannot orphan a selected winner");
+                Check(winner != null, "throwing scan diagnostics cannot orphan a selected winner");
                 h.Accessor.Release(winner); CheckRotRoots(h);
             });
         }
-        private static void TestRotYieldFairnessAndObservation()
+        private static void TestMaintainBindingDiscovery()
         {
             WithRotFixture((h, f) =>
             {
-                QueueRotNavigation(h, SlideShowOwnerOperation.Previous);
                 h.Call("MaintainBinding");
-                Check(f.ObjectCalls == 0 && (bool)h.Get("rotScanDeferredLastPass"), "healthy pending navigation defers the first discovery");
-                h.Call("MaintainBinding");
-                Check(f.ObjectCalls == 1 && !(bool)h.Get("rotScanDeferredLastPass"), "next due discovery is forced despite continued queued navigation");
-                h.Call("MaintainBinding");
-                Check(f.ObjectCalls == 1 && (bool)h.Get("rotScanDeferredLastPass"), "a completed full attempt restores exactly one deferral allowance");
-                h.Call("FullCleanup", false);
-                Check(!(bool)h.Get("rotScanDeferredLastPass"), "cleanup resets the discovery fairness budget");
-                ((SlideShowOwnerMailbox)h.Get("slideShowOwner")).Stop();
-            });
-            foreach (string status in new[] { "TransientBusy", "Unavailable" })
-                WithRotFixture((h, f) =>
-                {
-                    var d = (PresentationDescriptorValue)h.Get("presentationDescriptorCache"); d.status = status;
-                    QueueRotNavigation(h, SlideShowOwnerOperation.Previous); h.Call("MaintainBinding");
-                    Check(f.ObjectCalls == 1 && !(bool)h.Get("rotScanDeferredLastPass"), "Active lifecycle with unusable descriptor never defers discovery");
-                    ((SlideShowOwnerMailbox)h.Get("slideShowOwner")).Stop();
-                });
-            WithRotFixture((h, f) =>
-            {
-                h.State.Observe(1, null, 0); QueueRotNavigation(h, SlideShowOwnerOperation.Previous); h.Call("MaintainBinding");
-                Check(f.ObjectCalls == 1 && !(bool)h.Get("rotScanDeferredLastPass"), "Unknown lifecycle uses original full discovery");
-                ((SlideShowOwnerMailbox)h.Get("slideShowOwner")).Stop();
-            });
-            WithRotFixture((h, f) =>
-            {
-                h.Set("presentationDescriptorRetryUtc", DateTime.MinValue);
-                QueueRotNavigation(h, SlideShowOwnerOperation.Previous); h.Call("MaintainBinding");
-                Check(f.ObjectCalls == 1 && !(bool)h.Get("rotScanDeferredLastPass"), "retry recovery keeps full discovery even with a last valid descriptor");
-                ((SlideShowOwnerMailbox)h.Get("slideShowOwner")).Stop();
-            });
-            WithRotFixture((h, f) =>
-            {
-                var view = (FakeNode)h.Graph.Window.Properties["View"];
-                ((FakeNode)view.Properties["Slide"]).Properties.Remove("SlideID");
-                h.Call("RefreshPresentationDescriptorIfNeeded", true);
-                Check(((PresentationDescriptorValue)h.Get("presentationDescriptorCache")).status == "PageIndexFallback", "fixture establishes original fallback capability");
-                QueueRotNavigation(h, SlideShowOwnerOperation.Previous); h.Call("MaintainBinding");
-                Check(f.ObjectCalls == 0 && (bool)h.Get("rotScanDeferredLastPass"), "known PageIndexFallback retains basic-control deferral eligibility");
-                ((SlideShowOwnerMailbox)h.Get("slideShowOwner")).Stop();
+                Check(f.ObjectCalls == 1 && ReferenceEquals(h.Get("pptApplication"), h.Graph.Application),
+                    "healthy binding maintenance completes discovery without rebinding");
+                CheckRotRoots(h);
             });
             WithRotFixture((h, f) =>
             {
                 h.Call("FullCleanup", false);
-                QueueRotNavigation(h, SlideShowOwnerOperation.Previous); h.Call("MaintainBinding");
-                Check(f.ObjectCalls == 1 && !(bool)h.Get("rotScanDeferredLastPass") && h.Get("pptApplication") != null,
-                    "an unbound owner always completes discovery rather than deferring it");
+                var queue = (Queue<SlideShowExitRequest>)typeof(SlideShowOwnerMailbox)
+                    .GetField("exits", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(h.Get("slideShowOwner"));
+                queue.Enqueue(new SlideShowExitRequest(h.State.Capture(), SlideShowOwnerOperation.View, false));
+                h.Call("MaintainBinding");
+                Check(f.ObjectCalls == 1 && h.Get("pptApplication") != null,
+                    "an unbound owner completes discovery and rebinds");
                 Check(h.Observe(), "new discovery still takes full current-show observation");
                 h.Call("ProcessSlideShowExitRequests");
-                Check(!h.Accessor.Invoked.Contains("view.Previous"), "old pre-binding request cannot execute after full rediscovery");
+                Check(!h.Accessor.Operations.Contains("window.SlideNavigation"),
+                    "old pre-binding request cannot execute after full rediscovery");
             });
-            foreach (var operation in new[] { SlideShowOwnerOperation.ExitShow, SlideShowOwnerOperation.ExitAnnotation })
-                WithRotFixture((h, f) =>
-                {
-                    QueueRotNavigation(h, operation); h.Call("MaintainBinding");
-                    Check(f.ObjectCalls == 1, "exit or annotation alone does not broaden navigation-only ROT deferral");
-                    ((SlideShowOwnerMailbox)h.Get("slideShowOwner")).Stop();
-                });
-            WithRotFixture((h, f) =>
-            {
-                h.Graph.Window.Properties["HWND"] = 0L;
-                h.Observe(); h.Call("RefreshPresentationDescriptorIfNeeded", true);
-                QueueRotNavigation(h, SlideShowOwnerOperation.Previous); h.Call("MaintainBinding");
-                Check(f.ObjectCalls == 0 && (bool)h.Get("rotScanDeferredLastPass"), "HWND zero does not block healthy object-directed basic control eligibility");
-                ((SlideShowOwnerMailbox)h.Get("slideShowOwner")).Stop();
-            });
-            WithRotFixture((h, f) =>
-            {
-                var mailbox = (SlideShowOwnerMailbox)h.Get("slideShowOwner"); mailbox.Start();
-                Thread client = null;
-                f.OnStep = stage =>
-                {
-                    if (stage != "object:0" || client != null) return;
-                    client = new Thread(delegate() { h.Server.PreviousSlideShow(); }); client.Start();
-                    DateTime deadline = DateTime.UtcNow.AddSeconds(1);
-                    while (!mailbox.HasPendingNavigationRequests && DateTime.UtcNow < deadline) Thread.Sleep(1);
-                    Check(mailbox.HasPendingNavigationRequests, "real incoming navigation reaches the mailbox while ROT owns a temporary");
-                };
-                h.Accessor.BeforeAccess = stage =>
-                {
-                    if (stage == "view.Previous")
-                    {
-                        Check(f.Balanced(), "scanner fully unwinds all ROT temporaries before any queued navigation invokes Office");
-                        CheckRotRoots(h);
-                    }
-                };
-                try
-                {
-                    h.Call("MaintainBinding");
-                    Check((bool)h.Get("rotScanDeferredLastPass") && !h.Accessor.Invoked.Contains("view.Previous"),
-                        "scanner only defers and never recursively dispatches the arriving navigation");
-                    Check(h.Observe(), "original complete observation runs before serving a deferred navigation");
-                    h.Call("ProcessSlideShowExitRequests");
-                    Check(client != null && client.Join(3000) && h.Accessor.Invoked.FindAll(value => value == "view.Previous").Count == 1,
-                        "queued navigation executes once after clean scanner exit and fresh observation");
-                }
-                finally
-                {
-                    h.Accessor.BeforeAccess = null; mailbox.Stop();
-                    if (client != null) Check(client.Join(3000), "scanner client reaches a terminal state");
-                }
-            });
-            foreach (bool replace in new[] { false, true })
-                WithRotFixture((h, f) =>
-                {
-                    QueueRotNavigation(h, SlideShowOwnerOperation.Previous); h.Call("MaintainBinding");
-                    if (replace)
-                    {
-                        var replacement = new FakeNode("new-window");
-                        foreach (var pair in h.Graph.Window.Properties) replacement.Properties[pair.Key] = pair.Value;
-                        replacement.Properties["HWND"] = 0L; h.Graph.Presentation.Properties["SlideShowWindow"] = replacement;
-                    }
-                    else h.Windows.Properties["Count"] = 0;
-                    Check(h.Observe(), "original full observation still runs after deferral");
-                    h.Call("ProcessSlideShowExitRequests");
-                    Check(!h.Accessor.Invoked.Contains("view.Previous"), "fresh Count0 or replaced show rejects the old queued request after ROT yields");
-                });
         }
 
         public static int Run()
         {
-            TestRotYieldOwnership();
-            TestRotYieldFairnessAndObservation();
+            TestRotScanOwnership();
+            TestMaintainBindingDiscovery();
             TestOwnerPollingAndOwnership();
             TestBusyRetryAndMetadata();
             TestFastAndPeriodicMaintenance();
@@ -1800,6 +1929,10 @@ namespace PptCOM.Tests
             TestTopologyInvalidationMatrix();
             TestDelayedReorderDiscovery();
             TestOwnerCommandsAndCallbacks();
+            TestDirectNavigation();
+            TestDirectNavigationWhileOwnerBusy();
+            TestCleanupWaitsForNavigationBorrow();
+            TestPageChangeEventMarksPending();
             TestOwnerObservesBeforeQueuedCommand();
             TestOwnerCommandPriority();
             TestMailboxBoundedDrain();
