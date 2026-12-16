@@ -42,7 +42,9 @@
     "12-01-merge-drawpad-ui-into-draw",
     "12-02-midterm-step3-whiteboard-window",
     "12-15-ppt-page-turn-interrupt-animation",
-    "12-16-ppt-longpress-stall-pptcom-audit"
+    "12-16-ppt-longpress-stall-pptcom-audit",
+    "12-16-ppt-longpress-next-stall-experiment",
+    "12-16-ppt-longpress-owner-yield"
   ],
   "parent": null,
   "relatedFiles": [],
