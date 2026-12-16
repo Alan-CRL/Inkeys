@@ -18,7 +18,9 @@
 
 ### 状态来源、调度与身份
 
-- COM getter只取owner发布的纯值缓存；相同revision返回空字符串。事件只作轻量代次/唤醒提示，owner负责常规dynamic读取和命令，不能在getter/事件handler跨线程扫描长期root。descriptor恢复优先于慢维护，busy重试不受稳定3秒复核deadline挡住。
+- COM getter只取owner发布的纯值缓存；相同revision返回空字符串。事件只作轻量代次/唤醒提示（换页事件另发布纯值同场待定，见下条），owner负责常规dynamic读取和除Next/Previous外的命令（翻页直连见 [com-contract.md](com-contract.md)），不能在getter/事件handler跨线程扫描长期root。descriptor恢复优先于慢维护，busy重试不受稳定3秒复核deadline挡住。
+- （2026-12-15）**换页事件即同场待定，防墨迹错页**：`SlideShowNextSlide`（DISPID 2013）在 PowerPoint 切到新幻灯片之前触发，上一页同样触发（用户实机确认），只推进动画不触发。事件处理调用 `SlideShowSessionCache.MarkPagePending()`：推进 generation；仅当场次 Active、本场已有 owner 发布过的页且 binding 未变时，发布同场 TransientBusy 形状——lifecycle 不变、`pageStatus=Unknown`、descriptor 为上次发布值的副本且 `status=TransientBusy/currentSlideId=null/slideIds=[]`，其余字段（页码、身份、HWND/PID、bindingRevision）保留；否则只推进 generation。待定内容在 owner 发布时预先序列化，事件回调不序列化、不访问 Office。换页前开始的观察因 generation 屏障不能覆盖待定，owner 新鲜观察发布新页 Valid 后才解除。
+- native 无需新逻辑：`ResolvePptControlPage` 对 TransientBusy 返回未知页，不构成基础控制，于是走同场同 binding 分支，只 `SetProductPresentationInputSuspended(true)`，保留墨迹 target、画布与已显示页码（Pending）；raw 页码未被改写，Next 照常派发；新页 Valid 后按原 target→Present→UI ack 开放输入。待定形状不得保留基础控制（如 `Unavailable` 且 currentPage 仍等于 raw 页）：那会让 native 撤销墨迹 target、`PptInfoStateBuffer={-1,-1}`，页码显示与目标都要重建。无事件的轮询模式仍只靠 owner 观察发现换页，旧页墨迹窗口不在本合同覆盖范围。
 - 可信COM活动场次与可信窗口/墨迹target分开：HWND=0不取消已证实的COM场次，不用IsWindow(0)推断退出。基础页码和对象定向上/下页、同场退出沿用现有控件；没有可信窗口时不抢焦点、不猜测OS目标。
 - HWND保留用户已确认dynamic读不到的包装标量例外；Win32后备必须有关联文稿/提供方进程/放映窗口的证据，标题或候选唯一不是独立身份。页级墨迹和OS焦点仍验证非零窗口及当前场次，不能只用固定HWND/PID的FakeAccessor宣称真实兼容。
 - 基础控制页码不代表画布已加载，不写PptInfoStateBuffer、不发送pagePresented/Draw3 UI-ready；以PageStateMode的Pending/BasicControl/InkReady显式区分发布模式，不能凭targetRevision=0假装ready。提升为可信墨迹目标仍走完整target→Present→UI ack，旧Presentation目标必须隔离。
@@ -54,6 +56,7 @@
 - PPT/白板分页列表与主栏共用 UI3 按钮计算/推进/绘制及单一输入 worker，Window Service 仍独占 HWND；PPT 成对拖动、pair/version、页面呈现确认协议不变。长按由输入 worker 的计时状态推进，不在渲染回调中调用翻页业务。
 - 持续 PPT 长按允许跨同会话的 page target revision；切入白板、换放映会话或当前 workspace 已失效时，旧请求必须被拒绝/取消，不能按新白板动作解释。Previous/Next 入业务队列时捕获窄白板意图 epoch，调用 COM 前再次校验非零且相等；进入/活动/离场阶段拒绝准入，完整 PPT→白板→PPT 往返也不能复活旧请求，重复同目标不退休有效请求。普通页码 revision 不影响这一身份，显式 Focus 仍独立沿原场次/前台策略。白板 Down/Up 还须校验当前页面代次，不能将旧页释放点击写到新页。
 - 仅主栏 EndShow 点击确认。PageControl 结束图标/滚轮/长按及原生 Esc/Office 退出不新增确认。请求携带 session 和 request id，过期完成不能解除新请求。MessageBox 在业务线程且不持渲染/窗口锁，默认取消、关闭取消、失败关闭，不走系统回退。
+- （2026-12-15）结束页是可绘制页，Inkeys 不再拦截 Next 从结束页离开：托管结束页预检与 `polling`/`check` 语义已删除，原生页码落后时按 Next，PowerPoint 按自身规则前进或退出放映（用户已接受）。主栏 EndShow 确认对话框与 PageControl 结束页按钮映射为“结束放映”不变。
 - 确认执行时再次校验managed session。返回1才代表匹配目标的Exit调用成功；0为过期/状态不匹配，-1为失败/超时。尚未执行的超时请求取消后不得迟到执行；已经进入Office的COM调用不能靠等待超时撤销，不得盲目重发。COM对象定向退出不以HWND非零为共同前提，但取得View后仍需核对同场generation/对象；取消、失败或新会话不改变模式。
 - 有效进入放映、白板返回放映和有效 Previous/Next 业务动作须通过原业务队列向可信当前放映窗口交接焦点；先发布放映可见性，白板返回则等待离场事务完成。请求捕获会话与前台 HWND/PID，允许无激活悬浮 UI 从同一外部前台显式交接；执行前拒绝旧会话、已结束/不可信窗口和期间切换到另一前台的请求，不能因正常 Down/Up/Move/长按而误拒。白板受控隐藏导致的前台 fallback 按隐藏前后分段校验，仅当本段确实影响当前白板前台窗口时允许更新上下文；原本已是外部前台时，窗口/PID 变化必须取消交接。设置、颜色编辑、MessageBox 和仍活动的白板期间不抢焦点；绘制、拖动、渲染和周期轮询不反复触发焦点交接。
 
@@ -74,6 +77,8 @@
 | Selection 输出未 ready / Present 失败 | 保留旧已呈现表面，等待最新目标帧并重试，不主动双隐藏、不伪造 ready；旧主窗保留期不承诺系统穿透，最终以辅助帧完成交接 |
 | EndScreen 已确认并成功 Present / 拓扑暂不可用 | 前者才用独立 `N` 槽和 `-1/N` 同 revision UI 回执开放输入；后者保留安全待定且不冒充普通页 |
 | 无事件且同 HWND 的结束重开完全落在观测间隙 | 外部可观测性限制；必须设备验收，不能宣称仅缓存已证明该提供方全部场景 |
+| `SlideShowNextSlide` 已到达、owner 尚未观察到新页 | 同场 TransientBusy 待定：只暂停墨迹输入，保留 target、画布与显示页码；新页 Valid 经 target→Present→UI ack 后恢复；只推进动画不暂停 |
+| 结束页上 Next / 原生页码落后时 Next | Inkeys 不拦截；PowerPoint 按自身规则前进或退出放映 |
 
 ## 5. Good / Base / Bad Cases
 
@@ -87,6 +92,7 @@
 - 实际公共按钮/BarPageSurface offscreen 绘制/像素/命中与白板比例测试，不能只验证重复公式。
 - ContactInput 并发 Up/retire/admission、Draw3 hidden held-Down→switch→Present→UI ack→old Up→fresh Down、late ack/暂停/Host reset/warm重排。
 - managed owner/cache/退出及 acquisition-release ledger；native envelope 复用 descriptor parser，过期会话/请求确认状态机。
+- managed `MarkPagePending` 发布 TransientBusy 形状并推进 generation，换页前开始的观察不再发布；非 Active/本场未发布时只推进 generation。native headless 同场 busy 只暂停输入、保留目标与页码的既有用例仍须通过。
 - 完整 Debug|ARM64 Solution、headless、hidden/offscreen、托管测试、i18n、diff check。真实 Office/WPS/设备与延迟/CPU 另列实际条件，未跑标 NOT VERIFIED。
 
 ## 7. Wrong vs Correct
@@ -197,7 +203,7 @@ PageControl 的页码/UI-ready 同时要求像素事务和 Window Service 当前
 - fast 仅在相同有效 binding 与放映 session、文稿身份仍由本次新鲜 `FullName/Name` 确认、非 EndScreen、页数一致、当前索引合法且当前 SlideID 等于缓存该索引 ID 时复用拓扑；周期到期本身不授权全量 `Slides.Item`。
 - 无缓存、binding/session/文稿身份/页数变化、当前 ID 缺失或不匹配、显式失效、EndScreen 及无法安全分类的错误必须 full 或走既有安全降级。只有当前 generation 的完整成功才能重建缓存；busy、部分读取和普通失败不得污染它。
 - 非当前页重排允许延迟发现；访问到不一致索引时，完整校验成功前不得发布该页可信墨迹目标。fast 不复用旧场 HWND/PID。
-- owner 每轮先完成最新页面/场次观察，再按进入时有界邮箱排水，最后进行非必要 descriptor 维护；不得为了命令优先使用旧 stamp 操作已变化页面，也不得让持续新命令饿死维护。
+- owner 每轮先完成最新页面/场次观察，再按进入时有界邮箱排水，最后进行非必要 descriptor 维护；不得为了命令优先使用旧 stamp 操作已变化页面，也不得让持续新命令饿死维护。该顺序只约束仍走邮箱的 ExitShow/ExitAnnotation/View/Activate；Next/Previous 自 2026-12-15 起在调用线程直连，不排在观察之后（见 [com-contract.md](com-contract.md)）。
 - 命令等待反馈携带 session/epoch/direction；重复点击保留原 epoch，完成未翻页、换场、退出和 shutdown 必须清除或替换。三点不确定标记保留真实旧页码和布局，不参与 Draw3 ready、PageControl ack 或输入准入。`PptNavigationWaitingState.BeginSession` 只由真实场次发布建立活动身份；`Complete` 即使早于 `Publish` 也记录同场完成 epoch，迟到/旧发布不得复活等待；`Clear` 退休场次，无标记时也拒绝在途旧发布。
 
 - 页面准备从Ppt同一stateMutex快照投影：positions Active、PPT Visible、非零session、PageStateMode::Pending或Recovering进度，且按当前session过滤后的recovery为None或Recovering。pagePreparing进ArePptStatesEquivalent，保持同数字模式切换的重绘；BuildPageContent在PPT准备阶段提供方向标记，由Scene合并为页码区域右上角单组三点，OR原命令方向等待，不借旧方向/epoch。白板明确隔离，错误/重试保留原文案。
@@ -222,11 +228,11 @@ PageControl 的页码/UI-ready 同时要求像素事务和 Window Service 当前
 
 - Good：普通第 3→4 页 fast 只核对当前页，点击后的等待标记不替代 `descriptor_accepted → canvas_presented → page_ui_ack → input_open`。
 - Base：非当前页重排暂未改变当前 ID 时可 fast；访问受影响页时 full。
-- Bad：固定 3 秒到期就扫描全文稿；命令先于最新观察执行；full busy仍保留不匹配缓存；把命令Complete当页面已呈现或用等待标记提前开放画布。
+- Bad：固定 3 秒到期就扫描全文稿；邮箱命令先于最新观察执行；full busy仍保留不匹配缓存；把命令Complete当页面已呈现或用等待标记提前开放画布。
 
 ### 6. Tests Required
 
-- `PptCOM.Tests` 断言同场 fast/周期全量 Item=0、同 COM identity 的另存/首存及结束重放、身份 busy/失败/意外 COM 标量、迟到 generation、失效矩阵、非当前页重排、fast/full 释放账本及真实 service 的观察→命令→维护顺序。
+- `PptCOM.Tests` 断言同场 fast/周期全量 Item=0、同 COM identity 的另存/首存及结束重放、身份 busy/失败/意外 COM 标量、迟到 generation、失效矩阵、非当前页重排、fast/full 释放账本及真实 service 对邮箱命令的观察→命令→维护顺序。
 - `InkeysHeadlessTests.exe --page-control-only` 覆盖等待生命周期、Complete→Publish、旧epoch/场次乱序、退出/shutdown后迟到发布、pagePreparing状态比较、命令Complete后Pending双点、BasicControl/recovery/白板隔离及ready/旧ACK不变；`--ppt-session-only`保留数值协议。真实`--bar-eraser-offscreen-test`覆盖四surface三倍率、同页3/N Pending持续双点、InkReady4/N同帧去点、BasicControl target0清除、partial=full与采样启停BGRA一致。完整`--no-window`另行回归。
 - 完整 `InkeysRepo.sln Debug|ARM64`、同步同次 DLL/TLB 并核对 EXE 内嵌 DLL。真实 Office 冷/暖鼠标键盘进入/离开动态媒体页须记录 fast/full 与 QPC；未运行的 WPS/版本标 NOT VERIFIED。
 
@@ -274,11 +280,11 @@ content.navigationWaitingNext = !content.whiteboard
 
 - QPC/Stopwatch为共同时间基准，记录frequency；取时先于格式化与sink。native-request在入锁前开始，native-queue在成功push后锁内捕获，出队结束也锁内取时；实际写日志都在锁外。
 - native阶段为native-request/native-queue/native-business/native-com/native-focus，附加complete/discard/com-error事件；COM的returned不冒充Office已成功翻页。
-- managed阶段为managed-request/mailbox-wait/owner/command-precheck/view-get/invoke，维护为observe/maintain-binding/rot/descriptor/descriptor-fast/descriptor-full/annotation/caption。mailbox-enqueue/dequeue/stop-drain/skipped/complete仅保存纯值，不创建或跨线程缓存RCW。
+- managed阶段：Next/Previous（2026-12-15起直连）为managed-request/view-get/invoke，不再产生mailbox-wait/owner/command-precheck；仍走邮箱的命令为managed-request/mailbox-wait/owner；维护为observe/maintain-binding/rot/descriptor/descriptor-fast/descriptor-full/annotation/caption。mailbox-enqueue/dequeue/stop-drain/skipped/complete仅保存纯值，不创建或跨线程缓存RCW。分析器对直连导航缺少的邮箱/owner字段保持null，不视为配对错误。
 - Observe细分为`observe-active-presentation/presentations-count/presentation-identity/show-count/window-get/window-presentation/window-presentation-identity/total/view-get/view-state/current/hwnd/window-identity/session-commit`（每项均带`observe-`前缀）；释放分组为`observe-view-release/retired-window-release/temporaries-release`。这些只包裹原调用，不增加读值、比较、转移或释放。
-- 共享getter子项为`read-current-slide-get/index/release`、`read-slides-get/count/release`、`read-show-windows-get/count/release`和`read-presentations-get/count/release`（各项使用完整前缀）。它们嵌套在相应Observe分组或command-precheck下，不能把一次对象取得当成多个独立读取。
+- 共享getter子项为`read-current-slide-get/index/release`、`read-slides-get/count/release`、`read-show-windows-get/count/release`和`read-presentations-get/count/release`（各项使用完整前缀）。它们嵌套在相应Observe分组下（command-precheck已随结束页预检删除），不能把一次对象取得当成多个独立读取。
 - 禁用不格式化或读QPC；输出失败不得穿透业务或改变IErrorInfo，禁止Marshal.GetHRForException。managed原始stderr仅在新开关显式启用时打开，独立于ConsoleOutput.PptCOM，不创建可见控制台、不改Console全局出口。
-- 2秒wait返回与owner结束分别记录；executing超时仍可晚完成，不推断取消、不自动重试。原dynamic与每次取得finally释放合同保持不变。
+- 邮箱命令的2秒wait返回与owner结束分别记录；executing超时仍可晚完成，不推断取消、不自动重试。直连导航没有本地超时。原dynamic与每次取得finally释放合同保持不变。
 - 分析按pid/source/span配对并核对不可变身份；跨层在native-com内寻找唯一managed-request（先同OS线程，再唯一时间包含）；封送换线程允许，歧义保持unknown。维护重叠仅统计实际owner线程，嵌套维护不重复累加。
 - `maintenance_overlap[]`子阶段结构包含`total_ms/overlap_ms/children/breakdown_status`及`accounted_total_ms/accounted_overlap_ms/unattributed_total_ms/unattributed_overlap_ms/notes`。仅沿同owner线程、有效parent与时间包含的直接子项递归展示；只在直接子项完整且互不重叠时计算accounted，孙级不能再次加进父级。unattributed是实测父区间减直接子项，不能据此猜为某个Office调用。
 - 旧v1无子阶段时`children=null`、`breakdown_status=unavailable`，父总时长/旧聚合仍有效；没有记录不是0ms。子边界缺失、身份/时钟冲突、越界、parent非法或兄弟重叠时标partial，相应不能证明的统计保持null/unknown。
@@ -301,7 +307,7 @@ content.navigationWaitingNext = !content.whiteboard
 
 ### 5. Good / Base / Bad Cases
 
-- Good：一条Previous分清native队列、COM进出、精确邮箱驻留、owner执行及focus。
+- Good：一条Previous分清native队列、COM进出、直连view-get/invoke及focus；邮箱命令另分清精确邮箱驻留与owner执行。
 - Base：纯键盘没有native-request时仍可保留维护数据，并明确没有控件样本。
 - Bad：用文本写出顺序配对、把整个native-com当View.Next、跨线程ROT误归因于owner、把timeout当取消或日志缺失当0ms。
 
@@ -314,53 +320,9 @@ Managed既有dynamic/释放账本、启用/禁用、writer异常、IErrorInfo、
 - Wrong：在获取业务队列mutex前记queue begin，或在COM wait超时后写cancelled=1。
 - Correct：push成功后取queue时刻，锁外输出；按原request状态分别记录wait与owner，未知仍为未知。
 
-## Scenario: 导航等待时安全让出 ROT 发现（2026-11-01）
+## 导航等待时让出 ROT 发现（2026-11-01，已于 2026-12-15 删除）
 
-### 1. Scope / Trigger
-
-已实测导航在ROT/Observe后排队，先只减少未完成的非必要发现查询；完整Observe与墨迹准入不改。不能承诺中断已进入的COM或消除全部Office延迟。
-
-### 2. Signatures
-
-- `ScanActivePowerPoint(targetApp, pending, out bestPriority, out targetPriority, out deferred)` 为内部扫描，原 `GetAnyActivePowerPoint` 保留无让出入口。
-- `CanDeferRotDiscovery(expected)` 只提供推迟发现的缓存资格，不是命令现场proof；`SlideShowOwnerMailbox.HasPendingNavigationRequests`在原gate下只检查Next/Previous类型。
-- 既有默认关闭PptPerf记录 `rot-deferred` / `rot-forced`；不改公开COM/TLB或descriptor/session JSON。
-
-### 3. Contracts
-
-- 仅app/presentation/window root非空、缓存场次Active且session/binding匹配、descriptor为StableSlideIds/PageIndexFallback且非重试恢复时可让出；HWND0不阻断合法基础控制。未绑定/Unknown/TransientBusy/Unavailable走原完整发现。
-- 检查点只在原COM调用返回后、取得与转移记账完整时执行；post-Enum.Next检查必须在单moniker try/finally内。不得在scanner持临时图时递归排水/切root。
-- Deferred先清空best选择别名与两priority，不转移partial winner；单项finally释放window/presentation/candidate/comObject/moniker/bindctx，外层释放列表/枚举器/ROT。相同identity的不同取得仍逐笔配平，禁止GC/FinalRelease/循环Release或跨轮缓存枚举器/RCW。
-- owner最多连续让出一次到期扫描；下一次到期完整尝试，非Deferred完整尝试或FullCleanup重置预算。原500ms维护节奏与2秒请求超时不改，发现可能多等一轮，外部COM耗时没有硬上界。
-- pending谓词仅查询队列只读操作类型，已超时但尚未出队的导航也可能消耗这一次机会；不授予其执行权，原TryBeginExecution/取消及新鲜场次检查仍决定零Invoke。
-- scanner返回/释放完毕后仍走原完整Observe→有界排水；不直接用cached IsCurrent替代现场校验，不推迟原raw/descriptor/Present/ack链。基础控制与墨迹ready的原分离保持。
-- scanner旧诊断出口也不得抛错使未转移winner失去释放路径；测试只注入系统ROT取得/释放边界，生产普通成员仍在现有accessor中实际dynamic，不引入反射或新类型包装。
-
-### 4. Validation & Error Matrix
-
-| 情况 | 必须行为 |
-| --- | --- |
-| pending在取得moniker/候选/partial winner后出现 | Deferred，清选择和priority，全部本轮取得释放，root不受影响 |
-| 同identity多次返回/不同winner替换 | 不因变量别名多释放，也不漏落选/取消时的取得 |
-| GetROT失败但out非空/取得后抛错 | 原finally释放这笔取得；诊断失败不能打断其它清理 |
-| 一次Deferred后仍持续pending | 下一到期完整尝试，避免发现饿死 |
-| Unknown/恢复/未绑定或仅非导航请求 | 不因本策略延期发现 |
-| 完整Observe识别Count0/换窗/换文稿 | 旧请求拒绝，不能因扫描曾Deferred而Invoke旧/新错误目标 |
-
-### 5. Good / Base / Bad Cases
-
-- Good：原COM返回后发现导航，取消部分扫描并彻底释放，再现场观察和处理请求。
-- Base：无pending或必须完整发现时保持原扫描选择/优先级和唯一winner转移。
-- Bad：return null却保留best导致finally跳过它；或扫描内递归执行请求、返回partial best、用GC补漏。
-
-### 6. Tests Required
-
-实际scanner的每类检查点、post-Next moniker、partial/multiwinner、同identity重复取得、HRESULT/out非空与取得后异常、throwing writer、实际CreateBindCtx释放计数；完整转移与每笔账本/root仍可用。服务harness默认不得读取用户真实ROT，显式fixture独占其fake provider，生产默认系统边界不变。健康/恢复/Unknown/未绑定/PageIndexFallback/HWND0/非导航资格、让出公平预算与cleanup重置；真实client排队、scanner先解资源再Observe/单次Invoke，以及Count0/换窗旧请求零Invoke。既有dynamic、busy、确定性释放、超时/Stop与细分诊断回归、完整Debug|ARM64及DLL/TLB交接仍须通过；实际收益待用户人工日志。
-
-### 7. Wrong vs Correct
-
-- Wrong：在Enum.Next得到moniker后、单项finally之外检查并return；best仍指列表winner却在Deferred中不转移。
-- Correct：所有新增return均在其合法释放scope内，先取消winner选择，再由原finally逐笔清理；返回owner后才观察/排水。
+Next/Previous 改为调用线程直连后不再在 owner 邮箱排队，ROT 让出失去作用，已整套删除：`ScanActivePowerPoint(targetApp, out bestPriority, out targetPriority)` 不再有 `pending`/`deferred` 参数与扫描器内检查点，`CanDeferRotDiscovery`、`rotScanDeferredLastPass`、`SlideShowOwnerMailbox.HasPendingNavigationRequests` 及 `rot-deferred`/`rot-forced` 区段均不存在。ROT 发现按原 500ms 慢维护完整执行；扫描器单项与外层 `finally` 逐笔释放、唯一 winner 转移、禁止 GC/FinalRelease 补漏的合同不变（见 [com-contract.md](com-contract.md)）。不得为翻页重新引入发现让出或扫描中途返回。
 
 等待不可见时，业务enqueue不证明UI接受/绘制/提交；默认关闭的PptWait固定数值链路与同attempt/pending回执证据合同见 [UI3 Render Diagnostics](../native-desktop/ui3-render-diagnostics.md#scenario-ppt-导航等待的有限数值链路2026-11-01)。该诊断不改COM/场次/页码/ready；离屏三点像素通过不能替代用户实机可见性验收。
 
