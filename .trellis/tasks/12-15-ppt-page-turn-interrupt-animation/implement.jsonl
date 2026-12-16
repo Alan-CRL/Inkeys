@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/ppt-interop/com-contract.md", "reason": "owner 独占、dynamic 逐笔释放、root 持有与清理合同；直连翻页的例外要写进这里"}
+{"file": ".trellis/spec/ppt-interop/native-session-ui3.md", "reason": "先观察再排水、结束页与 polling 描述、同场 busy 与墨迹准入、诊断区段"}
+{"file": ".trellis/tasks/12-15-ppt-page-turn-interrupt-animation/research/investigation.md", "reason": "两版翻页链路对比、主因与待定状态的原生路径核对"}
+{"file": ".trellis/tasks/archive/2026-11/10-30-ppt-gif-mouse-navigation-stutter/research/observe-navigation-next-design-20261101.md", "reason": "Observe 各检查的安全职责与 root/临时对象边界"}
