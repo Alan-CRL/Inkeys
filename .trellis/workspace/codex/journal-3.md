@@ -974,3 +974,27 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 206: PPT long-press self-release fix
+<!-- trellis-session: v=2 fp=1542f4a239de4d8f -->
+
+**Date**: 2026-12-16
+**Task**: PPT long-press self-release fix
+**Branch**: `refactoring/draw`
+
+### Summary
+
+Fixed the PPT page-control long-press self-release: Draw3's routine Recovering on every slide change was part of the accepted press identity, so the pointer timer/move/tick cancelled a held arrow. Added a press revision that ignores routine recovery (new Downs keep the raw semantic revision), committed-geometry move-off via BarPageSurface::CommittedButtonContains, drag release on press identity, tick stops on real faults. Codex gpt-6.2-sol implemented and reviewed over four rounds; offscreen and headless page-control/ui-pointer tests pass; user device test passed. The View.Next stall (inside PowerPoint) and the PptCOM cleanup/constraints stay out of scope, recorded in research/.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0e234f9f1` | fix(ppt): keep an accepted long-press alive across routine canvas recovery |
+| `879fde89c` | docs(spec): note that routine recovery does not end an accepted PPT long-press |
+| `eeb064411` | chore(task): record the PPT long-press self-release task |
+
+### Status
+
+[OK] **Completed**
