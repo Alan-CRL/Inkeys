@@ -470,7 +470,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		auto &io = ImGui::GetIO();
 		auto *window = ImGui::GetCurrentWindow();
 		e.capture = window->GetID("##component-preview");
-		// 每次进入组件页按当前布局重算固定相机（缩放与高度在页内只增不减）。
+		// 进入组件页时直接应用当前布局的相机目标。
 		if (e.lastFrame != ImGui::GetFrameCount() - 1) e.instance.ResetCamera();
 		e.lastFrame = ImGui::GetFrameCount();
 		e.previewReady = false;
@@ -487,7 +487,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			Wake();
 			return;
 		}
-		// 预览块固定在页面底部：块底对齐 bottom。相机只增不减，块高取上一帧；首帧按高度上限估计，下一帧即落定。
+		// 推进前按上一确认帧的块高处理输入，首帧按高度上限估计。
 		const float heightLimit = (std::max)(Design::Pixels(80), scroll->InnerClipRect.GetHeight() * 0.5f);
 		const float blockHeight = e.visible.extent.height > 0 ? e.visible.extent.height : heightLimit;
 		ImVec2 origin{ImGui::GetCursorScreenPos().x, std::floor(bottom - blockHeight)};

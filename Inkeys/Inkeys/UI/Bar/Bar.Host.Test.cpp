@@ -3070,6 +3070,46 @@ namespace Inkeys::UI::Bar
 						+ " second=" + std::to_string(trace[1]) + " settled=" + std::to_string(after)
 						+ " min=" + std::to_string(*minY) + " max=" + std::to_string(*maxY));
 				}
+				{
+					// 在同一预览内把主栏加宽到必须缩小，再恢复原布局，覆盖控件页提交增删的入口。
+					BarContentInstance resizing;
+					auto sample = input;
+					sample.width = 460;
+					sample.bottomAnchoredHeight = 600;
+					BarLayoutModel narrow{};
+					narrow.sizeMode = mode;
+					narrow[Segment::B1] = {{BarComponentId::Explorer}};
+					auto wide = narrow;
+					wide[Segment::B1].resize(24, {BarComponentId::Explorer});
+					Frame rendered;
+					bool painted = true;
+					const auto advance = [&]
+					{
+						sample.time += std::chrono::milliseconds(16);
+						const auto frame = resizing.Advance(sample);
+						painted &= PaintPreview(resizing, frame, FrameTargetKind::PlainBitmap,
+							UINT(sample.width), UINT(*sample.bottomAnchoredHeight), rendered);
+						return frame.scale;
+					};
+					const auto settle = [&]
+					{
+						double scale = 0;
+						for (int i = 0; i < 32; ++i) scale = advance();
+						return scale;
+					};
+					resizing.SetLayout(narrow, 1);
+					const double original = settle();
+					resizing.SetLayout(wide, 2);
+					const double reduced = settle();
+					resizing.SetLayout(narrow, 3);
+					const double first = advance();
+					const double restored = settle();
+					check(painted && reduced < original - 0.05 && first >= reduced - 1e-6
+						&& first < original - 0.05 && std::abs(restored - original) < 1e-6,
+						"camera-grows-after-removing-main-buttons",
+						"original=" + std::to_string(original) + " reduced=" + std::to_string(reduced)
+						+ " first=" + std::to_string(first) + " restored=" + std::to_string(restored));
+				}
 				auto model = Reset(mode);
 				const auto& a1 = model[Segment::A1];
 				check(std::any_of(a1.begin(), a1.end(), [](const auto& entry) { return entry.Id == BarButtonId::Redo; })

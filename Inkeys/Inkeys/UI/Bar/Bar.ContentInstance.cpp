@@ -2257,7 +2257,7 @@ namespace Inkeys::UI::Bar
 		MoreLayoutMotion moreLayout;
 		// 相机只读目标布局：缩放与主栏上方预留随目标变化平滑过渡，从不读取动画中的宽度或 More 进度。
 		UiValueClass cameraZoom{1}, cameraTop{0}, cameraBottom{0};
-		// 相机“只增不减”的内容宽度与上方预留（DIP）；尺寸档变化或 ResetCamera 时清零，下一帧直接落到新目标。
+		// 相机按主栏模型累积内容宽度与上方预留（DIP），临时抓起时保留已测得的尺寸。
 		double cameraWidth = 0, cameraTopReserve = 0;
 		std::optional<BarSizeMode> cameraSize;
 		bool cameraSnap = false;
@@ -2537,6 +2537,11 @@ namespace Inkeys::UI::Bar
 			if (!HasVisibleMoreItems(next)) owner.barState.moreExpanded = false;
 			// 新加入或重新启用的按钮须使用当前沙盒样式，不取离开布局前的样式。
 			styleDirty = true;
+		}
+		void ResetCameraEnvelope()
+		{
+			// 重算内容尺寸，保留相机的动画值和时钟，从当前姿态过渡到新目标。
+			cameraWidth = cameraTopReserve = 0;
 		}
 		void Invalidate()
 		{
@@ -2898,7 +2903,8 @@ namespace Inkeys::UI::Bar
 	void BarContentInstance::SetLayout(const BarLayoutModel& model, std::uint64_t revision)
 	{
 		auto& s = *state_;
-		const bool changed = !s.owner.barButtonSet.GetMoreButton() || !(s.model == model);
+		const bool modelChanged = !(s.model == model);
+		const bool changed = !s.owner.barButtonSet.GetMoreButton() || modelChanged;
 		if (!changed && revision == s.revision) return;
 		ReleasePress();
 		if (s.liftedPanelItem) CancelLift();
@@ -2906,6 +2912,7 @@ namespace Inkeys::UI::Bar
 		{
 			s.Rebuild(model);
 			s.model = model;
+			if (modelChanged) s.ResetCameraEnvelope();
 			// 移至 More、隐藏或删除锚点，都会结束主栏属性面板。
 			if (s.OpenPanel() != PreviewPanel::None)
 			{
@@ -2994,6 +3001,7 @@ namespace Inkeys::UI::Bar
 			s.styleDirty = true;
 		}
 		target.insert(target.begin() + gap.index,placed);
+		if (!(s.model == accepted)) s.ResetCameraEnvelope();
 		s.model = accepted;
 		s.lifted.reset();
 		if (!s.HasVisibleMoreItems(s.model)) s.owner.barState.moreExpanded = false;
@@ -3014,6 +3022,7 @@ namespace Inkeys::UI::Bar
 		auto fresh = s.Fresh(s.model[from.segment][from.index].Id);
 		std::swap(source, other);
 		if (fresh) other = std::move(fresh);
+		if (!(s.model == accepted)) s.ResetCameraEnvelope();
 		s.model = accepted;
 		s.lifted.reset();
 		if (!s.HasVisibleMoreItems(s.model)) s.owner.barState.moreExpanded = false;
@@ -3243,7 +3252,7 @@ namespace Inkeys::UI::Bar
 	void BarContentInstance::ResetCamera()
 	{
 		auto& s = *state_;
-		s.cameraWidth = s.cameraTopReserve = 0;
+		s.ResetCameraEnvelope();
 		s.cameraSnap = true;
 		s.Invalidate();
 		s.pipeline.RequireFull();
@@ -3533,9 +3542,8 @@ namespace Inkeys::UI::Bar
 		if (!s.initialized) s.owner.spec.ConfigureLocalizedTypography();
 		else s.owner.spec.RefreshLocalizedTypography();
 
-		// 相机（第二轮实机反馈）：缩放与预览块高度固定，面板、More、子浮层的开合与换序都不参与。
-		// 内容宽度取主栏目标宽、More 包络与三个面板展开目标包络的最大值，上方预留取 More 预留与面板越界补足，
-		// 两者都“只增不减”，直到 ResetCamera（宿主进入组件页）或尺寸档变化才按当前布局重算。
+		// 相机按当前主栏布局适配，面板、More 和子浮层的开合沿用静态包络。
+		// 内容宽度取主栏目标宽、More 包络与三个面板展开目标包络的最大值，上方预留取 More 预留与面板越界补足。
 		const double shadow = ThemeMaterial::SurfaceShadowOutsetDip + RenderingAttribute::dirtyAntialiasPadding;
 		const auto moreGrid = ResolveBarButtonListLayout(s.panelButtons.explicitMore,BarButtonListLayoutKind::GroupedGrid,{},inputs.sizeMode);
 		const auto moreSize = MeasureMoreGrid(moreGrid,compact ? metrics.gap : BarMorePanelGap);
@@ -3559,7 +3567,7 @@ namespace Inkeys::UI::Bar
 		if (s.cameraSize != inputs.sizeMode)
 		{
 			s.cameraSize = inputs.sizeMode;
-			s.cameraWidth = s.cameraTopReserve = 0;
+			s.ResetCameraEnvelope();
 		}
 		const double moreReserve = reserveFor((std::max)(oneRow, s.panelButtons.HasButtons() ? moreSize.height : 0.0));
 		const double bottomReserve = reserveFor(oneRow);
