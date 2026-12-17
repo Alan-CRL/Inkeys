@@ -2470,7 +2470,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunLaserRasterFailureTest(); });
 	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
 		L"--draw3-contact-measurement-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunContactMeasurementSelfTest(); });
+		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunContactMeasurementSelfTest()
+			+ Inkeys::UI::Setting::RunPalmTestChildProbe(); });
 	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
 		L"--draw3-whiteboard-storage-test", -1, TRUE) == CSTR_EQUAL)
 		return Inkeys::Drawing::Draw3::RunWhiteboardStorageProductionTest();

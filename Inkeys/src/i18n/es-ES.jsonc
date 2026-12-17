@@ -1031,6 +1031,14 @@
           "PreviewDescription": "El área delimitada representa el umbral en píxeles de la pantalla de dibujo actual. Cambia la proporción de la vista previa para ver otras formas. Su tamaño físico puede variar en otra pantalla.",
           "PreviewEstimated": "Este umbral estimado usa un área base de 100×100 DIP del sistema y el porcentaje actual. Elige una proporción para cambiar la forma de la vista previa; el tamaño físico puede variar.",
           "PreviewUnavailable": "No se conoce la escala de la pantalla de dibujo actual, por lo que aún no se pueden mostrar los ejemplos de área.",
+          "PreviewTestHint": "Coloca la palma debajo para probar el área",
+          "TestInput": "Entrada: {}",
+          "TestAreaPixels": "Área: {:.0f}px²",
+          "TestAreaPhysical": "Área: {:.2f}cm²",
+          "TestAreaUnavailable": "Área no disponible",
+          "TestStatusUnmeasured": "Coloca la palma para iniciar la prueba",
+          "TestStatusNotActivated": "Borrador de palma no activado",
+          "TestStatusActivated": "Borrador de palma activado",
           "EnabledTools": "Herramientas compatibles",
           "ParallelWritingMultiTouchNote": "Activa el dibujo con varios dedos; de lo contrario, escribir mientras borras no funcionará.",
           "ParallelWriting": "Permitir escribir mientras se borra",
@@ -1069,7 +1077,8 @@
           "MouseRight": "Botón derecho del ratón",
           "Touch": "Táctil",
           "PenTip": "Punta del lápiz",
-          "PenTail": "Borrador del lápiz"
+          "PenTail": "Borrador del lápiz",
+          "Unknown": "Entrada desconocida"
         },
         "Kind":
         {

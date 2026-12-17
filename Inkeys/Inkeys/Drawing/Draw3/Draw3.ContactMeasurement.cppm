@@ -28,6 +28,7 @@ export namespace Inkeys::Drawing::Draw3
 		std::uint64_t generation = 0;
 		ContactPhase phase = ContactPhase::Down;
 		InputDeviceType deviceType = InputDeviceType::Touch;
+		bool isInvertedCursor = false;
 		SpeedEraser::SourceKind sourceKind = SpeedEraser::SourceKind::Unknown;
 		// 位置：测量会话所绑定窗口的客户区物理像素（进程 PerMonitorHighDPIAware；不是 DIP 或 HIMETRIC）。
 		PointF position = {};

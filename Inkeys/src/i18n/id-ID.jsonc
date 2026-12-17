@@ -1031,6 +1031,14 @@
           "PreviewDescription": "Area dalam bingkai menunjukkan ambang piksel pada layar gambar saat ini. Ubah rasio pratinjau untuk melihat proporsi lain. Ukuran fisiknya mungkin berbeda pada layar lain.",
           "PreviewEstimated": "Perkiraan ambang piksel ini memakai area dasar 100×100 DIP sistem dan persentase saat ini. Pilih rasio untuk mengubah bentuk; ukuran fisiknya mungkin berbeda.",
           "PreviewUnavailable": "Skala layar gambar saat ini belum tersedia sehingga contoh luas belum dapat ditampilkan.",
+          "PreviewTestHint": "Letakkan telapak tangan di bawah untuk menguji area",
+          "TestInput": "Input: {}",
+          "TestAreaPixels": "Area: {:.0f}px²",
+          "TestAreaPhysical": "Area: {:.2f}cm²",
+          "TestAreaUnavailable": "Area tidak tersedia",
+          "TestStatusUnmeasured": "Letakkan telapak tangan untuk memulai pengujian",
+          "TestStatusNotActivated": "Penghapus telapak tangan tidak aktif",
+          "TestStatusActivated": "Penghapus telapak tangan aktif",
           "EnabledTools": "Alat yang berlaku",
           "ParallelWritingMultiTouchNote": "Aktifkan menggambar dengan banyak jari, jika tidak menulis sambil menghapus tidak akan berfungsi.",
           "ParallelWriting": "Aktifkan menulis sambil menghapus",
@@ -1069,7 +1077,8 @@
           "MouseRight": "Tombol kanan mouse",
           "Touch": "Sentuh",
           "PenTip": "Ujung pena",
-          "PenTail": "Penghapus pena"
+          "PenTail": "Penghapus pena",
+          "Unknown": "Input tidak dikenal"
         },
         "Kind":
         {

@@ -233,6 +233,29 @@ namespace Inkeys::UI::Setting::Design
 	SpeedEraserEvents RenderSpeedEraser(SpeedEraserDraft& draft, const EraserDemoPresenter& presenter = {});
 
 	using EraserCursorPreviewPresenter = std::function<void(const LayoutRect&, Drawing::Draw3::EraserCursorAppearance)>;
+	enum class PalmEraserTestInputKind : std::uint8_t
+	{
+		Unknown, MouseLeft, MouseRight, Touch, PenTip, PenTail
+	};
+	enum class PalmEraserTestResult : std::uint8_t
+	{
+		Unmeasured, NotActivated, Activated
+	};
+	struct PalmEraserTestContact
+	{
+		PalmEraserTestInputKind input = PalmEraserTestInputKind::Unknown;
+		// 接触位置沿用设置窗口客户区物理像素，不随预览滚动。
+		float centerX = 0, centerY = 0, width = 0, height = 0;
+		float areaPixels = 0, areaCm2 = 0;
+		bool hasArea = false, hasPhysicalArea = false;
+	};
+	struct PalmEraserTestFeedback
+	{
+		std::vector<PalmEraserTestContact> contacts;
+		PalmEraserTestResult result = PalmEraserTestResult::Unmeasured;
+		float finalAreaPixels = 0;
+		bool finalVisible = false, finalActivated = false;
+	};
 	struct PalmEraserDraft
 	{
 		bool enabled = false;
@@ -248,6 +271,11 @@ namespace Inkeys::UI::Setting::Design
 		// 来自绘制输出已应用标尺的 100% 面积；页面本帧调倍率即可同步预览。
 		double referenceAreaPixels = 0, referenceAreaCm2 = 0;
 		bool previewEstimated = false, physicalSizeWarning = false;
+		// 输入层只填充此视图；页面不会把测试接触发布到生产 Draw3。
+		PalmEraserTestFeedback testFeedback;
+		LayoutRect testRegion{};
+		ImDrawList* testDrawList = nullptr;
+		ImU32 testBackground = 0;
 	};
 	struct PalmEraserEvents
 	{

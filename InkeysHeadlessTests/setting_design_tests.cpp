@@ -3162,6 +3162,37 @@ namespace
 			if (frame.rectangles.size() == 1)
 				checks.Expect(Near(frame.rectangles[0].GetWidth(), 200, .01F) && Near(frame.rectangles[0].GetHeight(), 200, .01F),
 					"default 1:1 preview keeps raw 200 pixel dimensions independent of UI DPI and font scale");
+			if (shapes && frame.rectangles.size() == 1)
+			{
+				const auto center = frame.rectangles.front().GetCenter();
+				const auto countColor = [&](ImU32 color) {
+					int count = 0;
+					for (const auto& vertex : shapes->DrawList->VtxBuffer)
+						if (vertex.col == color) ++count;
+					return count;
+				};
+				const ImU32 red = IM_COL32(220, 68, 83, 255);
+				draft.testFeedback.contacts.push_back({ PalmEraserTestInputKind::PenTail, center.x, center.y });
+				draw(outside, false);
+				checks.Expect(countColor(IM_COL32(44, 190, 94, 255)) > 0 && !countColor(red),
+					"pen tail without an area still shows live feedback without a final box");
+				draft.testFeedback.contacts.clear();
+				draft.testFeedback.finalVisible = true;
+				draft.testFeedback.finalAreaPixels = 6400;
+				draft.testFeedback.result = PalmEraserTestResult::NotActivated;
+				draw(outside, false);
+				const int dashed = countColor(red);
+				draft.testFeedback.finalActivated = true;
+				draft.testFeedback.result = PalmEraserTestResult::Activated;
+				draw(outside, false);
+				if (shapes->InnerClipRect.Contains(ImRect({ center.x - 40, center.y - 40 }, { center.x + 40, center.y + 40 })))
+					checks.Expect(dashed > 0 && countColor(red) > 0 && dashed != countColor(red),
+						"unsuccessful and successful measurements draw distinct dashed and solid outlines");
+				draft.testFeedback.finalAreaPixels = 1e8F;
+				draw(outside, false);
+				checks.Expect(!countColor(red), "oversized final outline is hidden");
+				draft.testFeedback = {};
+			}
 			const auto masterRect = focusRect(page, controlId("##palm-eraser-enabled", "##toggle"));
 			const auto windowRect = focusRect(page, controlId("##palm-eraser-window", "##select"));
 			checks.Expect(masterRect.GetHeight() > 0 && windowRect.GetHeight() > 0 && masterRect.Max.y < windowRect.Min.y,
@@ -3184,10 +3215,10 @@ namespace
 						"actual 1:1, 4:3, 2:1 and 1:2 outlines retain equal raw pixel areas at every UI DPI");
 			}
 			page->StateStorage.SetInt(page->GetID("##palm-eraser-preview-ratio-state"), 0); expectedNote = physicalNote(5, 5, 200, 200); frame = draw(outside, false);
-			const auto ratioRect = focusRect(shapes, shapes ? shapes->GetID("##palm-eraser-preview-ratio") : 0);
-			checks.Expect(frame.rectangles.size() == 1 && shapes && Near(ratioRect.Min.x + shapes->Scroll.x, shapes->InnerRect.Min.x, .01F)
-				&& Near(ratioRect.Min.y + 2, frame.rectangles[0].Min.y, .01F),
-				"ratio dropdown remains at the preview top-left independently of the centered outline");
+			const auto ratioRect = focusRect(preview, preview ? preview->GetID("##palm-eraser-preview-ratio") : 0);
+			checks.Expect(frame.rectangles.size() == 1 && preview && shapes && ratioRect.Min.y < shapes->Pos.y
+				&& ratioRect.Min.x >= preview->InnerRect.Min.x && ratioRect.Max.x <= preview->InnerRect.Max.x,
+				"ratio dropdown occupies the preview card's first row above the clipped test area");
 			checks.Expect(preview && tools && tools->Pos.y >= preview->Pos.y + preview->Size.y
 				&& preview->ScrollMax.y < 1 && tools->ScrollMax.y < 1 && shapes && shapes->ScrollMax.y < 1,
 				"preview height belongs to the full page and tools follow without inner vertical scrolling");
@@ -3227,7 +3258,8 @@ namespace
 			}
 			draft.thresholdPercent = 100;
 			draft.enabled = false; draft.referenceAreaPixels = 0; frame = draw(outside, false);
-			checks.Expect(!shapes && frame.rectangles.empty() && !frame.noteVisible && noEdits(frame.events), "unpublished scale shows no fabricated preview or threshold dimensions");
+			checks.Expect(shapes && frame.rectangles.empty() && !frame.noteVisible && noEdits(frame.events),
+				"unpublished scale keeps the test viewport but shows no fabricated threshold dimensions");
 			// 暂无面积预览时仅有并行提示的 i；复用真实字形检查覆盖两种说明及全局优先级。
 			for (bool master : { false, true }) for (bool parallel : { false, true })
 			for (bool multiTouch : { false, true }) for (bool laserMultiTouch : { false, true })
@@ -3266,7 +3298,7 @@ namespace
 
 			for (int index : { 1, 2, 3, 0 })
 			{
-				focusRect(shapes, shapes->GetID("##palm-eraser-preview-ratio")); chord(ImGuiKey_F4); chord(ImGuiKey_Home);
+				focusRect(preview, preview->GetID("##palm-eraser-preview-ratio")); chord(ImGuiKey_F4); chord(ImGuiKey_Home);
 				for (int step = 0; step < index; ++step) chord(ImGuiKey_DownArrow);
 				chord(ImGuiKey_Enter); frame = draw(outside, false);
 				const float ratios[]{ 1, 4.0F / 3, 2, .5F };

@@ -52,6 +52,12 @@
 - 预览与识别同用已应用绘图输出快照；根据同一阈值显示单个主题accent色圆角矩形描边（不填充），默认1:1；左上角悬浮Combo可选1:1、4:3、2:1、1:2。比例是页面状态，不写入偏好；Combo悬浮于边框上方，不挤占矩形布局或换行；按用户确认保留原控件透明度，允许边框透出，不另加不透明底色。图形直接用像素，文字留白正常UI缩放；边框未撑满时独立水平居中，下拉仍在预览左上角，超宽可横向查看；不能缩小伪装实尺。阈值说明仅保留调倍率的用户说明；下方复用标准SettingRow note显示i及当前比例/倍率的cm×cm和px×px。可信物理面积由同一参考像素面积乘mm/px的面积换算给draft；估算仅px，未发布不虚构尺寸。
 - Warning以已应用Palm预览scale.available/estimated和已发布monitor判定，EDID失败明确仍可使用；未发布不伪报故障。预览横向-only子视图局部使用ImGui::BeginChild及既有DIP scrollbar样式，避免通用纵向补间将横轨压为零；不改全局Controls。
 
+### 设置页触摸面积测试
+
+- 设置窗口 owner 线程独占 ContactMeasurementSession 的创建、启停、消息转发、Drain 与析构。渲染线程用 PalmEraserDraft.testRegion 提交可见客户区，读取反馈快照。按 InnerClipRect 与父客户区的交集定位独立 WS_CHILD。测量会话只绑定子窗，样本加子窗原点后在父窗绘制。弹窗或完全滚出时停测并销毁子窗，保留终态；离页清空。脏区调试蓝框按 GetWindowRect 回读并映射至父客户区。子窗由共享渲染线程通过传统 DXGI DISCARD 交换链直接绘制 ImGui 测试区列表，每帧清底并用实际左上角作 DisplayPos。仅 ValidateRect 会残留旧像素。测量自检覆盖隐藏子窗的背景清除、裁剪偏移、ResizeBuffers 和像素读回。父窗保留原始触摸和滚动路由，区内滑动不送入 ImGui。
+- 测试区只按 Down 准入，移出后仍路由至终态。笔尾沿用样本 isInvertedCursor，未知面积只画点和诊断。每个接触用 State.Observe 记录时间窗内的 maximumAreaPx。以画笔为测试工具，仅允许符合开关和来源条件的触摸报告激活。
+- 最后一个 Up 决定红框及文案。取消不计失败。红框与蓝框同中心、同比例，不能完整显示时仅保留文案。无窗口设置测试检查真实顶点，测量自检检查笔尾标记和缺失面积。跨屏和实际触摸仍需设备验证。
+
 ## 4. Validation & Error Matrix
 
 | 场景 | 结果 |
