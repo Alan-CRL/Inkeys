@@ -304,6 +304,8 @@ namespace Inkeys::UI::Setting::Scroll
 		return true;
 	}
 
+	bool Dragging() noexcept { return gesture.active; }
+
 	bool Animating() noexcept
 	{
 		return inertia.Active();

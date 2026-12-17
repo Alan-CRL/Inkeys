@@ -11,7 +11,7 @@
 - `PalmEraser::State::{Begin,Observe,Advance,End}`：可在副本上观察，转换准备成功后由owner提交。Begin额外接收独立Down锁存的普通橡皮形状，经`ResolveShape`存入`State::shape`。
 - `PalmEraser::ContactEraserDiameter(EraserShape, method, W, H, multiplierPercent)`：形状×方法×倍率→等面积圆的等效直径（非法返回0）。
 - `Host::{SetPalmEraserOptions,PalmEraserOptions}`发布/复制期望值；PumpBridgeState在绘制owner应用Controller，不能借设置渲染线程跨线程操作Controller。
-- `PalmEraserPreferencesSnapshot()`、`SetPalmEraserPreference(Settings)->bool`为产品设置入口；setter自行调用既有RequestConfigWrite冻结保存，页面不能再排一次。
+- `PalmEraserPreferencesSnapshot()`、`SetPalmEraserPreference(Settings)->bool`为产品设置入口；默认请求保存。设置页滑块传 save=false 实时更新配置与 Host，释放、离页或隐藏时合并请求保存。
 - `PalmEraserDraft::{referenceAreaPixels,referenceAreaCm2}`都是100%参考面积；前者来自实际像素阈值，后者仅在可信物理标尺下由px²×mm/px×mm/px÷100得到，不写入配置。
 - `Design::RenderPalmEraser(PalmEraserDraft&)->PalmEraserEvents`；`RenderDrawingEraserEntries`提供现有笔速入口及其下方手掌入口。
 - `RunPalmEraserProductionProbe()`通过早期`--draw3-palm-eraser-test`运行生产共享CPU helper，不创建HWND。
@@ -55,8 +55,8 @@
 ### 设置页触摸面积测试
 
 - 设置窗口 owner 线程独占 ContactMeasurementSession 的创建、启停、消息转发、Drain 与析构。渲染线程用 PalmEraserDraft.testRegion 提交可见客户区，读取反馈快照。按 InnerClipRect 与父客户区的交集定位独立 WS_CHILD。测量会话只绑定子窗，样本加子窗原点后在父窗绘制。弹窗或完全滚出时停测并销毁子窗，保留终态；离页清空。脏区调试蓝框按 GetWindowRect 回读并映射至父客户区。子窗由共享渲染线程通过传统 DXGI DISCARD 交换链直接绘制 ImGui 测试区列表，每帧清底并用实际左上角作 DisplayPos。仅 ValidateRect 会残留旧像素。测量自检覆盖隐藏子窗的背景清除、裁剪偏移、ResizeBuffers 和像素读回。父窗保留原始触摸和滚动路由，区内滑动不送入 ImGui。
-- 测试区只按 Down 准入，移出后仍路由至终态。笔尾沿用样本 isInvertedCursor，未知面积只画点和诊断。每个接触用 State.Observe 记录时间窗内的 maximumAreaPx。以画笔为测试工具，仅允许符合开关和来源条件的触摸报告激活。
-- 最后一个 Up 决定红框及文案。取消不计失败。红框与蓝框同中心、同比例，不能完整显示时仅保留文案。无窗口设置测试检查真实顶点，测量自检检查笔尾标记和缺失面积。跨屏和实际触摸仍需设备验证。
+- 测试区只按 Down 准入，移出后仍路由至终态。笔尾沿用样本 isInvertedCursor，未知面积只画点和诊断。每个接触用 State.Observe 记录时间窗内的 maximumAreaPx。允许在开启功能前校准，只有有效触摸面积达到当前阈值才显示激活，画板开关和适用工具仅约束真实绘制。
+- 拖动滚动、惯性、页面过渡与阈值拖动期间隐藏子窗，由父窗口绘制测量区并正常接收触摸，停稳后恢复。蓝框撑开时上下及左侧各保留 10 DIP，横向滚动条只占轨道高度。卡片高度按默认窗口的 90% 和当前阈值所需高度取大值，允许回缩。最后一个 Up 决定红框面积和输入来源，结果随当前阈值更新，距测试区 8 DIP。绿框实时面积和红框保留面积分别与当前阈值比较，达到即实线，低于则虚线。取消不计失败。红框与蓝框同中心、同比例，不能完整显示时仅保留文案。无窗口设置测试检查真实顶点，测量自检检查笔尾标记和缺失面积。跨屏和实际触摸仍需设备验证。
 
 ## 4. Validation & Error Matrix
 

@@ -130,7 +130,7 @@ namespace
 	{
 		Inkeys::Drawing::Draw3::ContactMeasurementSample latest{};
 		Inkeys::Drawing::Draw3::PalmEraser::State palm{};
-		bool canActivate = false;
+		bool isTouch = false;
 	};
 	struct SettingPalmTestRuntime
 	{
@@ -141,10 +141,9 @@ namespace
 		bool stopPending = false;
 		bool groupHadContact = false;
 		bool finalVisible = false;
-		bool finalActivated = false;
+		bool finalTouch = false;
 		float finalAreaPixels = 0.0F;
-		Inkeys::UI::Setting::Design::PalmEraserTestResult result =
-			Inkeys::UI::Setting::Design::PalmEraserTestResult::Unmeasured;
+		bool measured = false;
 	};
 	SettingPalmTestRuntime settingPalmTest;
 	// 仅共享渲染线程访问；注销先于协程局部草稿销毁，避免留下悬空捕获。
@@ -1967,7 +1966,7 @@ namespace
 	{
 		std::mutex mutex;
 		RECT region{};
-		bool requested = false, posted = false;
+		bool requested = false, posted = false, scrolling = false;
 		RECT actualBounds{};
 		HWND target = nullptr;
 		Design::PalmEraserTestFeedback feedback;
@@ -2059,9 +2058,9 @@ namespace
 		settingPalmTest.region = {};
 		settingPalmTest.groupHadContact = false;
 		settingPalmTest.finalVisible = false;
-		settingPalmTest.finalActivated = false;
+		settingPalmTest.finalTouch = false;
 		settingPalmTest.finalAreaPixels = 0.0F;
-		settingPalmTest.result = Design::PalmEraserTestResult::Unmeasured;
+		settingPalmTest.measured = false;
 	}
 
 	std::int64_t PalmTestQpcNow() noexcept
@@ -2135,12 +2134,12 @@ namespace
 		Design::PalmEraserTestFeedback& feedback)
 	{
 		feedback = {};
-		feedback.result = settingPalmTest.result;
+		feedback.measured = settingPalmTest.measured;
 		if (!settingPalmTest.session || !settingPalmTest.session->Active())
 		{
 			feedback.finalVisible = settingPalmTest.finalVisible;
 			feedback.finalAreaPixels = settingPalmTest.finalAreaPixels;
-			feedback.finalActivated = settingPalmTest.finalActivated;
+			feedback.finalTouch = settingPalmTest.finalTouch;
 			return;
 		}
 
@@ -2157,15 +2156,14 @@ namespace
 				if (settingPalmTest.contacts.empty())
 				{
 					settingPalmTest.finalVisible = false;
-					settingPalmTest.finalActivated = false;
+					settingPalmTest.finalTouch = false;
 					settingPalmTest.finalAreaPixels = 0.0F;
-					settingPalmTest.result = Design::PalmEraserTestResult::Unmeasured;
+					settingPalmTest.measured = false;
 				}
 				SettingPalmTestContact contact;
 				using namespace Inkeys::Drawing::Draw3;
-				// 禁用的工具和非触摸输入仍可测面积，但不能报告激活。
-				contact.canActivate = preferences.enabled && preferences.tools[static_cast<size_t>(PalmEraser::ToolCategory::Pen)]
-					&& sample.deviceType == InputDeviceType::Touch
+				// 设置页允许在开启功能前校准面积，真实画板仍按工具开关判定。
+				contact.isTouch = sample.deviceType == InputDeviceType::Touch
 					&& (sample.sourceKind == SpeedEraser::SourceKind::Touch || sample.sourceKind == SpeedEraser::SourceKind::Unknown);
 				auto measurement = preferences;
 				measurement.enabled = true;
@@ -2188,13 +2186,12 @@ namespace
 			{
 				if (sample.phase == Inkeys::Drawing::Draw3::ContactPhase::Up)
 					found->second.palm.Advance(sample.qpc > 0 ? sample.qpc : now);
-				const bool activated = sample.phase == Inkeys::Drawing::Draw3::ContactPhase::Up
-					&& found->second.canActivate && found->second.palm.active;
+				const bool touch = found->second.isTouch;
 				// 多指只在最后一个接触结束时结算；面积也必须跟随该最后手势，
 				// 不能沿用较早抬起手指的更大面积。
 				settingPalmTest.finalAreaPixels =
 					static_cast<float>(found->second.palm.maximumAreaPx);
-				settingPalmTest.finalActivated = activated;
+				settingPalmTest.finalTouch = touch;
 				found->second.palm.End();
 				settingPalmTest.contacts.erase(found);
 				if (settingPalmTest.contacts.empty() && settingPalmTest.groupHadContact)
@@ -2203,13 +2200,11 @@ namespace
 					{
 						settingPalmTest.groupHadContact = false;
 						settingPalmTest.finalVisible = false;
-						settingPalmTest.result = Design::PalmEraserTestResult::Unmeasured;
+						settingPalmTest.measured = false;
 						continue;
 					}
 					settingPalmTest.finalVisible = settingPalmTest.finalAreaPixels > 0.0F;
-					settingPalmTest.result = settingPalmTest.finalActivated
-						? Design::PalmEraserTestResult::Activated
-						: Design::PalmEraserTestResult::NotActivated;
+					settingPalmTest.measured = true;
 					settingPalmTest.groupHadContact = false;
 				}
 			}
@@ -2232,16 +2227,18 @@ namespace
 				view.hasArea = true;
 				if (display.physicalAvailable && display.cmPerPixelX > 0.0F && display.cmPerPixelY > 0.0F)
 				{
-					view.areaCm2 = view.areaPixels * display.cmPerPixelX * display.cmPerPixelY;
+					view.widthCm = view.width * display.cmPerPixelX;
+					view.heightCm = view.height * display.cmPerPixelY;
+					view.areaCm2 = view.widthCm * view.heightCm;
 					view.hasPhysicalArea = true;
 				}
 			}
 			feedback.contacts.push_back(view);
 		}
-		feedback.result = settingPalmTest.result;
+		feedback.measured = settingPalmTest.measured;
 		feedback.finalAreaPixels = settingPalmTest.finalAreaPixels;
 		feedback.finalVisible = settingPalmTest.finalVisible;
-		feedback.finalActivated = settingPalmTest.finalActivated;
+		feedback.finalTouch = settingPalmTest.finalTouch;
 	}
 }
 
@@ -2300,14 +2297,14 @@ namespace
 			// 滚出或弹窗遮挡时释放原生输入，只保留已经结束的测量结果。
 			if (test.child)
 			{
-				const auto result = test.result;
+				const bool measured = test.measured;
 				const auto area = test.finalAreaPixels;
-				const bool visible = test.finalVisible, activated = test.finalActivated;
+				const bool visible = test.finalVisible, touch = test.finalTouch;
 				ClosePalmTestChild();
-				test.result = result;
+				test.measured = measured;
 				test.finalAreaPixels = area;
 				test.finalVisible = visible;
-				test.finalActivated = activated;
+				test.finalTouch = touch;
 			}
 			return false;
 		}
@@ -2328,7 +2325,7 @@ namespace
 			GESTURECONFIG gestures{ 0, 0, GC_ALLGESTURES };
 			SetGestureConfig(test.child, 0, 1, &gestures, sizeof(gestures));
 		}
-		if (!EqualRect(&test.region, &region))
+		if (!EqualRect(&test.region, &region) || !(GetWindowLongPtrW(test.child, GWL_STYLE) & WS_VISIBLE))
 		{
 			if (!SetWindowPos(test.child, HWND_TOP, region.left, region.top,
 				region.right - region.left, region.bottom - region.top,
@@ -2338,11 +2335,12 @@ namespace
 		return true;
 	}
 
-	void SubmitPalmTestFrame(const Inkeys::UI::Setting::LayoutRect* bounds)
+	void SubmitPalmTestFrame(const Inkeys::UI::Setting::LayoutRect* bounds, bool scrolling = false)
 	{
 		std::lock_guard lock(palmExchange.mutex);
 		if (!bounds && !palmExchange.requested) return;
 		palmExchange.requested = bounds != nullptr;
+		palmExchange.scrolling = scrolling;
 		palmExchange.region = bounds ? RECT{ static_cast<LONG>(std::ceil(bounds->left)),
 			static_cast<LONG>(std::ceil(bounds->top)), static_cast<LONG>(std::floor(bounds->right)),
 			static_cast<LONG>(std::floor(bounds->bottom)) } : RECT{};
@@ -2359,11 +2357,12 @@ namespace
 	void ProcessPalmTestFrame(HWND hwnd)
 	{
 		RECT region{};
-		bool requested;
+		bool requested, scrolling;
 		{
 			std::lock_guard lock(palmExchange.mutex);
 			palmExchange.posted = false;
 			requested = palmExchange.requested;
+			scrolling = palmExchange.scrolling;
 			region = palmExchange.region;
 		}
 		if (!requested || !IsWindowVisible(hwnd) || (GetFocus() != hwnd && (!settingPalmTest.child || GetFocus() != settingPalmTest.child)))
@@ -2371,7 +2370,23 @@ namespace
 			ClosePalmTestChild();
 			return;
 		}
-		if (PositionPalmTestChild(hwnd, region))
+		// 滚动期间父窗已有同一份 ImGui 绘制列表，暂时隐藏原生窗口，避免异步定位拖影。
+		if (scrolling && !IsRectEmpty(&region))
+		{
+			auto& test = settingPalmTest;
+			if (test.child && IsWindowVisible(test.child))
+			{
+				if (test.session)
+				{
+					test.session->SetRegion(RECT{});
+					test.session->Cancel();
+				}
+				test.contacts.clear();
+				test.groupHadContact = false;
+				ShowWindow(test.child, SW_HIDE);
+			}
+		}
+		else if (PositionPalmTestChild(hwnd, region))
 		{
 			EnsurePalmTestSession();
 			RECT client{};
@@ -3338,8 +3353,13 @@ SettingSessionCoroutine RunSettingSession()
 					QueueBusiness(std::move(command));
 			}
 		};
+		bool palmSavePending = false;
+		const auto commitPalmSliders = [&]() {
+			if (std::exchange(palmSavePending, false)) QueueConfigWrite();
+		};
 		auto commitGeneralSliders = [&]()
 		{
+			commitPalmSliders();
 			commitDesktopShortcutName();
 			commitDesktopShortcutName(Inkeys::Business::DesktopShortcut::Kind::Whiteboard);
 			// 导航可能使拖动控件下一帧不再渲染，离页时仍完成已有的释放保存合同。
@@ -3795,7 +3815,10 @@ SettingSessionCoroutine RunSettingSession()
 					&& destination.section == Design::Section::LogsConfiguration ? settingTabEnum::tabConfiguration
 					: sectionPage ? settingTabEnum::tab2 : settingTab;
 				if (contentPage != settingTabEnum::tab3 || drawingSubpage != Design::DrawingSubpage::PalmEraser)
+				{
+					commitPalmSliders();
 					SubmitPalmTestFrame(nullptr);
+				}
 				if ((contentPage != settingTabEnum::tab3 || drawingSubpage != Design::DrawingSubpage::Cursor) &&
 					cursorOpacitySavePending.exchange(false))
 					QueueConfigWrite();
@@ -4949,8 +4972,26 @@ SettingSessionCoroutine RunSettingSession()
 							Inkeys::Drawing::Draw3::EraserCursorAppearance appearance) {
 							settingEraserCursors.Draw(bounds, appearance);
 						});
-						SubmitPalmTestFrame(events.back ? nullptr : &draft.testRegion);
-						if (!events.back && draft.testRegion.Width() > 0 && draft.testRegion.Height() > 0)
+						// 同时覆盖滚轮、拖动滚动条、触摸和惯性。连续滚轮消息间保持短暂静止期。
+						auto* page = ImGui::GetCurrentWindow();
+						auto& storage = page->StateStorage;
+						const auto scrollId = page->GetID("##palm-last-scroll");
+						const auto settleId = page->GetID("##palm-scroll-settle");
+						const float scrollY = contentWindow->Scroll.y;
+						const auto& io = ImGui::GetIO();
+						const bool moving = io.MouseWheel != 0 || io.MouseWheelH != 0
+							|| Inkeys::UI::Setting::Scroll::Animating()
+							|| storage.GetFloat(scrollId, scrollY) != scrollY;
+						storage.SetFloat(scrollId, scrollY);
+						const float settle = moving ? .12F : (std::max)(0.0F, storage.GetFloat(settleId) - io.DeltaTime);
+						storage.SetFloat(settleId, settle);
+						// 动画和连续调节时保留父窗绘制，避免每个刻度都重设子窗与交换链。
+						const bool scrolling = settle > 0 || Inkeys::UI::Setting::Scroll::Dragging()
+							|| holdingPage || pageMotion.opening || pageMotion.exiting
+							|| pageMotion.elapsed < Design::PageMotionTiming::Total
+							|| pageTransition.Opacity() < 1.0F || events.thresholdActive;
+						SubmitPalmTestFrame(events.back ? nullptr : &draft.testRegion, scrolling);
+						if (!events.back && !scrolling && draft.testRegion.Width() > 0 && draft.testRegion.Height() > 0)
 						{
 							palmList = draft.testDrawList;
 							palmBackground = draft.testBackground;
@@ -4968,6 +5009,7 @@ SettingSessionCoroutine RunSettingSession()
 						}
 						if (events.back)
 							Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::DrawingSubpage::Overview);
+						const bool palmSliderActive = events.thresholdActive || events.sizeMultiplierActive;
 						if (events.enabledChanged || events.recognitionWindowChanged || events.thresholdChanged
 							|| events.parallelWritingChanged || events.shapeChanged || events.sizeModeChanged || events.sizeMultiplierChanged
 							|| std::any_of(events.sizeMethodsChanged.begin(), events.sizeMethodsChanged.end(), [](bool changed) { return changed; })
@@ -4982,9 +5024,10 @@ SettingSessionCoroutine RunSettingSession()
 							preferences.sizeMode = draft.sizeMode;
 							preferences.sizeMethods = draft.sizeMethods;
 							preferences.sizeMultiplierPercent = draft.sizeMultiplierPercent;
-							// 偏好入口统一发布 Host 并冻结写盘，页面不重复排队保存。
-							SetPalmEraserPreference(preferences);
+							// 与主栏缩放一致，连续编辑实时生效，结束编辑后只请求一次写盘。
+							palmSavePending |= SetPalmEraserPreference(preferences, false);
 						}
+						if (!palmSliderActive || events.back || holdingPage) commitPalmSliders();
 						break;
 					}
 					if (drawingSubpage == Design::DrawingSubpage::SpeedEraser)

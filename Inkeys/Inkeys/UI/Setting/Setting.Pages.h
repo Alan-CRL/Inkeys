@@ -246,15 +246,21 @@ namespace Inkeys::UI::Setting::Design
 		PalmEraserTestInputKind input = PalmEraserTestInputKind::Unknown;
 		// 接触位置沿用设置窗口客户区物理像素，不随预览滚动。
 		float centerX = 0, centerY = 0, width = 0, height = 0;
-		float areaPixels = 0, areaCm2 = 0;
+		float areaPixels = 0, areaCm2 = 0, widthCm = 0, heightCm = 0;
 		bool hasArea = false, hasPhysicalArea = false;
 	};
 	struct PalmEraserTestFeedback
 	{
 		std::vector<PalmEraserTestContact> contacts;
-		PalmEraserTestResult result = PalmEraserTestResult::Unmeasured;
+		bool measured = false;
 		float finalAreaPixels = 0;
-		bool finalVisible = false, finalActivated = false;
+		bool finalVisible = false, finalTouch = false;
+		PalmEraserTestResult Result(double threshold) const noexcept
+		{
+			if (!measured) return PalmEraserTestResult::Unmeasured;
+			return finalTouch && finalVisible && threshold > 0 && finalAreaPixels >= threshold
+				? PalmEraserTestResult::Activated : PalmEraserTestResult::NotActivated;
+		}
 	};
 	struct PalmEraserDraft
 	{
@@ -280,7 +286,7 @@ namespace Inkeys::UI::Setting::Design
 	struct PalmEraserEvents
 	{
 		bool back = false, enabledChanged = false, recognitionWindowChanged = false;
-		bool thresholdChanged = false, thresholdReset = false, parallelWritingChanged = false, shapeChanged = false;
+		bool thresholdActive = false, thresholdChanged = false, thresholdReset = false, parallelWritingChanged = false, shapeChanged = false;
 		bool sizeModeChanged = false, sizeMultiplierChanged = false, sizeMultiplierReset = false, sizeMultiplierActive = false;
 		std::array<bool, 3> sizeMethodsChanged{};
 		std::array<bool, 7> toolsChanged{};

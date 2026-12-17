@@ -936,6 +936,7 @@ namespace Inkeys::UI::Setting::Design
 				ImGui::SetCursorScreenPos({ sliderLeft, bounds.top });
 				ImGui::SetNextItemWidth((std::max)(1.0F, (resetBelow ? bounds.right : buttonLeft - Pixels(ControlSpacing)) - sliderLeft));
 				events.thresholdChanged = SliderInt("##slider", &draft.thresholdPercent, 1, 400, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+				events.thresholdActive = ImGui::IsItemActive();
 				ImGui::SetCursorScreenPos({ buttonLeft, bounds.top + (resetBelow ? Pixels(ControlHeight + ControlSpacing) : 0) });
 				if (Button((reset + "###reset").c_str(), { Pixels(resetWidth), Pixels(ControlHeight) }))
 				{
@@ -955,26 +956,39 @@ namespace Inkeys::UI::Setting::Design
 		const float headingHeight = titleHeight + Pixels(8) + descriptionHeight;
 		const ImVec2 size = available ? ImVec2(static_cast<float>(std::sqrt(area * aspects[ratioIndex])),
 			static_cast<float>(std::sqrt(area / aspects[ratioIndex]))) : ImVec2();
-		const float comboWidth = Pixels(112), inset = 2.0F;
+		const float comboWidth = Pixels(112), inset = Pixels(10);
 		const float hintWidth = (std::max)(1.0F, innerWidth - comboWidth - Pixels(12));
 		const auto testHint = IA(palm.PreviewTestHint);
 		const float rowHeight = (std::max)(Pixels(ControlHeight),
 			TextHeight(testHint.c_str(), hintWidth, ImFluentTextStyle_Caption));
-		const float resultHeight = TextHeight(IA(palm.TestStatusUnmeasured).c_str(), innerWidth,
-			ImFluentTextStyle_Caption);
+		// 结果跟随当前阈值，即使红框因超出视口而隐藏也可继续调节。
+		const ImU32 red = ImFluent::GetColorU32(ImFluentCol_SystemFillCritical);
+		const ImU32 green = ImFluent::GetColorU32(ImFluentCol_SystemFillSuccess);
+		const auto result = draft.testFeedback.Result(available ? area : 0);
+		const char* resultKey = palm.TestStatusUnmeasured;
+		ImU32 resultColor = TextSecondary;
+		if (result == PalmEraserTestResult::NotActivated)
+		{
+			resultKey = palm.TestStatusNotActivated;
+			resultColor = red;
+		}
+		else if (result == PalmEraserTestResult::Activated)
+		{
+			resultKey = palm.TestStatusActivated;
+			resultColor = green;
+		}
+		const float resultGap = Pixels(8);
+		const float resultHeight = TextHeight(IA(resultKey).c_str(), innerWidth, ImFluentTextStyle_Caption);
 		const float dividerSpacing = Pixels(12);
 		const float staticHeight = rowHeight + dividerSpacing + 1.0F + dividerSpacing
-			+ headingHeight + Pixels(16) + dividerSpacing + 1.0F + dividerSpacing + resultHeight;
-		const float minimumCardHeight = Pixels(DefaultHeightDip * .75F);
-		// 卡片以默认窗口高度的约四分之三为基准；阈值变小不缩短，变大才推动卡片继续增高。
+			+ headingHeight + Pixels(16) + resultGap + resultHeight;
+		const float minimumCardHeight = Pixels(DefaultHeightDip * .90F);
+		// 按当前阈值重新测高，缩小时回到预设下限。
 		const float minimumViewportHeight = (std::max)(Pixels(180.0F),
 			minimumCardHeight - padding * 2.0F - staticHeight);
 		const float canvasWidth = available ? (std::max)(size.x + inset * 2, innerWidth) : innerWidth;
-		const auto heightId = ImGui::GetID("##palm-test-height");
-		const float canvasHeight = (std::max)({ size.y + inset * 2, minimumViewportHeight,
-			pageStorage->GetFloat(heightId, 0.0F) });
-		pageStorage->SetFloat(heightId, canvasHeight);
-		const float scrollReserve = canvasWidth > innerWidth ? Pixels(ScrollbarTrackSize + ScrollbarPadding) : 0;
+		const float canvasHeight = (std::max)(size.y + inset * 2, minimumViewportHeight);
+		const float scrollReserve = canvasWidth > innerWidth ? Pixels(ScrollbarTrackSize) : 0;
 		const float viewportHeight = canvasHeight;
 		const float contentHeight = staticHeight + viewportHeight + scrollReserve;
 		const float previewCardHeight = std::ceil((std::max)(minimumCardHeight, contentHeight + padding * 2));
@@ -986,8 +1000,7 @@ namespace Inkeys::UI::Setting::Design
 			const float dividerY = origin.y + rowHeight + dividerSpacing;
 			const float headingTop = dividerY + 1.0F + dividerSpacing;
 			const float viewportTop = headingTop + headingHeight + Pixels(16);
-			const float resultDividerY = viewportTop + viewportHeight + dividerSpacing;
-			const float resultTop = resultDividerY + 1.0F + dividerSpacing;
+			const float resultTop = viewportTop + viewportHeight + scrollReserve + resultGap;
 			ImGui::SetCursorScreenPos(origin);
 			ImGui::SetNextItemWidth(comboWidth);
 			if (ComboBox("##palm-eraser-preview-ratio", &ratioIndex, ratios.data(), static_cast<int>(ratios.size())))
@@ -1014,18 +1027,53 @@ namespace Inkeys::UI::Setting::Design
 				const auto top = ImGui::GetCursorScreenPos();
 				// ImGui 和测量样本都以客户区为原点，滚动后只接收可见部分的新接触。
 				draft.testDrawList = draw;
-				draft.testBackground = Card;
+				// 原生子窗清屏与滚动期间的父窗绘制共用不透明底色。
+				draft.testBackground = IsDarkMode() ? IM_COL32(60, 60, 60, 255) : IM_COL32(232, 232, 232, 255);
 				const auto clip = window->InnerClipRect;
 				if (!clip.IsInverted() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
 					draft.testRegion = { clip.Min.x, clip.Min.y, clip.Max.x, clip.Max.y };
 				const float frameLeft = available && size.x > innerWidth ? inset : (canvasWidth - size.x) * .5F;
 				const ImVec2 frameTopLeft{ top.x + frameLeft, top.y + (canvasHeight - size.y) * .5F };
 				const ImVec2 frameCenter{ frameTopLeft.x + size.x * .5F, frameTopLeft.y + size.y * .5F };
-				draw->PushClipRect(window->InnerClipRect.Min, window->InnerClipRect.Max, true);
+				draw->PushClipRect(clip.Min, clip.Max, true);
+				draw->AddRectFilled(clip.Min, clip.Max, draft.testBackground);
+				const float rounding = Pixels(4);
 				if (available)
 					draw->AddRect(frameTopLeft, { frameTopLeft.x + size.x, frameTopLeft.y + size.y },
-						Accent, Pixels(8), 0, 2.0F);
+						Accent, rounding, 0, 2.0F);
 
+				// 两种线型都比较当前蓝框面积，底部文案还需确认触摸来源。
+				const auto drawArea = [&](ImVec2 a, ImVec2 b, double measured, ImU32 color) {
+					if (available && measured >= area)
+					{
+						draw->AddRect(a, b, color, rounding, 0, 2.0F);
+						return;
+					}
+					// 保留四段完整圆弧，虚线只在直边分段，短边的半径随尺寸收窄。
+					const float radius = (std::min)({ rounding, (b.x - a.x) * .5F, (b.y - a.y) * .5F });
+					const auto edge = [&](ImVec2 from, ImVec2 to) {
+						const float length = std::abs(to.x - from.x) + std::abs(to.y - from.y);
+						if (length <= 0) return;
+						const int parts = (std::max)(3, static_cast<int>(std::ceil(length / Pixels(8))) | 1);
+						for (int part = 0; part < parts; part += 2)
+							draw->AddLine(ImLerp(from, to, static_cast<float>(part) / parts),
+								ImLerp(from, to, static_cast<float>(part + 1) / parts), color, 2.0F);
+					};
+					const auto corner = [&](ImVec2 center, int start) {
+						draw->PathArcToFast(center, radius, start, start + 3);
+						draw->PathStroke(color, 0, 2.0F);
+					};
+					const float left = a.x + radius, right = b.x - radius;
+					const float topY = a.y + radius, bottom = b.y - radius;
+					edge({ left, a.y }, { right, a.y });
+					edge({ left, b.y }, { right, b.y });
+					edge({ a.x, topY }, { a.x, bottom });
+					edge({ b.x, topY }, { b.x, bottom });
+					corner({ right, bottom }, 0);
+					corner({ left, bottom }, 3);
+					corner({ left, topY }, 6);
+					corner({ right, topY }, 9);
+				};
 				const auto& feedback = draft.testFeedback;
 				const double finalArea = feedback.finalAreaPixels;
 				const bool finalAreaValid = feedback.finalVisible && std::isfinite(finalArea) && finalArea > 0;
@@ -1041,44 +1089,20 @@ namespace Inkeys::UI::Setting::Design
 					{
 						const ImVec2 finalTopLeft{ frameCenter.x - finalWidth * .5F, frameCenter.y - finalHeight * .5F };
 						const ImVec2 finalBottomRight{ finalTopLeft.x + finalWidth, finalTopLeft.y + finalHeight };
-						if (feedback.finalActivated)
-							draw->AddRect(finalTopLeft, finalBottomRight, IM_COL32(220, 68, 83, 255), Pixels(8), 0, 2.0F);
-						else
-						{
-							const auto dashedLine = [&](ImVec2 from, ImVec2 to)
-							{
-								const float distance = std::sqrt((to.x - from.x) * (to.x - from.x)
-									+ (to.y - from.y) * (to.y - from.y));
-								const int parts = (std::max)(1, static_cast<int>(std::ceil(distance / Pixels(10))));
-								for (int part = 0; part < parts; ++part)
-									if ((part & 1) == 0)
-									{
-										const float begin = static_cast<float>(part) / parts;
-										const float end = static_cast<float>((std::min)(part + 1, parts)) / parts;
-										draw->AddLine({ from.x + (to.x - from.x) * begin, from.y + (to.y - from.y) * begin },
-											{ from.x + (to.x - from.x) * end, from.y + (to.y - from.y) * end },
-											IM_COL32(220, 68, 83, 255), 2.0F);
-									}
-							};
-							dashedLine(finalTopLeft, { finalBottomRight.x, finalTopLeft.y });
-							dashedLine({ finalBottomRight.x, finalTopLeft.y }, finalBottomRight);
-							dashedLine(finalBottomRight, { finalTopLeft.x, finalBottomRight.y });
-							dashedLine({ finalTopLeft.x, finalBottomRight.y }, finalTopLeft);
-						}
+						drawArea(finalTopLeft, finalBottomRight, finalArea, red);
 					}
 				}
 				ImFluent::PushFont(ImFluentTextStyle_Caption);
 				const auto drawFeedbackText = [&](const std::string& text, ImVec2 position)
 				{
-					draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), position, IM_COL32(44, 190, 94, 255), text.c_str());
+					draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), position, green, text.c_str());
 				};
 				for (const auto& contact : feedback.contacts)
 				{
 					const ImVec2 center{ contact.centerX, contact.centerY };
-					const ImU32 green = IM_COL32(44, 190, 94, 255);
 					if (contact.hasArea && contact.width > 0 && contact.height > 0)
-						draw->AddRect({ center.x - contact.width * .5F, center.y - contact.height * .5F },
-							{ center.x + contact.width * .5F, center.y + contact.height * .5F }, green, 4.0F, 0, 2.0F);
+						drawArea({ center.x - contact.width * .5F, center.y - contact.height * .5F },
+							{ center.x + contact.width * .5F, center.y + contact.height * .5F }, contact.areaPixels, green);
 					draw->AddCircleFilled(center, Pixels(3), green);
 					const auto& input = I18nKey.SettingsUI.Draw.Eraser.Input;
 					const char* inputKey = input.Unknown;
@@ -1091,21 +1115,21 @@ namespace Inkeys::UI::Setting::Design
 					case PalmEraserTestInputKind::PenTail: inputKey = input.PenTail; break;
 					default: break;
 					}
-					const auto inputName = IA(inputKey);
-					const auto inputText = std::vformat(IA(palm.TestInput).c_str(), std::make_format_args(inputName));
-					const double areaValue = contact.areaPixels;
-					auto areaText = contact.hasArea
-						? std::vformat(IA(palm.TestAreaPixels).c_str(),
-							std::make_format_args(areaValue))
-						: IA(palm.TestAreaUnavailable);
-					if (contact.hasPhysicalArea)
-						areaText += " / " + std::vformat(IA(palm.TestAreaPhysical),
-							std::make_format_args(contact.areaCm2));
-					if (contact.hasArea && available)
-						areaText += std::format(" {} {:.0f} px²", contact.areaPixels >= area ? "≥" : "<", area);
+					const auto inputText = IA(inputKey);
 					const float textTop = center.y + (contact.hasArea ? contact.height * .5F : 0) + Pixels(6);
-					drawFeedbackText(inputText, { center.x + Pixels(6), textTop });
-					drawFeedbackText(areaText, { center.x + Pixels(6), textTop + Pixels(CaptionText.lineHeight) });
+					const float textLeft = center.x + Pixels(6);
+					drawFeedbackText(inputText, { textLeft, textTop });
+					if (!contact.hasArea) continue;
+					auto dimensions = std::format("{:.0f} px × {:.0f} px", contact.width, contact.height);
+					auto areaText = std::format("{:.0f} px²", contact.areaPixels);
+					if (contact.hasPhysicalArea)
+					{
+						dimensions += std::format(" / {:.2f} cm × {:.2f} cm", contact.widthCm, contact.heightCm);
+						areaText += std::format(" / {:.2f} cm²", contact.areaCm2);
+					}
+					const float line = Pixels(CaptionText.lineHeight);
+					drawFeedbackText(dimensions, { textLeft, textTop + line });
+					drawFeedbackText(areaText, { textLeft, textTop + 2 * line });
 				}
 				ImFluent::PopFont();
 				draw->PopClipRect();
@@ -1113,19 +1137,6 @@ namespace Inkeys::UI::Setting::Design
 				ImGui::Dummy({ canvasWidth, canvasHeight });
 			}
 			ImGui::EndChild(); ImGui::PopStyleVar(3);
-			cardWindow->DrawList->AddLine({ origin.x, resultDividerY }, { origin.x + innerWidth, resultDividerY }, Stroke, 1.0F);
-			const char* resultKey = palm.TestStatusUnmeasured;
-			ImU32 resultColor = TextSecondary;
-			if (draft.testFeedback.result == PalmEraserTestResult::NotActivated)
-			{
-				resultKey = palm.TestStatusNotActivated;
-				resultColor = IM_COL32(220, 68, 83, 255);
-			}
-			else if (draft.testFeedback.result == PalmEraserTestResult::Activated)
-			{
-				resultKey = palm.TestStatusActivated;
-				resultColor = IM_COL32(44, 190, 94, 255);
-			}
 			TextAt(IA(resultKey).c_str(), { origin.x, resultTop }, innerWidth, ImFluentTextStyle_Caption, resultColor);
 			// 完整高度始终进入外层页面滚动；超宽示例只在预览块横向查看。
 			ImGui::SetCursorScreenPos(origin); ImGui::Dummy({ innerWidth, contentHeight });
