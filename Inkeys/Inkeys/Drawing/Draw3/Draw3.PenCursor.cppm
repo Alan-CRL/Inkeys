@@ -10,6 +10,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <vector>
 #include <windows.h>
 
 export module Inkeys.Drawing.Draw3.pen_cursor;
@@ -24,6 +26,14 @@ export namespace Inkeys::Drawing::Draw3
 		PenIcon,
 		Arrow,
 		EraserSprite
+	};
+
+	// 系统箭头按其像素尺寸上传，热点坐标取自 Win32 光标。
+	struct SystemArrowRaster
+	{
+		SIZE size{};
+		POINT hotspot{};
+		std::vector<uint32_t> bgra;
 	};
 
 	// 描述应用内瞬态光标外观；颜色分量使用 [0,1]，尺寸使用画布像素。
@@ -52,6 +62,7 @@ export namespace Inkeys::Drawing::Draw3
 		EraserCursorAppearance eraserCursor = {};
 		float eraserBaseShortSide = 0.0f;
 		float eraserDpiScale = 1.0f;
+		std::shared_ptr<const SystemArrowRaster> systemArrow;
 	};
 
 	// 仅表示持久 cursor owner；Touch 只可作为事件类型，不得长期接管 owner。
@@ -64,7 +75,8 @@ export namespace Inkeys::Drawing::Draw3
 	};
 
 	CursorPresentation ResolveCursorPresentation(Bridge::Workspace workspace, bool selectionMode,
-		DrawingCursorPointerAuthority owner, bool mouseDragging, bool pointerOnControls = false) noexcept;
+		DrawingCursorPointerAuthority owner, bool mouseDragging, bool pointerOnControls = false,
+		bool hideSystemDrawingCursor = true) noexcept;
 
 	// RTS 或窗口线程发布的单个指针最新状态。
 	struct DrawingCursorSample
@@ -199,7 +211,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool translucentInkCursorEnabled = false,
 		bool mouseUsesSystemCursor = true,
 		const CursorSettings* productSettings = nullptr,
-		bool penIconAllowed = false, float dpiScale = 1.0f, bool canvasMouseArrow = false) noexcept;
+		bool penIconAllowed = false, float dpiScale = 1.0f) noexcept;
 	// Laser 的 Pen/Mouse Hover 都显示发光点，Contact 笔尖由活动 contact 独立生成。
 	DrawingCursorVisual ResolveLaserDrawingCursorVisual(
 		const DrawingCursorSample& penSample,

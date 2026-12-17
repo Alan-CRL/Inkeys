@@ -591,6 +591,30 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
+	ID3D11ShaderResourceView* InkRenderer::EnsureSystemArrowSprite(
+		const std::shared_ptr<const SystemArrowRaster>& arrow) noexcept
+	{
+		if (systemArrowRaster_ == arrow) return systemArrowSrv_.Get();
+		if (!device || !eraserCursorSampler_) return nullptr;
+		D3D11_TEXTURE2D_DESC description{};
+		description.Width = arrow->size.cx;
+		description.Height = arrow->size.cy;
+		description.MipLevels = description.ArraySize = 1;
+		description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+		description.SampleDesc.Count = 1;
+		description.Usage = D3D11_USAGE_IMMUTABLE;
+		description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA pixels{ arrow->bgra.data(), description.Width * 4 };
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+		if (FAILED(device->CreateTexture2D(&description, &pixels, texture.GetAddressOf())) ||
+			FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, srv.GetAddressOf())))
+			return nullptr;
+		systemArrowRaster_ = arrow;
+		systemArrowSrv_ = std::move(srv);
+		return systemArrowSrv_.Get();
+	}
+
 	bool InkRenderer::DrawTransientDrawingCursor(const DrawingCursorVisual& visual)
 	{
 		if (!visual.visible) return true;
@@ -677,18 +701,21 @@ namespace Inkeys::Drawing::Draw3
 			return false;
 		}
 		const DrawingCursorAppearance& appearance = visual.appearance;
-		const bool spriteCursor = appearance.shape == DrawingCursorShape::EraserSprite;
-		EraserCursorSprite* sprite = spriteCursor ? EnsureEraserCursorSprite(appearance) : nullptr;
-		if (spriteCursor && !sprite) return false;
+		const bool eraserSprite = appearance.shape == DrawingCursorShape::EraserSprite;
+		const bool arrowSprite = appearance.shape == DrawingCursorShape::Arrow && appearance.systemArrow;
+		EraserCursorSprite* sprite = eraserSprite ? EnsureEraserCursorSprite(appearance) : nullptr;
+		ID3D11ShaderResourceView* spriteView = sprite ? sprite->srv.Get()
+			: arrowSprite ? EnsureSystemArrowSprite(appearance.systemArrow) : nullptr;
+		if ((eraserSprite || arrowSprite) && !spriteView) return false;
 		const float shapeType = appearance.shape == DrawingCursorShape::Circle ? 4.0f
 			: appearance.shape == DrawingCursorShape::Rectangle ? 5.0f
 			: appearance.shape == DrawingCursorShape::PenIcon ? 21.0f
-			: appearance.shape == DrawingCursorShape::Arrow ? 22.0f
-			: spriteCursor ? 24.0f : 6.0f;
-		const float spriteScale = spriteCursor
+			: spriteView ? 24.0f
+			: appearance.shape == DrawingCursorShape::Arrow ? 22.0f : 6.0f;
+		const float spriteScale = eraserSprite
 			? std::min(appearance.width, appearance.height) / sprite->recipe.shortSidePx : 1.0f;
-		const float quadHalfWidth = spriteCursor ? sprite->width * 0.5f * spriteScale : appearance.width * 0.5f;
-		const float quadHalfHeight = spriteCursor ? sprite->height * 0.5f * spriteScale : appearance.height * 0.5f;
+		const float quadHalfWidth = eraserSprite ? sprite->width * 0.5f * spriteScale : appearance.width * 0.5f;
+		const float quadHalfHeight = eraserSprite ? sprite->height * 0.5f * spriteScale : appearance.height * 0.5f;
 		// 精灵包含透明 AA 留白，整张纹理随形状等比缩放；输入热点仍是原中心。
 		const InkPoint cursorData[2] = {
 			{ visual.x + appearance.centerOffsetX, visual.y + appearance.centerOffsetY,
@@ -738,9 +765,9 @@ namespace Inkeys::Drawing::Draw3
 		context->VSSetConstantBuffers(0, 1, constantBuffers);
 		context->PSSetShader(pixelShader.Get(), nullptr, 0);
 		context->PSSetConstantBuffers(0, 1, constantBuffers);
-		if (spriteCursor)
+		if (spriteView)
 		{
-			ID3D11ShaderResourceView* spriteResources[] = { sprite->srv.Get() };
+			ID3D11ShaderResourceView* spriteResources[] = { spriteView };
 			ID3D11SamplerState* spriteSamplers[] = { eraserCursorSampler_.Get() };
 			context->PSSetShaderResources(15, 1, spriteResources);
 			context->PSSetSamplers(1, 1, spriteSamplers);
@@ -755,7 +782,7 @@ namespace Inkeys::Drawing::Draw3
 
 		ID3D11ShaderResourceView* nullResource[] = { nullptr };
 		context->VSSetShaderResources(0, 1, nullResource);
-		if (spriteCursor) context->PSSetShaderResources(15, 1, nullResource);
+		if (spriteView) context->PSSetShaderResources(15, 1, nullResource);
 		return true;
 	}
 

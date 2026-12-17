@@ -1168,7 +1168,25 @@ namespace Inkeys::Drawing::Draw3
 		rts.NotifyTouchContactBegin();
 		if (query() != CursorPresentation::None) return 1;
 		rts.NotifyTouchContactEnd();
-		return query() == CursorPresentation::None ? 0 : 1;
+		if (query() != CursorPresentation::None) return 1;
+
+		window.SetSelectionMode(false);
+		window.SetMouseUsesSystemCursor(true);
+		window.PublishHiddenTestMouseCursor(sample);
+		if (query() != CursorPresentation::SystemDefault) return 1;
+		for (const auto tool : { DrawingTool::Eraser, DrawingTool::Laser })
+		{
+			window.SetActiveDrawingCursorTool(tool);
+			if (query() != CursorPresentation::Canvas) return 1;
+		}
+		window.ClearActiveDrawingCursorTool();
+		window.SetMouseUsesSystemCursor(false);
+		if (query() != CursorPresentation::Canvas) return 1;
+		window.SetMouseUsesSystemCursor(true);
+		rts.PublishPenCursorSampleForContact(sample, 0);
+		if (query() != CursorPresentation::Canvas) return 1;
+		rts.NotifyTouchContactBegin();
+		return query() == CursorPresentation::Canvas ? 0 : 1;
 	}
 
 	int RunTouchpadIngressProductionProbe() noexcept
@@ -2376,8 +2394,24 @@ namespace Inkeys::Drawing::Draw3
 	CursorPresentation WindowController::QueryCursorPresentation(Bridge::Workspace workspace, bool mouseDragging,
 		bool includeControls) const noexcept
 	{
-		return ResolveCursorPresentation(workspace, SelectionMode(), CursorOwner(), mouseDragging,
-			includeControls && PrimaryPointerOnControls());
+		const bool selection = SelectionMode();
+		const auto owner = CursorOwner();
+		const bool onControls = includeControls && PrimaryPointerOnControls();
+		bool hide = true;
+		if (workspace == Bridge::Workspace::Whiteboard && !selection && !onControls)
+		{
+			// 白板窗口与桌面沿用同一套设备、有效工具和触摸接管判断。
+			DrawingCursorSample pen, mouse;
+			penCursorSample_.Read(pen);
+			mouseCursorSample_.Read(mouse);
+			const auto tool = EffectiveDrawingCursorTool();
+			hide = ShouldHideSystemDrawingCursor(owner, tool == DrawingTool::Eraser, tool == DrawingTool::Laser,
+				pen.valid, mouse.valid, GetMouseUsesSystemCursor(), TouchPanActive(),
+				realMouseTakeoverDuringTouchPan_.load(std::memory_order_acquire),
+				injectedMouseAsTablet_.load(std::memory_order_acquire) &&
+					mouse.source.kind == SpeedEraser::SourceKind::ExternalPen, CanvasPanMode());
+		}
+		return ResolveCursorPresentation(workspace, selection, owner, mouseDragging, onControls, hide);
 	}
 
 	bool WindowController::ControlHit(const DrawingCursorSample& sample) const noexcept

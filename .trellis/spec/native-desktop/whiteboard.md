@@ -251,7 +251,7 @@ Correct：实际当前页主题生成完整token；有效样式应用确认匹�
 #### 3.2 光标
 
 - `WM_SETCURSOR`（`HTCLIENT`）由白板窗口处理并返回 `TRUE`，非客户区交默认处理。策略由产品回调给出：回调查询 `QueryProductCursorPresentation(dragging)`，输入来源由 Draw3 发布，窗口线程只补充当前鼠标捕获状态。
-- 绘制态为画布光标：`SetCursor(nullptr)`，光标由光标层绘制。移动模式用系统光标：鼠标为张开手，按下并取得捕获后为握拳手；笔交回 `DefWindowProc` 的客户区默认处理，由系统选择笔指示器；触摸无光标。
+- 绘制态复用桌面的 `ShouldHideSystemDrawingCursor`。真实鼠标使用「鼠标」样式时，白板将客户区光标交给 Windows。需要应用光标时，窗口通过 `SetCursor(nullptr)` 隐藏系统光标，由光标层绘制。移动模式用系统光标：鼠标为张开手，按下并取得捕获后为握拳手；笔交回 `DefWindowProc` 的客户区默认处理，由系统选择笔指示器；触摸无光标。
 - 抓手光标是两份多分辨率 `.cur`（32／40／48／64／96／128 六档，两份热点一致，按下时不跳动），按当前 DPI 的系统光标尺寸加载（`QueryWhiteboardCursorSize`）。DPI 变化时先换掉正在使用的旧句柄，再释放旧光标。
 - `WM_SETCURSOR` 在鼠标捕获期间不会重发。模式切换、按下取得捕获、抬起、失去捕获和输入来源变化时由窗口线程主动刷新（`Draw3SystemCursorRefreshMessage`、`RequestWhiteboardCursorRefresh`）；只有捕获在本窗口或指针正落在本窗口上时才应用。
 

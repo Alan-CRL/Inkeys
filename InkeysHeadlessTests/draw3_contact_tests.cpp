@@ -1345,7 +1345,8 @@ namespace
 				{
 					const auto visual = resolve(penOwner, penAppearance, tool);
 					if (!Expect(visual.visible && visual.appearance.shape == c.shape &&
-						Near(visual.appearance.width, c.width) && (c.style == CursorStyle::Arrow || highlighted(visual) == c.highlight),
+						(c.style == CursorStyle::Arrow ? visual.appearance.systemArrow != nullptr :
+							Near(visual.appearance.width, c.width) && highlighted(visual) == c.highlight),
 						"each style renders its own shape and edge on screen pen, tablet, unknown and conflict rows")) ++failures;
 				}
 			}
@@ -1414,19 +1415,20 @@ namespace
 			bounds.left == 58 && bounds.top == 68 && bounds.right == 86 && bounds.bottom == 96 &&
 			Near(scaledIcon.x, icon.x) && Near(scaledIcon.appearance.width, 48.0f),
 			"pen cursor keeps its upper-left hotspot, bounds and DPI scaling")) ++failures;
-		// 仅箭头改用细黑边；低 DPI 最少 1px，192 DPI 仍为 1px，盒尺寸和尖端不变。
+		// 箭头尺寸和偏移取实际系统图像，设备输入热点保持不变。
 		settings = {}; settings.screenPen = CursorStyle::Arrow;
 		setScreen();
-		struct ArrowScaleCase { float scale; float edge; };
-		for (const auto& test : { ArrowScaleCase{ 0.5f, 1.0f }, { 1.0f, 1.0f }, { 1.5f, 1.0f },
-			{ 2.0f, 1.0f }, { 2.75f, 1.375f }, { 4.0f, 2.0f } })
+		for (const float scale : { 1.0f, 1.25f, 1.5f, 2.0f })
 		{
-			const auto arrow = resolve(penOwner, penAppearance, Bridge::Tool::Pen, true, test.scale);
-			if (!Expect(arrow.visible && Near(arrow.appearance.width, 13.0f * test.scale) &&
-				Near(arrow.appearance.height, 19.5f * test.scale) && Near(arrow.appearance.outlineWidth, test.edge) &&
-				Near(arrow.x, pen.x) && Near(arrow.y, pen.y) &&
-				Near(arrow.appearance.centerOffsetX, 6.5f * test.scale) && Near(arrow.appearance.centerOffsetY, 9.75f * test.scale),
-				"arrow border stays thin with a one-physical-pixel minimum while its size and hotspot are unchanged")) ++failures;
+			const auto arrow = resolve(penOwner, penAppearance, Bridge::Tool::Pen, true, scale);
+			const auto& a = arrow.appearance;
+			const auto& pixels = a.systemArrow;
+			if (!Expect(arrow.visible && a.shape == DrawingCursorShape::Arrow && pixels &&
+				a.width == pixels->size.cx && a.height == pixels->size.cy &&
+				a.centerOffsetX == a.width * 0.5f - pixels->hotspot.x &&
+				a.centerOffsetY == a.height * 0.5f - pixels->hotspot.y &&
+				Near(arrow.x, pen.x) && Near(arrow.y, pen.y),
+				"pen arrow uses the system image dimensions and translates it by the system hotspot")) ++failures;
 		}
 		settings.mouse = CursorStyle::HighlightPen;
 		mouse.x = -12.0f; mouse.y = -8.0f;
@@ -1582,8 +1584,9 @@ namespace
 		const auto touchHighDot = touchVisual(CursorStyle::HighlightDot);
 		if (!Expect(!touchVisual(CursorStyle::None).visible &&
 			touchArrow.visible && touchArrow.appearance.shape == DrawingCursorShape::Arrow &&
-			scaledTouchArrow.visible && Near(scaledTouchArrow.appearance.width, 26.0f) && Near(scaledTouchArrow.appearance.height, 39.0f) &&
-			Near(scaledTouchArrow.appearance.outlineWidth, 1.0f) &&
+			scaledTouchArrow.visible && scaledTouchArrow.appearance.systemArrow &&
+			scaledTouchArrow.appearance.width == scaledTouchArrow.appearance.systemArrow->size.cx &&
+			scaledTouchArrow.appearance.height == scaledTouchArrow.appearance.systemArrow->size.cy &&
 			touchPen.visible && touchPen.appearance.shape == DrawingCursorShape::PenIcon &&
 			Near(touchPen.appearance.width, 48.0f) && Near(touchPen.appearance.outlineWidth, 1.0f) &&
 			touchDot.visible && Near(touchDot.x, 15.0f) && Near(touchDot.y, 25.0f) &&
@@ -1949,16 +1952,11 @@ namespace
 		const CursorSettings settings;
 		for (bool penTool : { false, true })
 		{
-			const auto visual = ResolvePrimaryDrawingCursorVisual({}, mouse, Owner::Mouse, brush, {},
-				false, true, false, true, &settings, penTool, 2, true);
-			if (!Expect(visual.visible && visual.appearance.shape == DrawingCursorShape::Arrow &&
-				visual.x == mouse.x && visual.y == mouse.y &&
-				visual.appearance.width == kCursorArrowWidthDip * 2 &&
-				visual.appearance.height == kCursorArrowHeightDip * 2,
-				"whiteboard canvas renders the configured mouse arrow at the native hotspot")) ++failures;
-			if (!Expect(!ResolvePrimaryDrawingCursorVisual({}, mouse, Owner::Mouse, brush, {},
-				false, true, false, true, &settings, penTool, 2).visible,
-				"desktop keeps the real mouse arrow")) ++failures;
+			if (!Expect(ResolveCursorPresentation(Workspace::Whiteboard, false, Owner::Mouse, false,
+				false, false) == Policy::SystemDefault &&
+				!ResolvePrimaryDrawingCursorVisual({}, mouse, Owner::Mouse, brush, {},
+					false, true, false, true, &settings, penTool, 2).visible,
+				"whiteboard delegates the default mouse arrow to Windows and skips the app arrow")) ++failures;
 		}
 	}
 

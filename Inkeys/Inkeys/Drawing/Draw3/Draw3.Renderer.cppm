@@ -699,6 +699,10 @@ export namespace Inkeys::Drawing::Draw3
 			UINT height = 0;
 		};
 		std::vector<EraserCursorSprite> eraserCursorSprites_;
+		std::shared_ptr<const SystemArrowRaster> systemArrowRaster_;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> systemArrowSrv_;
+		ID3D11ShaderResourceView* EnsureSystemArrowSprite(
+			const std::shared_ptr<const SystemArrowRaster>& arrow) noexcept;
 		struct EraserCursorPreparation
 		{
 			explicit EraserCursorPreparation(EraserCursorRecipe next, bool measure);

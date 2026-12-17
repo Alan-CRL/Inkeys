@@ -10032,16 +10032,28 @@ namespace Inkeys::Drawing::Draw3
 						const auto visual = ResolvePrimaryDrawingCursorVisual(pen, {}, DrawingCursorPointerAuthority::Pen,
 							window.CursorAppearanceForTool(DrawingTool::Pen), window.CursorAppearanceForTool(DrawingTool::Eraser),
 							false, false, false, true, &cursor, true, scale);
-						const double expectedWidth = (selected == CursorStyle::Arrow ? 13.0 : selected == CursorStyle::Dot ? 5.0 : 24.0) * dpi / 96.0;
-						const double expectedHeight = selected == CursorStyle::Arrow ? 19.5 * dpi / 96.0 : expectedWidth;
-						const double expectedEdge = selected == CursorStyle::Arrow ? (std::max)(1.0, 0.5 * dpi / 96.0)
-							: (selected == CursorStyle::HighlightPen ? 1.25 : 0.5) * dpi / 96.0;
-						check(visual.visible && nearlyEqual(visual.appearance.width, expectedWidth) &&
-							nearlyEqual(visual.appearance.height, expectedHeight) && nearlyEqual(visual.appearance.outlineWidth, expectedEdge),
-							"real Window style updates feed one system DPI scale to cursor geometry and edges");
+						const auto& appearance = visual.appearance;
+						double expectedWidth = (selected == CursorStyle::Dot ? 5.0 : 24.0) * dpi / 96.0;
+						double expectedHeight = expectedWidth;
+						double offsetX = selected == CursorStyle::Dot ? 0.0 : expectedWidth * 0.5;
+						double offsetY = offsetX;
+						double expectedEdge = (selected == CursorStyle::HighlightPen ? 1.25 : 0.5) * dpi / 96.0;
+						if (selected == CursorStyle::Arrow)
+						{
+							const auto& native = appearance.systemArrow;
+							check(native != nullptr, "capture system cursor for real Window target DPI");
+							if (!native) continue;
+							expectedWidth = native->size.cx;
+							expectedHeight = native->size.cy;
+							offsetX = expectedWidth * 0.5 - native->hotspot.x;
+							offsetY = expectedHeight * 0.5 - native->hotspot.y;
+							expectedEdge = 1.0;
+						}
+						check(visual.visible && nearlyEqual(appearance.width, expectedWidth) &&
+							nearlyEqual(appearance.height, expectedHeight) && nearlyEqual(appearance.outlineWidth, expectedEdge),
+							"real Window style updates feed target DPI to cursor geometry");
 						check(nearlyEqual(visual.x, pen.x) && nearlyEqual(visual.y, pen.y) &&
-							nearlyEqual(visual.appearance.centerOffsetX, selected == CursorStyle::Dot ? 0.0 : expectedWidth / 2.0) &&
-							nearlyEqual(visual.appearance.centerOffsetY, selected == CursorStyle::Dot ? 0.0 : expectedHeight / 2.0),
+							nearlyEqual(appearance.centerOffsetX, offsetX) && nearlyEqual(appearance.centerOffsetY, offsetY),
 							"system DPI changes preserve the input hotspot while moving only the cursor quad center");
 					}
 				}
@@ -29087,7 +29099,8 @@ namespace Inkeys::Drawing::Draw3
 			laserTipVisuals.clear();
 			refreshRoutedTouchCursors();
 			cursorVisualDiagnosticRecorded = false;
-			if (window_.QueryCursorPresentation(presentation_.Target().workspace, false) != CursorPresentation::Canvas)
+			// 系统鼠标箭头只替代主光标，不能跳过同帧的逐接触光标。
+			if (window_.SelectionMode())
 			{
 				if (CursorDiagnosticsEnabled() &&
 					(!cursorVisualDiagnosticKnown || lastCursorVisualDiagnosticKey != UINT64_MAX))
@@ -29224,7 +29237,7 @@ namespace Inkeys::Drawing::Draw3
 					mouseUsesSystemCursor,
 					cursorSettingsValid ? &cursorSettings : nullptr,
 					cursorTool == DrawingTool::Pen || cursorTool == DrawingTool::HardPen,
-					ProductTargetScale(currentProductVisualStyle), presentation_.Target().workspace == Bridge::Workspace::Whiteboard);
+					ProductTargetScale(currentProductVisualStyle));
 				if (primary.visible && primaryTip) { primary.x = primaryTip->x; primary.y = primaryTip->y; }
 				if (primary.visible &&
 					primary.appearance.shape == DrawingCursorShape::EraserSprite)
@@ -38066,12 +38079,23 @@ namespace Inkeys::Drawing::Draw3
 				addFrameDirty(currentLaserParticleBounds);
 			}
 
-			const auto markers = canvasDebugOverlay && window_.QueryCursorPresentation(presentation_.Target().workspace, false) == CursorPresentation::Canvas &&
+			const auto markers = canvasDebugOverlay && !window_.SelectionMode() &&
 				!canvasDebugGpuUnavailable &&
 				canvasDebugOptions_.load(std::memory_order_acquire) == 3u ?
 				canvasDebugOverlay->Markers() : std::span<const CanvasDebug::MarkerView>{};
 			const auto buildFrameOverlays = [&](int64_t tick) {
 				buildDrawingCursorVisuals(tick);
+				// 最终光标位置可能来自平滑视觉热点。先对齐物理像素，再计算脏区和光标块，输入样本仍保留精度。
+				for (auto& cursor : currentCursorVisuals)
+				{
+					cursor.x = std::round(cursor.x);
+					cursor.y = std::round(cursor.y);
+				}
+				for (auto& tip : laserTipVisuals)
+				{
+					tip.dot.x = std::round(tip.dot.x);
+					tip.dot.y = std::round(tip.dot.y);
+				}
 				frameOverlays.Clear();
 				const auto addOverlay = [&](FrameOverlayKind kind, size_t index, RECT bounds)
 				{
