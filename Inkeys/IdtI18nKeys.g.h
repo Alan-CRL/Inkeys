@@ -1223,6 +1223,12 @@ inline constexpr struct I18nKeyRoot
                 const char* Win7dwmUnsupportedFormat = "SettingsUI/Performance/PresentationMode/Win7dwmUnsupportedFormat";
                 const char* Win7dwmAeroRequired = "SettingsUI/Performance/PresentationMode/Win7dwmAeroRequired";
             } PresentationMode{};
+            struct Node__SettingsUI__Performance__WhiteboardPresentationMode
+            {
+                const char* N = "SettingsUI/Performance/WhiteboardPresentationMode/N";
+                const char* Manual = "SettingsUI/Performance/WhiteboardPresentationMode/Manual";
+                const char* DcompUnsupported = "SettingsUI/Performance/WhiteboardPresentationMode/DcompUnsupported";
+            } WhiteboardPresentationMode{};
             struct Node__SettingsUI__Performance__CompositionAlign
             {
                 const char* N = "SettingsUI/Performance/CompositionAlign/N";

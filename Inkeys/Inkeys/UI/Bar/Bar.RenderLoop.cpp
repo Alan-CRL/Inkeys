@@ -2776,7 +2776,11 @@ public:
 		RECT block, std::chrono::steady_clock::duration interval,
 		Inkeys::UI::Bar::HostedBarFrame* hosted);
 	Inkeys::UI::RenderPipeline::FrameResult CompleteExternal(HRESULT hr, bool rasterized = true);
-	std::chrono::steady_clock::time_point NextDue() const { return nextDue_; }
+	std::chrono::steady_clock::time_point NextDue(Inkeys::UI::Bar::HostedBarWake* wake) const
+	{
+		if (wake) *wake = {externalContinuous_, externalHintDeadline_};
+		return nextDue_;
+	}
 	bool HasApplied(const std::shared_ptr<const BarExternalSnapshot>& snapshot,
 		const std::optional<SceneControlFacts>& sceneControls) const noexcept
 	{
@@ -2910,7 +2914,7 @@ private:
 	// 没有下一次统一用 UiNoDeadline（time_point::max()）。
 	std::chrono::steady_clock::time_point nextDue_ = UiNoDeadline, externalHintDeadline_ = UiNoDeadline;
 	RECT externalBlock_{};
-	bool externalPending_ = false, externalRetry_ = true, hostedIdleFrame_ = false;
+	bool externalPending_ = false, externalRetry_ = true, hostedIdleFrame_ = false, externalContinuous_ = false;
 	// 本帧管线计划：修订号（无计划为 0）与是否有像素。主栏块按光栅确认，CompleteExternal 受理或拒收它。
 	std::uint64_t hostedRevision_ = 0;
 	bool hostedPlanHasPixels_ = false;
@@ -7600,12 +7604,14 @@ std::uint32_t BarUISetClass::ExternalPanelMask() const
 	return externalSnapshot ? ExternalSnapshotPanelMask(externalSnapshot->interaction) : 0;
 }
 
-std::chrono::steady_clock::time_point BarUISetClass::ExternalNextDue() const
+std::chrono::steady_clock::time_point BarUISetClass::ExternalNextDue(Inkeys::UI::Bar::HostedBarWake* wake) const
 {
+	if (wake) *wake = {};
 	std::lock_guard lock(externalSnapshotMutex);
+	const auto due = renderCoordinator ? renderCoordinator->NextDue(wake) : UiNoDeadline;
 	if (externalSnapshot && (!renderCoordinator || !renderCoordinator->HasApplied(externalSnapshot, ReadExternalSceneControls(*this))))
 		return std::chrono::steady_clock::time_point::min();
-	return renderCoordinator ? renderCoordinator->NextDue() : UiNoDeadline;
+	return due;
 }
 
 Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal(
@@ -7637,6 +7643,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		|| inputs->panels != applied_->panels || inputs->layoutGeneration != applied_->layoutGeneration
 		|| inputs->zoom != applied_->zoom || inputs->dpiZoom != applied_->dpiZoom);
 	nextDue_ = due;
+	externalContinuous_ = true;
 	// 插件组件有增删或状态变化（没有视觉键登记的结构事实）。
 	bool pluginChanged = false;
 	// 白板取得该块的真实 DC 后进入与布局相同的 DIP 坐标系，绘制结束恢复。
@@ -7729,6 +7736,9 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	BarRenderFrameSnapshot frame;
 	frame.frameTime = context.frameTime;
 	frame.animationDtSeconds = state.animationClock.Tick(frame.frameTime);
+	// 白板合并错过的拍点，活动动画直接采样完整间隔。Tick 仍负责休眠后首帧归零。
+	if (hosted->useActualAnimationElapsed && frame.animationDtSeconds > 0.0)
+		frame.animationDtSeconds = state.animationClock.LastRawElapsedSeconds();
 	frame.ordinal = frameOrdinal_;
 	frame.animationSpeedRate = inputs->animationSpeed;
 	frame.settleAnimations = hosted->settleAnimations;
@@ -8022,7 +8032,12 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExtern
 		const bool recreate = lost || hr == D2DERR_RECREATE_TARGET;
 		(void)decision.CompleteAttempt({ true, false, recreate, 0, {} });
 		if (recreate) state.specTarget.Discard();
-		if (lost) { nextDue_ = UiNoDeadline; return FrameResult::DeviceLost; }
+		if (lost)
+		{
+			nextDue_ = externalHintDeadline_ = UiNoDeadline;
+			externalContinuous_ = false;
+			return FrameResult::DeviceLost;
+		}
 		return FrameResult::Retry;
 	}
 	// 成功：先结束需求决策的这次尝试，再受理计划（顺序反过来出帧需求会被清掉，§7.1 第 5 步）。
@@ -8038,6 +8053,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::CompleteExtern
 	if ((final || hostedIdleFrame_) && !state.presentDecision.ShouldPresent())
 	{
 		state.animationClock.SuspendForIdle();
+		externalContinuous_ = false;
 		nextDue_ = externalHintDeadline_;
 		return nextDue_ != UiNoDeadline ? FrameResult::Continue : FrameResult::Idle;
 	}

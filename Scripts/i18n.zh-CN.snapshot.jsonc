@@ -1220,6 +1220,12 @@
         "Win7dwmUnsupportedFormat": "当前 Windows {0} 系统不支持 Win7dwm，将自动回退至 UpdateLayeredWindow。",
         "Win7dwmAeroRequired": "Win7dwm 仅在开启 Aero 主题时可用，否则将自动回退至 UpdateLayeredWindow。"
       },
+      "WhiteboardPresentationMode":
+      {
+        "N": "白板呈现方式",
+        "Manual": "手动合成",
+        "DcompUnsupported": "当前 Windows 7 系统不支持 DirectComposition，将自动回退至手动合成。"
+      },
       "CompositionAlign":
       {
         "N": "桌面合成时机对齐",

@@ -287,3 +287,20 @@ LayerFinalFrameRequiresAcceptance 覆盖几何、到期、拒收与恢复。`--d
 - `[Draw3Diag][layers]` 行末输出 `d2dTargets=`、`rtvs=`，即上次报告以来的差值。基线在呈现器绑定渲染器时与诊断开启时重取；渲染器换绑导致计数回落时，基线归零。环境切换期间新旧会话共用同一渲染器，旧会话的末次报告可能计入候选会话首帧的创建，这只影响诊断口径。
 - 测试要求：`--draw3-layers-test` 断言对齐临时纹理预热后 RTV 保持同一对象；手动合成预热时新建位图数等于新建块纹理数（单位图），轮换备用纹理的连续重画中两项计数都不增长；原生光标块连续重画不新建 RTV；带 HWND 的 D2D 互操作（`--draw3-renderer-pixel-test`）断言 flip 交换链后备缓冲经 D2D 绘制后仍能 `Resize`；D2D 互操作自检断言后备缓冲位图同代次命中、`D2DERR_RECREATE_TARGET` 后恰好重建一次；状态指示器离屏自检（`--bar-eraser-offscreen-test`）断言布局不变的连续帧 `drawObjectsCreated_` 不增长，主按钮平移后沿用缓存的绘制与清空缓存重画逐像素一致。
 - DComp 路径每次更新仍新建 1 张位图（光标图集分支为 1 个 RTV），这是接口约定所致的预期结果，不算回归。
+
+## 白板控件帧节拍诊断
+
+### 范围与入口
+
+涉及白板控件的 Draw3 期限、候选或呈现统计时适用。Draw3 启动时读取 `INKEYS_WHITEBOARD_PACING=1`。统计由绘制线程持有，使用 QPC 毫秒和固定大小的数值采样，`ReportWhiteboardPacing(double nowMs, bool flush)` 约每秒汇总 `[WhiteboardPacing]`，退出或重建时可刷新。诊断关闭时跳过新增计时和日志。
+
+### 字段与边界
+
+- `deadlineWakeSamples` 和 `maxDeadlineLateMs` 采集确实选中控件期限且自然超时的等待。输入提前唤醒、判断时已到期及其他期限唤醒不计入。零样本表示本窗口没有观测到符合条件的等待。
+- `inkBatchAdmissionMs` 是候选从到期到开始准备的历时。`inkBatchWorkMs` 是同一轮整批准备的耗时。`inkBatchPlanMs`、`inkBatchRasterMs` 与 `inkBatchMaxTileRasterMs` 是实际工作中的细项，块光栅为 CPU 侧历时并包含 surface 或纹理准备。`inkBatchSubmitMs` 是就绪到受理的历时。
+- `inkUiGapSamples` 只取同一次接触内相邻、确有画面变化的 UI 受理，覆盖独立提交与随画布合成提交。对应的最长间隔和阶段记录通过 `worstInkUiRevision` 关联。空批次跳过，接触结束断开间隔链，报告窗口切换保留同一次接触的前次受理。
+- `canvasGapP95Ms`、`canvasGapP99Ms` 取同一次接触内的成功画布提交。`firstCanvasLag*` 从 Draw3 识别接触开始计时。分位数按每个报告窗口的 1 ms 固定桶估算，超过 128 ms 的尾桶使用实测最大值作上界。应用受理与屏幕显示是不同测量点。
+
+### 验证与判读
+
+无窗口 `--composition-clock-only` 覆盖整批准备计时、空批次排除、接触边界、最慢接触内候选和有限分位桶。开启诊断时按同一输入对照画布与 UI；读取同一修订的阶段数据。候选失败或取消走原回收路径，阶段累计可进入当前窗口，失败或未受理的候选不进入可见 UI 间隔。接触内性能验收使用 `inkUiGap*` 与样本数，`maxUiGapMs` 仅作辅助排查，跨窗口相邻受理可能横跨空闲。准备耗时可结合 `inkBatchMaxTileRasterMs` 判断单块成本。

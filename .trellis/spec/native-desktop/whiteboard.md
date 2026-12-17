@@ -310,7 +310,7 @@ Correct：实际当前页主题生成完整token；有效样式应用确认匹�
 #### 3.7 首次 DComp 建链失败
 
 - 首次进入按 `ProductHost().InitialWhiteboardRoute()` 决定是否带 `WS_EX_NOREDIRECTIONBITMAP` 建窗。DComp 建链失败时 Draw3 回滚 A，并在回执里带 `RecreateWithoutRedirectionStyle`。协调器先完成回滚 A，注销并销毁这个窗口，记录旧事务的回滚事件，再用不带该样式的普通窗口和**新的事务 ID** 重走隐藏建窗与进入。
-- 普通窗口上的 HWND flip 或 Win7 链也失败时，回滚后留在原环境并发布失败通知，不进入白板。
+- 普通窗口在 Win8+ 上使用 HWND flip。选择手动合成时先尝试 Sequential，失败再试 HWND flip。Win7 只尝试 Sequential。普通窗口的候选用尽后回滚并留在原环境，发布失败通知。
 
 #### 3.8 日志
 
@@ -432,7 +432,7 @@ Correct：`恢复返回重建请求 → 挂起呈现与新输入、结算已接�
 - `Draw3.Background.cppm`（模块 `Inkeys.Drawing.Draw3.background`）：`BackgroundKind{Solid, Pattern, Media}`；`BackgroundRenderContext::{Solid(rgb, dirty), Pattern(theme, viewport, dirty)}`；`BackgroundSource::{Kind, WorldBounds, Revision, Render}`；`BackgroundStack{sources[4], count}::{RenderUnder(context, viewport, dirty), Revisions()}`；`WhiteboardBackground::{SetTheme, Stack}`。
 - `InkRenderer::DrawBackgroundStackUnder(stack, viewport, dpiScale, dirty)`、`DrawWhiteboardSolidUnder(rgb, dirty)`、`DrawWhiteboardPatternUnder(params, dirty)`；`Draw3.WhiteboardPattern.h` 的 `MakeWhiteboardPatternParams`、`WhiteboardPatternPhase`、`EnumerateWhiteboardPatternPrimitives`。
 - `DrawingController::CompositeFinalRegions(rects, orderLiveOverStable, placeholder)`；`CanvasFrameTraits::background`（`CanvasBackground::Stack` 表示当前页有背景栈）；`ResolveCanvasFrameTraits(workspace, hasBackgroundStack)`。
-- 选路：`Targets::WhiteboardRoute{Composition, HwndFlip, Win7Sequential, Unavailable, RecreateWithoutRedirectionStyle}`；`SelectWhiteboardRoute(flipPlatform, compositionAvailable)`；`CreateWhiteboardRoute(initial, noRedirectionBitmap, tryCreate)`；`ProbeWhiteboardRoute(graphics)`；`TransparentPresentationController::WhiteboardRouteResult()`；`TargetPresentationKind::OpaqueWindow`；`TransparentPresentMode::{OpaqueHwndFlip, OpaqueWin7Sequential}`。
+- 选路：`Targets::WhiteboardRoute{Composition, HwndFlip, Win7Sequential, Unavailable, RecreateWithoutRedirectionStyle}`；`SelectWhiteboardRoute(flipPlatform, compositionAvailable)`；`CreateWhiteboardRoute(initial, noRedirectionBitmap, flipPlatform, tryCreate)`；`ProbeWhiteboardRoute(graphics)`；`TransparentPresentationController::WhiteboardRouteResult()`；`TargetPresentationKind::OpaqueWindow`；`TransparentPresentMode::{OpaqueHwndFlip, OpaqueWin7Sequential}`。
 
 ### 3. Contracts
 
@@ -459,16 +459,16 @@ Correct：`恢复返回重建请求 → 挂起呈现与新输入、结算已接�
 
 #### 3.4 白板链选路
 
-白板链与桌面透明后端分开探测；DComp 可用性的探测不依赖已有 HWND。
+白板链与桌面透明后端分开探测。性能页“白板呈现方式”重启生效。自动和 DirectComposition 采用相同选路，Win8+ 手选 DirectComposition 回退时在画布初始化信息中提示，Win7 手选时在设置行上方提示。手动合成跳过白板 DComp 探测，直接以普通窗口尝试 Sequential。
 
 | 环境（选路结果） | 窗口 | 交换链 | waitable | 相位来源 | 上层合成 | 平移 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Win8+，DComp 可用（`Composition`） | 带 `WS_EX_NOREDIRECTIONBITMAP` | composition 链，`B8G8R8A8_UNORM`、`FLIP_SEQUENTIAL`、2 缓冲、`DXGI_SCALING_STRETCH`、alpha `IGNORE` | 沿用画布 waitable 策略，只约束画布 | `IDCompositionDevice::GetFrameStatistics` | DComp 子 visual | 滚动矩形增量 |
-| Win8+，DComp 不可用或失败（`HwndFlip`） | 不带该样式 | HWND 链，`FLIP_SEQUENTIAL`、2 缓冲、`DXGI_SCALING_NONE`、alpha `IGNORE` | 无 | DWM 合成时序 | 手动合成，`cleanCanvas` 常驻 | 整帧 |
-| Win7（`Win7Sequential`） | 普通 | HWND 链，`SEQUENTIAL`、单缓冲、`DXGI_SCALING_STRETCH`、alpha `UNSPECIFIED` | 无 | Aero 用 DWM 合成时序；Basic 没有 DWM 合成，只按帧节拍 | 手动合成，`cleanCanvas` 常驻 | 整帧 |
+| Win8+，DComp 不可用或失败，或手动合成的 Sequential 失败（`HwndFlip`） | 不带该样式 | HWND 链，`FLIP_SEQUENTIAL`、2 缓冲、`DXGI_SCALING_NONE`、alpha `IGNORE` | 无 | DWM 合成时序 | 手动合成，`cleanCanvas` 常驻 | 整帧 |
+| Win7，或 Win8+ 选择手动合成（`Win7Sequential`） | 普通 | HWND 链，`SEQUENTIAL`、单缓冲、`DXGI_SCALING_STRETCH`、alpha `UNSPECIFIED` | 无 | Aero 用 DWM 合成时序；Basic 没有 DWM 合成，只按帧节拍 | 手动合成，`cleanCanvas` 常驻 | 整帧 |
 | 以上都失败（`Unavailable`） | — | — | — | — | — | 留在原环境并提示 |
 
-- 带 `WS_EX_NOREDIRECTIONBITMAP` 的窗口只尝试 composition 链，失败时返回 `RecreateWithoutRedirectionStyle`，由产品换窗（首次进入见“独立白板窗口与环境切换”3.7，运行期见“运行期重建白板窗口”）。普通窗口按平台走 HWND flip 或 Win7 链，失败返回 `Unavailable`。
+- 带 `WS_EX_NOREDIRECTIONBITMAP` 的窗口只尝试 composition 链，失败时返回 `RecreateWithoutRedirectionStyle`，由产品换窗（首次进入见“独立白板窗口与环境切换”3.7，运行期见“运行期重建白板窗口”）。普通窗口在 Win8+ 上按设置选择 HWND flip 或 Sequential，Sequential 失败还会尝试 HWND flip。Win7 的 Sequential 失败返回 `Unavailable`。运行期 DComp 故障换窗仍走 HWND flip。
 - 白板目标是 `TargetPresentationKind::OpaqueWindow`，只有主画布输出，没有辅助选择输出，不建辅助 presenter、ULW DIB、staging 与异步读回。白板会话纳入每目标会话管理、DComp 退休、设备恢复与表面字节计量。
 - 手动链（HWND flip、Win7）：`cleanCanvas` 在白板期间常驻，离开白板即释放。每次提交先从 `cleanCanvas` 恢复实际提交的区域，再合成上层。平移整帧，不用滚动矩形。
 - HWND flip 的两个缓冲各自累计欠更新区域：每帧的损伤并入两个缓冲的待补集合，实际提交的是当前缓冲累计的全部区域；只有提交成功才清空当前缓冲的累计并轮换，被遮挡或被拒收时两份都保留。Resize 后清除旧尺寸的损伤并要求整帧。
@@ -537,13 +537,13 @@ Correct：`解析墨迹 → 同一渲染目标上按同一视口垫背景栈（�
 #### 3.1 块划分与批次
 
 - 控件层是 `WholeBatch`：一块放主栏实例（本体、弹出面板、提示、取色器画在同一块，沿用原绘制顺序与 `COPY` 擦除，外框取并集）；左、右翻页各一块。右翻页隐藏时只有两块。首块另带 `mainBarHitVersion` 与 `mainBarBody`（主栏本体的客户区范围），形状编辑的避让障碍只读 `mainBarBody`，不读并集外框。
-- `Prepare` 只登记待画块并置层时钟，以独立准入信号 `PresentationLayer::advanceRequested` 申请批次（不预标 `redraw`）：`LayerChanged` 在它为真时为真，`UpdateSleepFrames` 视其为活动，准入估算按全部块（同一可见性过滤，与墨迹优先预算等价），`beginControlsBatch` 条件为 `advanceRequested || 有脏块`。信号在 `BeginBatch` 首行（冻结判断之前）、`stageControls` 冻结/最小化分支、`Prepare` 冻结分支、隐藏（选区 ULW）取消处清除；`BeginBatch` 未成批时保留到下一轮重试，取消候选不清它。预算准入后 `BeginBatch` 才把主栏外部帧与两侧翻页各推进一次、确定包络，再**三块各自**判定是否重画与块局部损伤（`LayerTile::partial`／`damage`）：主栏取宿主外部帧经 UI3 表面帧管线（`ui3-layers.md` §7.1）给出的 `HostedBarFrame::damage`（无计划时为空、非整块）；翻页取 `WhiteboardPages::Plan(side, settleAnimations, debug, &final)`：两侧翻页场景各自内置 UI3 表面帧管线（与 PPT 翻页窗口同一 `BarPageSurface` 管线，声明 `ownsDebugOverlay`、无保活像素），定格帧 `RequireFull`，其余由 `TakeFrameFacts → Classify` 分类，出帧时 `BeginFramePlan → ResolveBusiness → ResolvePresent` 给出块局部损伤、整块位（跟踪器解析整块或空损伤兜底）与修订号，不出帧时为空、非整块；宿主不再写“动画中无登记即整块”之类的规则。主栏动画不连带重画翻页，翻页加载转圈不连带重画主栏。每轮只推进一次，不跨轮按块重放同一版本；`SnapshotTiles` 不用于白板控件。
+- `Prepare` 只登记待画块并置层时钟，以独立准入信号 `PresentationLayer::advanceRequested` 申请批次（不预标 `redraw`）：`LayerChanged` 在它为真时为真，`UpdateSleepFrames` 视其为活动，`beginControlsBatch` 条件为 `advanceRequested || 有脏块`。信号在 `BeginBatch` 首行（冻结判断之前）、`stageControls` 冻结/最小化分支、`Prepare` 冻结分支、隐藏（选区 ULW）取消处清除；`BeginBatch` 未成批时保留到下一轮重试，取消候选不清它。到期时 `BeginBatch` 才把主栏外部帧与两侧翻页各推进一次、确定包络，再**三块各自**判定是否重画与块局部损伤（`LayerTile::partial`／`damage`）：主栏取宿主外部帧经 UI3 表面帧管线（`ui3-layers.md` §7.1）给出的 `HostedBarFrame::damage`（无计划时为空、非整块）；翻页取 `WhiteboardPages::Plan(side, settleAnimations, debug, &final)`：两侧翻页场景各自内置 UI3 表面帧管线（与 PPT 翻页窗口同一 `BarPageSurface` 管线，声明 `ownsDebugOverlay`、无保活像素），定格帧 `RequireFull`，其余由 `TakeFrameFacts → Classify` 分类，出帧时 `BeginFramePlan → ResolveBusiness → ResolvePresent` 给出块局部损伤、整块位（跟踪器解析整块或空损伤兜底）与修订号，不出帧时为空、非整块；宿主不再写“动画中无登记即整块”之类的规则。主栏动画不连带重画翻页，翻页加载转圈不连带重画主栏。每轮只推进一次，不跨轮按块重放同一版本；`SnapshotTiles` 不用于白板控件。
 - 主栏块按光栅确认（`ui3-layers.md` §7.1 的 Draw3 五条合同）：`DrawEnded(0, hr)` 成功受理本帧计划、失败拒收；块无需光栅时 Draw3 以 `controlsDrawEnded(j, S_FALSE)` 告知宿主，主栏外部帧**立即**按空批次收尾（`CompleteExternalFrame(S_OK, false, rasterized = false)`：推进登记表、末帧锁存与休眠，不调用 `NotifyExternalEndDraw`）；光栅前取消、层表拒收、准备或容量失败经 `Discard` 按 `E_FAIL` 拒收。三块都无需光栅的批次仍因 `mainBarHitVersion` 变化而提交，命中在层表受理时发布并排下一帧。
 - 翻页块同样按光栅确认：`WhiteboardPages::DrawEnded(side, hr)` 在有打开的计划时，成功（含 `S_FALSE` 的空计划）先 `SurfacePresentDecision::CompleteAttempt(成功)` 再 `Accept(修订)`；失败或“有像素却未光栅”拒收（整块重试）；没有打开的计划时只通知外部目标、无其他副作用。`Accept(side)`（层表受理）只提交命中与面板几何（`AcceptBatchHitLayout`），不确认登记表与损伤；`Discard(side)` 拒收打开的计划；`Withdraw(side)` 作废在途计划并 `RequireFull`（再次显示的首帧整块）；`ReleaseDeviceResources` 作废在途计划。`NextDue(side)` 在管线仍有出帧需求（整块重试、开帧后提出的整块、末帧）时返回当前时刻，宿主受理后据此排下一批。
 - 调试框：红框 = 该块纹理**实际重画**的范围（Draw3 光栅时随纹理内容记下 `SurfaceContent::mark`：整块退化为整块，历史合并为并集；局部重画后变小是预期）。DComp 光栅时把框画进纹理，手动合成在合成时按当前纹理的 `mark` 画框，两条路径一致。没有光栅的块保留上一次的框（与桌面主栏、PPT 翻页各为独立窗口时一样，不因相邻块重画而擦除），末帧重涂为绿框；蓝框沿纹理容量。宿主报告的 `debug.damage` 只参与变化判定（末帧无新损伤时作为重涂范围）。三块的末帧各自取自己管线的锁存（Q-D3 A）：主栏块取 `HostedBarFrame::finalFrame`，翻页块取本块 `Plan` 给出的末帧（定格帧、末帧锁存待呈现或本帧无活动）；各块报告本批损伤，无光栅时沿用该块已提交的框，宿主不自记框、不做联合末帧判定（宿主图与翻页场景都声明 `ownsDebugOverlay`，管线不出框）。调试开启时各块绿框出现的时机可以不同。
 - 状态指示器只附着在主按钮上（策略 `showMainButton`）：白板没有主按钮，不显示；指示状态保留在全局队列，回到桌面主栏后再出现。
 - 块有未受理的光栅（预绘候选被取消或拒收）时，Draw3 即使本批没有新损伤也强制重画该块（`RasterCarryPending`），手动合成同时把它计入输出损伤；否则 UI 侧已按光栅确认的损伤会在屏上丢失。
-- 状态变化批次（解冻首批、样式变化、面板收起、右翻页撤下、菜单变化）设 `withdrawingHit`，不受普通光栅预算延后；其余连续动画按预算与 50 ms 保底推进。
+- 状态变化批次（解冻首批、样式变化、面板收起、右翻页撤下、菜单变化）用 `withdrawingHit` 保留旧命中退出语义。白板控件有推进需求即准入。连续动画按界面 30／60 FPS 的绝对期限调度，按真实经过的时间推进。DComp 画布轮次先提交墨迹，再单独提交控件；层表需要整树重建时（如上次提交被拒）不拆分，控件随画布整批受理。手动合成在呈现前准备控件，与画布一起提交。画布未到期时沿用仅上层轮次。
 - 渲染图由绘制线程独占；交互 worker 只发布不可变 CPU 快照，绘制线程在锁外光栅化。
 - 受理后用 `ExternalNextDue()` 与两侧翻页的下一期限写入控件层时钟；都没有期限时层休眠。
 - 块容量：主栏块按桌面主栏视口规则（`CapacityPolicy::Viewport`）——外部帧在测量前先 `SyncMainBarPanelInheritance`，再调用与桌面共用的 `PredictMainBarAnimationEnvelope(..., desktop = nullptr)`，`HostedBarFrame::reserve` = `bounds` ∪ 预测包络（仅动画中），`animating` = 活动且非 settle；宿主把 `reserve` 的尺寸写入 `capacityReserve`，动画中只扩，末帧贴合 `bounds`。翻页块用 `Dynamic`。

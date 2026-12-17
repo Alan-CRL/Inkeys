@@ -134,7 +134,7 @@ namespace Inkeys::Drawing::Draw3::Targets
 	}
 
 	template<class TryCreate>
-	WhiteboardRoute CreateWhiteboardRoute(WhiteboardRoute initial, bool noRedirectionBitmap, TryCreate&& tryCreate)
+	WhiteboardRoute CreateWhiteboardRoute(WhiteboardRoute initial, bool noRedirectionBitmap, bool flipPlatform, TryCreate&& tryCreate)
 	{
 		if (noRedirectionBitmap)
 		{
@@ -142,8 +142,12 @@ namespace Inkeys::Drawing::Draw3::Targets
 			if (initial == WhiteboardRoute::Composition && tryCreate(initial)) return initial;
 			return WhiteboardRoute::RecreateWithoutRedirectionStyle;
 		}
-		const auto hwndRoute = initial == WhiteboardRoute::Win7Sequential ? initial : WhiteboardRoute::HwndFlip;
-		return tryCreate(hwndRoute) ? hwndRoute : WhiteboardRoute::Unavailable;
+		if (initial == WhiteboardRoute::Win7Sequential)
+		{
+			if (tryCreate(initial)) return initial;
+			if (!flipPlatform) return WhiteboardRoute::Unavailable;
+		}
+		return tryCreate(WhiteboardRoute::HwndFlip) ? WhiteboardRoute::HwndFlip : WhiteboardRoute::Unavailable;
 	}
 
 	enum class TargetPresentationKind { TransparentOverlay, OpaqueWindow };

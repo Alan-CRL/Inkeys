@@ -1220,6 +1220,12 @@
         "Win7dwmUnsupportedFormat": "Windows {0} không hỗ trợ Win7dwm. UpdateLayeredWindow sẽ được dùng tự động.",
         "Win7dwmAeroRequired": "Win7dwm chỉ khả dụng khi bật chủ đề Aero. Nếu không, UpdateLayeredWindow sẽ được dùng tự động."
       },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Phương thức hiển thị bảng trắng",
+        "Manual": "Tổng hợp thủ công",
+        "DcompUnsupported": "Windows 7 không hỗ trợ DirectComposition. Chế độ tổng hợp thủ công sẽ được dùng tự động."
+      },
       "CompositionAlign":
       {
         "N": "Đồng bộ thời điểm tổng hợp màn hình",

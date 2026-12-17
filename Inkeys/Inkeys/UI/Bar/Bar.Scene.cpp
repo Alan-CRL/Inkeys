@@ -813,7 +813,10 @@ namespace Inkeys::UI::Bar
 			Inkeys::UI::RenderPipeline::FrameStageTimer timer(Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics(),
 				Inkeys::UI::RenderPipeline::FrameStage::AdvanceAnimationsAndDeriveLayout);
 			if(!frameSeen){animationClock.Rebase(now);frameSeen=true;}
-			const double dt=animationClock.Tick(now);previousFrame=now;
+			double dt=animationClock.Tick(now);previousFrame=now;
+			// 白板活动帧按真实间隔推进。休眠后的首帧从新动效的起点采样。
+			if (lightingDomain == LightingDomain::Whiteboard && dt > 0.0)
+				dt = active || fontPending || indicator.NeedsFrames(indicatorAnimations) ? animationClock.LastRawElapsedSeconds() : 0.0;
 			if(auto* diagnostics=Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics()){
 				diagnostics->rawDtSeconds=animationClock.LastRawElapsedSeconds();diagnostics->animationDtSeconds=dt;
 			}

@@ -4161,8 +4161,13 @@ namespace Inkeys::UI::PageControl
 		// 本块末帧锁存尚未受理（最后一拍活动帧受理后锁存复位、需求已清）：末帧只在下一次 Classify 判定，
 		// 必须再申请一个批次（通常为空计划 S_FALSE）让本块受理自己的末帧（Q-D3/Q-D4）；受理后锁存已呈现，回到无期限。
 		if (scene.PresentDecision().ShouldPresent() || !scene.Frame().debug.sleepLatch.IsPresented()) return now;
-		return scene.AnimationActive() || scene.LoadingIndicatorAnimationActive(settleAnimations) ?
-			now : (std::min)(scene.LoadingIndicatorDeadline(), impl_->delay.Pending() ? impl_->delay.deadline : Time::max());
+		return scene.AnimationActive() || scene.LoadingIndicatorAnimationActive(settleAnimations) ? now : BusinessDeadline(side);
+	}
+
+	WhiteboardPages::Time WhiteboardPages::BusinessDeadline(unsigned side) const
+	{
+		return (std::min)(impl_->sides[side].scene.LoadingIndicatorDeadline(),
+			impl_->delay.Pending() ? impl_->delay.deadline : Time::max());
 	}
 
 	void WhiteboardPages::Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks& callbacks)

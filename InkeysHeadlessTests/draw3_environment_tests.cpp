@@ -1112,12 +1112,17 @@ namespace
 		using enum WhiteboardRoute;
 		WhiteboardRoute attempted = Unavailable;
 		int attempts = 0;
-		auto create = [&](bool flip, bool composition, bool styled, bool succeeds)
+		auto create = [&](bool flip, bool composition, bool styled, bool succeeds,
+			bool forceSequential = false, bool sequentialFails = false)
 		{
 			attempted = Unavailable;
 			attempts = 0;
-			return CreateWhiteboardRoute(SelectWhiteboardRoute(flip, composition), styled,
-				[&](WhiteboardRoute route) { ++attempts; attempted = route; return succeeds; });
+			return CreateWhiteboardRoute(SelectWhiteboardRoute(flip && !forceSequential, composition), styled, flip,
+				[&](WhiteboardRoute route) {
+					++attempts;
+					attempted = route;
+					return succeeds && !(sequentialFails && route == Win7Sequential);
+				});
 		};
 		if (create(true, true, true, true) != Composition || attempted != Composition || attempts != 1 ||
 			create(true, true, true, false) != RecreateWithoutRedirectionStyle || attempted != Composition ||
@@ -1125,8 +1130,11 @@ namespace
 		if (create(true, false, false, true) != HwndFlip || attempted != HwndFlip ||
 			create(true, true, false, true) != HwndFlip || attempted != HwndFlip ||
 			create(true, false, false, false) != Unavailable || attempted != HwndFlip) return false;
-		return create(false, false, false, true) == Win7Sequential && attempted == Win7Sequential &&
-			create(false, false, false, false) == Unavailable && attempted == Win7Sequential;
+		return create(false, false, false, true) == Win7Sequential && attempted == Win7Sequential && attempts == 1 &&
+			create(false, false, false, false) == Unavailable && attempted == Win7Sequential && attempts == 1 &&
+			create(true, true, false, true, true) == Win7Sequential && attempted == Win7Sequential && attempts == 1 &&
+			create(true, true, false, true, true, true) == HwndFlip && attempted == HwndFlip && attempts == 2 &&
+			create(true, true, false, false, true) == Unavailable && attempted == HwndFlip && attempts == 2;
 	}
 
 	bool WhiteboardRecreationRequestIsGenerationScoped()

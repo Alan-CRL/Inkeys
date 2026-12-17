@@ -12,12 +12,14 @@
 #include <chrono>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include "../../Input/UiPointerInput.h"
 #include <tuple>
 
 import Inkeys.Drawing.Draw3.environments;
 import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Drawing.Draw3.diagnostics;
 import Inkeys.Other.Config;
 import Inkeys.Display;
 import Inkeys.UI.Bar;
@@ -33,6 +35,7 @@ namespace Inkeys::Drawing::Draw3
 	namespace Page = Inkeys::UI::PageControl;
 	namespace Pipeline = Inkeys::UI::RenderPipeline;
 	using Clock = std::chrono::steady_clock;
+	constexpr double NoControlsDeadline = std::numeric_limits<double>::infinity();
 
 	static double WhiteboardUiScale(double dpi, BarSizeMode sizeMode)
 	{
@@ -95,7 +98,21 @@ namespace Inkeys::Drawing::Draw3
 		std::uint32_t rgb = 0, acceptedPanels = 0, candidatePanels = 0;
 		std::uint64_t generation = 0;
 		Clock::time_point time{};
-		Clock::duration interval{};
+		double intervalMs = 1000.0 / 60.0;
+		double animationDueMs = NoControlsDeadline, businessDueMs = NoControlsDeadline;
+
+		void UpdateInterval()
+		{
+			const double interval = 1000.0 / (Inkeys::config.UI.FrameRate.load() == 30 ? 30 : 60);
+			// 从上一拍的名义期限重算，悬停、加载等业务期限不随档位偏移。
+			animationDueMs += interval - intervalMs;
+			intervalMs = interval;
+		}
+
+		void ResetDeadlines()
+		{
+			animationDueMs = businessDueMs = NoControlsDeadline;
+		}
 		PresentationTarget* target = nullptr;
 		std::function<bool(POINT)> lastHit;
 		POINT committedOrigin{}, committedTranslation{};
@@ -331,6 +348,9 @@ namespace Inkeys::Drawing::Draw3
 	void WhiteboardControlsHost::CanvasContactStarted()
 	{
 		auto& s = *state_;
+		// 画布起笔在绘制线程到达，主栏状态交给当前注册的交互 worker 更新。
+		if (s.input && !s.retiringInput) s.input->NotifyCanvasContactStarted();
+		DismissPageMenu();
 		s.lightGate.ContactStarted(s.lightOver);
 		if (!s.lightClient) return;
 		s.lightClient.reset();
@@ -402,6 +422,7 @@ namespace Inkeys::Drawing::Draw3
 			Discard();
 			s.pages.DismissMenu();
 			s.frozen = true;
+			s.ResetDeadlines();
 			s.settleAnimations = true;
 			s.lightClient.reset();
 			s.dirty = true;
@@ -436,6 +457,7 @@ namespace Inkeys::Drawing::Draw3
 	void WhiteboardControlsHost::Invalidate()
 	{
 		Discard();
+		state_->ResetDeadlines();
 		state_->owner->DiscardHostedDevice();
 		state_->pages.ReleaseDeviceResources();
 	}
@@ -443,6 +465,7 @@ namespace Inkeys::Drawing::Draw3
 	void WhiteboardControlsHost::Withdraw()
 	{
 		auto& s = *state_;
+		s.ResetDeadlines();
 		s.owner->WithdrawExternalHits();
 		s.pages.Withdraw(0);
 		s.pages.Withdraw(1);
@@ -484,11 +507,19 @@ namespace Inkeys::Drawing::Draw3
 		const bool changed = Changed(client,dpi,current,total,switching,rgb,pattern,unsaved,generation)
 			|| s.clientOrigin.x != clientOrigin.x || s.clientOrigin.y != clientOrigin.y;
 		s.clientOrigin = clientOrigin;
+		if (!s.frozen && !s.staged && layer.clock.active)
+		{
+			s.UpdateInterval();
+			layer.clock.nextDue = (std::min)(s.animationDueMs, s.businessDueMs);
+		}
 		if (!changed && (s.staged || !layer.clock.active || !layer.clock.Due(nowMs))) return;
-		s.nowMs = nowMs;
-		s.time = Clock::now();
-		s.interval = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(
-			1.0 / (Inkeys::config.UI.FrameRate.load() == 30 ? 30 : 60)));
+		auto* pacing = s.target ? &s.target->upperLayers.whiteboardPacing : nullptr;
+		if (pacing && pacing->enabled && !s.frozen && !pacing->pending.dueMs)
+		{
+			if (!layer.clock.active) pacing->previousUiMs = 0;
+			pacing->pending = {};
+			pacing->pending.dueMs = !changed && layer.clock.active ? layer.clock.nextDue : nowMs;
+		}
 		s.client = client;
 		s.dpi = dpi;
 		s.zoom = WhiteboardUiScale(dpi, s.frame.sizeMode);
@@ -499,8 +530,8 @@ namespace Inkeys::Drawing::Draw3
 		s.pageRevision = s.pages.Revision();
 		s.staged = true;
 		s.dirty = false;
+		if (changed || !layer.clock.active) layer.clock.nextDue = nowMs;
 		layer.clock.active = true;
-		layer.clock.nextDue = nowMs;
 		if (s.frozen)
 		{
 			layer.advanceRequested = false;
@@ -586,10 +617,10 @@ namespace Inkeys::Drawing::Draw3
 		// 准入信号在开批次时消耗；冻结时同样清除，避免层一直判定变化而不休眠。
 		layer.advanceRequested = false;
 		if (s.frozen) return true;
-		// 准入前可因墨迹优先顺延几十毫秒，推进和续帧均以实际开始本批的时刻为准。
-		const auto admitted = Clock::now();
-		s.nowMs += std::chrono::duration<double,std::milli>(admitted - s.time).count();
-		s.time = admitted;
+		// 准入可能晚于名义期限，动画按实际经过的时间推进，期限仍沿原节拍递增。
+		s.time = Clock::now();
+		s.nowMs = GetQpcTimeMilliseconds();
+		s.UpdateInterval();
 		s.staged = true;
 		const RECT client{0,0,s.client.cx,s.client.cy};
 		s.frame = {};
@@ -608,13 +639,15 @@ namespace Inkeys::Drawing::Draw3
 		s.frame.uiScale = s.zoom;
 		s.frame.resolveUiScale = WhiteboardUiScale;
 		s.frame.settleAnimations = s.settleAnimations;
+		s.frame.useActualAnimationElapsed = true;
 		Pipeline::FrameContext context{};
 		context.frameTime = s.time;
 		// 调用前就把主栏计划记为未收尾：协调器在置在途之后仍可能抛异常（如命中候选分配失败），
 		// Draw3 捕获后经 Discard 拒收，才能收尾已打开的计划；否则之后每次开帧都返回 Retry。
 		// 没有打开计划时（未成批、在开计划前抛出）协调器的收尾无副作用。
 		s.barCompleted = false;
-		if (s.owner->RenderExternalFrame(context, client, s.interval, &s.frame) != Pipeline::FrameResult::Continue)
+		const auto interval = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(s.intervalMs));
+		if (s.owner->RenderExternalFrame(context, client, interval, &s.frame) != Pipeline::FrameResult::Continue)
 		{
 			s.barCompleted = true;
 			// 未成批：推进需求保留到真正开批次（与原先预标 redraw 未被改写时相同，下一轮重试）。
@@ -769,19 +802,39 @@ namespace Inkeys::Drawing::Draw3
 			const POINT screen{p.x + origin.x, p.y + origin.y};
 			return (bar && bar(p)) || (left && left(screen)) || (right && right(screen));
 		};
-		auto due = s.owner->ExternalNextDue();
-		const auto pageDue = [&](unsigned side) {
-			auto next = s.pages.NextDue(side,s.time,s.frame.settleAnimations);
-			return next <= s.time ? s.time + s.interval : next;
+		Bar::HostedBarWake barWake;
+		const auto barDue = s.owner->ExternalNextDue(&barWake);
+		auto businessDue = barDue == Clock::time_point::min() ? barDue : barWake.businessDeadline;
+		bool continuous = barWake.continuous;
+		const auto collectPageWake = [&](unsigned side) {
+			continuous |= s.pages.NextDue(side, s.time, s.frame.settleAnimations) == s.time;
+			businessDue = (std::min)(businessDue, s.pages.BusinessDeadline(side));
 		};
-		due = (std::min)(due, pageDue(0));
-		if (s.showRight) due = (std::min)(due, pageDue(1));
+		collectPageWake(0);
+		if (s.showRight) collectPageWake(1);
 		s.settleAnimations = false;
-		if (due != Clock::time_point::max())
+
+		const double acceptedMs = GetQpcTimeMilliseconds();
+		s.UpdateInterval();
+		if (!continuous) s.animationDueMs = NoControlsDeadline;
+		else
 		{
-			layer.clock.active = true;
-			layer.clock.nextDue = s.nowMs + (due <= s.time ? 0 : std::chrono::duration<double,std::milli>(due-s.time).count());
+			if (s.animationDueMs == NoControlsDeadline)
+				s.animationDueMs = s.nowMs + s.intervalMs;
+			// 只取下一拍，越过受理时已经错过的期限，避免迟到后补交旧帧。
+			if (s.animationDueMs <= acceptedMs)
+			{
+				const double skipped = std::floor((acceptedMs - s.animationDueMs) / s.intervalMs) + 1;
+				s.animationDueMs += skipped * s.intervalMs;
+				if (s.animationDueMs <= acceptedMs) s.animationDueMs += s.intervalMs;
+			}
 		}
+		s.businessDueMs = NoControlsDeadline;
+		if (businessDue != Clock::time_point::max())
+			s.businessDueMs = businessDue <= s.time ? s.nowMs :
+				s.nowMs + std::chrono::duration<double, std::milli>(businessDue - s.time).count();
+		layer.clock.nextDue = (std::min)(s.animationDueMs, s.businessDueMs);
+		layer.clock.active = layer.clock.nextDue != NoControlsDeadline;
 	}
 
 	void WhiteboardControlsHost::RequestDrawPanel(bool open)

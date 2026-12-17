@@ -109,6 +109,7 @@ export namespace Inkeys
 	}
 
 	enum class Draw3PresentationPreference { Automatic, DirectComposition, Win7Dwm, Ulw };
+	enum class Draw3WhiteboardPresentationPreference { Automatic, DirectComposition, Manual };
 	enum class Draw3InputPreference { Automatic, RealTimeStylus, Pointer, MouseCompatibility };
 	// 自动 / 硬件加速 / 兼容一：硬件优先、失败回退 WARP；兼容一另对硬件设备强制兼容上传；软件加速：直接使用 WARP。
 	// 存储值固定：兼容一追加为 3，下拉显示顺序由设置页映射（自动/硬件/兼容一/软件）。
@@ -771,6 +772,7 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, InterruptedStrokeReconnectPenTail, true) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, TouchContactAreaAssistance, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, PresentationMode, static_cast<int>(Draw3PresentationPreference::Automatic)) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, WhiteboardPresentationMode, static_cast<int>(Draw3WhiteboardPresentationPreference::Automatic)) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, InputMode, static_cast<int>(Draw3InputPreference::Automatic)) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, RenderAcceleration, static_cast<int>(Draw3RenderAccelerationPreference::Automatic)) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, AdapterPreference, static_cast<int>(Draw3AdapterPreference::Automatic)) \

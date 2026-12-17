@@ -91,6 +91,11 @@ namespace Inkeys::Drawing::Draw3
 		POINT consumedPosition{};
 		std::uint64_t consumedSequence = 0;
 		unsigned sliderState = 0;
+		// 只在白板并发自检的测量窗口采样，读写沿用探针的互斥量。
+		unsigned deferredAttempts = 0, normalBatches = 0, guaranteeBatches = 0, withdrawalBatches = 0;
+		unsigned emptyBatches = 0, acceptedControls = 0, acceptedWithCanvas = 0;
+		std::size_t estimatedTiles = 0, rasterTiles = 0;
+		double longestDeferralMs = 0, previousControlsMs = 0, longestControlsMs = 0;
 		unsigned canvasFrames = 0;
 		double previousCanvasMs = 0, longestCanvasMs = 0, batchStartMs = 0;
 		std::size_t batchSize = 0;

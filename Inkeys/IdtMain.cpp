@@ -4478,6 +4478,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		draw3StartOptions.enableRtsTrace = rtsTraceCommandLineEnabled;
 	#endif
 		draw3StartOptions.preferredPresentationMode = preferredMode;
+		draw3StartOptions.whiteboardPresentationMode = static_cast<Inkeys::Drawing::Draw3::HostWhiteboardPresentationMode>(
+			draw3Config.WhiteboardPresentationMode.load());
 		{
 			// 程序目录取不到时只在内存记录，避免拼出盘符根路径。
 			const std::wstring exeDirectory = GetCurrentExeDirectory();

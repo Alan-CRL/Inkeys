@@ -1220,6 +1220,12 @@
         "Win7dwmUnsupportedFormat": "Windows {0} tidak mendukung Win7dwm. UpdateLayeredWindow akan digunakan secara otomatis.",
         "Win7dwmAeroRequired": "Win7dwm hanya tersedia dengan tema Aero. Jika tidak, UpdateLayeredWindow akan digunakan secara otomatis."
       },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Metode tampilan papan tulis",
+        "Manual": "Komposisi manual",
+        "DcompUnsupported": "Windows 7 tidak mendukung DirectComposition. Komposisi manual akan digunakan secara otomatis."
+      },
       "CompositionAlign":
       {
         "N": "Sinkronisasi waktu komposisi desktop",

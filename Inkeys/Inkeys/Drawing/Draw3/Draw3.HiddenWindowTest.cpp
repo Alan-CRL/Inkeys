@@ -4779,6 +4779,12 @@ namespace Inkeys::Drawing::Draw3
 				const auto& bins = controls.rasterCosts;
 				std::fprintf(stderr, "[WhiteboardControls] batchMs[<=1,<=2,<=4,<=8,>8]=%u,%u,%u,%u,%u canvasFrames=%u maxGapMs=%.3f\n",
 					bins[0], bins[1], bins[2], bins[3], bins[4], controls.canvasFrames, controls.longestCanvasMs);
+				std::fprintf(stderr, "[WhiteboardControls][pacing] deferredAttempts=%u normalBatches=%u guaranteeBatches=%u "
+					"withdrawalBatches=%u emptyBatches=%u estimatedTiles=%zu rasterTiles=%zu maxDeferralMs=%.3f "
+					"acceptedControls=%u acceptedWithCanvas=%u maxControlsGapMs=%.3f\n",
+					controls.deferredAttempts, controls.normalBatches, controls.guaranteeBatches,
+					controls.withdrawalBatches, controls.emptyBatches, controls.estimatedTiles, controls.rasterTiles,
+					controls.longestDeferralMs, controls.acceptedControls, controls.acceptedWithCanvas, controls.longestControlsMs);
 			}
 			if (!Check(readControls([](const auto& c) {
 				return c.beforeReject && c.beforeReject == c.afterReject && c.rejectedBatch && c.batches > c.rejectedBatch;
@@ -4907,6 +4913,25 @@ namespace Inkeys::Drawing::Draw3
 				return c.sleeping && c.pageButtons[4].x >= 0 && c.appearanceCompact ==
 					(DesktopBarInstance().barStyle.requestedSizeMode.load() == static_cast<int>(BarSizeMode::Compact));
 			}); }), "restore accepted pager size after the recall fixture", failures)) return 1;
+			// 面板先完整展开，再落在画布上。仍按着笔时就应提交收起后的命中。
+			const auto priorCollapseStroke = ProductRuntimeSnapshot().pen.strokeId;
+			if (!Check(click(false, 0) && waitForState([&] { return readControls([](const auto& c) {
+				return c.sleeping && c.barButtons[4].x >= 0;
+			}); }) && waitForState(adoptStyle) &&
+				sendContact(Contact::Down, {30,25}, kHiddenTestExternalPenFlag) && waitForState([&] {
+					const auto pen = ProductRuntimeSnapshot().pen;
+					return pen.active && pen.strokeId > priorCollapseStroke && readControls([](const auto& c) {
+						return c.sleeping && c.barButtons[0].x >= 0 && c.barButtons[4].x < 0;
+					});
+				}) && sendContact(Contact::Up, {30,25}, kHiddenTestExternalPenFlag),
+				"starting a canvas stroke closes the open draw panel while leaving the main bar visible", failures)) return 1;
+			// 撤回收起测试画下的笔画，后面的恢复用例仍按单笔历史验证。
+			const auto collapseUndoCount = ProductRuntimeSnapshot().undoCommandCount;
+			if (!Check(PublishProductCommand(Bridge::CommandType::Undo) == Bridge::CommandResult::Accepted &&
+				waitForState([&] {
+					const auto runtime = ProductRuntimeSnapshot();
+					return runtime.undoCommandCount == collapseUndoCount + 1 && runtime.canRedo && runtime.currentPageHasContent;
+				}), "undo the auto-collapse fixture stroke before verifying page history", failures)) return 1;
 			const auto originalPage = ProductRuntimeSnapshot().currentPageIndex;
 			if (!Check(click(true, 4) && waitForState([&] {
 				return ProductRuntimeSnapshot().currentPageIndex == originalPage + 1 && adoptStyle();

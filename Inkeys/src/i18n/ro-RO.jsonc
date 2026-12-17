@@ -1220,6 +1220,12 @@
         "Win7dwmUnsupportedFormat": "Windows {0} nu acceptă Win7dwm. Se va folosi automat UpdateLayeredWindow.",
         "Win7dwmAeroRequired": "Win7dwm este disponibil doar cu o temă Aero. În caz contrar, se va folosi automat UpdateLayeredWindow."
       },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Metoda de afișare a tablei albe",
+        "Manual": "Compoziție manuală",
+        "DcompUnsupported": "Windows 7 nu acceptă DirectComposition. Se va folosi automat compoziția manuală."
+      },
       "CompositionAlign":
       {
         "N": "Sincronizare cu compoziția desktopului",

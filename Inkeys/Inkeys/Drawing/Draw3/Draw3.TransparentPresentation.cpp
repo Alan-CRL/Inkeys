@@ -2331,6 +2331,12 @@ namespace Inkeys::Drawing::Draw3
 				auto& table = p.sceneTarget.upperLayers;
 				// 只退休本次提交真正拒收的候选；已经重画的重试批次可跨过纯画布提交。
 				const bool rejected = table.RejectionCount() != priorRejections;
+				auto& pacing = table.whiteboardPacing;
+				if (rejected && pacing.enabled && pacing.pending.readyMs)
+				{
+					++pacing.window.rejected;
+					pacing.pending = {};
+				}
 				if (rejected && p.controlsRejected) p.controlsRejected();
 				for (auto kind : Layers::order)
 				{
@@ -3292,6 +3298,64 @@ namespace Inkeys::Drawing::Draw3
 		d.enabled = enabled;
 	}
 
+	void TransparentPresentationController::ReportWhiteboardPacing(double nowMs, bool flush) noexcept
+	{
+		auto& pacing = impl_->sceneTarget.upperLayers.whiteboardPacing;
+		if (!pacing.enabled) return;
+		if (!pacing.reportStartMs) pacing.reportStartMs = nowMs;
+		if (!flush && nowMs - pacing.reportStartMs < 1000.0) return;
+		const auto window = std::exchange(pacing.window, {});
+		const double reportStartMs = pacing.reportStartMs;
+		pacing.reportStartMs = nowMs;
+		if (!(window.canvas || window.accepted || window.deferred || window.empty || window.rejected ||
+			window.deadlineSamples || window.workAttempts)) return;
+
+		const auto& b = window.worstUi;
+		const auto& ink = window.worstInkUi;
+		DiagnosticOutput::Line(DiagnosticOutput::OutInfo)
+			<< "[WhiteboardPacing] target=" << impl_->windowTarget.generation
+			<< " mode=" << TransparentPresentModeName(impl_->activeMode)
+			<< " uiFps=" << pacing.uiFps << " canvasFps=" << pacing.canvasFps
+			<< " deferred=" << window.deferred << " normal=" << window.normal
+			<< " guarantee=" << window.guarantee << " withdrawal=" << window.withdrawal
+			<< " rejected=" << window.rejected << " empty=" << window.empty
+			<< " ui=" << window.accepted << " mixed=" << window.withCanvas << " canvas=" << window.canvas
+			<< " maxUiGapMs=" << b.gapMs << " maxAdmissionDelayMs=" << window.admissionMs
+			<< " maxPrepareMs=" << window.prepareMs << " maxSubmitDelayMs=" << window.submitMs
+			<< " maxCanvasGapMs=" << window.canvasGaps.MaxMs()
+			<< " contactToFirstCanvasMs=" << window.firstCanvasLags.MaxMs()
+			<< " deadlineWakeSamples=" << window.deadlineSamples << " maxDeadlineLateMs=" << window.deadlineLateMs
+			<< " planSamples=" << window.planSamples << " totalPlanMs=" << window.planMs
+			<< " maxPlanMs=" << window.maxPlanMs
+			<< " workAttempts=" << window.workAttempts << " totalWorkMs=" << window.workMs
+			<< " maxCandidateWorkMs=" << window.maxCandidateWorkMs
+			<< " tileRasterSamples=" << window.tileRasterSamples << " totalRasterMs=" << window.rasterMs
+			<< " maxCandidateRasterMs=" << window.maxCandidateRasterMs << " maxTileRasterMs=" << window.maxTileRasterMs
+			<< " inkUiGapSamples=" << window.inkUiGaps.Count() << " maxInkUiGapMs=" << window.inkUiGaps.MaxMs()
+			<< " inkUiGapP95Ms=" << window.inkUiGaps.PercentileMs(95) << " inkUiGapP99Ms=" << window.inkUiGaps.PercentileMs(99)
+			<< " canvasGapSamples=" << window.canvasGaps.Count()
+			<< " canvasGapP95Ms=" << window.canvasGaps.PercentileMs(95) << " canvasGapP99Ms=" << window.canvasGaps.PercentileMs(99)
+			<< " firstCanvasLagSamples=" << window.firstCanvasLags.Count()
+			<< " firstCanvasLagP95Ms=" << window.firstCanvasLags.PercentileMs(95)
+			<< " firstCanvasLagP99Ms=" << window.firstCanvasLags.PercentileMs(99)
+			<< " worstUiRevision=" << b.revision
+			<< " dueOffsetMs=" << (b.revision ? b.dueMs - reportStartMs : 0.0)
+			<< " startedOffsetMs=" << (b.revision ? b.startedMs - reportStartMs : 0.0)
+			<< " readyOffsetMs=" << (b.revision ? b.readyMs - reportStartMs : 0.0)
+			<< " acceptedOffsetMs=" << (b.revision ? b.presentedMs - reportStartMs : 0.0)
+			<< " batchDeferred=" << b.deferred
+			<< " batchGuarantee=" << b.guarantee << " batchWithdrawal=" << b.withdrawal
+			<< " batchMixed=" << b.withCanvas << " estimatedTiles=" << b.estimated
+			<< " paintedTiles=" << b.painted << " batchWorkAttempts=" << b.workAttempts
+			<< " batchPlanMs=" << b.planMs << " batchWorkMs=" << b.workMs
+			<< " batchRasterMs=" << b.rasterMs << " batchMaxTileRasterMs=" << b.maxTileRasterMs
+			<< " worstInkUiRevision=" << ink.revision
+			<< " inkBatchAdmissionMs=" << (ink.startedMs - ink.dueMs)
+			<< " inkBatchPlanMs=" << ink.planMs << " inkBatchWorkMs=" << ink.workMs
+			<< " inkBatchRasterMs=" << ink.rasterMs << " inkBatchMaxTileRasterMs=" << ink.maxTileRasterMs
+			<< " inkBatchSubmitMs=" << (ink.presentedMs - ink.readyMs) << std::endl;
+	}
+
 	void TransparentPresentationController::SetLayerPainter(LayerPainter painter, std::function<void(HRESULT)> shapeDrawEnded)
 	{
 		CancelPreparedLayerWork(LayerKind::ShapeEditor);
@@ -3448,6 +3512,7 @@ namespace Inkeys::Drawing::Draw3
 		const auto i = static_cast<size_t>(kind);
 		// 未提交的候选从未上屏，取消（顺延、撤销）时还回备用槽，下一轮可继续复用。
 		auto& prepared = impl_->prepared[i];
+		if (kind == LayerKind::Controls) impl_->sceneTarget.upperLayers.whiteboardPacing.pending = {};
 		auto& tiles = impl_->directCompositionPresenter.upper[i].tiles;
 		for (size_t j = 0; j < prepared.dcomp.size() && j < tiles.size(); ++j)
 			if (prepared.dcomp[j].surface && !tiles[j].spare)
@@ -3464,7 +3529,7 @@ namespace Inkeys::Drawing::Draw3
 		impl_->sceneTarget.upperLayers.workBudget[i].CancelDeferral();
 	}
 
-	void TransparentPresentationController::PrepareLayerWork(double deadlineMs, double canvasReserveMs, bool canvasFrame)
+	void TransparentPresentationController::PrepareLayerWork(double deadlineMs, double canvasReserveMs, bool canvasFrame, bool deferControls)
 	{
 		auto& p = *impl_;
 		auto& table = p.sceneTarget.upperLayers;
@@ -3492,9 +3557,30 @@ namespace Inkeys::Drawing::Draw3
 				}
 				continue;
 			}
+			// 整树重建须随画布整批受理（光标在 Present 内重画），只在普通轮次拆出控件。
+			if (deferControls && kind == LayerKind::Controls && !table.NeedsRebuild())
+			{
+				p.deferred[i] = true;
+				continue;
+			}
 			if (!p.prepared[i].ready) PrepareWorkUnit(kind, deadlineMs, canvasReserveMs, false);
 			p.deferred[i] = !p.prepared[i].ready;
 		}
+	}
+
+	SubmitResult TransparentPresentationController::SubmitWhiteboardControls()
+	{
+		auto& p = *impl_;
+		auto& table = p.sceneTarget.upperLayers;
+		const auto index = static_cast<size_t>(LayerKind::Controls);
+		// 树重建交回下一轮画布提交整批受理（光标需随画布重画），这里不单独重试。
+		if (!table.LayerChanged(index, false) || RecoveryPending() || table.NeedsRebuild()) return SubmitResult::Unchanged;
+		if (!p.prepared[index].ready) PrepareWorkUnit(LayerKind::Controls, 0.0, 0.0, false);
+		for (auto kind : Layers::order)
+			p.deferred[static_cast<size_t>(kind)] = kind != LayerKind::Controls &&
+				table.LayerChanged(static_cast<size_t>(kind), false);
+		p.deferred[index] = !p.prepared[index].ready;
+		return SubmitLayers();
 	}
 
 	void TransparentPresentationController::PrepareOverdueLayerWork()
@@ -3503,6 +3589,8 @@ namespace Inkeys::Drawing::Draw3
 		for (auto kind : Layers::order)
 		{
 			const auto i = static_cast<size_t>(kind);
+			if (kind == LayerKind::Controls && impl_->windowTarget.workspace == Bridge::Workspace::Whiteboard &&
+				impl_->windowTarget.kind == TargetPresentationKind::OpaqueWindow) continue;
 			if (!HasPreparedLayerWork(kind) && table.LayerChanged(i, false) &&
 				table.workBudget[i].GuaranteeDue(QpcMilliseconds()))
 				PrepareWorkUnit(kind, 0.0, 0.0, true);
@@ -3536,35 +3624,51 @@ namespace Inkeys::Drawing::Draw3
 		};
 		auto dirty = dirtyTiles();
 		const double now = QpcMilliseconds();
-		// 推进需求在开批次前不知道哪些块会重画：准入估算按全部块（同一可见性过滤），与原先预标 redraw 时一致。
 		const bool advance = slot && slot->advanceRequested;
-		std::vector<size_t> estimate;
-		if (advance)
-			for (size_t j = 0; j < slot->tiles.size(); ++j)
-				if (slot->tiles[j].visible || dcomp) estimate.push_back(j);
-		// 退场动画的首帧同时撤下已提交命中，不能作为连续动画顺延到保底之后。
-		if (!Layers::AdmitLayerBatch(budget, guarantee, slot && slot->withdrawingHit,
-			now, deadlineMs, reserveMs, advance ? estimate : dirty)) return;
+		const bool controls = slot && kind == LayerKind::Controls && p.beginControlsBatch;
+		const bool withdrawingHit = slot && slot->withdrawingHit;
+		auto* sample = advance && controls && p.captureProbe && p.captureProbe->measure.load()
+			? p.captureProbe : nullptr;
+		auto& pacing = table.whiteboardPacing;
+		const bool trace = advance && controls && pacing.enabled;
+		const size_t estimatedTiles = advance && (trace || sample) ? std::count_if(slot->tiles.begin(), slot->tiles.end(),
+			[dcomp](const auto& tile) { return tile.visible || dcomp; }) : 0;
+		const bool whiteboardControls = kind == LayerKind::Controls && p.windowTarget.workspace == Bridge::Workspace::Whiteboard &&
+			p.windowTarget.kind == TargetPresentationKind::OpaqueWindow;
+		// 白板控件到期即准入，旧命中退出与形状编辑、光标仍按原规则。
+		if (!whiteboardControls && !Layers::AdmitLayerBatch(budget, guarantee, withdrawingHit, now, deadlineMs, reserveMs, dirty)) return;
 		if (table.diagnostics.enabled)
 			table.diagnostics.maxDelayMs = (std::max)(table.diagnostics.maxDelayMs, budget.DelayMs(now));
 		budget.Started(now);
 		PreparedLayer next;
+		const double attemptStartedMs = trace ? QpcMilliseconds() : 0.0;
+		const auto recordAttempt = [&] {
+			if (trace) pacing.RecordPreparationAttempt(QpcMilliseconds() - attemptStartedMs);
+		};
 		HRESULT hr = S_OK;
 		try
 		{
-			// 预算顺延时不推进动画；准入后再计算实际包络并为本轮整批分配纹理。
-			if (slot && kind == LayerKind::Controls && p.beginControlsBatch && (advance || !dirty.empty()))
+			if (controls && (advance || !dirty.empty()))
 			{
+				const double planStartedMs = trace ? QpcMilliseconds() : 0.0;
 				if (!p.beginControlsBatch(*slot)) return;
 				hr = ResolveTileCapacities(table, p.MaxLayerExtent());
 				if (FAILED(hr))
 				{
+					if (trace)
+					{
+						pacing.RecordPlan(QpcMilliseconds() - planStartedMs);
+						recordAttempt();
+						++pacing.window.rejected;
+						pacing.pending = {};
+					}
 					// 宿主已开帧：容量失败同样告知拒收，收尾打开的主栏计划（不留到设备恢复）。
 					if (p.controlsRejected) p.controlsRejected();
 					MarkRuntimeFailure(hr);
 					return;
 				}
 				dirty = dirtyTiles();
+				if (trace) pacing.RecordPlan(QpcMilliseconds() - planStartedMs);
 			}
 			const size_t count = slot ? slot->tiles.size() : 0;
 			if (!dirty.empty())
@@ -3575,6 +3679,7 @@ namespace Inkeys::Drawing::Draw3
 			for (auto j : dirty)
 			{
 				auto& tile = slot->tiles[j];
+				double tileRasterMs = 0.0;
 				hr = table.MeasureTile(kind, j, [&]() -> HRESULT
 				{
 					if (!dcomp) return PaintManualTile(next.manual[j], tile, kind, j,
@@ -3607,7 +3712,9 @@ namespace Inkeys::Drawing::Draw3
 					const auto plan = PlanTileRaster(p.RasterHistory(i, j), tile, reuse ? &source : nullptr);
 					return tree.UpdateTile(gpu, !reuse, extent, tile, plan, kind, j,
 						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter, table.diagnostics);
-				});
+				}, trace ? &tileRasterMs : nullptr);
+				// 与预算共用逐块 CPU 计时，包含该块的 surface / 纹理准备。
+				if (trace) pacing.RecordTileRaster(tileRasterMs);
 				if (kind == LayerKind::Controls && p.controlsDrawEnded) p.controlsDrawEnded(j, hr);
 				if (kind == LayerKind::ShapeEditor && p.shapeDrawEnded) p.shapeDrawEnded(hr);
 				if (FAILED(hr)) break;
@@ -3618,13 +3725,41 @@ namespace Inkeys::Drawing::Draw3
 					if (std::find(dirty.begin(), dirty.end(), j) == dirty.end()) p.controlsDrawEnded(j, S_FALSE);
 		}
 		catch (const std::bad_alloc&) { hr = E_OUTOFMEMORY; }
+		recordAttempt();
 		if (FAILED(hr))
 		{
+			if (trace) { ++pacing.window.rejected; pacing.pending = {}; }
 			// 准备失败同样走 S3c 的整批重试；连续失败或设备丢失再进入设备恢复。
 			if (kind == LayerKind::Controls && p.controlsRejected) p.controlsRejected();
 			if (table.RejectCandidate() == SubmitResult::Recover || IsGraphicsDeviceLostError(hr))
 				MarkRuntimeFailure(hr);
 			return;
+		}
+		if (trace)
+		{
+			// 只移动或撤下可见块也会改变画面，仅更新命中版本的批次另计。
+			bool pixels = false;
+			for (size_t j = 0; j < (std::max)(old.size(), slot->tiles.size()) && !pixels; ++j)
+			{
+				const auto* before = j < old.size() && old[j].visible ? &old[j] : nullptr;
+				const auto* after = j < slot->tiles.size() && slot->tiles[j].visible ? &slot->tiles[j] : nullptr;
+				pixels = before && after ? after->redraw || !EqualRect(&before->bounds, &after->bounds) ||
+					std::find(dirty.begin(), dirty.end(), j) != dirty.end() : before != after;
+			}
+			pacing.Prepared(now, QpcMilliseconds(),
+				static_cast<unsigned>(estimatedTiles),
+				static_cast<unsigned>(dirty.size()), guarantee, withdrawingHit, pixels);
+		}
+		// 只有做完候选的批次才算准入成功，避免把失败重试或空帧计成保底绘制。
+		if (sample)
+		{
+			std::scoped_lock lock(sample->mutex);
+			sample->estimatedTiles += estimatedTiles;
+			sample->rasterTiles += dirty.size();
+			if (dirty.empty()) ++sample->emptyBatches;
+			else if (guarantee) ++sample->guaranteeBatches;
+			else if (withdrawingHit) ++sample->withdrawalBatches;
+			else ++sample->normalBatches;
 		}
 		if (table.diagnostics.enabled && !dirty.empty())
 			++table.diagnostics.batchCost[Layers::LayerDiagnostics::CostBucket(QpcMilliseconds() - now)];
@@ -3788,6 +3923,7 @@ namespace Inkeys::Drawing::Draw3
 		impl_->ulwFrameStartMs = 0.0;
 		impl_->directCompositionPresenter.commitCount = 0;
 		if (impl_->sceneTarget.upperLayers.diagnostics.enabled) UpdateLayerDiagnostics(false, 0.0);
+		ReportWhiteboardPacing(0.0, true);
 		impl_->sceneTarget.upperLayers = {};
 		impl_->sceneTarget.canvasViews.resize(1);
 		impl_->sceneTarget.canvasViews.front() = {};
@@ -3845,6 +3981,8 @@ namespace Inkeys::Drawing::Draw3
 		if (target.kind == TargetPresentationKind::OpaqueWindow)
 		{
 			options.preferredMode.reset();
+			if (options.preferWhiteboardComposition && !IsBelowWindows8())
+				options.preferredMode = TransparentPresentMode::DirectCompositionVisualTree;
 			options.requireMode = false;
 			options.previousAttempt = {};
 		}
@@ -3919,14 +4057,19 @@ namespace Inkeys::Drawing::Draw3
 		{
 			using Targets::WhiteboardRoute;
 			const bool styled = (GetWindowLongPtrW(target.primary, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0;
-			const auto initial = Targets::SelectWhiteboardRoute(!IsBelowWindows8() && !options.forceWhiteboardSequential, styled);
-			impl_->boardRoute = Targets::CreateWhiteboardRoute(initial, styled, [&](WhiteboardRoute route)
+			const bool flipPlatform = !IsBelowWindows8();
+			const auto initial = Targets::SelectWhiteboardRoute(flipPlatform && !options.forceWhiteboardSequential, styled);
+			// 换普通窗口后是新的 presenter，未尝试 DComp 时仍给手选偏好保留回退原因。
+			if (options.preferredMode && !styled && impl_->fallbackReport.lastAttemptFailure.empty())
+				impl_->fallbackReport.lastAttemptFailure = "Whiteboard DirectComposition initialization / HWND fallback";
+			impl_->boardRoute = Targets::CreateWhiteboardRoute(initial, styled, flipPlatform, [&](WhiteboardRoute route)
 			{
 				if ((route == WhiteboardRoute::Composition && options.failWhiteboardComposition) ||
 					(route == WhiteboardRoute::HwndFlip && options.failWhiteboardHwndFlip)) return false;
 				const auto mode = route == WhiteboardRoute::Composition ? TransparentPresentMode::DirectCompositionVisualTree :
 					route == WhiteboardRoute::HwndFlip ? TransparentPresentMode::OpaqueHwndFlip : TransparentPresentMode::OpaqueWin7Sequential;
-				return tryStartupMode(mode, true, mode);
+				const bool canRetryFlip = route == WhiteboardRoute::Win7Sequential && flipPlatform;
+				return tryStartupMode(mode, !canRetryFlip, canRetryFlip ? TransparentPresentMode::OpaqueHwndFlip : mode);
 			});
 			return impl_->boardRoute != WhiteboardRoute::Unavailable && impl_->boardRoute != WhiteboardRoute::RecreateWithoutRedirectionStyle;
 		}

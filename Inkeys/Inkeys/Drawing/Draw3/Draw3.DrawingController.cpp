@@ -24300,6 +24300,9 @@ namespace Inkeys::Drawing::Draw3
 
 	void DrawingController::Run()
 	{
+		wchar_t pacingFlag[2]{};
+		const bool traceWhiteboardPacing =
+			GetEnvironmentVariableW(L"INKEYS_WHITEBOARD_PACING", pacingFlag, 2) == 1 && pacingFlag[0] == L'1';
 		lastBoundViewRevision_ = 0;
 		hapticArbiter_->OnRunStart(drawingHapticsEnabled_);
 		// 原 Run 局部触觉状态（含 Click 凭据）在 Run 退出时析构；仲裁器在同一作用域结束时释放。
@@ -24324,6 +24327,7 @@ namespace Inkeys::Drawing::Draw3
 			TransparentPresentationController& presentation;
 			~SessionExit()
 			{
+				presentation.ReportWhiteboardPacing(0.0, true);
 				auto& target = presentation.SceneTarget();
 				target.canvasViews.front() = {};
 				target.transform = {};
@@ -24667,7 +24671,7 @@ namespace Inkeys::Drawing::Draw3
 			probe->provider = !provider ? "None" : *provider == kind ? "ShapeEditor" :
 				*provider == LayerKind::Controls ? "Controls" : "Cursor";
 		};
-		const auto layerWait = [&](std::optional<double> nowMs = {}) noexcept -> std::optional<double>
+		const auto layerWait = [&](std::optional<double> nowMs = {}, std::optional<double>* controlsDue = nullptr) noexcept -> std::optional<double>
 		{
 			std::optional<double> result;
 			for (const auto kind : {LayerKind::ShapeEditor, LayerKind::Controls, LayerKind::Cursor})
@@ -24698,10 +24702,12 @@ namespace Inkeys::Drawing::Draw3
 				if (!nowMs) nowMs = GetQpcTimeMilliseconds();
 				const double now = kind == LayerKind::Cursor ? cursorClock(*nowMs) : *nowMs;
 				slot->clock.IncludeDeadline(result, now, slot->sleep.finalFramePending);
+				if (controlsDue && kind == LayerKind::Controls && slot->clock.active && slot->clock.nextDue > now)
+					*controlsDue = slot->clock.nextDue;
 			}
 			return result;
 		};
-		const auto currentLoadRetryWait = [&]() noexcept -> std::optional<double>
+		const auto currentLoadRetryWait = [&](std::optional<double>* controlsDue = nullptr) noexcept -> std::optional<double>
 		{
 			const auto nowMs = GetTickCount64();
 			if (window_.ExitRequested() || currentLoadRetry.ExitPrepared()) sceneApplyRetry.Cancel();
@@ -24712,7 +24718,8 @@ namespace Inkeys::Drawing::Draw3
 				if (const auto loadWait = currentLoadRetry.RemainingWaitMilliseconds(
 					*activePresentationTarget, activePresentationSlotGeneration, nowMs))
 					wait = wait ? (std::min)(*wait, *loadWait) : *loadWait;
-			if (const auto delay = layerWait())
+			const auto layerNow = controlsDue ? std::optional<double>{GetQpcTimeMilliseconds()} : std::nullopt;
+			if (const auto delay = layerWait(layerNow, controlsDue))
 				wait = wait ? (std::min)(*wait, *delay) : delay;
 			if (shapeInputDeadline != ShapeEditorLayer::Clock::time_point::max())
 			{
@@ -24723,6 +24730,7 @@ namespace Inkeys::Drawing::Draw3
 			if (const auto release = presentation_.CleanCanvasReleaseWait(nowMs))
 				wait = wait ? (std::min)(*wait, *release) : *release;
 			if (environmentInProgress()) wait = wait ? (std::min)(*wait, environmentWait) : environmentWait;
+			if (controlsDue && *controlsDue && wait && *wait < **controlsDue - *layerNow) controlsDue->reset();
 			return wait;
 		};
 		std::uint64_t acceptedStrokeSceneGeneration = 1;
@@ -25429,11 +25437,23 @@ namespace Inkeys::Drawing::Draw3
 		canvasPan.BindTouchpad(window_);
 		bool publishedDrawingActivity = false;
 		std::uint64_t drawingStartSerial = 0, controlsDrawingStart = 0;
+		bool measuredWhiteboardContact = false;
+		const auto syncWhiteboardContactTiming = [&](bool physical) noexcept {
+			if (!traceWhiteboardPacing) return;
+			auto& pacing = presentation_.SceneTarget().upperLayers.whiteboardPacing;
+			const bool measuring = pacing.enabled && physical && !controlsFrozen && controlsHost &&
+				activeWorkspace == Bridge::Workspace::Whiteboard && presentation_.Target().kind == TargetPresentationKind::OpaqueWindow;
+			if (measuring == measuredWhiteboardContact) return;
+			measuredWhiteboardContact = measuring;
+			if (measuring) pacing.ContactStarted(GetQpcTimeMilliseconds());
+			else pacing.ContactEnded();
+		};
 		auto reconcileDrawingActivity = [&]() noexcept
 		{
 			// 移动模式的平移触点与旧 Selection 隔离触点一样是画布上的活动接触。
-			const bool activeNow = HasPhysicalContact(active) || input_.HasQuarantinedContacts() ||
-				canvasPan.HasContacts();
+			const bool physical = HasPhysicalContact(active);
+			syncWhiteboardContactTiming(physical);
+			const bool activeNow = physical || input_.HasQuarantinedContacts() || canvasPan.HasContacts();
 			if (activeNow == publishedDrawingActivity) return;
 			publishedDrawingActivity = activeNow;
 			if (activeNow) ++drawingStartSerial;
@@ -36175,6 +36195,18 @@ namespace Inkeys::Drawing::Draw3
 			}
 			const bool boardControls = controlsHost && presentation_.Target().kind == TargetPresentationKind::OpaqueWindow &&
 				activeWorkspace == Bridge::Workspace::Whiteboard;
+			auto& boardPacing = presentation_.SceneTarget().upperLayers.whiteboardPacing;
+			if (traceWhiteboardPacing && boardControls && !boardPacing.enabled)
+			{
+				boardPacing.enabled = true;
+				boardPacing.canvasFps = configuration_.timingProfile.target_fps;
+				measuredWhiteboardContact = false;
+				syncWhiteboardContactTiming(HasPhysicalContact(active));
+			}
+			const bool measureBoardPacing = traceWhiteboardPacing && boardControls && boardPacing.enabled && !controlsFrozen;
+			const auto recordControlsWake = [&](double dueMs) noexcept {
+				boardPacing.RecordDeadlineWake((std::max)(0.0, GetQpcTimeMilliseconds() - dueMs));
+			};
 			const auto syncControlsCommit = [&](bool canvasPresented, bool upperPresented = false) {
 				if (!boardControls) return;
 				const auto& table = presentation_.SceneTarget().upperLayers;
@@ -36204,6 +36236,8 @@ namespace Inkeys::Drawing::Draw3
 				const bool resumed = controlsResuming && revision != controlsRevision && !committed.tiles.empty();
 				if (revision != controlsRevision)
 				{
+					if (traceWhiteboardPacing && boardPacing.enabled && !controlsFrozen && !committed.tiles.empty())
+						boardPacing.Accept(revision, GetQpcTimeMilliseconds(), canvasPresented && lastPresentSucceeded_);
 					controlsHost->Accept(*layerSlot(LayerKind::Controls));
 					refreshNavigationHits();
 					window_.WatchCanvasContactDown(!controlsFrozen && controlsHost->MenuVisible());
@@ -36249,6 +36283,13 @@ namespace Inkeys::Drawing::Draw3
 						const double now = GetQpcTimeMilliseconds();
 						if (probe->canvasFrames++) probe->longestCanvasMs = (std::max)(probe->longestCanvasMs, now - probe->previousCanvasMs);
 						probe->previousCanvasMs = now;
+					}
+					if (probe->measure.load() && newRevision && !controlsFrozen && !tiles.empty())
+					{
+						const double now = GetQpcTimeMilliseconds();
+						if (probe->acceptedControls++) probe->longestControlsMs = (std::max)(probe->longestControlsMs, now - probe->previousControlsMs);
+						probe->previousControlsMs = now;
+						if (canvasPresented) ++probe->acceptedWithCanvas;
 					}
 					probe->sleeping = layerSlot(LayerKind::Controls)->sleep.sleeping;
 					const auto size = window_.Size();
@@ -36602,9 +36643,14 @@ namespace Inkeys::Drawing::Draw3
 				if (const double heldWait = heldDashedWaitMilliseconds(); heldWait > 0.0)
 					canvasDebugWaitMs = canvasDebugWaitMs > 0.0 ? (std::min)(canvasDebugWaitMs, heldWait) : heldWait;
 				HAPTIC_TRACE(.point = Haptics::TracePoint::IdleWait, .a = 0);
-				if (const auto retryWait = currentLoadRetryWait())
-					input_.WaitForWake(idleWakeGeneration, capHapticWait(canvasDebugWaitMs > 0.0
-						? (std::min)(*retryWait, canvasDebugWaitMs) : *retryWait));
+				std::optional<double> controlsDue;
+				if (const auto retryWait = currentLoadRetryWait(measureBoardPacing ? &controlsDue : nullptr))
+				{
+					const double timeout = capHapticWait(canvasDebugWaitMs > 0.0
+						? (std::min)(*retryWait, canvasDebugWaitMs) : *retryWait);
+					if (!input_.WaitForWake(idleWakeGeneration, timeout) &&
+						controlsDue && timeout == *retryWait) recordControlsWake(*controlsDue);
+				}
 				else if (canvasDebugWaitMs > 0.0)
 					input_.WaitForWake(idleWakeGeneration, capHapticWait(canvasDebugWaitMs));
 				else
@@ -38300,6 +38346,8 @@ namespace Inkeys::Drawing::Draw3
 			double panCompositeStartMilliseconds = 0.0, panCompositeMilliseconds = 0.0;
 			int64_t panPresentReturnQpc = 0;
 			const bool hasLayerWork = cursorLayerChanged || manualChanges;
+			const bool dcompWhiteboard = boardControls &&
+				presentation_.ActiveMode() == TransparentPresentMode::DirectCompositionVisualTree;
 			const auto prepareLayerSubmit = [&](double roundStart, bool withCanvas, double composedMs, double latestDeadline)
 			{
 				const auto stallLayerPrepare = loopStallScope(LoopStall::Section::LayerPrepare);
@@ -38309,7 +38357,8 @@ namespace Inkeys::Drawing::Draw3
 				const auto phase = presentation_.ManualLayerDeadlineMs(roundStart, withCanvas ? reserve : submitMs);
 				layerRetryAtMs = latestDeadline;
 				const double deadline = phase ? (std::min)(*phase, latestDeadline) : latestDeadline;
-				presentation_.PrepareLayerWork(deadline, (std::max)(submitMs, reserve - composedMs), withCanvas);
+				presentation_.PrepareLayerWork(deadline, (std::max)(submitMs, reserve - composedMs), withCanvas,
+					withCanvas && dcompWhiteboard);
 				// 在已光栅、未呈现的间隙强制跑一次正常同步和状态检查，覆盖空轮次先到的时序。
 				if (auto* probe = observer_.hiddenTestControls; probe && probe->retryOrder == 1 &&
 					upperLayers.NeedsRebuild() && presentation_.HasPreparedLayerWork(LayerKind::Controls))
@@ -38507,6 +38556,23 @@ namespace Inkeys::Drawing::Draw3
 				const auto stallCommitSync = loopStallScope(LoopStall::Section::CommitSync);
 				syncEditorCommit();
 				syncControlsCommit(presentSucceeded, upperPresented);
+				if (traceWhiteboardPacing && boardControls && boardPacing.enabled)
+				{
+					boardPacing.uiFps = Inkeys::config.UI.FrameRate.load() == 30 ? 30 : 60;
+					if (presentSucceeded && lastPresentSucceeded_ && measuredWhiteboardContact)
+						boardPacing.CanvasSubmitted(presentation_.LastCommittedPresentMs());
+					presentation_.ReportWhiteboardPacing(GetQpcTimeMilliseconds());
+				}
+			}
+			if (dcompWhiteboard && hasLayerWork && presentSucceeded && lastPresentSucceeded_ &&
+				!rasterSubmissionFailed && !presentation_.RecoveryPending())
+			{
+				// 先完成墨迹的呈现和同步，再在同一轮单独提交白板控件。
+				const auto stallLayerSubmit = loopStallScope(LoopStall::Section::LayerSubmit);
+				const auto result = presentation_.SubmitWhiteboardControls();
+				syncEditorCommit();
+				syncControlsCommit(false, result == SubmitResult::Accepted);
+				graphicsRecoveryPending_ |= result == SubmitResult::Recover && presentation_.RecoveryPending();
 			}
 			if (hasLayerWork && !rasterSubmissionFailed && !presentation_.RecoveryPending())
 				presentation_.PrepareOverdueLayerWork();
@@ -38819,10 +38885,14 @@ namespace Inkeys::Drawing::Draw3
 				double nowMs = frameEndMs;
 				for (;;)
 				{
-					auto delay = layerWait(nowMs);
+					std::optional<double> controlsDue;
+					auto delay = layerWait(nowMs, measureBoardPacing ? &controlsDue : nullptr);
 					const bool upperFirst = delay && *delay < *canvasClock.Remaining(nowMs);
 					canvasClock.IncludeDeadline(delay, nowMs);
-					if (!input_.WaitForFrameDeadline(*delay) || !upperFirst) break;
+					if (!input_.WaitForFrameDeadline(*delay)) break;
+					// 只记录确实选中控件期限的超时。输入提前叫醒和已到期的工作不算唤醒抖动。
+					if (controlsDue && *delay == *controlsDue - nowMs) recordControlsWake(*controlsDue);
+					if (!upperFirst) break;
 
 					// 上层先到期时只推进上层，保留原画布截止；Down/Up 或控制唤醒交回主循环。
 					nowMs = GetQpcTimeMilliseconds();
@@ -38926,11 +38996,15 @@ namespace Inkeys::Drawing::Draw3
 				if (!rasterSubmissionFailed) serviceUlwBeforeFrameWait(); // 光栅失败帧的最终纹理不可读回
 				// 这段等待不被 Move 打断：最多等一个画布帧周期，主栏等上层的远期定时不能拖住按住中的接触（如拖动形状），
 				// 到期后统一处理这一帧累积的移动。
-				if (const auto delay = layerWait())
+				const auto nowMs = measureBoardPacing ? std::optional<double>{GetQpcTimeMilliseconds()} : std::nullopt;
+				std::optional<double> controlsDue;
+				if (const auto delay = layerWait(nowMs, measureBoardPacing ? &controlsDue : nullptr))
 				{
 					const double targetFps = configuration_.timingProfile.target_fps;
 					const auto stallPacing = loopStallScope(LoopStall::Section::ContactPacingWait);
-					input_.WaitForFrameDeadline(capHapticWait((std::min)(*delay, 1000.0 / (targetFps > 0.0 ? targetFps : 60.0))));
+					const double timeout = capHapticWait((std::min)(*delay, 1000.0 / (targetFps > 0.0 ? targetFps : 60.0)));
+					if (input_.WaitForFrameDeadline(timeout) && controlsDue && timeout == *controlsDue - *nowMs)
+						recordControlsWake(*controlsDue);
 				}
 				lastActiveFrameStartMs = 0.0;
 			}
@@ -38989,8 +39063,14 @@ namespace Inkeys::Drawing::Draw3
 			else if (hasLayerWork)
 			{
 				// 纯上层也按下一次到期或保底时刻重试，不在空画布上反复探测预算。
-				if (const auto delay = layerWait(); delay && *delay > 0.0)
-					input_.WaitForFrameDeadline(capHapticWait(*delay));
+				const auto nowMs = measureBoardPacing ? std::optional<double>{GetQpcTimeMilliseconds()} : std::nullopt;
+				std::optional<double> controlsDue;
+				if (const auto delay = layerWait(nowMs, measureBoardPacing ? &controlsDue : nullptr); delay && *delay > 0.0)
+				{
+					const double timeout = capHapticWait(*delay);
+					if (input_.WaitForFrameDeadline(timeout) && controlsDue && timeout == *controlsDue - *nowMs)
+						recordControlsWake(*controlsDue);
+				}
 			}
 		}
 		}

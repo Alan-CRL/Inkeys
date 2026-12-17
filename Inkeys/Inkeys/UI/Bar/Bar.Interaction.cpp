@@ -9183,8 +9183,16 @@ namespace
 			for (; n < 32 && !routine_.Done() && ResumeMainInteraction(*owner_, context_, now, &consumedInput); ++n) {}
 			const bool inputChanged = n && (!trackingHold || consumedInput || routine_.Done() ||
 				owner_->frameSignals.wait.CurrentGeneration() != demandBefore);
+			const bool canvasContactStarted = canvasContactStarted_.exchange(false);
+			const auto& state = owner_->barState;
+			// 另一指落笔时允许已捕获的控件手势完成，避免把画布接触变成滑块的取消。
+			const bool closePanels = canvasContactStarted && !trackingHold &&
+				!state.drawAttributeBar.thicknessSliderCapture && !state.drawAttributeBar.colorPickerPointerCapture &&
+				!owner_->colorPicker.colorPickerPointerPressed &&
+				(state.drawAttribute || state.geometryAttribute || state.eraserAttribute ||
+					state.recallAttribute || state.moreExpanded || state.drawAttributeBar.colorPickerOpen);
 			const auto revision = hostedBarInputsRevision.load(std::memory_order_acquire);
-			if (publishFrames_ && (inputChanged || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
+			if (publishFrames_ && (inputChanged || closePanels || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
 			{
 				if (revision != sharedRevision_)
 				{
@@ -9201,6 +9209,11 @@ namespace
 				}
 				const int panel = panelRequest_.exchange(-1);
 				if (panel >= 0) owner_->barState.drawAttribute = panel != 0;
+				if (closePanels)
+				{
+					owner_->ClearRecallForDrawing();
+					owner_->CollapseAuxiliaryPanels(true);
+				}
 				owner_->PublishExternalRenderSnapshot();
 				firstFrame_.store(false, std::memory_order_release);
 				mailbox_->wakeHost();
@@ -9225,6 +9238,11 @@ namespace
 		std::atomic_bool firstFrame_{true};
 		bool InitialSnapshotPublished() const override { return !firstFrame_.load(std::memory_order_acquire); }
 		std::uint64_t sharedRevision_ = 0;
+		std::atomic_bool canvasContactStarted_{false};
+		void NotifyCanvasContactStarted() noexcept override
+		{
+			if (publishFrames_ && !canvasContactStarted_.exchange(true)) WakeInteractionWorker();
+		}
 		std::atomic_int panelRequest_{-1};
 		void RequestDrawPanel(bool open) override { panelRequest_.store(open ? 1 : 0); WakeInteractionWorker(); }
 	};

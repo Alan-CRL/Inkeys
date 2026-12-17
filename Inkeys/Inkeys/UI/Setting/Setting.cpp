@@ -5830,6 +5830,20 @@ SettingSessionCoroutine RunSettingSession()
 						draw3Config.PresentationMode = presentation;
 						QueueConfigWrite();
 					}
+					const auto& whiteboardPresentationText = renderingText.WhiteboardPresentationMode;
+					int whiteboardPresentation = draw3Config.WhiteboardPresentationMode.load();
+					if (!win8OrLater && whiteboardPresentation == static_cast<int>(Inkeys::Draw3WhiteboardPresentationPreference::DirectComposition))
+						Design::Notice("##draw3-whiteboard-presentation-dcomp-unsupported",
+							IA(whiteboardPresentationText.DcompUnsupported).c_str(), nullptr, ImFluentInfoSeverity_Warning);
+					if (Design::ComboRow("##draw3-whiteboard-presentation", IA(whiteboardPresentationText.N).c_str(),
+						nullptr, "\uf359", whiteboardPresentation,
+						{ IA(renderingText.PresentationMode.Automatic) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
+							"DirectComposition", IA(whiteboardPresentationText.Manual) },
+						restartRequired.c_str(), true, true))
+					{
+						draw3Config.WhiteboardPresentationMode = whiteboardPresentation;
+						QueueConfigWrite();
+					}
 					// 五档对应三个后端各自的配置键；手改出的混合组合不选中任何档，原值保留。
 					int alignment = Inkeys::Draw3CompositionAlignIndex(draw3Config.UlwCompositionAlign.load(),
 						draw3Config.Win7DwmCompositionAlign.load(), draw3Config.DcompCompositionAlign.load());

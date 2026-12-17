@@ -4138,6 +4138,10 @@ namespace Inkeys::Drawing::Draw3
 			// 仅自检强制带 NOREDIRECTIONBITMAP 的候选建链失败，普通 HWND 仍走真实回退链。
 			if (startOptions.enableHiddenTestContactInjection && target.kind == TargetPresentationKind::OpaqueWindow)
 				presentationOptions.failWhiteboardHwndFlip = failWhiteboardCandidate.exchange(false);
+			presentationOptions.forceWhiteboardSequential = !whiteboardRebuilt &&
+				startOptions.whiteboardPresentationMode == HostWhiteboardPresentationMode::Manual;
+			presentationOptions.preferWhiteboardComposition =
+				startOptions.whiteboardPresentationMode == HostWhiteboardPresentationMode::DirectComposition;
 			presentationOptions.failWhiteboardComposition = startOptions.enableHiddenTestContactInjection &&
 				startOptions.hiddenTestFailWhiteboardComposition;
 			presentationOptions.enableWin7DwmCompositionAlign = startOptions.enableWin7DwmCompositionAlign;
@@ -4331,7 +4335,11 @@ namespace Inkeys::Drawing::Draw3
 						committedWidth.store(size.width, std::memory_order_release);
 						committedHeight.store(size.height, std::memory_order_release);
 						// 在设备所属线程探测，窗口线程只读取选路以确定不可变的创建样式。
-						initialWhiteboardRoute.store(whiteboardRebuilt ? Targets::WhiteboardRoute::HwndFlip : ProbeWhiteboardRoute(graphics), std::memory_order_release);
+						using Targets::WhiteboardRoute;
+						const auto whiteboardRoute = whiteboardRebuilt ? WhiteboardRoute::HwndFlip :
+							startOptions.whiteboardPresentationMode == HostWhiteboardPresentationMode::Manual
+								? WhiteboardRoute::Win7Sequential : ProbeWhiteboardRoute(graphics);
+						initialWhiteboardRoute.store(whiteboardRoute, std::memory_order_release);
 						startupStage = "TransparentPresentationController::Initialize";
 						graphicsInitialized = CreatePresentationSession(target, size, failedCleanup);
 						appliedUlwMultiStepCommitEnabled.reset();

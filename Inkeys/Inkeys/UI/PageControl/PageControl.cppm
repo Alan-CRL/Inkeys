@@ -1064,6 +1064,7 @@ export namespace Inkeys::UI::PageControl
 		void DismissMenu();
 		void ReleaseDeviceResources();
 		[[nodiscard]] Time NextDue(unsigned side, Time now, bool settleAnimations = false) const;
+		[[nodiscard]] Time BusinessDeadline(unsigned side) const;
 		// 本批计划（表面帧管线，ui3-layers.md §7.1）：分类 → 开帧 → 业务与刷新解析，返回块局部损伤与修订号；
 		// 不出帧时返回空损伤（非整块）、不开计划。finalFrame 为本块自己的末帧（Q-D3 A，各块独立锁存）。
 		// 像素在 DrawEnded 光栅成功时受理；Accept 只提交命中与面板。

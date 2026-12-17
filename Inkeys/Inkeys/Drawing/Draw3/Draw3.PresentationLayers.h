@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstddef>
 #include <span>
@@ -159,21 +160,199 @@ namespace Inkeys::Drawing::Draw3::Layers
 		static size_t CostBucket(double ms) noexcept { return ms <= 1 ? 0 : ms <= 2 ? 1 : ms <= 4 ? 2 : ms <= 8 ? 3 : 4; }
 	};
 
+	// 实机采样只在绘制线程访问。有待提交的候选跨汇总窗口保留，避免割断阶段时间。
+	struct WhiteboardPacingDiagnostics
+	{
+		class TimingSamples
+		{
+		public:
+			void Add(double ms) noexcept
+			{
+				if (!std::isfinite(ms) || ms < 0) return;
+				const auto bucket = ms <= lastBucketMs ? static_cast<size_t>(std::ceil(ms)) : lastBucketMs + 1;
+				++buckets_[bucket];
+				++count_;
+				maxMs_ = (std::max)(maxMs_, ms);
+			}
+
+			std::uint64_t Count() const noexcept { return count_; }
+			double MaxMs() const noexcept { return maxMs_; }
+
+			// 最近秩分位数取 1 ms 桶的上界，超过有限桶的尾部使用实际最大值。
+			double PercentileMs(unsigned percent) const noexcept
+			{
+				if (!count_) return 0;
+				auto rank = (count_ * std::clamp(percent, 1u, 100u) + 99) / 100;
+				for (size_t i = 0; i <= lastBucketMs; ++i)
+				{
+					if (rank <= buckets_[i]) return (std::min)(maxMs_, static_cast<double>(i));
+					rank -= buckets_[i];
+				}
+				return maxMs_;
+			}
+
+		private:
+			static constexpr size_t lastBucketMs = 128;
+			std::array<std::uint64_t, lastBucketMs + 2> buckets_{};
+			std::uint64_t count_ = 0;
+			double maxMs_ = 0;
+		};
+
+		struct Batch
+		{
+			double dueMs = 0, startedMs = 0, readyMs = 0, presentedMs = 0, gapMs = 0;
+			double planMs = 0, workMs = 0, rasterMs = 0, maxTileRasterMs = 0;
+			unsigned deferred = 0, estimated = 0, painted = 0, workAttempts = 0;
+			bool guarantee = false, withdrawal = false, pixels = false, withCanvas = false;
+			std::uint64_t revision = 0;
+		};
+		bool enabled = false;
+		int uiFps = 0;
+		double canvasFps = 0, reportStartMs = 0, previousUiMs = 0;
+		struct Window
+		{
+			unsigned deferred = 0, normal = 0, guarantee = 0, withdrawal = 0, empty = 0;
+			unsigned accepted = 0, withCanvas = 0, canvas = 0, rejected = 0;
+			unsigned deadlineSamples = 0, planSamples = 0, workAttempts = 0, tileRasterSamples = 0;
+			double deadlineLateMs = 0;
+			double admissionMs = 0, prepareMs = 0, submitMs = 0;
+			double planMs = 0, workMs = 0, rasterMs = 0;
+			double maxPlanMs = 0, maxCandidateWorkMs = 0, maxCandidateRasterMs = 0, maxTileRasterMs = 0;
+			TimingSamples inkUiGaps, canvasGaps, firstCanvasLags;
+			Batch worstUi{}, worstInkUi{};
+		} window;
+		Batch pending{};
+
+		void RecordDeadlineWake(double lateMs) noexcept
+		{
+			if (!enabled || !std::isfinite(lateMs)) return;
+			++window.deadlineSamples;
+			window.deadlineLateMs = (std::max)(window.deadlineLateMs, lateMs);
+		}
+
+		void ContactStarted(double nowMs) noexcept
+		{
+			if (!enabled) return;
+			ContactEnded();
+			contactStartMs_ = nowMs;
+		}
+
+		void ContactEnded() noexcept
+		{
+			contactStartMs_.reset();
+			previousCanvasMs_.reset();
+			previousContactUiMs_.reset();
+		}
+
+		void RecordPlan(double ms) noexcept
+		{
+			++window.planSamples;
+			pending.planMs += ms;
+			window.planMs += ms;
+			window.maxPlanMs = (std::max)(window.maxPlanMs, ms);
+		}
+
+		void RecordPreparationAttempt(double ms) noexcept
+		{
+			++window.workAttempts;
+			++pending.workAttempts;
+			pending.workMs += ms;
+			window.workMs += ms;
+		}
+
+		void RecordTileRaster(double ms) noexcept
+		{
+			++window.tileRasterSamples;
+			pending.rasterMs += ms;
+			pending.maxTileRasterMs = (std::max)(pending.maxTileRasterMs, ms);
+			window.rasterMs += ms;
+			window.maxTileRasterMs = (std::max)(window.maxTileRasterMs, ms);
+		}
+
+		void Prepared(double startedMs, double readyMs, unsigned estimated, unsigned painted,
+			bool guarantee, bool withdrawal, bool pixels) noexcept
+		{
+			auto& batch = pending;
+			if (!batch.dueMs) batch.dueMs = startedMs;
+			batch.startedMs = startedMs;
+			batch.readyMs = readyMs;
+			batch.estimated = estimated;
+			batch.painted = painted;
+			batch.guarantee = guarantee;
+			batch.withdrawal = withdrawal;
+			batch.pixels = pixels;
+			if (pixels)
+			{
+				if (guarantee) ++window.guarantee;
+				else if (withdrawal) ++window.withdrawal;
+				else ++window.normal;
+			}
+			window.admissionMs = (std::max)(window.admissionMs, startedMs - batch.dueMs);
+			window.prepareMs = (std::max)(window.prepareMs, readyMs - startedMs);
+			window.maxCandidateWorkMs = (std::max)(window.maxCandidateWorkMs, batch.workMs);
+			window.maxCandidateRasterMs = (std::max)(window.maxCandidateRasterMs, batch.rasterMs);
+		}
+
+		void Accept(std::uint64_t revision, double nowMs, bool withCanvas) noexcept
+		{
+			auto batch = std::exchange(pending, {});
+			if (batch.readyMs == 0) return;
+			if (!batch.pixels) { ++window.empty; return; }
+			++window.accepted;
+			window.withCanvas += withCanvas;
+			batch.revision = revision;
+			batch.presentedMs = nowMs;
+			batch.withCanvas = withCanvas;
+			if (previousUiMs > 0) batch.gapMs = nowMs - previousUiMs;
+			previousUiMs = nowMs;
+			if (contactStartMs_ && nowMs >= *contactStartMs_)
+			{
+				if (previousContactUiMs_)
+				{
+					auto inkBatch = batch;
+					inkBatch.gapMs = nowMs - *previousContactUiMs_;
+					window.inkUiGaps.Add(inkBatch.gapMs);
+					if (!window.worstInkUi.revision || inkBatch.gapMs > window.worstInkUi.gapMs)
+						window.worstInkUi = inkBatch;
+				}
+				previousContactUiMs_ = nowMs;
+			}
+			window.submitMs = (std::max)(window.submitMs, nowMs - batch.readyMs);
+			if (!window.worstUi.revision || batch.gapMs > window.worstUi.gapMs)
+				window.worstUi = batch;
+		}
+
+		void CanvasSubmitted(double nowMs) noexcept
+		{
+			++window.canvas;
+			if (!contactStartMs_ || nowMs < *contactStartMs_) return;
+			if (previousCanvasMs_) window.canvasGaps.Add(nowMs - *previousCanvasMs_);
+			else window.firstCanvasLags.Add(nowMs - *contactStartMs_);
+			previousCanvasMs_ = nowMs;
+		}
+
+	private:
+		// 每次落笔重置两条间隔链，汇总窗口切换时保留同一次接触的前帧。
+		std::optional<double> contactStartMs_, previousCanvasMs_, previousContactUiMs_;
+	};
+
 	class LayerTable
 	{
 	public:
 		LayerDiagnostics diagnostics;
+		WhiteboardPacingDiagnostics whiteboardPacing;
 		std::array<LayerWorkBudget, order.size()> workBudget;
 		// 仅在一次提交事务内设置。顺延层继续以已提交的边界和纹理参与本轮合成。
 		std::array<bool, order.size()> deferred{};
 		template<class Paint>
-		HRESULT MeasureTile(LayerKind kind, size_t index, Paint paint)
+		HRESULT MeasureTile(LayerKind kind, size_t index, Paint paint, double* measuredMs = nullptr)
 		{
 			const auto begin = std::chrono::steady_clock::now();
 			const HRESULT result = paint();
 			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
 			workBudget[static_cast<size_t>(kind)].RecordTile(index, ms);
 			if (diagnostics.enabled) ++diagnostics.unitCost[LayerDiagnostics::CostBucket(ms)];
+			if (measuredMs) *measuredMs = ms;
 			return result;
 		}
 		SubmitResult RejectCandidate() noexcept

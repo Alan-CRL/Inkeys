@@ -1220,6 +1220,12 @@
         "Win7dwmUnsupportedFormat": "Windows {0} は Win7dwm に対応していません。自動的に UpdateLayeredWindow を使用します。",
         "Win7dwmAeroRequired": "Win7dwm は Aero テーマが有効な場合のみ使用できます。それ以外の場合は自動的に UpdateLayeredWindow を使用します。"
       },
+      "WhiteboardPresentationMode":
+      {
+        "N": "ホワイトボードの表示方式",
+        "Manual": "手動合成",
+        "DcompUnsupported": "Windows 7 は DirectComposition に対応していません。自動的に手動合成を使用します。"
+      },
       "CompositionAlign":
       {
         "N": "デスクトップ合成のタイミング調整",

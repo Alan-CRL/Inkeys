@@ -1220,6 +1220,12 @@
         "Win7dwmUnsupportedFormat": "Windows {0} non supporta Win7dwm. Verrà usato automaticamente UpdateLayeredWindow.",
         "Win7dwmAeroRequired": "Win7dwm è disponibile solo con un tema Aero. Altrimenti verrà usato automaticamente UpdateLayeredWindow."
       },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Metodo di presentazione della lavagna",
+        "Manual": "Composizione manuale",
+        "DcompUnsupported": "Windows 7 non supporta DirectComposition. Verrà usata automaticamente la composizione manuale."
+      },
       "CompositionAlign":
       {
         "N": "Sincronizzazione con la composizione del desktop",

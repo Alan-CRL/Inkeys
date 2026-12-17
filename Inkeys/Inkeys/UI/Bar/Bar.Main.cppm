@@ -1090,6 +1090,7 @@ export namespace Inkeys::UI::Bar
 		std::optional<POINT> cursorLayout;
 		std::uint64_t cursorSerial = 0;
 		bool finalFrame = false, settleAnimations = false;
+		bool useActualAnimationElapsed = false;
 		std::uint32_t panelMask = 0;
 		std::function<void(const std::wstring&, RECT)> observeLabel;
 		bool paintedHoverHint = false, hoverTimerStarted = false, hoverDeadlineReached = false;
@@ -1101,6 +1102,11 @@ export namespace Inkeys::UI::Bar
 		// 本帧光照（布局坐标）：宿主在平移确定后换算到屏幕并发布到白板光照域。
 		UiFrameLightingSnapshot lighting;
 		std::function<HRESULT(ID2D1DeviceContext*, std::uint64_t)> paint;
+	};
+	struct HostedBarWake
+	{
+		bool continuous = false;
+		std::chrono::steady_clock::time_point businessDeadline = std::chrono::steady_clock::time_point::max();
 	};
 	struct BarExternalHitSnapshot
 	{
@@ -1145,6 +1151,7 @@ export namespace Inkeys::UI::Bar
 		virtual bool Deliver(const BarPointerInput&) = 0;
 		virtual void Freeze() = 0;
 		virtual void RequestDrawPanel(bool open) = 0;
+		virtual void NotifyCanvasContactStarted() noexcept = 0;
 		virtual bool InitialSnapshotPublished() const = 0;
 		virtual bool AwaitCancels(std::chrono::milliseconds timeout) = 0;
 		// T5 可以逐轮查询。只有 worker 确认 Cancel 且旧业务排空才完成注销。
@@ -1224,7 +1231,7 @@ public:
 	// rasterized 为假：本帧判定无需光栅（损伤为空），只推进登记表与休眠，不结束外部绘制。
 	Inkeys::UI::RenderPipeline::FrameResult CompleteExternalFrame(HRESULT endDraw, bool acceptHits = true,
 		bool rasterized = true);
-	std::chrono::steady_clock::time_point ExternalNextDue() const;
+	std::chrono::steady_clock::time_point ExternalNextDue(Inkeys::UI::Bar::HostedBarWake* wake = nullptr) const;
 	// 渲染线程取当前候选；持有者可跨轮保留 CPU 数据，丢弃引用不会改变已呈现命中。
 	std::shared_ptr<const Inkeys::UI::Bar::BarExternalHitSnapshot> PendingExternalFrameHits() const
 	{ return pendingExternalHits_; }

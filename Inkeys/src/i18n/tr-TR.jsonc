@@ -1220,6 +1220,12 @@
         "Win7dwmUnsupportedFormat": "Windows {0}, Win7dwm'yi desteklemez. Bunun yerine otomatik olarak UpdateLayeredWindow kullanılacak.",
         "Win7dwmAeroRequired": "Win7dwm yalnızca Aero teması açıkken kullanılabilir. Aksi halde otomatik olarak UpdateLayeredWindow kullanılacak."
       },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Beyaz tahta sunum yöntemi",
+        "Manual": "Elle birleştirme",
+        "DcompUnsupported": "Windows 7, DirectComposition'ı desteklemez. Bunun yerine otomatik olarak elle birleştirme kullanılacak."
+      },
       "CompositionAlign":
       {
         "N": "Masaüstü birleştirme zamanlamasıyla eşitleme",

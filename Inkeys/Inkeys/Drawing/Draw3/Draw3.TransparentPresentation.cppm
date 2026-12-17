@@ -125,6 +125,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool failWhiteboardHwndFlip = false; // 仅自检注入普通候选建链失败。
 		bool failWhiteboardComposition = false; // 白板自检的创建故障注入。
 		bool forceWhiteboardSequential = false;
+		bool preferWhiteboardComposition = false;
 	};
 
 	// ULW 异步读回在帧开头/空闲前的完成结果：阻塞 Map 计入等待而非工作耗时。
@@ -250,6 +251,7 @@ export namespace Inkeys::Drawing::Draw3
 		PresentationTarget& SceneTarget() noexcept;
 		void SetLayerPainter(LayerPainter painter, std::function<void(HRESULT)> shapeDrawEnded = {});
 		void UpdateLayerDiagnostics(bool enabled, double nowMs);
+		void ReportWhiteboardPacing(double nowMs, bool flush = false) noexcept;
 		void RejectNextControlsCommitForTest() noexcept;
 		void SetControlsCaptureForTest(WhiteboardControlsTestProbe* probe) noexcept;
 		void SetControlsPainter(LayerPainter painter, std::function<bool(PresentationLayer&)> beginBatch = {},
@@ -277,8 +279,9 @@ export namespace Inkeys::Drawing::Draw3
 			if (!drawn || fullFrame) RecordManualCanvasDraw(drawn);
 			return drawn;
 		}
-		void PrepareLayerWork(double deadlineMs, double canvasReserveMs, bool canvasFrame);
+		void PrepareLayerWork(double deadlineMs, double canvasReserveMs, bool canvasFrame, bool deferControls = false);
 		void PrepareOverdueLayerWork();
+		SubmitResult SubmitWhiteboardControls();
 		bool HasPreparedLayerWork(LayerKind kind) const noexcept;
 		void CancelPreparedLayerWork(LayerKind kind) noexcept;
 		SubmitResult SubmitLayers();

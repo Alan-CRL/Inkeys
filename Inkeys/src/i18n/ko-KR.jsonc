@@ -1220,6 +1220,12 @@
         "Win7dwmUnsupportedFormat": "Windows {0}은(는) Win7dwm을 지원하지 않습니다. 자동으로 UpdateLayeredWindow를 사용합니다.",
         "Win7dwmAeroRequired": "Win7dwm은 Aero 테마를 사용할 때만 사용할 수 있습니다. 그렇지 않으면 자동으로 UpdateLayeredWindow를 사용합니다."
       },
+      "WhiteboardPresentationMode":
+      {
+        "N": "화이트보드 표시 방식",
+        "Manual": "수동 합성",
+        "DcompUnsupported": "Windows 7은 DirectComposition을 지원하지 않습니다. 자동으로 수동 합성을 사용합니다."
+      },
       "CompositionAlign":
       {
         "N": "데스크톱 합성 타이밍 맞춤",

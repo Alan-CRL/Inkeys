@@ -48,6 +48,97 @@ int RunDraw3CompositionClockTests()
 	};
 
 	{
+		Layers::WhiteboardPacingDiagnostics pacing;
+		pacing.pending.dueMs = 10;
+		pacing.pending.deferred = 5;
+		pacing.Prepared(61, 64, 3, 1, true, false, true);
+		expect(pacing.window.guarantee == 1 && pacing.window.accepted == 0,
+			"overdue preparation is separate from presentation");
+		pacing.Accept(7, 70, true);
+		expect(pacing.window.accepted == 1 && pacing.window.withCanvas == 1 &&
+			pacing.window.admissionMs == 51 && pacing.window.prepareMs == 3 && pacing.window.submitMs == 6 &&
+			pacing.window.worstUi.revision == 7 && pacing.window.worstUi.deferred == 5 &&
+			pacing.window.worstUi.painted == 1 && pacing.window.worstUi.guarantee && !pacing.pending.readyMs,
+			"whiteboard presentation retains preparation timing and admission reason");
+		pacing.Prepared(82, 83, 3, 0, false, false, false);
+		pacing.Accept(8, 84, false);
+		expect(pacing.window.empty == 1 && pacing.window.accepted == 1 && pacing.previousUiMs == 70,
+			"an empty whiteboard batch does not shorten the visible frame gap");
+	}
+	{
+		Layers::WhiteboardPacingDiagnostics pacing;
+		pacing.RecordDeadlineWake(10);
+		pacing.enabled = true;
+		pacing.RecordDeadlineWake(-0.25);
+		pacing.RecordDeadlineWake(1.5);
+		pacing.RecordDeadlineWake(0.75);
+		expect(pacing.window.deadlineSamples == 3 && Near(pacing.window.deadlineLateMs, 1.5),
+			"deadline diagnostics count only enabled wakes and preserve the largest lateness");
+
+		pacing.RecordPlan(2);
+		pacing.RecordTileRaster(3);
+		pacing.RecordPreparationAttempt(6);
+		pacing.Prepared(10, 16, 1, 1, false, false, true);
+		pacing.Accept(1, 17, false);
+		const auto& b = pacing.window.worstUi;
+		expect(pacing.window.planSamples == 1 && pacing.window.workAttempts == 1 &&
+			pacing.window.tileRasterSamples == 1 && pacing.window.workMs == 6 &&
+			pacing.window.rasterMs == 3 && pacing.window.maxTileRasterMs == 3 &&
+			pacing.window.prepareMs == 6 && pacing.window.maxCandidateWorkMs == 6 &&
+			pacing.window.maxCandidateRasterMs == 3 && b.workAttempts == 1 &&
+			b.planMs == 2 && b.workMs == 6 && b.rasterMs == 3 && b.maxTileRasterMs == 3,
+			"whole batch records planning and raster work before presentation");
+	}
+	{
+		Layers::WhiteboardPacingDiagnostics pacing;
+		pacing.enabled = true;
+		const auto accept = [&](std::uint64_t revision, double now, bool mixed, bool pixels = true) {
+			pacing.Prepared(now - 2, now - 1, 1, pixels ? 1 : 0, false, false, pixels);
+			pacing.Accept(revision, now, mixed);
+		};
+		accept(1, 90, false);
+		pacing.ContactStarted(100);
+		accept(2, 104, false);
+		pacing.CanvasSubmitted(106);
+		accept(3, 108, true, false);
+		pacing.CanvasSubmitted(114);
+		accept(4, 120, true);
+		expect(pacing.window.inkUiGaps.Count() == 1 && pacing.window.inkUiGaps.MaxMs() == 16 &&
+			pacing.window.canvasGaps.Count() == 1 && pacing.window.canvasGaps.MaxMs() == 8 &&
+			pacing.window.firstCanvasLags.Count() == 1 && pacing.window.firstCanvasLags.MaxMs() == 6,
+			"ink overlap counts consecutive pixel-bearing accepts regardless of a mixed commit");
+
+		pacing.window = {};
+		accept(5, 149, false);
+		pacing.CanvasSubmitted(155);
+		pacing.ContactEnded();
+		accept(6, 180, false);
+		pacing.CanvasSubmitted(181);
+		pacing.ContactStarted(250);
+		pacing.CanvasSubmitted(249);
+		accept(7, 252, true);
+		pacing.CanvasSubmitted(253);
+		accept(8, 260, false);
+		pacing.CanvasSubmitted(261);
+		expect(pacing.window.inkUiGaps.Count() == 2 && pacing.window.inkUiGaps.MaxMs() == 29 &&
+			pacing.window.worstInkUi.revision == 5 && pacing.window.worstInkUi.gapMs == 29 &&
+			pacing.window.worstUi.revision == 7 &&
+			pacing.window.canvasGaps.Count() == 2 && pacing.window.canvasGaps.MaxMs() == 41 &&
+			pacing.window.firstCanvasLags.Count() == 1 && pacing.window.firstCanvasLags.MaxMs() == 3,
+			"contact boundaries break gap chains while report boundaries preserve them");
+	}
+	{
+		Layers::WhiteboardPacingDiagnostics::TimingSamples samples;
+		expect(samples.Count() == 0 && samples.PercentileMs(95) == 0,
+			"percentile is zero when there are no samples");
+		for (int i = 0; i < 95; ++i) samples.Add(8.25);
+		for (int i = 0; i < 4; ++i) samples.Add(16.4);
+		samples.Add(225.5);
+		expect(samples.Count() == 100 && samples.PercentileMs(95) == 9 &&
+			samples.PercentileMs(99) == 17 && samples.PercentileMs(100) == 225.5,
+			"fixed timing histogram uses nearest-rank bucket bounds and retains the worst tail");
+	}
+	{
 		Layers::LayerClock cursor;
 		expect(cursor.Due(1), "first cursor update is due immediately");
 		cursor.Submitted(1, 120);
