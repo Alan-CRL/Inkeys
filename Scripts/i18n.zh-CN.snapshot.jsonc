@@ -1031,6 +1031,14 @@
           "PreviewDescription": "边框内面积为当前绘制屏幕的像素阈值，可切换比例查看。在其他屏幕查看时，实际厘米大小可能不同。",
           "PreviewEstimated": "以下按 100×100 系统 DIP 的基础面积及当前倍率显示像素阈值（估算），可切换比例查看，实际厘米大小可能不同。",
           "PreviewUnavailable": "当前绘制屏幕的标尺尚不可用，暂时无法显示面积示例。",
+          "PreviewTestHint": "可将手掌放在下方进行面积测试",
+          "TestInput": "输入：{}",
+          "TestAreaPixels": "面积：{:.0f}px²",
+          "TestAreaPhysical": "面积：{:.2f}cm²",
+          "TestAreaUnavailable": "面积：不可用",
+          "TestStatusUnmeasured": "放置手掌开始测试",
+          "TestStatusNotActivated": "手掌橡皮未激活",
+          "TestStatusActivated": "手掌橡皮已激活",
           "EnabledTools": "适用工具",
           "ParallelWritingMultiTouchNote": "需要开启多指绘图，否则边擦边写无法生效。",
           "ParallelWriting": "启用边擦边写",
@@ -1069,7 +1077,8 @@
           "MouseRight": "鼠标右键",
           "Touch": "触摸",
           "PenTip": "笔（笔尖）",
-          "PenTail": "笔尾"
+          "PenTail": "笔尾",
+          "Unknown": "未知输入"
         },
         "Kind":
         {

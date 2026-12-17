@@ -1553,7 +1553,7 @@ Inkeys::Drawing::Draw3::PalmEraser::Settings PalmEraserPreferencesSnapshot()
 	std::scoped_lock lock(palmEraserPreferencesMutex);
 	return ReadPalmEraserPreferencesLocked();
 }
-bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options)
+bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options, bool save)
 {
 	const auto normalized = Inkeys::Drawing::Draw3::PalmEraser::NormalizeSettings(options);
 	{
@@ -1573,8 +1573,8 @@ bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings&
 		const std::array fields{ &saved.Tools.Pen, &saved.Tools.HardPen, &saved.Tools.Highlighter,
 			&saved.Tools.Laser, &saved.Tools.Eraser, &saved.Tools.Shape, &saved.Tools.Brush };
 		for (size_t index = 0; index < fields.size(); ++index) *fields[index] = normalized.tools[index];
-		// 与既有橡皮相同，在短锁内捕获并排队保存；不执行磁盘或窗口调用。
-		Inkeys::UI::Setting::RequestConfigWrite();
+		// 滑动期间仍发布运行时偏好，页面在释放或离开时统一请求保存。
+		if (save) Inkeys::UI::Setting::RequestConfigWrite();
 		// 偏好更新与 Host 发布同锁排序，避免旧快照覆盖较新的设置。
 		Inkeys::Drawing::Draw3::ProductHost().SetPalmEraserOptions(normalized);
 	}

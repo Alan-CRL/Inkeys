@@ -1034,6 +1034,14 @@ inline constexpr struct I18nKeyRoot
                     const char* PreviewDescription = "SettingsUI/Draw/Eraser/PalmEraser/PreviewDescription";
                     const char* PreviewEstimated = "SettingsUI/Draw/Eraser/PalmEraser/PreviewEstimated";
                     const char* PreviewUnavailable = "SettingsUI/Draw/Eraser/PalmEraser/PreviewUnavailable";
+                    const char* PreviewTestHint = "SettingsUI/Draw/Eraser/PalmEraser/PreviewTestHint";
+                    const char* TestInput = "SettingsUI/Draw/Eraser/PalmEraser/TestInput";
+                    const char* TestAreaPixels = "SettingsUI/Draw/Eraser/PalmEraser/TestAreaPixels";
+                    const char* TestAreaPhysical = "SettingsUI/Draw/Eraser/PalmEraser/TestAreaPhysical";
+                    const char* TestAreaUnavailable = "SettingsUI/Draw/Eraser/PalmEraser/TestAreaUnavailable";
+                    const char* TestStatusUnmeasured = "SettingsUI/Draw/Eraser/PalmEraser/TestStatusUnmeasured";
+                    const char* TestStatusNotActivated = "SettingsUI/Draw/Eraser/PalmEraser/TestStatusNotActivated";
+                    const char* TestStatusActivated = "SettingsUI/Draw/Eraser/PalmEraser/TestStatusActivated";
                     const char* EnabledTools = "SettingsUI/Draw/Eraser/PalmEraser/EnabledTools";
                     const char* ParallelWritingMultiTouchNote = "SettingsUI/Draw/Eraser/PalmEraser/ParallelWritingMultiTouchNote";
                     const char* ParallelWriting = "SettingsUI/Draw/Eraser/PalmEraser/ParallelWriting";
@@ -1073,6 +1081,7 @@ inline constexpr struct I18nKeyRoot
                     const char* Touch = "SettingsUI/Draw/Eraser/Input/Touch";
                     const char* PenTip = "SettingsUI/Draw/Eraser/Input/PenTip";
                     const char* PenTail = "SettingsUI/Draw/Eraser/Input/PenTail";
+                    const char* Unknown = "SettingsUI/Draw/Eraser/Input/Unknown";
                 } Input{};
                 struct Node__SettingsUI__Draw__Eraser__Kind
                 {

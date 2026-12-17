@@ -1031,6 +1031,14 @@
           "PreviewDescription": "Der umrandete Bereich zeigt die Pixelschwelle des aktuellen Zeichenbildschirms. Das Vorschauverhältnis wechseln, um andere Proportionen zu sehen. Die physische Größe kann auf anderen Bildschirmen abweichen.",
           "PreviewEstimated": "Diese geschätzte Pixelschwelle verwendet 100×100 System-DIP als Grundfläche und den aktuellen Prozentsatz. Ein Verhältnis wählen, um die Vorschauproportionen zu ändern; die physische Größe kann abweichen.",
           "PreviewUnavailable": "Die Skalierung des aktuellen Zeichenbildschirms ist nicht verfügbar; Flächenbeispiele können daher noch nicht angezeigt werden.",
+          "PreviewTestHint": "Legen Sie Ihre Handfläche unten auf, um die Fläche zu testen",
+          "TestInput": "Eingabe: {}",
+          "TestAreaPixels": "Fläche: {:.0f}px²",
+          "TestAreaPhysical": "Fläche: {:.2f}cm²",
+          "TestAreaUnavailable": "Fläche nicht verfügbar",
+          "TestStatusUnmeasured": "Legen Sie Ihre Handfläche auf, um den Test zu starten",
+          "TestStatusNotActivated": "Handflächenradierer nicht aktiviert",
+          "TestStatusActivated": "Handflächenradierer aktiviert",
           "EnabledTools": "Gültige Werkzeuge",
           "ParallelWritingMultiTouchNote": "Aktivieren Sie das Zeichnen mit mehreren Fingern, sonst funktioniert Schreiben beim Radieren nicht.",
           "ParallelWriting": "Schreiben während des Radierens erlauben",
@@ -1069,7 +1077,8 @@
           "MouseRight": "Rechte Maustaste",
           "Touch": "Touch",
           "PenTip": "Stiftspitze",
-          "PenTail": "Stiftradierer"
+          "PenTail": "Stiftradierer",
+          "Unknown": "Unbekannte Eingabe"
         },
         "Kind":
         {

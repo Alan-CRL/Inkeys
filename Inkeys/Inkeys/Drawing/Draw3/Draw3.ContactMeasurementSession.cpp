@@ -117,6 +117,8 @@ namespace Inkeys::Drawing::Draw3
 		self.input.ResetForNextRun();
 		if (!self.window.AttachExternal(target)) return false;
 		self.window.SetInputCoordinator(&self.input);
+		// 测量窗口没有画板选择模式，默认的桌面选择状态会拦截鼠标落下。
+		self.window.SetSelectionMode(false);
 		self.target = target;
 		self.attached = true;
 		self.includeMouse = options.includeMouse;
@@ -400,13 +402,14 @@ namespace Inkeys::Drawing::Draw3
 				samples.clear();
 
 				// 2. 缺失值：未知尺寸不当作零，换算失败的中间值不外泄，笔压按报告给出。
-				check(input.PublishDown(kContext, 2, InputDeviceType::Pen,
-					SyntheticSnapshot(ContactPhase::Down, 60, 60, -1, -1, Units::Missing, Path::Unknown, 0.5f)), "publish pen down");
+				auto penDown = SyntheticSnapshot(ContactPhase::Down, 60, 60, -1, -1, Units::Missing, Path::Unknown, 0.5f);
+				penDown.isInvertedCursor = true;
+				check(input.PublishDown(kContext, 2, InputDeviceType::Pen, penDown), "publish inverted pen down");
 				check(input.PublishUp(kContext, 2,
 					SyntheticSnapshot(ContactPhase::Up, 61, 61, 7, 7, Units::OutsideMetrics, Path::RtsPacket, 0.25f)), "publish pen up");
 				session.Drain(samples);
 				check(samples.size() == 2 && !samples[0].ContactSizeValid() && samples[0].contactSize.width < 0.0f &&
-					samples[0].pressure && *samples[0].pressure == 0.5f &&
+					samples[0].isInvertedCursor && samples[0].pressure && *samples[0].pressure == 0.5f &&
 					!samples[1].ContactSizeValid() && samples[1].contactSize.width < 0.0f &&
 					samples[1].contactAreaUnits == Units::OutsideMetrics,
 					"missing and unconvertible sizes stay unknown while pressure is reported");

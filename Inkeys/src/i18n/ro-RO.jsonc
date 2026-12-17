@@ -1031,6 +1031,14 @@
           "PreviewDescription": "Suprafața conturată arată pragul în pixeli al ecranului de desenare curent. Schimbați raportul previzualizării pentru a vedea alte proporții. Dimensiunea fizică poate diferi pe alt ecran.",
           "PreviewEstimated": "Acest prag estimat în pixeli folosește suprafața de bază de 100×100 DIP de sistem și procentul curent. Selectați un raport pentru a schimba forma; dimensiunea reală în centimetri poate varia.",
           "PreviewUnavailable": "Scara ecranului de desenare curent nu este disponibilă, deci exemplele de suprafață nu pot fi afișate încă.",
+          "PreviewTestHint": "Așezați palma mai jos pentru a testa suprafața",
+          "TestInput": "Intrare: {}",
+          "TestAreaPixels": "Suprafață: {:.0f}px²",
+          "TestAreaPhysical": "Suprafață: {:.2f}cm²",
+          "TestAreaUnavailable": "Suprafață indisponibilă",
+          "TestStatusUnmeasured": "Așezați palma pentru a începe testul",
+          "TestStatusNotActivated": "Radiera pentru palmă nu este activată",
+          "TestStatusActivated": "Radiera pentru palmă este activată",
           "EnabledTools": "Instrumente vizate",
           "ParallelWritingMultiTouchNote": "Activează desenarea cu mai multe degete, altfel scrierea în timp ce ștergi nu va funcționa.",
           "ParallelWriting": "Activare scriere în timpul ștergerii",
@@ -1069,7 +1077,8 @@
           "MouseRight": "Butonul drept al mouse-ului",
           "Touch": "Atingere",
           "PenTip": "Creion (vârf)",
-          "PenTail": "Radiera creionului"
+          "PenTail": "Radiera creionului",
+          "Unknown": "Intrare necunoscută"
         },
         "Kind":
         {
