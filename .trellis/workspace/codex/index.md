@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 210
+- **Total Sessions**: 212
 - **Last Active**: 2026-12-17
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1003 | Active |
+| `journal-3.md` | ~1030 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 212 | 2026-12-17 | 形状调色板交互与编辑层脏区更新 | `0020e5c56`, `4ce7946a7` | `refactoring/draw2` |
 | 210 | 2026-12-17 | 手掌橡皮触摸面积测试与反馈 | `45effdb8f`, `32ec70c65` | `feature/touch-reflection` |
 | 209 | 2026-12-17 | UI3 主栏更多动效和设置预览缩放 | `d305c1b9d`, `6f25555b7` | `refactoring/draw2` |
 | 204 | 2026-12-12 | 形状纠正收尾：停留门槛减半、全分支审查与回找连通性 | `bcacff07` | `feature/recognition` |

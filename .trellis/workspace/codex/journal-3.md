@@ -1001,3 +1001,30 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 212: 形状调色板交互与编辑层脏区更新
+<!-- trellis-session: v=2 fp=0bd177960b775adb -->
+
+**Date**: 2026-12-17
+**Task**: 形状调色板交互与编辑层脏区更新
+**Branch**: `refactoring/draw2`
+
+### Summary
+
+恢复色块悬停反馈，编辑层使用 UI3 脏区更新。属性调色板以颜色入口为中心回弹展开，画布调色板与取色器允许就近覆盖下层，两处调色板均支持关闭按钮和外部收起。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0020e5c56` | fix(shapes): restore swatch hover and compose editor dirty regions |
+| `4ce7946a7` | fix(ui3): 调整形状调色板的回弹定位与关闭交互 |
+
+### Testing
+
+- [OK] ARM64 Debug 构建通过，属性离屏 144 帧、编辑器 552 场景均零失败，用户实测通过。
+
+### Status
+
+[OK] **Completed**
