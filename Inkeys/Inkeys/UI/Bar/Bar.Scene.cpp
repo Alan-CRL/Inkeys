@@ -55,10 +55,11 @@ namespace Inkeys::UI::Bar
 		constexpr double DamageOutsetDip = ButtonFrameThicknessDip
 			+ RenderingAttribute::pointLightDiffuseExtraWidth
 			+ RenderingAttribute::dirtyAntialiasPadding;
-		// 大尺寸白板菜单基准（以大尺寸 More 按钮中心 265 对齐）；小尺寸由表面按 More 按钮实际位置平移。
-		constexpr EraserAttributeRect LargeMenuBounds{190,-122.5,340,-5};
-		constexpr EraserAttributeRect LargeThemeBounds{345,-301,575,-5};
-		constexpr EraserAttributeRect LargeThemeAnchor{195,-42.5,335,-10};
+		// 大尺寸白板菜单基准（以大尺寸 More 按钮中心 265 对齐）：底边距翻页栏上沿取大尺寸 attachedGap（10，同主栏属性窗）；
+		// 小尺寸由表面按 More 按钮实际位置水平平移，并按小尺寸 attachedGap 下移。
+		constexpr EraserAttributeRect LargeMenuBounds{190,-127.5,340,-10};
+		constexpr EraserAttributeRect LargeThemeBounds{345,-306,575,-10};
+		constexpr EraserAttributeRect LargeThemeAnchor{195,-47.5,335,-15};
 		constexpr auto& ThemeColors=WhiteboardVisual::ThemeColors;
 		// 翻页场景跟踪器里唯一的分类键：成员登记表本帧有像素损伤（范围由开帧时并入的候选给出）。
 		constexpr DirtyVisualKey PageMembersDirtyKey=1;
@@ -367,7 +368,8 @@ namespace Inkeys::UI::Bar
 			InitializeShape(menu,MenuBounds,surface,BarMainBarCornerRadiusDip,0.95,GetThemeSurfaceFrameOpacity(BarMainBarFrameOpacity));
 			InitializeShape(theme,ThemeBounds,surface,BarMainBarCornerRadiusDip,0.95,GetThemeSurfaceFrameOpacity(BarMainBarFrameOpacity));
 			panels[0].BindFrame(root);panels[1].BindFrame(menu);panels[2].BindFrame(theme);
-			InitializeShape(divider,{350,-116,570,-115},GetThemeColor(ThemeColorEnum::SurfaceFrame),0.5,0.30);
+			InitializeShape(divider,{LargeThemeBounds.left+5,LargeThemeBounds.top+185,LargeThemeBounds.right-5,LargeThemeBounds.top+186},
+				GetThemeColor(ThemeColorEnum::SurfaceFrame),0.5,0.30);
 			InitializeShape(dragHandle,{5,5,7,25},GetThemeColor(ThemeColorEnum::SurfaceFrame),1,0.72);
 			for(auto& button:pageButtons) InitializeButton(*button);
 			for(auto& button:actions) InitializeButton(button);
@@ -634,12 +636,14 @@ namespace Inkeys::UI::Bar
 			// 白板菜单与主题面板随 More 按钮中心水平平移；大尺寸偏移为 0，保持原坐标。
 			{
 				const double dx=standard?0.0:EraserRectCenterX(rects[4])-EraserRectCenterX(LargeMenuBounds);
-				MenuBounds={LargeMenuBounds.left+dx,LargeMenuBounds.top,LargeMenuBounds.right+dx,LargeMenuBounds.bottom};
-				ThemeBounds={LargeThemeBounds.left+dx,LargeThemeBounds.top,LargeThemeBounds.right+dx,LargeThemeBounds.bottom};
-				ThemeAnchor={LargeThemeAnchor.left+dx,LargeThemeAnchor.top,LargeThemeAnchor.right+dx,LargeThemeAnchor.bottom};
+				// 与翻页栏的间隙同主栏属性窗（attachedGap：大 10、小 5），基准按大尺寸给出。
+				const double dy=BarLargeSizeMetrics.attachedGap-sizeMetrics.attachedGap;
+				MenuBounds={LargeMenuBounds.left+dx,LargeMenuBounds.top+dy,LargeMenuBounds.right+dx,LargeMenuBounds.bottom+dy};
+				ThemeBounds={LargeThemeBounds.left+dx,LargeThemeBounds.top+dy,LargeThemeBounds.right+dx,LargeThemeBounds.bottom+dy};
+				ThemeAnchor={LargeThemeAnchor.left+dx,LargeThemeAnchor.top+dy,LargeThemeAnchor.right+dx,LargeThemeAnchor.bottom+dy};
 				// 弹层底板与主题分割线与内容同步平移（大尺寸目标与原值相同，不产生变化）。
 				SetShapeBounds(menu,MenuBounds,0,true);SetShapeBounds(theme,ThemeBounds,0,true);
-				SetShapeBounds(divider,{ThemeBounds.left+5,-116,ThemeBounds.right-5,-115},0,true);
+				SetShapeBounds(divider,{ThemeBounds.left+5,ThemeBounds.top+185,ThemeBounds.right-5,ThemeBounds.top+186},0,true);
 			}
 			SetShapeBounds(root,rootRect,duration,direct);
 			if(!backgroundOnly){

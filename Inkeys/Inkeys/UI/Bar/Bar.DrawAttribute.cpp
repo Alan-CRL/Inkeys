@@ -851,7 +851,7 @@ namespace Inkeys::UI::Bar
 				drawAttributeBar->y.SetTar(geometry.panel.y);
 
 				drawAttributeBar->pct.SetTar(
-				BarDrawAttributeSurfaceOpacity);
+				in.surfaceOpacity.value_or(BarDrawAttributeSurfaceOpacity));
 			drawAttributeBar->framePct.value().SetTar(0.18);
 		}
 		drawAttributeBar->rw.value().SetTar(8.0 * drawAttributeLayoutScale);

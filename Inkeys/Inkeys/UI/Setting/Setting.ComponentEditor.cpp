@@ -117,6 +117,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			float trashAmount = 0;
 			bool trashEnabled = false, trashHot = false;
 			bool discardPending = false, previewReady = false;
+			// 组件卡片“+”把组件加入 More 后请求展开；同帧预览同步布局后消费（卡片先于预览提交）。
+			bool revealMore = false;
 			int releasedFrames = 0;
 			struct Style
 			{
@@ -127,7 +129,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				bool edgeLight, dynamicLight, fractionalFont;
 				std::array<double, 4> drawPenContext;
 				uint64_t language;
-				double theme, contentOpacity, backgroundOpacity;
+				// 不含栏目透明度：预览固定按主题默认值显示，改设置不必整幅重画。
+				double theme;
 				bool animation;
 				double rate;
 				bool operator==(const Style &) const = default;
@@ -245,6 +248,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				{
 					editor->Cancel();
 					editor->instance.Suspend();
+					// 切页即收起 More（直接落定，回到本页不播放收起动画）。
+					editor->instance.CollapseMore();
+					editor->revealMore = false;
 					editor->fixedUntil = 0;
 					// 离页后窗口可能已改变尺寸：重新进入时，在本页首帧预览确认之前，不按离页前的原点认领悬停。
 					editor->previewReady = false;
@@ -392,6 +398,11 @@ namespace Inkeys::UI::Setting::ComponentEditor
 	{
 		return textureRevision;
 	}
+	void RevealMore()
+	{
+		Session().revealMore = true;
+		Wake();
+	}
 	void BeginLibraryDrag(const char *id, ImVec2 point, bool touch)
 	{
 		auto &e = Session();
@@ -465,7 +476,10 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		e.previewReady = false;
 		auto &buttons = DesktopBarInstance().barButtonSet;
 		const auto published = e.SyncLayout(buttons);
+		// “+”加入 More 的展开请求：同步布局后才能看到新项；无可见 More 项（含未应用）时为空操作，请求只用一次。
+		const bool reveal = std::exchange(e.revealMore, false);
 		if (!published) return;
+		if (reveal) e.instance.SetMoreExpanded(true);
 		auto epoch = Pipeline::GetDeviceEpoch();
 		if (!e.Device(epoch))
 		{
@@ -566,16 +580,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		const auto presentedHit = e.instance.HitTest(local, true);
 		const double now = ImGui::GetTime();
 		const bool leftPress = ImGui::IsMouseClicked(0);
-		// 整个设置窗口都可收起 More（含组件库、其他控件和空白）；这段逻辑只随组件页提交。
+		// 点外部收起只针对属性面板；More 展开后不随外部按下收起（便于连续拖入多个控件），只由 More 入口、X、打开属性面板与离页收起。
 		const auto* viewport = ImGui::GetMainViewport();
 		const ImRect settingsRect(viewport->Pos, {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y});
-		// 观察按下边沿，允许同一点击继续交给 ImGui 控件处理。
-		if (!inputBlocked && (io.MouseClicked[0] || io.MouseClicked[1]) && settingsRect.Contains(mouse)
-			&& e.instance.ShouldDismissMoreOnPress(over, local))
-		{
-			e.instance.SetMoreExpanded(false);
-			e.dirty = true;
-		}
 		const bool hadPress = e.input.drag.Phase() != DragPhase::Idle;
 		if (e.input.DismissPanelOnPress(e.instance, inputBlocked, io.MouseClicked[0], io.MouseClicked[1],
 			windowHovered, pressLocation, settingsRect.Contains(mouse)))
@@ -621,8 +628,6 @@ namespace Inkeys::UI::Setting::ComponentEditor
 							 static_cast<double>(in.drawPenContext.pixelWidth), static_cast<double>(in.drawPenContext.pixelHeight)},
 							in.typography.revision,
 							GetThemeLightWeight(),
-							GetThemeResidentContentOpacity(),
-							GetThemeResidentBackgroundOpacityOverride(),
 							UiAnimationEnabled,
 							UiAnimationSpeedRate};
 		auto frame = e.instance.Advance(in);
@@ -656,12 +661,15 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		// 预览画在组件列表之后建立的透明子窗口里：子窗口晚于列表绘制，向上展开的面板与 More 盖在列表之上；
 		// 子窗口不接收鼠标，悬停与按下仍按页面窗口和几何判定（覆盖区由 ClaimOverlayHover 在列表前归还）。
 		ImGui::SetCursorScreenPos(offset);
-		Design::PageBlockScope previewBlock("##component-preview-block");
 		// 块底可越进正文底部内边距（胶囊到底边留一个行距）：子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框。
 		ImGui::PushClipRect(hostClip.Min, hostClip.Max, false);
-		ImGui::BeginChild("##component-preview-layer", {width, (std::max)(1.f, std::ceil(e.visible.bounds.bottom))}, ImGuiChildFlags_None,
+		const float layerHeight = (std::max)(1.f, std::ceil(e.visible.bounds.bottom));
+		ImGui::BeginChild("##component-preview-layer", {width, layerHeight}, ImGuiChildFlags_None,
 			ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar
 			| ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings);
+		// 入场区块建在子窗口内：透明度组只包住子窗口自己的列表。建在页面窗口时，入场期间子窗口会被并入
+		// 页面窗口列表，而页面窗口列表先于组件列表子窗口绘制，预览被卡片盖住，淡入结束才回到最上层。
+		Design::PageBlockScope previewBlock("##component-preview-block");
 		auto* list = ImGui::GetWindowDrawList();
 		const int imageBegin = list->VtxBuffer.Size;
 		// 连同块上方的越界区一起贴出（无面板时该区透明），面板覆盖在组件列表与页面标题之上。
@@ -879,10 +887,14 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			}
 			Wake();
 		}
-		// 先结束预览层子窗口，区块收尾（入场位移与整体透明度）回到页面窗口执行，并覆盖本帧建立的子窗口。
+		// 子窗口内只有绘制命令、光标不前进：用零宽占位把区块底撑到子窗口底，否则块顶贴可视区上沿时
+		// 区块按“不可见”跳过入场。占位与子窗口等高，不产生滚动范围。
+		ImGui::SetCursorScreenPos(offset);
+		ImGui::Dummy({0.f, layerHeight});
+		// 区块收尾（入场位移与整体透明度）在子窗口结束前执行，只作用于子窗口自己的列表。
+		FinishPreviewBlock(previewBlock, *list, imageBegin, imageEnd, pageOpacity);
 		ImGui::EndChild();
 		ImGui::PopClipRect();
-		FinishPreviewBlock(previewBlock, *list, imageBegin, imageEnd, pageOpacity);
 		// 唤醒仍归宿主（输入、拖动、垃圾桶、推进与两个期限）；管线尚有出帧需求（失败重试、调试末帧等）时同样唤醒。
 		if (e.dirty || dragging || e.trashAmount > 0 || frame.active || frame.hintDeadline || frame.panelDeadline
 			|| e.instance.NeedsPresent()) Wake();

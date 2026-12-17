@@ -40,6 +40,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 	// 预览块底的屏幕坐标：使垃圾桶胶囊下沿到 edge（正文底边）留一个行距，与列表到主栏的间隙一致。
 	float BlockBottom(float edge);
 	void BeginLibraryDrag(const char* componentId, ImVec2 screenPoint, bool touch);
+	// 组件卡片“+”把组件加入 More 后调用：本帧预览同步布局后展开 More（已展开或没有可见 More 项时不变）。
+	void RevealMore();
 	bool DragActive();
 	// 预览与拖放浮层纹理像素的修订号：每次实际光栅前递增。纹理内容可在绘制数据不变时改变，
 	// 设置帧把它写进提交缓存的比较键，静止时可跳过重复提交，纹理一变就照常提交。

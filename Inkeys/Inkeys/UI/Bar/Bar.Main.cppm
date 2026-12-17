@@ -535,11 +535,10 @@ namespace Inkeys::UI::Bar
 	int GeometryItemForKey(PanelListId list, std::string_view key);
 
 	// 实栏和设置预览各自持有视觉部件与动画；业务和呈现回执由实栏持有。
-	// 组件页预览的拖放状态（实栏不传）：与 DrawVisuals 的 lifted/returning/returnOpacity 同义，采样时读取。
+	// 组件页预览的拖放状态（实栏不传）：与 DrawVisuals 的 lifted 同义，采样时读取。
 	struct GeometryVisualDragState
 	{
-		std::function<int()> lifted, returning;
-		std::function<double()> returnOpacity;
+		std::function<int()> lifted;
 	};
 	class GeometryAttributeVisuals
 	{
@@ -547,14 +546,14 @@ namespace Inkeys::UI::Bar
 		friend class ::BarUISetClass;
 		friend class ::BarGeometryAttributeTestAccess;
 		void Initialize();
-		// lifted / joining 只由组件页预览传入：抓起项不受理命中；放下或回位项的位置直接落在新槽（与新分类落位同一规则），只靠淡入出现。
+		// lifted / joining 只由组件页预览传入：抓起项不受理命中；放下或回位项的位置直接落在新槽（与新分类落位同一规则），
+		// 加入的缩放由预览在推进前设定按压倍率起点。
 		bool AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer, bool buttonDark,
 			const UiAnimationAdvanceContextClass& context, const UiTimelineClass* parentTimeline,
 			const IdtAtomic<double>& scrollRequest, const IdtAtomic<int>& hovered, const IdtAtomic<int>& pressed,
 			const IdtAtomic<bool>& pressCancelled, const IdtAtomic<bool>& scrollDragging, const std::function<void()>& resetCategory,
 			const std::function<unsigned()>& sampleFeedback, int lifted = -1, int joining = -1);
-		void DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed,
-			int lifted = -1, int returning = -1, double returnOpacity = 1);
+		void DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed, int lifted = -1);
 		void DrawVisualItem(UIRendering& renderer, ID2D1DeviceContext* context, int item);
 		void PrepareVisuals();
 		// UI3 自动脏区成员登记共享入口（实栏与组件页预览共用）；pressed 与 DrawVisuals 的按下项同源。

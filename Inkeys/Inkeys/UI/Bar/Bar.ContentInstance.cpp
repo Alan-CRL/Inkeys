@@ -96,7 +96,8 @@ namespace Inkeys::UI::Bar
 		const BarMoreButtonSnapshotClass& snapshot, BarSizeMode sizeMode,
 		UiValueClass& progress, UiValueClass& opacity, bool open, bool side,
 		double windowWidth, double windowHeight, double frameZoom, std::optional<MoreSideLimit> limit,
-		bool dark, bool closePressed, IdtAtomic<ButtonHoverStageEnum>& closeHover, UIRendering& labelRenderer, std::optional<double> viewportMargin)
+		bool dark, bool closePressed, IdtAtomic<ButtonHoverStageEnum>& closeHover, UIRendering& labelRenderer, std::optional<double> viewportMargin,
+		std::optional<double> surfaceOpacity)
 	{
 		auto [panel, divider, close, closeSvg, pressScale] = chrome;
 		const auto& sizeMetrics = ResolveBarSizeMetrics(sizeMode);
@@ -180,7 +181,7 @@ namespace Inkeys::UI::Bar
 		panel->ft->SetDirect(scale);
 		panel->fill->SetDirect(GetThemeColor(ThemeColorEnum::Surface));
 		panel->frame->SetDirect(GetThemeColor(ThemeColorEnum::SurfaceFrame));
-		panel->pct.SetDirect(BarDrawAttributeSurfaceOpacity * opacityProgress);
+		panel->pct.SetDirect(surfaceOpacity.value_or(BarDrawAttributeSurfaceOpacity) * opacityProgress);
 		panel->framePct->SetDirect(0.18 * opacityProgress);
 		panel->UpInh(UiInheritClass(
 			panelCenterX - displayWidth / 2.0,
@@ -447,6 +448,14 @@ namespace Inkeys::UI::Bar
 		{
 			scale.SetTar(pressed ? ButtonPressScale : 1.0, UiDefaultOperationDur, std::nullopt, false,
 				pressed ? ButtonPressCurve() : ButtonReleaseCurve());
+		}
+		// 组件页预览展开面板（绘制/橡皮/形状属性与 More）的底板透明度：与预览主栏的默认填充相同
+		// （Dark 0.80 / Light 0.92）；实栏弹出面板仍为 95%（桌面上需要更高可读性）。
+		// 测试与实栏逐像素对照时换回实栏值，只比内容，不比这一处有意的差异（见 PreviewTestAccess::MatchDesktopPanelSurface）。
+		std::optional<double> panelSurfaceOpacityForTest;
+		double PreviewPanelSurfaceOpacity()
+		{
+			return panelSurfaceOpacityForTest.value_or(ThemeMaterial::DefaultResidentFillOpacity(GetThemeLightWeight()));
 		}
 		// 预览按钮的对账操作集：与 UI3::ButtonHoverOps 相同，另按按下位重设按压倍率（原 Press/ReleasePress 的直接写法）。
 		struct PreviewButtonHoverOps
@@ -1140,6 +1149,7 @@ namespace Inkeys::UI::Bar
 				targets.presetDip = paint.presetDip;
 				targets.presetSelected[sandbox.thickness[FamilyIndex(sandbox.pen)]] = true;
 				targets.penTypeExtension = false;
+				targets.surfaceOpacity = PreviewPanelSurfaceOpacity();
 				// 抓起期间把抓起项移到本列表末尾（隐藏），其余项按新槽收拢，与主栏预览抓起一致。
 				auto layoutOrder = order;
 				if (layoutOrder && liftedRef)
@@ -1474,8 +1484,7 @@ namespace Inkeys::UI::Bar
 			IdtAtomic<int> pressed = -1, hovered = -1;
 			IdtAtomic<double> scroll = 0;
 			IdtAtomic<bool> pressCancelled = false, scrollDragging = false;
-			int lifted = -1, returning = -1, joining = -1;
-			UiPctClass returnOpacity{1};
+			int lifted = -1, joining = -1;
 			// 抓起时的完整顺序：命中与下标仍按它解析，布局则用把抓起项移到末尾的副本收拢。
 			std::optional<PanelItemRef> liftedRef;
 			std::optional<PanelLayoutValues> liftSource, liftOrder;
@@ -1647,6 +1656,7 @@ namespace Inkeys::UI::Bar
 				if (!open) carouselDeadline.reset();
 				if (!open && !motion_.Visible() && !motion_.Active()) { requestedOpen_ = hadOpen_ = false; return false; }
 				Initialize();
+				surface_.pct.SetDirect(PreviewPanelSurfaceOpacity());
 				changed_ = active_ = false;
 				auto input = Input(context, open && !requestedOpen_);
 				input.open = open;
@@ -1680,6 +1690,8 @@ namespace Inkeys::UI::Bar
 				if (!tick.animationEnabled || pressed >= 0 || lifted >= 0 || input.category != Category::Regular
 					|| input.tool.preset == Preset::RegularPolygon) carouselDeadline.reset();
 				// 预览几何沿用动画中的主题权重，按钮配色仍取桌面已应用的深浅档。
+				// 放下或回位项从零缩放加入（与绘制、橡皮面板和主栏预览同一写法）：本次推进按非按下态把目标设回 1。
+				if (joining >= 0) buttons_[joining]->pressScale.SetDirect(0);
 				AdvanceVisuals(input, renderer, DesktopBarInstance().barStyle.darkStyle, tick, nullptr, scroll, hovered, pressed, pressCancelled, scrollDragging,
 					[this] { scroll = 0; pressed = -1; hovered = -1; },
 					[&]
@@ -1695,7 +1707,7 @@ namespace Inkeys::UI::Bar
 					}, lifted, joining);
 				if (joining >= 0)
 				{
-					// 放下或回位项的位置已在推进中直接落到新槽，只播放淡入（不从末尾的隐藏槽移过去）。
+					// 放下或回位项的位置已在推进中直接落到新槽（不从末尾的隐藏槽移过去），之后只走加入的缩放动画。
 					joining = -1;
 					active_ = true;
 				}
@@ -1709,16 +1721,13 @@ namespace Inkeys::UI::Bar
 				else carouselDeadline.reset();
 				if (!tick.animationEnabled) layoutTimeline_.Restart(0);
 				else layoutTimeline_.Advance(tick.dtSeconds, tick.speedRate);
-				const auto showReturning = UiAdvanceAnimation(returnOpacity, tick);
-				active_ |= showReturning.active;
-				if (returnOpacity.IsSame()) returning = -1;
 				requestedOpen_ = open;
 				lastMain = input.main;
 				lastAnchor = input.anchor;
 				order = liftedRef && liftSource ? &*liftSource : categoryOrderSnapshot_ ? &*categoryOrderSnapshot_ : &defaults;
 				PrepareVisuals();
 				if (open) BuildItems(input.sizeMode, hits, gaps);
-				return changed_ || active_ || showReturning.changed;
+				return changed_ || active_;
 			}
 
 			// 预览只保留分类选中与页签切换；参数行与样式行不显示。
@@ -1745,10 +1754,9 @@ namespace Inkeys::UI::Bar
 			void RestoreLift()
 			{
 				if (lifted < 0) return;
-				returning = joining = std::exchange(lifted, -1);
+				// 放下与取消都在（新/原）槽位加入，下一次推进直接落槽并从零缩放。
+				joining = std::exchange(lifted, -1);
 				liftedRef.reset();
-				returnOpacity.SetDirect(0);
-				returnOpacity.SetTar(1, UiDefaultOperationDur);
 			}
 
 			PreviewPanelHooks Hooks(UIRendering& renderer)
@@ -1760,7 +1768,7 @@ namespace Inkeys::UI::Bar
 					auto& measure, auto& hits, auto& gaps) { return Advance(open, ctx, frame, tick, measure, hits, gaps); };
 				hooks.draw = [this](auto& render, auto* dc)
 				{
-					DrawVisuals(render, dc, pressed, lifted, returning, returnOpacity.val);
+					DrawVisuals(render, dc, pressed, lifted);
 					return S_OK;
 				};
 				hooks.press = [this](const PreviewHit& hit)
@@ -1822,12 +1830,14 @@ namespace Inkeys::UI::Bar
 			std::wstring Icon(int item) const { return resourceTargets_[item]; }
 			// 测试用：本帧呈现的条目矩形（纹理像素），不受命中门禁影响，布局动画中也可读。
 			D2D1_RECT_F ItemBounds(int item) const { return Pixels(frame_.items[item], frame_.zoom); }
+			// 测试用：条目按压倍率（放下加入时从 0 起）。
+			double ItemScale(int item) const { return buttons_[item]->pressScale.val; }
+			double SurfaceOpacity() const { return surface_.pct.val; }
 
-			// UI3 自动脏区：与实栏同一登记入口，按下项与拖放状态（抓起、放回、放回淡入）在采样时读取。
+			// UI3 自动脏区：与实栏同一登记入口，按下项与抓起项在采样时读取；加入的缩放随按压倍率写入状态。
 			bool RegisterPreviewVisuals(VisualDirtyRegistry& registry, const BarPanelVisualContext& context)
 			{
-				return RegisterVisuals(registry, context, pressed, {[this] { return lifted; }, [this] { return returning; },
-					[this] { return static_cast<double>(returnOpacity.val); }});
+				return RegisterVisuals(registry, context, pressed, {[this] { return lifted; }});
 			}
 			void PreparePreviewVisuals() { PrepareVisuals(); }
 		};
@@ -2017,6 +2027,7 @@ namespace Inkeys::UI::Bar
 				const bool menuOpen = false;
 				const auto style = ReadEraserVisualStyle(GetThemeLightWeight() < 0.5);
 				ConfigureEraserVisuals(parts, style);
+				parts.surface_.pct.SetDirect(PreviewPanelSurfaceOpacity());
 				bool changed = false, active = false;
 				const bool changingSide = input.below != motion.previousBelow_;
 				if (!changingSide && open && parts.frame_.panelVisible &&
@@ -2185,6 +2196,8 @@ namespace Inkeys::UI::Bar
 		double cameraWidth = 0, cameraTopReserve = 0;
 		std::optional<BarSizeMode> cameraSize;
 		bool cameraSnap = false;
+		// 面板项放下或回位后、下一次推进之前为真：加入从零缩放起步，这一帧必须推进（挂起也不把时钟置为闲置）。
+		bool panelJoinPending = false;
 		MainBarBatchState batch;
 		RecallChromeView recall;
 
@@ -2229,6 +2242,9 @@ namespace Inkeys::UI::Bar
 			[this] { return owner.barMedia.formatCache.get(); }, [this] { ResetCaches(); },
 			[this] { return inputs.typography.revision; }, [this] { return inputs.typography; } })
 		{
+			// 组件页预览不跟随“栏目背景/内容透明度”设置：常驻表面与内容固定按主题默认值显示。
+			owner.spec.SetExternalResidentBackgroundOpacity(Inkeys::ResidentBackgroundOpacityThemeDefault / 100.0);
+			owner.spec.SetExternalResidentContentOpacity(Inkeys::ResidentContentOpacityDefault / 100.0);
 			body.Initialization(0,0,80,80,8,8,ButtonFrameThicknessDip,GetThemeColor(ThemeColorEnum::Surface),GetThemeColor(ThemeColorEnum::SurfaceFrame));
 			panel = body;
 			for (auto* shape : {&body,&panel})
@@ -2723,6 +2739,22 @@ namespace Inkeys::UI::Bar
 		if (!button) return std::nullopt;
 		return CollapseSample{button->button.x.val, button->button.x.tar, button->icon.pct.val};
 	}
+	double PreviewTestAccess::MoreProgress(const BarContentInstance& instance)
+	{
+		const auto& s = *instance.state_;
+		return (std::max)(static_cast<double>(s.progress.val), static_cast<double>(s.opacity.val));
+	}
+	void PreviewTestAccess::MatchDesktopPanelSurface(bool enabled)
+	{
+		panelSurfaceOpacityForTest = enabled ? std::optional<double>(BarDrawAttributeSurfaceOpacity) : std::nullopt;
+	}
+	std::array<double, 3> PreviewTestAccess::PanelSurfaceOpacities(const BarContentInstance& instance)
+	{
+		const auto& s = *instance.state_;
+		using Shape = PreviewDrawPanel::Shape;
+		return {s.drawPanel.initialized ? static_cast<double>(s.drawPanel.shapes.at(Shape::DrawAttributeBar)->pct.val) : 0.0,
+			static_cast<double>(s.eraserPanel.parts.surface_.pct.val), s.geometryPanel.SurfaceOpacity()};
+	}
 	bool PreviewTestAccess::IsCollapsedTo(const BarContentInstance& instance, BarButtonPresetEnum hidden, BarButtonPresetEnum anchor)
 	{
 		const auto* button = instance.state_->Preset(hidden);
@@ -2748,17 +2780,14 @@ namespace Inkeys::UI::Bar
 	{
 		return instance.state_->geometryPanel.ItemBounds(item);
 	}
+	double PreviewTestAccess::GeometryItemScale(const BarContentInstance& instance, int item)
+	{
+		return instance.state_->geometryPanel.ItemScale(item);
+	}
 	std::wstring PreviewTestAccess::ShownHint(const BarContentInstance& instance)
 	{
 		const auto& hint = instance.state_->hint;
 		return hint.shown ? hint.text : std::wstring{};
-	}
-	bool PreviewTestAccess::KeepMoreOpenAfterAction(BarContentInstance& instance, const PreviewHit& hit)
-	{
-		const auto button = instance.state_->ButtonAt(hit);
-		if (!button) return false;
-		button->closeMoreAfterAction = false;
-		return true;
 	}
 	bool PreviewTestAccess::OwnsInactiveActions(const BarContentInstance& instance)
 	{
@@ -2857,6 +2886,9 @@ namespace Inkeys::UI::Bar
 		{
 			s.liftedPanelItem.reset();
 			if (auto* hooks = s.Hooks(s.OpenPanel()); hooks && hooks->cancelLift) hooks->cancelLift();
+			// 回位项从零缩放加入：闲置后首帧 dt 为 0 时倍率停在 0，按钮绘制会把 0 当作原尺寸闪一帧，下一帧须照常推进。
+			s.clock.Rebase(s.inputs.time);
+			s.panelJoinPending = true;
 			s.Invalidate();
 		}
 		if (!s.lifted) return;
@@ -2931,6 +2963,16 @@ namespace Inkeys::UI::Bar
 		state_->owner.barState.moreExpanded = value;
 		state_->Invalidate();
 	}
+	void BarContentInstance::CollapseMore()
+	{
+		auto& s = *state_;
+		if (!s.owner.barState.moreExpanded && s.progress.val <= 0 && s.opacity.val <= 0) return;
+		s.owner.barState.moreExpanded = false;
+		// 与 ApplyMainBarMoreTargets 的收起目标相同，直接落定：页外不推进，回到本页时不应补播收起动画。
+		s.progress.SetDirect(0);
+		s.opacity.SetDirect(0);
+		s.Invalidate();
+	}
 	void BarContentInstance::SetPanelLayout(const std::optional<PanelLayoutValues>& layout, std::uint64_t revision)
 	{
 		auto& s = *state_;
@@ -2996,6 +3038,9 @@ namespace Inkeys::UI::Bar
 		if (!s.liftedPanelItem || revision != s.revision) return;
 		if (auto* hooks = s.Hooks(s.OpenPanel()); hooks && hooks->place)
 			hooks->place(*s.liftedPanelItem, accepted, target, swap);
+		// 放下项从零缩放加入：拖住不动时预览已闲置，下一帧 dt 须为正（见 CancelLift）。
+		s.clock.Rebase(s.inputs.time);
+		s.panelJoinPending = true;
 		s.panelLayout = accepted;
 		s.liftedPanelItem.reset();
 		s.Invalidate();
@@ -3083,12 +3128,8 @@ namespace Inkeys::UI::Bar
 		}
 		else if (auto b = s.ButtonAt(hit))
 		{
-			if (hit.position && hit.position->segment == Segment::More)
-			{
-				// 与真实主栏一致：面板项默认先收起 More 再执行动作（预览不执行功能）。
-				if (b->closeMoreAfterAction) s.owner.barState.moreExpanded = false;
-			}
-			else
+			// More 面板项：预览不执行功能，也不收起 More（便于连续拖入多个控件；只由 More 入口、X、打开属性面板与离页收起）。
+			if (!hit.position || hit.position->segment != Segment::More)
 			{
 				auto panel = PreviewPanel::None;
 				switch (b->preset.load())
@@ -3118,12 +3159,14 @@ namespace Inkeys::UI::Bar
 	void BarContentInstance::Suspend()
 	{
 		auto& s = *state_;
-		s.clock.SuspendForIdle(s.inputs.time);
 		s.geometryPanel.carouselDeadline.reset();
 		ReleasePress();
 		s.ResetPanelCaches();
 		s.lifted.reset();
 		if (s.liftedPanelItem) CancelLift();
+		// 有待加入的面板项（本次挂起或之前的宿主取消刚回位，如同页重建设备）时不置闲置：恢复后首帧须推进，
+		// 否则加入倍率停在 0、被按原尺寸画出一帧；首帧 dt 仍受 50 ms 上限约束。
+		if (!s.panelJoinPending) s.clock.SuspendForIdle(s.inputs.time);
 		// 只写请求；下一次推进开头对账施加。
 		if (s.hovered) s.hovered->hoverPressRequest.Leave(UI3::HoverLeave::Immediate);
 		s.hovered.reset();
@@ -3304,15 +3347,6 @@ namespace Inkeys::UI::Bar
 	{
 		return HitGeometry(Geometry(), point, includeDragOnly);
 	}
-	bool BarContentInstance::ShouldDismissMoreOnPress(bool overPreview, D2D1_POINT_2F point) const
-	{
-		// 展开或重排后可能仍显示旧像素。命中失效期间跳过外按，等宿主确认新帧。
-		if (!MoreExpanded() || !Geometry().frameId) return false;
-		if (!overPreview) return true;
-		const auto hit = HitTest(point);
-		return hit.kind != PreviewHitKind::More && hit.kind != PreviewHitKind::Panel
-			&& hit.kind != PreviewHitKind::Close && (!hit.position || hit.position->segment != Segment::More);
-	}
 	bool BarContentInstance::ShouldDismissPanelOnPress(bool overPreview, D2D1_POINT_2F point) const
 	{
 		const auto& s = *state_;
@@ -3420,6 +3454,7 @@ namespace Inkeys::UI::Bar
 		const auto packed = ResolveBarButtonListLayout(s.main,BarButtonListLayoutKind::Main,{},inputs.sizeMode);
 		const auto order = inputs.iconOrder == 3 ? BarIconOrder::RightToLeft : BarIconOrder::LeftToRight;
 		const double dt = s.clock.Tick(inputs.time);
+		s.panelJoinPending = false;
 		const bool animate = UiAnimationEnabled && s.initialized;
 		const double rate = UiAnimationSpeedRate;
 		const UiAnimationAdvanceContextClass tick{dt,rate,animate,!animate};
@@ -3576,7 +3611,8 @@ namespace Inkeys::UI::Bar
 		};
 		if (!animate) advanceMore();
 		PositionContentMore(s.Chrome(),s.more.get(),s.body,s.panelButtons,inputs.sizeMode,s.progress,s.opacity,
-			open,false,inputs.width,overflowTop + extentPixels,zoom,{},dark,s.owner.barState.moreClosePress,s.owner.moreCloseHoverStage,s.owner.spec,shadow);
+			open,false,inputs.width,overflowTop + extentPixels,zoom,{},dark,s.owner.barState.moreClosePress,s.owner.moreCloseHoverStage,s.owner.spec,shadow,
+			PreviewPanelSurfaceOpacity());
 		if (animate) advanceMore();
 		frame.active |= UiAdvanceAnimation(s.press,tick).active;
 		for (auto& b : s.panelButtons.explicitMore) advanceButton(*b,true);

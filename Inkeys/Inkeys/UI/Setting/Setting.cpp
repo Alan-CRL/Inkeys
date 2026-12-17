@@ -5192,13 +5192,15 @@ SettingSessionCoroutine RunSettingSession()
 					auto layout = buttons.ReadBarLayout();
 					const auto catalog = buttons.GetLayoutCatalog();
 					// 提交一次编辑：设置页运行在共享渲染线程，Applied 后交设置业务队列写盘；
-					// 过期快照丢弃本次操作。之后统一重读已发布的规范布局。
+					// 过期快照丢弃本次操作。之后统一重读已发布的规范布局。返回是否已应用。
 					auto applyLayout = [&](const BarLayoutModel& next, bool resetLegacy = false)
 					{
-						if (!layout) return;
+						if (!layout) return false;
 						const auto result = buttons.ApplyBarLayout(*layout, next, resetLegacy);
-						if (result == decltype(result)::Applied) QueueConfigWrite();
+						const bool applied = result == decltype(result)::Applied;
+						if (applied) QueueConfigWrite();
 						layout = buttons.ReadBarLayout();
+						return applied;
 					};
 					const int componentFrame = ImGui::GetFrameCount();
 					if (componentPageFrame != componentFrame - 1 || ImGui::GetTime() - componentResetArmedAt > 3.0)
@@ -5292,7 +5294,13 @@ SettingSessionCoroutine RunSettingSession()
 						if (present(entry.id))
 							applyLayout(isDivider(entry.id) ? RemoveUserDividers(*layout) : RemoveAllOf(*layout, entry.id, catalog));
 						else if (!isDivider(entry.id))
-							if (auto next = AutoAdd(*layout, entry.id, catalog)) applyLayout(*next);
+							if (auto next = AutoAdd(*layout, entry.id, catalog))
+							{
+								// 已应用且新组件以可见项进了 More（B1 已有 ≥2 个组件）时展开预览的 More；被拒时不展开。
+								if (applyLayout(*next) && std::ranges::any_of((*next)[Segment::More],
+									[&](const auto& item) { return item.Id == entry.id && item.Visible; }))
+									Inkeys::UI::Setting::ComponentEditor::RevealMore();
+							}
 					};
 					const std::string addTooltip = IA(component.AddTooltip), removeTooltip = IA(component.RemoveTooltip);
 					auto beginDrag = [&](const ComponentEntry& entry)

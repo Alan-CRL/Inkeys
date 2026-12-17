@@ -702,12 +702,12 @@
         },
         "BackgroundOpacity":
         {
-          "N": "Opacidade do fundo da barra principal",
+          "N": "Opacidade do fundo da barra",
           "E": "Ajusta a opacidade do fundo da barra principal, do botão principal e dos controles de página. Painéis pop-up não são afetados."
         },
         "ContentOpacity":
         {
-          "N": "Opacidade do conteúdo da barra principal",
+          "N": "Opacidade do conteúdo da barra",
           "E": "Ajusta a opacidade dos ícones e textos da barra principal, do botão principal e dos controles de página."
         },
         "SettingBackdropBlur":

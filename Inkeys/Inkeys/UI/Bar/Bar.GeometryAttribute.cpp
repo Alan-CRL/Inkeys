@@ -1316,8 +1316,7 @@ void GeometryAttributeVisuals::DrawVisualItem(UIRendering& renderer, ID2D1Device
 	DrawButtonVisual(renderer, context, button, UiInheritClass(button.button.inhX, button.button.inhY), options);
 }
 
-void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed, int lifted,
-	int returning, double returnOpacity)
+void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed, int lifted)
 {
 	if (!initialized_ || !frame_.visible) return;
 	if (deviceGeneration_ != renderer.GetDeviceGeneration())
@@ -1402,10 +1401,7 @@ void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceCon
 				return true;
 			};
 		}
-		const bool fading = static_cast<int>(i) == returning && returnOpacity < 1;
-		if (fading) renderer.PushPanelOpacity(context, PixelRect(frame_.items[i], frame_.zoom), returnOpacity);
 		DrawButtonVisual(renderer, context, b, UiInheritClass(b.button.inhX, b.button.inhY), options);
-		if (fading) context->PopLayer();
 	};
 	context->PushAxisAlignedClip(PixelRect(frame_.categoryPaintClip, frame_.zoom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 	for (size_t i = 0; i < CircleCenter; ++i)
@@ -1556,9 +1552,6 @@ bool GeometryAttributeVisuals::RegisterVisuals(VisualDirtyRegistry& registry, co
 						if (index == CustomColor) WriteVisualState(out.state, colorWheel_);
 						out.state.Real(frame_.pose.scale);
 					}
-					// 预览拖放：放回项淡入期间整体套透明度层，与 DrawVisuals 的 fading 同一条件。
-					if (out.visible && index >= 0 && drag.returning && drag.returning() == index)
-						if (const double opacity = drag.returnOpacity ? drag.returnOpacity() : 1.0; opacity < 1) out.state.Real(opacity);
 					if (!out.visible || clip == Clip::None) return;
 					const double zoom = context.zoom ? context.zoom() : 1.0;
 					RECT clipRect = IntegerRect(clip == Clip::Category ? frame_.categoryPaintClip : frame_.parameterClip, zoom, 1);

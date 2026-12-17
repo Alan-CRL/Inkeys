@@ -188,6 +188,8 @@ export namespace Inkeys::UI::Bar
 		bool PlaceSwap(const BarLayoutModel& accepted, Position target, std::uint64_t revision);
 		void CancelLift();
 		void SetMoreExpanded(bool expanded);
+		// 离开组件页时收起 More：开合进度与透明度直接落到收起终点，回到本页首帧不播放收起动画。
+		void CollapseMore();
 		void SetPanelLayout(const std::optional<PanelLayoutValues>& layout, std::uint64_t revision);
 		void SetPanelHooks(PreviewPanel panel, PreviewPanelHooks hooks);
 		PreviewPanel OpenPanel() const;
@@ -199,7 +201,7 @@ export namespace Inkeys::UI::Bar
 		StateModeSelectEnum ToolMode() const;
 		bool MoreExpanded() const;
 		// 设置侧输入适配：按下即呈现与真实主栏相同的按压视觉；ReleasePress 只清视觉；
-		// Activate 只在宿主确认同一实例、同一版本的点击后调用，执行沙盒动作（工具模式、More/X、面板项收起）。
+		// Activate 只在宿主确认同一实例、同一版本的点击后调用，执行沙盒动作（工具模式、More/X、属性面板开合）。
 		bool Press(const PreviewHit& hit);
 		// X 捕获期间只切换按压视觉，由宿主按抬起位置决定是否关闭。
 		bool SetClosePressed(bool pressed);
@@ -228,7 +230,6 @@ export namespace Inkeys::UI::Bar
 		bool NeedsPresent() const;
 		const PreviewGeometry& Geometry() const;
 		PreviewHit HitTest(D2D1_POINT_2F point, bool includeDragOnly = false) const;
-		bool ShouldDismissMoreOnPress(bool overPreview, D2D1_POINT_2F point) const;
 		bool ShouldDismissPanelOnPress(bool overPreview, D2D1_POINT_2F point) const;
 		std::vector<PreviewPanelGap> PanelGaps(D2D1_POINT_2F point) const;
 		std::vector<PreviewGap> InsertionGaps(D2D1_POINT_2F point) const;
@@ -255,6 +256,7 @@ namespace Inkeys::UI::Bar
 		static PreviewShapeSandbox GeometrySandbox(const BarContentInstance&);
 		static std::wstring GeometryIcon(const BarContentInstance&, int item);
 		static D2D1_RECT_F GeometryItemBounds(const BarContentInstance&, int item);
+		static double GeometryItemScale(const BarContentInstance&, int item);
 		static std::wstring ShownHint(const BarContentInstance&);
 		static void ShowGeometryBadge(BarContentInstance& instance);
 		static void AlignMainButtonPixelPhase(BarContentInstance& instance, BarButtonPresetEnum preset, D2D1_POINT_2F reference);
@@ -269,7 +271,12 @@ namespace Inkeys::UI::Bar
 		struct CollapseSample { double x, targetX, opacity; };
 		static std::optional<CollapseSample> SampleCollapse(const BarContentInstance& instance, BarButtonPresetEnum preset);
 		static bool IsCollapsedTo(const BarContentInstance& instance, BarButtonPresetEnum hidden, BarButtonPresetEnum anchor);
-		static bool KeepMoreOpenAfterAction(BarContentInstance& instance, const PreviewHit& hit);
+		// More 开合进度与透明度的较大者（0 为完全收起）。
+		static double MoreProgress(const BarContentInstance& instance);
+		// 与实栏逐像素对照时让预览展开面板底板取实栏的 95%（预览默认与主栏默认填充相同）；false 恢复默认。
+		static void MatchDesktopPanelSurface(bool enabled);
+		// 绘制、橡皮与形状面板底板当前（实际绘制）透明度。
+		static std::array<double, 3> PanelSurfaceOpacities(const BarContentInstance& instance);
 		static bool OwnsInactiveActions(const BarContentInstance& instance);
 		static std::vector<double> ButtonState(const BarContentInstance& instance);
 		static std::wstring ButtonLabel(const BarContentInstance& instance, BarButtonPresetEnum preset);
@@ -281,11 +288,13 @@ namespace Inkeys::UI::Bar
 		UiValueClass& pressScale;
 	};
 	struct MoreSideLimit { double left, right; bool side; };
+	// surfaceOpacity：面板底板展开透明度，空为实栏的 95%；组件页预览传与预览主栏相同的默认填充。
 	void PositionContentMore(MoreChrome chrome, BarButtonClass* moreButton, UiShapeClass& body,
 		const BarMoreButtonSnapshotClass& snapshot, BarSizeMode sizeMode,
 		UiValueClass& progress, UiValueClass& opacity, bool open, bool side,
 		double windowWidth, double windowHeight, double frameZoom, std::optional<MoreSideLimit> limit,
-		bool dark, bool closePressed, IdtAtomic<ButtonHoverStageEnum>& closeHover, UIRendering& labelRenderer, std::optional<double> viewportMargin = {});
+		bool dark, bool closePressed, IdtAtomic<ButtonHoverStageEnum>& closeHover, UIRendering& labelRenderer, std::optional<double> viewportMargin = {},
+		std::optional<double> surfaceOpacity = {});
 	void DrawContentBody(UIRendering& renderer, ID2D1DeviceContext* dc, Panel& panel, UiShapeClass& body,
 		const std::vector<std::shared_ptr<BarButtonClass>>& buttons, const std::vector<BarMainButtonLayoutEntry>& layout,
 		RECT* bounds, double idleFade);
