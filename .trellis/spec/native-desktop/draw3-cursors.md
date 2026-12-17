@@ -246,7 +246,7 @@ Correct：`stateChanged`/悬停 → `RequestDrawingCursorRender()`；按下纯�
 
 ### 2. Signatures
 
-- 光标层：`LayerKind::Cursor`，位于目标层树最上。`buildDrawingCursorVisuals` 产出的每个可见光标、每个激光笔尖、每个调试标记各占一块（`LayerTile`）；`FrameOverlaySet` 仍是“本帧叠加物描述”。
+- 光标层：`LayerKind::Cursor`，白板上位于控件层下方、形状编辑层上方，其他目标仍位于层树最上。系统光标由窗口独立处理。`buildDrawingCursorVisuals` 产出的每个可见光标、每个激光笔尖、每个调试标记各占一块（`LayerTile`）；`FrameOverlaySet` 仍是“本帧叠加物描述”。
 - 光标块容量：橡皮精灵与随笔宽变化的圆点（`Circle`）／荧光笔矩形（`Rectangle`）用 UI3 `SurfaceCapacityPolicy::Dynamic`，按当前画出的范围计算，与精灵烘焙档（`ResolveEraserCursorBakeShortSide`）脱钩；箭头、笔图标、激光笔尖、调试标记用 `Fit`（贴合内容）。规则见 `draw3-integration.md`“分层合成”。
 - 光标槽的 `Layers::LayerClock`（`Draw3.CompositionClock.h`）保存 nextDue、rateHz 与 active，按已提交帧计算下次悬停更新期限。
 - `CursorPresentation QueryProductCursorPresentation(bool mouseDragging) noexcept`（`Draw3.Product.h`）：返回画布光标／系统抓手张开／系统抓手握拳／系统默认（Windows 客户区光标）／无（触摸）。线程安全，供白板窗口在光标刷新消息或 `WM_SETCURSOR` 中查询。

@@ -1705,7 +1705,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		HRESULT DrawManualTiles(InkRenderer& renderer, ID2D1DeviceContext* dc, std::uint64_t generation, const Layers::LayerTable& table,
-			ManualTiles& tiles, std::span<const RECT> damage, bool committedOnly)
+			ManualTiles& tiles, std::span<const RECT> damage, std::span<const LayerKind> displayOrder, bool committedOnly)
 		{
 			const auto units = dc->GetUnitMode();
 			const auto blend = dc->GetPrimitiveBlend();
@@ -1716,7 +1716,7 @@ namespace Inkeys::Drawing::Draw3
 			dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 			HRESULT drawn = S_OK;
 			for (const RECT rect : damage)
-				if (!table.DrawIntersecting(rect, [&](LayerKind kind, size_t j, const LayerTile& tile, RECT clip)
+				if (!table.DrawIntersecting(rect, displayOrder, [&](LayerKind kind, size_t j, const LayerTile& tile, RECT clip)
 				{
 					auto& gpu = tiles[static_cast<size_t>(kind)][j];
 					drawn = gpu.BindBitmap(renderer, dc, generation);
@@ -1727,11 +1727,11 @@ namespace Inkeys::Drawing::Draw3
 					dc->DrawBitmap(gpu.target.bitmap.Get(), &dest, 1.0f,
 						D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &source, nullptr);
 					return true;
-				},committedOnly)) break;
+				}, committedOnly)) break;
 			// 调试框最后绘制，严格裁到本次恢复的输出区，不污染干净底图。
 			if (SUCCEEDED(drawn))
 				for (const RECT rect : damage)
-					if (!table.DrawIntersecting(rect, [&](LayerKind kind, size_t j, const LayerTile& tile, RECT clip)
+					if (!table.DrawIntersecting(rect, displayOrder, [&](LayerKind kind, size_t j, const LayerTile& tile, RECT clip)
 					{
 						const auto& content = tiles[static_cast<size_t>(kind)][j].content;
 						drawn = DrawTileDebugFrames(renderer, dc, generation, tile, {tile.bounds.left, tile.bounds.top}, clip, &content.mark);
@@ -2009,7 +2009,7 @@ namespace Inkeys::Drawing::Draw3
 				return hr;
 			}
 
-			HRESULT SetLayerTree(bool populated, IDXGISwapChain1* chain)
+			HRESULT SetLayerTree(bool populated, IDXGISwapChain1* chain, std::span<const LayerKind> displayOrder)
 			{
 				HRESULT hr = rootVisual->RemoveAllVisuals();
 				if (FAILED(hr)) return hr;
@@ -2026,7 +2026,7 @@ namespace Inkeys::Drawing::Draw3
 				if (SUCCEEDED(hr)) hr = canvas->SetContent(chain);
 				if (SUCCEEDED(hr)) hr = Attach(rootVisual.Get(), canvas.Get(), FALSE, nullptr);
 				auto* previous = canvas.Get();
-				for (auto kind : Layers::order)
+				for (auto kind : displayOrder)
 				{
 					auto& group = upper[static_cast<size_t>(kind)].container;
 					if (SUCCEEDED(hr)) hr = compositionDevice->CreateVisual(group.GetAddressOf());
@@ -2384,6 +2384,10 @@ namespace Inkeys::Drawing::Draw3
 		std::function<bool(PresentationLayer&)> beginControlsBatch;
 		std::function<void(size_t, HRESULT)> controlsDrawEnded;
 		std::function<void()> controlsRejected;
+		bool IsWhiteboardTarget() const noexcept
+		{
+			return windowTarget.workspace == Bridge::Workspace::Whiteboard || windowTarget.kind == TargetPresentationKind::OpaqueWindow;
+		}
 		const LayerPainter& Painter(LayerKind kind) const noexcept
 		{
 			return kind == LayerKind::Controls && controlsPainter ? controlsPainter : layerPainter;
@@ -3437,8 +3441,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		auto& p = *impl_;
 		if (IsDirectCompositionMode(p.activeMode)) return true;
-		const bool board = p.windowTarget.workspace == Bridge::Workspace::Whiteboard ||
-			p.windowTarget.kind == TargetPresentationKind::OpaqueWindow;
+		const bool board = p.IsWhiteboardTarget();
 		p.manualSelection = !board && (selection || p.requestedOutputTarget == TransparentOutputTarget::SelectionUlw);
 		if (!board && !p.cleanCanvas && !p.sceneTarget.upperLayers.HasTiles())
 		{
@@ -3812,7 +3815,8 @@ namespace Inkeys::Drawing::Draw3
 			const bool treeChange = rebuild || populated != (dcomp.canvas.Get() != nullptr);
 			try
 			{
-				if (treeChange) hr = dcomp.SetLayerTree(populated, impl_->swapChain.Get());
+				if (treeChange)
+					hr = dcomp.SetLayerTree(populated, impl_->swapChain.Get(), Layers::DisplayOrder(impl_->IsWhiteboardTarget()));
 				for (size_t i = 0; populated && SUCCEEDED(hr) && i < changed.size(); ++i)
 					if (!table.deferred[i] && (treeChange || changed[i]))
 					{
@@ -4448,7 +4452,8 @@ namespace Inkeys::Drawing::Draw3
 			{
 				hr = DrawD2DToTexture(p.renderer->backBufferTexture.Get(), [&](ID2D1DeviceContext* dc, std::uint64_t generation)
 				{
-					return DrawManualTiles(*p.renderer, dc, generation, table, tiles, damage.Regions(),committedOnly);
+					return DrawManualTiles(*p.renderer, dc, generation, table, tiles, damage.Regions(),
+						Layers::DisplayOrder(p.IsWhiteboardTarget()), committedOnly);
 				});
 				if (FAILED(hr)) return false;
 			}
@@ -6338,6 +6343,13 @@ namespace Inkeys::Drawing::Draw3
 			const auto colors = std::array{D2D1::ColorF(D2D1::ColorF::Red), D2D1::ColorF(D2D1::ColorF::Green),
 				D2D1::ColorF(D2D1::ColorF::Blue)};
 			const std::array<std::uint32_t, 3> bgra{0xffff0000u, 0xff008000u, 0xff0000ffu};
+			const auto prepareBoardOverlap = [&] {
+				presenter.SetLayerPainter([&](LayerKind kind, size_t, ID2D1DeviceContext* dc, std::uint64_t) {
+					dc->Clear(colors[static_cast<size_t>(kind)]);
+					return S_OK;
+				});
+				for (auto kind : Layers::order) table.Ensure(kind).tiles.push_back({{4, 7, 17, 16}});
+			};
 			unsigned paints = 0;
 			// 局部重画读回：控件块按屏幕列画 10 像素宽的色格，颜色取 screenCells（屏幕 x = 50 + 10k）。
 			bool cellMode = false;
@@ -6662,8 +6674,16 @@ namespace Inkeys::Drawing::Draw3
 				full = false;
 				if (!presenter.RecoverFromRuntimeFailure() || graphics.d2dGeneration == generation ||
 					!presenter.PrepareManualCanvas(true, full) || !full || !drawBase() || !presenter.Present(surface, true) ||
-					presenter.CompleteUlwBeforeIdle().failed || pixel(8, 11) != bgra[0] || !presenter.ReleaseSession(true) || presenter.SurfacePayloadBytes())
-					return fail("whiteboard device rebuild and leave");
+					presenter.CompleteUlwBeforeIdle().failed || pixel(8, 11) != bgra[0])
+					return fail("whiteboard device rebuild");
+				prepareBoardOverlap();
+				if (submit() != SubmitResult::Accepted || pixel(8, 11) != bgra[1]) return fail("whiteboard controls over cursor");
+				OffsetRect(&table.Ensure(LayerKind::Cursor).tiles.front().bounds, 6, 0);
+				if (submit() != SubmitResult::Accepted || pixel(12, 11) != bgra[1] || pixel(20, 11) != bgra[2])
+					return fail("whiteboard cursor moves under static controls");
+				table.Ensure(LayerKind::Controls).tiles.front().visible = false;
+				if (submit() != SubmitResult::Accepted || pixel(8, 11) != bgra[0] || pixel(12, 11) != bgra[2] ||
+					!presenter.ReleaseSession(true) || presenter.SurfacePayloadBytes()) return fail("whiteboard uncover and leave");
 				std::fprintf(stderr, "[Draw3Layers] PASS %s manual composition\n", TransparentPresentModeName(mode));
 				continue;
 			}
@@ -6932,6 +6952,25 @@ namespace Inkeys::Drawing::Draw3
 				presenter.LayerCommitCount() || tree.LayerBytes() || table.HasTiles())
 				return fail("retired target resources");
 			if (RunHiddenCursorLayerFrameTest(target) != 0) return fail("DComp production cursor frames");
+			target.workspace = Bridge::Workspace::Whiteboard;
+			if (!presenter.Initialize(target, graphics, renderer, 96, 96, callbacks, options)) return fail("whiteboard DComp target");
+			prepareBoardOverlap();
+			probe.inspect = {};
+			probe.links.clear();
+			tree.probe = &probe;
+			// 容器按显示顺序挂接，块仍按原槽位提交。逐层检查相邻关系及块的父容器。
+			const std::array boardOrder{LayerKind::ShapeEditor, LayerKind::Cursor, LayerKind::Controls};
+			if (submit() != SubmitResult::Accepted || probe.links.size() != 7) return fail("whiteboard visual count");
+			for (size_t i = 0; i < boardOrder.size(); ++i)
+			{
+				const auto slot = static_cast<size_t>(boardOrder[i]);
+				const auto& group = probe.links[1 + i];
+				const auto& block = probe.links[4 + slot];
+				if (group.child != tree.upper[slot].container.Get() || group.parent != tree.rootVisual.Get() ||
+					!group.above || group.relative != probe.links[i].child || block.parent != group.child ||
+					block.child != tree.upper[slot].tiles.front().visual.Get()) return fail("whiteboard visual order and ownership");
+			}
+			if (!presenter.ReleaseSession(true)) return fail("whiteboard DComp leave");
 			std::fputs("[Draw3Layers] PASS DComp\n", stderr);
 		}
 		return 0;

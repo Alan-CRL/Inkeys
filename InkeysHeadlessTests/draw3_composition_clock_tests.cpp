@@ -94,6 +94,46 @@ int RunDraw3CompositionClockTests()
 		expect(covers(bounds), "invalidated table restores whole tile");
 	}
 	{
+		// 按脏区恢复底图并重放半透明控件，逐像素对照整行，包含未刷新的区域。
+		using namespace Layers;
+		LayerTable table;
+		auto& cursor = table.Ensure(LayerKind::Cursor).tiles.emplace_back();
+		auto& panel = table.Ensure(LayerKind::Controls).tiles.emplace_back();
+		cursor.bounds = {0, 0, 4, 1};
+		panel.bounds = {3, 0, 7, 1};
+		const RECT surface{0, 0, 8, 1};
+		using Row = std::array<int, 8>;
+		Row pixels{};
+		int centerColor = 4;
+		const auto frame = [&](RECT expectedDamage, Row expected) {
+			ManualDamage damage{surface};
+			table.AddChangedBounds(damage, false);
+			if (damage.count != 1 || !EqualRect(&damage.rects[0], &expectedDamage)) return false;
+			for (LONG x = expectedDamage.left; x < expectedDamage.right; ++x) pixels[x] = 0;
+			if (!table.DrawIntersecting(damage.rects[0], DisplayOrder(true),
+				[&](LayerKind kind, size_t, const LayerTile&, RECT clip) {
+					for (LONG x = clip.left; x < clip.right; ++x)
+						pixels[x] = kind == LayerKind::Cursor ? 8 : (pixels[x] + (x == 4 ? centerColor : 4)) / 2;
+					return true;
+				})) return false;
+			return pixels == expected && table.Submit([](const auto&, bool) { return true; },
+				[] { return true; }) == SubmitResult::Accepted;
+		};
+		expect(frame({0, 0, 7, 1}, {8, 8, 8, 6, 2, 2, 2, 0}), "whiteboard blends controls over cursor");
+		cursor.bounds = {2, 0, 6, 1};
+		expect(frame({0, 0, 6, 1}, {0, 0, 8, 6, 6, 6, 2, 0}), "moving cursor restores static controls");
+		centerColor = 6;
+		panel.redraw = panel.partial = true;
+		panel.damage = {1, 0, 2, 1};
+		expect(frame({4, 0, 5, 1}, {0, 0, 8, 6, 7, 6, 2, 0}), "partial control update restores cursor underneath");
+		panel.visible = false;
+		table.deferred[size_t(LayerKind::Controls)] = true;
+		cursor.bounds = {4, 0, 8, 1};
+		expect(frame({2, 0, 8, 1}, {0, 0, 0, 2, 7, 6, 6, 8}), "deferred controls retain committed coverage");
+		table.deferred[size_t(LayerKind::Controls)] = false;
+		expect(frame({3, 0, 7, 1}, {0, 0, 0, 0, 8, 8, 8, 8}), "hiding controls reveals static cursor");
+	}
+	{
 		// 块部分越出输出区、局部变化全在区外：退回整块可见部分，候选仍能进入提交。
 		using namespace Layers;
 		LayerTable table;

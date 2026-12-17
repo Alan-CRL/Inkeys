@@ -17,7 +17,12 @@
 namespace Inkeys::Drawing::Draw3::Layers
 {
 	enum class LayerKind { ShapeEditor, Controls, Cursor };
+	// order 与 LayerKind 的槽位一一对应，显示顺序只用于挂接 visual 和重放脏区。
 	inline constexpr std::array order{ LayerKind::ShapeEditor, LayerKind::Controls, LayerKind::Cursor };
+	inline constexpr auto DisplayOrder(bool whiteboard) noexcept
+	{
+		return whiteboard ? std::array{ LayerKind::ShapeEditor, LayerKind::Cursor, LayerKind::Controls } : order;
+	}
 
 	struct LayerSleepLatch { bool sleeping = false, finalFramePending = false; };
 	struct LayerDebugFrames { RECT damage{}; bool finalFrame = false, showCapacity = false; };
@@ -518,9 +523,11 @@ namespace Inkeys::Drawing::Draw3::Layers
 			}
 		}
 		template<class Draw>
-		bool DrawIntersecting(RECT dirty, Draw draw, bool committedOnly = false, bool includeCapacity = false) const
+		bool DrawIntersecting(RECT dirty, std::span<const LayerKind> displayOrder, Draw draw,
+			bool committedOnly = false, bool includeCapacity = false) const
 		{
-			for (auto kind : order)
+			// 恢复底图后，静止的相交块也要重新混合，半透明控件不能按外框剔除下层。
+			for (auto kind : displayOrder)
 			{
 				const auto tiles = TilesForSubmit(static_cast<size_t>(kind), committedOnly);
 				for (size_t j = 0; j < tiles.size(); ++j)

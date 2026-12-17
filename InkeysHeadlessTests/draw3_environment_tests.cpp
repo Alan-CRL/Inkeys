@@ -758,6 +758,7 @@ namespace
 		auto& shape = table.Ensure(LayerKind::ShapeEditor);
 		auto& cursor = table.Ensure(LayerKind::Cursor);
 		shape.tiles.push_back({{30, 5, 50, 15}});
+		table.Ensure(LayerKind::Controls).tiles.push_back({{37, 7, 44, 14}});
 		cursor.tiles.push_back({{0, 0, 10, 10}});
 		const auto apply = [](const auto&, bool) { return true; };
 		if (table.Submit(apply, [] { return true; }) != SubmitResult::Accepted) return false;
@@ -774,10 +775,18 @@ namespace
 			!contains({35, 5, 45, 15}) || !contains({80, 80, 90, 90})) return false;
 		std::vector<LayerKind> drawn;
 		const RECT clip{38, 8, 41, 12};
-		if (!table.DrawIntersecting(clip, [&](LayerKind kind, std::size_t, const LayerTile&, RECT actual) {
+		const auto draw = [&](LayerKind kind, std::size_t, const LayerTile&, RECT actual) {
 			drawn.push_back(kind);
 			return EqualRect(&actual, &clip) != FALSE;
-		}) || drawn != std::vector{LayerKind::ShapeEditor, LayerKind::Cursor}) return false;
+		};
+		if (!table.DrawIntersecting(clip, DisplayOrder(false), draw) ||
+			drawn != std::vector{LayerKind::ShapeEditor, LayerKind::Controls, LayerKind::Cursor}) return false;
+		drawn.clear();
+		if (!table.DrawIntersecting(clip, DisplayOrder(true), draw) ||
+			drawn != std::vector{LayerKind::ShapeEditor, LayerKind::Cursor, LayerKind::Controls}) return false;
+		drawn.clear();
+		if (!table.DrawIntersecting(clip, DisplayOrder(true), draw, true) ||
+			drawn != std::vector{LayerKind::ShapeEditor, LayerKind::Controls}) return false;
 		if (table.Submit(apply, [] { return false; }) != SubmitResult::Retry ||
 			cursor.committedRevision != previous || table.Committed(cursor.kind).tiles.front().bounds.left != 0) return false;
 		return table.Submit(apply, [] { return true; }) == SubmitResult::Accepted &&
