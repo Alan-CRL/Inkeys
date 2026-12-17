@@ -48,6 +48,72 @@ int RunDraw3CompositionClockTests()
 	};
 
 	{
+		using namespace Layers;
+		LayerTable table;
+		auto& tile = table.Ensure(LayerKind::Controls).tiles.emplace_back();
+		const RECT bounds{10, 20, 40, 40};
+		tile.bounds = bounds;
+		tile.capacity = {40, 30};
+		tile.partial = true;
+		tile.damage = {2, 3, 8, 9};
+		const auto submit = [&](bool accept = true) {
+			return table.Submit([](const auto&, bool) { return true; }, [&] { return accept; });
+		};
+		const auto covers = [&](RECT expected, bool localRaster = true) {
+			ManualDamage damage{{0, 0, 100, 100}};
+			table.AddChangedBounds(damage, false, [&](size_t, size_t) { return localRaster; });
+			return damage.count == 1 && EqualRect(&damage.rects[0], &expected);
+		};
+		expect(covers(bounds) && submit() == SubmitResult::Accepted, "first tile covers its entire bounds");
+		tile.redraw = true;
+		expect(covers({12, 23, 18, 29}) && covers(bounds, false), "only a local raster with complete history narrows output");
+		tile.partial = false;
+		expect(covers(bounds), "full raster covers tile");
+		tile.partial = true;
+		++tile.capacity.cx;
+		expect(covers(bounds), "capacity change covers tile");
+		--tile.capacity.cx;
+		OffsetRect(&tile.bounds, 5, 0);
+		expect(covers({10, 20, 45, 40}), "move covers old and new tile");
+		tile.bounds = bounds;
+		tile.visible = false;
+		expect(covers(bounds) && submit() == SubmitResult::Accepted, "hide restores tile");
+		tile.visible = tile.redraw = true;
+		expect(covers(bounds) && submit() == SubmitResult::Accepted, "show restores tile");
+		tile.redraw = true;
+		tile.debug.showCapacity = true;
+		expect(covers({10, 20, 50, 50}) && submit() == SubmitResult::Accepted, "debug includes capacity");
+		tile.debug.finalFrame = true;
+		tile.redraw = true;
+		expect(covers({10, 20, 50, 50}), "debug final frame covers capacity");
+		tile.debug.showCapacity = false;
+		expect(covers({10, 20, 50, 50}) && submit() == SubmitResult::Accepted, "debug off clears prior frame");
+		tile.redraw = true;
+		expect(submit(false) == SubmitResult::Retry && covers(bounds), "rejected partial retries entire tile");
+		table.Invalidate();
+		expect(covers(bounds), "invalidated table restores whole tile");
+	}
+	{
+		// 块部分越出输出区、局部变化全在区外：退回整块可见部分，候选仍能进入提交。
+		using namespace Layers;
+		LayerTable table;
+		auto& tile = table.Ensure(LayerKind::Controls).tiles.emplace_back();
+		tile.bounds = {80, 20, 120, 40};
+		tile.capacity = {40, 20};
+		tile.partial = true;
+		tile.damage = {25, 2, 35, 8};
+		ManualDamage first{{0, 0, 100, 100}};
+		table.AddChangedBounds(first, false, [](size_t, size_t) { return true; });
+		expect(table.Submit([](const auto&, bool) { return true; }, [] { return true; }) == SubmitResult::Accepted,
+			"partly visible tile is accepted");
+		tile.redraw = true;
+		ManualDamage damage{{0, 0, 100, 100}};
+		table.AddChangedBounds(damage, false, [](size_t, size_t) { return true; });
+		const RECT visible{80, 20, 100, 40};
+		expect(damage.count == 1 && EqualRect(&damage.rects[0], &visible),
+			"off-surface local damage falls back to the visible tile");
+	}
+	{
 		Layers::WhiteboardPacingDiagnostics pacing;
 		pacing.pending.dueMs = 10;
 		pacing.pending.deferred = 5;

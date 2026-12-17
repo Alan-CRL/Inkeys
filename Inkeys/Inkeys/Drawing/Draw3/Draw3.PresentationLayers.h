@@ -213,6 +213,9 @@ namespace Inkeys::Drawing::Draw3::Layers
 		{
 			unsigned deferred = 0, normal = 0, guarantee = 0, withdrawal = 0, empty = 0;
 			unsigned accepted = 0, withCanvas = 0, canvas = 0, rejected = 0;
+			unsigned manualSubmits = 0, manualCursorOnly = 0, manualWithControls = 0;
+			std::uint64_t totalManualDamagePx = 0, maxManualDamagePx = 0;
+			double totalManualComposeMs = 0, maxManualComposeMs = 0, totalManualPresentMs = 0, maxManualPresentMs = 0;
 			unsigned deadlineSamples = 0, planSamples = 0, workAttempts = 0, tileRasterSamples = 0;
 			double deadlineLateMs = 0;
 			double admissionMs = 0, prepareMs = 0, submitMs = 0;
@@ -475,6 +478,11 @@ namespace Inkeys::Drawing::Draw3::Layers
 		}
 		void AddChangedBounds(ManualDamage& damage, bool hidden) const
 		{
+			AddChangedBounds(damage, hidden, [](size_t, size_t) { return true; });
+		}
+		template<class CanUsePartial>
+		void AddChangedBounds(ManualDamage& damage, bool hidden, CanUsePartial canUsePartial) const
+		{
 			for (size_t i = 0; i < layers.size(); ++i)
 			{
 				const auto& old = committed_[i].tiles;
@@ -483,7 +491,27 @@ namespace Inkeys::Drawing::Draw3::Layers
 				if (deferred[i]) continue;
 				for (size_t j = 0; j < (std::max)(old.size(), count); ++j)
 				{
-					if (!retry_ && j < old.size() && j < count && !TileChanged(slot->tiles[j], old[j], hidden)) continue;
+					if (!retry_ && j < old.size() && j < count)
+					{
+						const auto& tile = slot->tiles[j];
+						const auto& prior = old[j];
+						if (!TileChanged(tile, prior, hidden)) continue;
+						if (!hidden && prior.visible && tile.visible && tile.redraw && tile.partial && !IsRectEmpty(&tile.damage) &&
+							!prior.debug.showCapacity && !tile.debug.showCapacity && tile.alignPixelQuads == prior.alignPixelQuads &&
+							EqualRect(&tile.bounds, &prior.bounds) && tile.capacity.cx == prior.capacity.cx &&
+							tile.capacity.cy == prior.capacity.cy && canUsePartial(i, j))
+						{
+							// 备用纹理补齐历史时可多画。屏上只需更新相对已提交版本变化的部分。
+							// 局部变化全在输出区外时退回整块：否则损伤为空，候选进不了提交、一直等待受理。
+							RECT local = tile.damage, visible{};
+							OffsetRect(&local, tile.bounds.left, tile.bounds.top);
+							if (IntersectRect(&local, &local, &tile.bounds) && IntersectRect(&visible, &local, &damage.surface))
+							{
+								damage.Add(local);
+								continue;
+							}
+						}
+					}
 					if (j < old.size() && old[j].visible) damage.Add(LayerDisplayBounds(old[j]));
 					if (j < count && slot->tiles[j].visible && !hidden) damage.Add(LayerDisplayBounds(slot->tiles[j]));
 				}

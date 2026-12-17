@@ -619,6 +619,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			std::uint64_t completedUpdates = 0;
 			double lastUpdateMs = 0.0;
+			double* manualPresentMs = nullptr;
 
 			ID3D11Texture2D* SlotTexture(int slot) const noexcept
 			{
@@ -1143,7 +1144,9 @@ namespace Inkeys::Drawing::Draw3
 					update.prcDirty = fullUpdate ? nullptr : &rect;
 					if (testCommitRects) testCommitRects->Add(rect);
 					++batch.calls;
+					const double beginMs = manualPresentMs ? QpcMilliseconds() : 0.0;
 					updated = UpdateLayeredWindowIndirect(window, &update);
+					if (updated && manualPresentMs) *manualPresentMs += QpcMilliseconds() - beginMs;
 					if (!updated)
 					{
 						error = GetLastError(); // 日志前锁存本次 API 错误。
@@ -1641,6 +1644,7 @@ namespace Inkeys::Drawing::Draw3
 			D2DTargetBitmap target{{}, 0, D2D1_BITMAP_OPTIONS_TARGET};
 			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
 			SurfaceContent content;
+			bool partialOutput = false;
 
 			HRESULT BindBitmap(InkRenderer& renderer, ID2D1DeviceContext* dc, std::uint64_t deviceGeneration)
 			{
@@ -1769,7 +1773,10 @@ namespace Inkeys::Drawing::Draw3
 			const SIZE extent{desired.bounds.right - desired.bounds.left, desired.bounds.bottom - desired.bounds.top};
 			// 复用的备用纹理按历史只重画请求区；新纹理或历史不完整时整块。调试框在合成时画，不进纹理。
 			const auto source = next.content;
+			// 本次预绘也会写入 carry，须在规划前区分上一批遗留的补画。
+			const bool carry = history.carryFull || !IsRectEmpty(&history.carry);
 			const auto plan = PlanTileRaster(history, desired, reuse ? &source : nullptr);
+			next.partialOutput = !nativeCursor && !carry && !plan.full;
 			next.content = {};
 			const RECT request = plan.full ? RECT{0, 0, desired.capacity.cx, desired.capacity.cy} : plan.request;
 			if (SUCCEEDED(hr) && nativeCursor)
@@ -2367,6 +2374,7 @@ namespace Inkeys::Drawing::Draw3
 		bool canvasNeedsFull = false, manualSelection = false;
 		bool cleanInitialized = false;
 		RECT manualRetryBounds{};
+		double manualPresentMs = 0.0;
 		std::array<Layers::ManualDamage, 2> flipDamage{};
 		size_t flipBuffer = 0;
 		LayerPainter layerPainter;
@@ -3215,7 +3223,10 @@ namespace Inkeys::Drawing::Draw3
 				if (presentFull) diagnostics->dirtyArea = static_cast<std::uint64_t>(width) * height;
 			}
 			if (sceneTarget.upperLayers.diagnostics.enabled) ++sceneTarget.upperLayers.diagnostics.presents;
+			const bool traceManual = sceneTarget.upperLayers.whiteboardPacing.enabled && !IsDirectCompositionMode(activeMode);
+			const double beginMs = traceManual ? QpcMilliseconds() : 0.0;
 			const HRESULT result = swapChain->Present1(0, 0, &parameters);
+			if (traceManual) manualPresentMs = QpcMilliseconds() - beginMs;
 			// 同一批上层须紧跟 Present1，先于 GPU 查询及输出交接的 DwmFlush。
 			if (SUCCEEDED(result) && commitLayers) commitLayers();
 			// 只有实际调用且成功的 Present1 才消耗令牌；上面的空矩形早退不算。
@@ -3308,7 +3319,7 @@ namespace Inkeys::Drawing::Draw3
 		const double reportStartMs = pacing.reportStartMs;
 		pacing.reportStartMs = nowMs;
 		if (!(window.canvas || window.accepted || window.deferred || window.empty || window.rejected ||
-			window.deadlineSamples || window.workAttempts)) return;
+			window.deadlineSamples || window.workAttempts || window.manualSubmits)) return;
 
 		const auto& b = window.worstUi;
 		const auto& ink = window.worstInkUi;
@@ -3320,6 +3331,11 @@ namespace Inkeys::Drawing::Draw3
 			<< " guarantee=" << window.guarantee << " withdrawal=" << window.withdrawal
 			<< " rejected=" << window.rejected << " empty=" << window.empty
 			<< " ui=" << window.accepted << " mixed=" << window.withCanvas << " canvas=" << window.canvas
+			<< " manualSubmits=" << window.manualSubmits << " manualCursorOnly=" << window.manualCursorOnly
+			<< " manualWithControls=" << window.manualWithControls
+			<< " totalManualDamagePx=" << window.totalManualDamagePx << " maxManualDamagePx=" << window.maxManualDamagePx
+			<< " totalManualComposeMs=" << window.totalManualComposeMs << " maxManualComposeMs=" << window.maxManualComposeMs
+			<< " totalManualPresentMs=" << window.totalManualPresentMs << " maxManualPresentMs=" << window.maxManualPresentMs
 			<< " maxUiGapMs=" << b.gapMs << " maxAdmissionDelayMs=" << window.admissionMs
 			<< " maxPrepareMs=" << window.prepareMs << " maxSubmitDelayMs=" << window.submitMs
 			<< " maxCanvasGapMs=" << window.canvasGaps.MaxMs()
@@ -3482,7 +3498,8 @@ namespace Inkeys::Drawing::Draw3
 		const auto& table = impl_->sceneTarget.upperLayers;
 		if (!table.HasChanges(impl_->manualSelection)) return false;
 		Layers::ManualDamage damage{{0, 0, LONG(impl_->width), LONG(impl_->height)}};
-		table.AddChangedBounds(damage, impl_->manualSelection);
+		// 调度预检时尚无本轮光栅结果，沿用整块可见性判定。
+		table.AddChangedBounds(damage, impl_->manualSelection, [](size_t, size_t) { return false; });
 		return damage.count != 0;
 	}
 
@@ -4384,7 +4401,22 @@ namespace Inkeys::Drawing::Draw3
 			if (ulw.pending.active) damage.Add(ulw.pending.region.Bounds());
 			if (ulw.hasAccumulated) damage.Add(ulw.accumulatedDirty.Bounds());
 		}
-		if (changed) table.AddChangedBounds(damage, hidden);
+		if (changed) table.AddChangedBounds(damage, hidden, [&](size_t i, size_t j)
+		{
+			const auto& prepared = p.prepared[i].manual;
+			if (j < prepared.size() && prepared[j].texture) return prepared[j].partialOutput;
+			// 就地光栅尚未开始，只在历史副本上核对备用槽能否局部重画，不推进实际修订。
+			const auto& tile = table.layers[i]->tiles[j];
+			const auto* spare = p.ManualSpare(i, j);
+			if (!spare || !spare->texture || j >= p.rasterHistories[i].size() ||
+				RasterCarryPending(p.rasterHistories[i], j, tile) || (Layers::order[i] == LayerKind::Cursor && p.cursorTilePainter))
+				return false;
+			D3D11_TEXTURE2D_DESC desc{};
+			spare->texture->GetDesc(&desc);
+			if (LONG(desc.Width) != tile.capacity.cx || LONG(desc.Height) != tile.capacity.cy) return false;
+			auto history = p.rasterHistories[i][j];
+			return !PlanTileRaster(history, tile, &spare->content).full;
+		});
 		if (!damage.count) return SubmitResult::Unchanged; // 完全在屏外的候选等待下一次实际提交。
 		const bool flip = p.activeMode == TransparentPresentMode::OpaqueHwndFlip;
 		if (flip)
@@ -4399,8 +4431,11 @@ namespace Inkeys::Drawing::Draw3
 		}
 		ManualTiles candidate;
 		HRESULT hr = S_OK;
+		std::array<bool, Layers::order.size()> changedLayers{};
+		const bool trace = table.whiteboardPacing.enabled;
 		const auto submit = [&](ManualTiles& tiles)
 		{
+			const double composeStartMs = trace ? QpcMilliseconds() : 0.0;
 			// 每次从干净底图恢复实际提交的整个区域；双缓冲 flip 的历史损伤应在此之前并入。
 			if (p.cleanCanvas)
 			{
@@ -4417,6 +4452,7 @@ namespace Inkeys::Drawing::Draw3
 				});
 				if (FAILED(hr)) return false;
 			}
+			const double composeMs = trace ? QpcMilliseconds() - composeStartMs : 0.0;
 			if (changed && std::exchange(p.rejectControlsCommit, false)) return false;
 			if (changed && p.directCompositionPresenter.probe && p.directCompositionPresenter.probe->failCommits)
 			{
@@ -4439,8 +4475,33 @@ namespace Inkeys::Drawing::Draw3
 					p.graphics->context->CopyResource(capture.Get(), p.renderer->backBufferTexture.Get());
 			}
 			const auto before = CommittedPresentCount();
-			if (!PresentOutput(damage.Regions(), full, revision, nullptr, diagnostics, overlays, mixedFrame, {},
-				full || !dirty.empty())) return false;
+			auto& output = p.requestedOutputTarget == TransparentOutputTarget::SelectionUlw ? p.selectionUlwPresenter : ulw;
+			if (trace)
+			{
+				p.manualPresentMs = 0.0;
+				output.manualPresentMs = &p.manualPresentMs;
+			}
+			const bool presented = PresentOutput(damage.Regions(), full, revision, nullptr, diagnostics, overlays, mixedFrame, {},
+				full || !dirty.empty());
+			if (trace) output.manualPresentMs = nullptr;
+			if (!presented) return false;
+			if (trace && CommittedPresentCount() != before)
+			{
+				auto& w = table.whiteboardPacing.window;
+				++w.manualSubmits;
+				w.manualWithControls += changedLayers[size_t(LayerKind::Controls)];
+				w.manualCursorOnly += changedLayers[size_t(LayerKind::Cursor)] && !changedLayers[size_t(LayerKind::Controls)] &&
+					!changedLayers[size_t(LayerKind::ShapeEditor)];
+				std::uint64_t area = 0;
+				for (const RECT& rect : damage.Regions())
+					area += std::uint64_t(rect.right - rect.left) * (rect.bottom - rect.top);
+				w.totalManualDamagePx += area;
+				w.maxManualDamagePx = (std::max)(w.maxManualDamagePx, area);
+				w.totalManualComposeMs += composeMs;
+				w.maxManualComposeMs = (std::max)(w.maxManualComposeMs, composeMs);
+				w.totalManualPresentMs += p.manualPresentMs;
+				w.maxManualPresentMs = (std::max)(w.maxManualPresentMs, p.manualPresentMs);
+			}
 			if (sample && CommittedPresentCount() != before)
 			{
 				auto& probe = *p.captureProbe;
@@ -4480,6 +4541,7 @@ namespace Inkeys::Drawing::Draw3
 			result = table.Submit([&](const auto& changes, bool rebuild)
 			{
 				if (FAILED(hr)) return false;
+				if (trace) changedLayers = changes;
 				try
 				{
 					// 候选只借用未重画的纹理；绘制或提交失败时已提交版本仍完整可用。
@@ -6487,9 +6549,35 @@ namespace Inkeys::Drawing::Draw3
 						return submit() == SubmitResult::Accepted && matches();
 					};
 					bool ok = submit() == SubmitResult::Accepted && matches();
+					// ULW 记录实际提交区域：就地光栅首次局部更新没有可复用的备用纹理，按整块提交；
+					// 之后备用纹理历史完整，只提交本格（第 3 格）。
+					const auto committed = [&](RECT expected)
+					{
+						return !ulw || (user32Rects.Rects().size() == 1 && EqualRect(&user32Rects.Rects().front(), &expected));
+					};
 					// 连续三次局部更新：第三次复用的备用纹理停在第一次之后，须补画第二次的损伤。
-					ok = ok && change(1, 1) && change(3, 2) && change(2, 1) && change(1, 2);
+					ok = ok && change(1, 1) && committed({60, 30, 90, 40}) && change(3, 2) && committed({80, 30, 90, 40}) &&
+						change(2, 1) && change(1, 2);
 					if (!ok) return fail("manual partial redraw merges the spare texture's damage history");
+					// 已预绘的本批损伤不能误判成上批补画。逐像素对照同一状态的整块重画。
+					if (ulw)
+					{
+						cells.damage = {10, 0, 20, 10};
+						cells.redraw = true;
+						screenCells[2] = 2;
+						presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+						const RECT local{70, 30, 80, 40};
+						if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || submit() != SubmitResult::Accepted ||
+							user32Rects.Rects().size() != 1 || !EqualRect(&user32Rects.Rects().front(), &local) || !matches())
+							return fail("prepared manual tile submits only its local damage");
+						const auto* dib = static_cast<const DWORD*>(state.primaryUlwPresenter.dibBits);
+						const std::vector<DWORD> partial(dib, dib + 96 * 96);
+						cells.partial = false;
+						cells.redraw = true;
+						if (submit() != SubmitResult::Accepted ||
+							!std::equal(partial.begin(), partial.end(), static_cast<const DWORD*>(state.primaryUlwPresenter.dibBits)))
+							return fail("partial and full manual composition match pixel for pixel");
+					}
 					screenCells[2] = 0;
 					cells.partial = true;
 					cells.redraw = true;

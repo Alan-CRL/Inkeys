@@ -296,6 +296,9 @@ LayerFinalFrameRequiresAcceptance 覆盖几何、到期、拒收与恢复。`--d
 
 ### 字段与边界
 
+- `manualSubmits` 统计手动合成实际提交成功的次数（含纯画布）。按本次提交的上层变化分类，`manualCursorOnly` 仅光标层变化，`manualWithControls` 含控件层变化，均可与画布同帧。顺延层不计入变化，纯光标窗口也输出汇总。
+- `totalManualDamagePx` / `maxManualDamagePx` 是输出损伤的累计面积和单次最大面积（像素），按裁剪、合并、补入重试与当前 flip 缓冲欠更新区域后的矩形求和。
+- `totalManualComposeMs` / `maxManualComposeMs` 是从底图恢复到相交块混合结束的 CPU 侧累计及单次最大耗时。`totalManualPresentMs` / `maxManualPresentMs` 单独统计 `Present1`（同步 ULW 为 `UpdateLayeredWindowIndirect`）调用的累计及单次提交最大耗时，单位均为毫秒。两项只统计成功提交，均不代表屏幕显示延迟。该开关只在白板目标上启用，白板不走 ULW；ULW 异步读回批次在帧外完成，不保证计入，也可能与本帧采样错配，不能用于 ULW 的定量对照。
 - `deadlineWakeSamples` 和 `maxDeadlineLateMs` 采集确实选中控件期限且自然超时的等待。输入提前唤醒、判断时已到期及其他期限唤醒不计入。零样本表示本窗口没有观测到符合条件的等待。
 - `inkBatchAdmissionMs` 是候选从到期到开始准备的历时。`inkBatchWorkMs` 是同一轮整批准备的耗时。`inkBatchPlanMs`、`inkBatchRasterMs` 与 `inkBatchMaxTileRasterMs` 是实际工作中的细项，块光栅为 CPU 侧历时并包含 surface 或纹理准备。`inkBatchSubmitMs` 是就绪到受理的历时。
 - `inkUiGapSamples` 只取同一次接触内相邻、确有画面变化的 UI 受理，覆盖独立提交与随画布合成提交。对应的最长间隔和阶段记录通过 `worstInkUiRevision` 关联。空批次跳过，接触结束断开间隔链，报告窗口切换保留同一次接触的前次受理。
