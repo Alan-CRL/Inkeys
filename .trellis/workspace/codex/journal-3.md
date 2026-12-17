@@ -950,3 +950,26 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 209: UI3 主栏更多动效和设置预览缩放
+<!-- trellis-session: v=2 fp=47a1dd56fab2d497 -->
+
+**Date**: 2026-12-17
+**Task**: UI3 主栏更多动效和设置预览缩放
+**Branch**: `refactoring/draw2`
+
+### Summary
+
+恢复更多列表布局动效，修复设置控件页预览增行跳变和删减按钮后无法恢复倍率的问题。Debug ARM64 构建与 1166 项 Host 离屏检查通过。分页缩略图像素断言按用户决定暂缓。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d305c1b9d` | fix(bar): animate More layout and stabilize the settings preview |
+| `6f25555b7` | fix(bar): restore settings preview scale after removing buttons |
+
+### Status
+
+[OK] **Completed**
