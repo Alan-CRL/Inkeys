@@ -486,7 +486,8 @@ namespace Inkeys::Drawing::Draw3::Layers
 			AddChangedBounds(damage, hidden, [](size_t, size_t) { return true; });
 		}
 		template<class CanUsePartial>
-		void AddChangedBounds(ManualDamage& damage, bool hidden, CanUsePartial canUsePartial) const
+		void AddChangedBounds(ManualDamage& damage, bool hidden, CanUsePartial canUsePartial,
+			std::optional<RECT> shapeCarry = RECT{}) const
 		{
 			for (size_t i = 0; i < layers.size(); ++i)
 			{
@@ -501,7 +502,9 @@ namespace Inkeys::Drawing::Draw3::Layers
 						const auto& tile = slot->tiles[j];
 						const auto& prior = old[j];
 						if (!TileChanged(tile, prior, hidden)) continue;
-						if (!hidden && prior.visible && tile.visible && tile.redraw && tile.partial && !IsRectEmpty(&tile.damage) &&
+						// 编辑器只有一个块。未上屏的局部变化也要合成，空 optional 表示必须整块恢复。
+						const bool editor = i == static_cast<size_t>(LayerKind::ShapeEditor) && j == 0;
+						if (!hidden && prior.visible && tile.visible && tile.redraw && tile.partial && (!editor || shapeCarry) &&
 							!prior.debug.showCapacity && !tile.debug.showCapacity && tile.alignPixelQuads == prior.alignPixelQuads &&
 							EqualRect(&tile.bounds, &prior.bounds) && tile.capacity.cx == prior.capacity.cx &&
 							tile.capacity.cy == prior.capacity.cy && canUsePartial(i, j))
@@ -509,6 +512,7 @@ namespace Inkeys::Drawing::Draw3::Layers
 							// 备用纹理补齐历史时可多画。屏上只需更新相对已提交版本变化的部分。
 							// 局部变化全在输出区外时退回整块：否则损伤为空，候选进不了提交、一直等待受理。
 							RECT local = tile.damage, visible{};
+							if (editor) UnionRect(&local, &tile.damage, &*shapeCarry);
 							OffsetRect(&local, tile.bounds.left, tile.bounds.top);
 							if (IntersectRect(&local, &local, &tile.bounds) && IntersectRect(&visible, &local, &damage.surface))
 							{

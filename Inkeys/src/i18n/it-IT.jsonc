@@ -1032,6 +1032,14 @@
           "PreviewDescription": "L'area delimitata mostra la soglia in pixel dello schermo di disegno corrente. Cambia proporzioni per confrontare le forme. Su un altro schermo le dimensioni in centimetri potrebbero essere diverse.",
           "PreviewEstimated": "Questa soglia stimata in pixel usa l'area di base di 100×100 DIP di sistema e la percentuale corrente. Cambia proporzioni per confrontare le forme; le dimensioni in centimetri potrebbero variare.",
           "PreviewUnavailable": "La scala dello schermo di disegno non è ancora disponibile: impossibile mostrare gli esempi dell'area.",
+          "PreviewTestHint": "Metti il palmo sotto per testare larea",
+          "TestInput": "Input: {}",
+          "TestAreaPixels": "Area: {:.0f}px²",
+          "TestAreaPhysical": "Area: {:.2f}cm²",
+          "TestAreaUnavailable": "Area non disponibile",
+          "TestStatusUnmeasured": "Metti il palmo per iniziare il test",
+          "TestStatusNotActivated": "Gomma per il palmo non attivata",
+          "TestStatusActivated": "Gomma per il palmo attivata",
           "EnabledTools": "Strumenti interessati",
           "ParallelWritingMultiTouchNote": "Attiva il disegno con più dita, altrimenti scrivere mentre si cancella non funzionerà.",
           "ParallelWriting": "Consenti scrittura durante la cancellazione",
@@ -1070,7 +1078,8 @@
           "MouseRight": "Pulsante destro del mouse",
           "Touch": "Touch",
           "PenTip": "Punta della penna",
-          "PenTail": "Gomma della penna"
+          "PenTail": "Gomma della penna",
+          "Unknown": "Input sconosciuto"
         },
         "Kind":
         {

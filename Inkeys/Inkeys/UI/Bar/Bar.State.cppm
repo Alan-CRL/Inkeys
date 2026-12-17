@@ -87,6 +87,8 @@ struct BarContentState
 		// 简易颜色选择器：输入线程串行改色，渲染线程只读取这些轻量状态。
 		IdtAtomic<bool> colorPickerOpen = false;
 		IdtAtomic<bool> colorPickerPointerCapture = false;
+		// 取色器打开来源：false 为绘制属性（画笔），true 为形状面板“自定义”（形状）；只在打开时改写，退场沿用原锚点。
+		IdtAtomic<bool> colorPickerForGeometry = false;
 	}drawAttributeBar;
 
 	struct

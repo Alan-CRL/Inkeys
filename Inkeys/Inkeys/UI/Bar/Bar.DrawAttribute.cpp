@@ -106,13 +106,21 @@ namespace Inkeys::UI::Bar
 		bool laser, bool open, bool below, double bodyHeight, double attachedGap,
 		std::optional<DrawAttributeLimit> limit)
 	{
-		static const auto colors = DefaultList(PanelListId::DrawColors);
+		// 颜色按身份表定位槽位（与默认顺序无关）；笔型、粗细的默认列表即身份。
+		static const auto& colors = DrawColorKeys();
 		static const auto pens = DefaultList(PanelListId::DrawPenTypes);
 		static const auto widths = DefaultList(PanelListId::DrawThicknessBrush);
+		// 未提供面板顺序时按默认顺序排布（颜色的默认顺序与身份顺序不同，不能直接取身份下标）。
+		static const auto defaults = []
+		{
+			PanelLayoutValues v;
+			for (std::size_t i = 0; i < v.lists.size(); ++i) v.lists[i] = DefaultList(static_cast<PanelListId>(i));
+			return v;
+		}();
+		const auto& source = values ? *values : defaults;
 		const auto slotOf = [&](PanelListId list, const auto& ids, std::size_t id)
 		{
-			if (!values) return id;
-			const auto& order = (*values)[list];
+			const auto& order = source[list];
 			return static_cast<std::size_t>(std::find(order.begin(), order.end(), ids[id]) - order.begin());
 		};
 
@@ -134,10 +142,12 @@ namespace Inkeys::UI::Bar
 		}
 		const double colorTopY = below ? 5.0 : 115.0;
 		const double colorBottomY = below ? 40.0 : 150.0;
+		// 两行行优先：先排满上行，再排下行。
+		const std::size_t colorColumns = (layout.colorSlots.size() + 1) / 2;
 		for (std::size_t i = 0; i < layout.colorSlots.size(); ++i)
 		{
 			const auto slot = slotOf(PanelListId::DrawColors, colors, i);
-			layout.colorSlots[i] = {5.0 + 35.0 * (slot / 2), slot % 2 == 0 ? colorTopY : colorBottomY};
+			layout.colorSlots[i] = {5.0 + 35.0 * (slot % colorColumns), slot < colorColumns ? colorTopY : colorBottomY};
 		}
 		for (std::size_t i = 0; i < layout.penY.size(); ++i)
 			layout.penY[i] = 5.0 + 35.0 * slotOf(PanelListId::DrawPenTypes, pens, i);
@@ -841,7 +851,7 @@ namespace Inkeys::UI::Bar
 				drawAttributeBar->y.SetTar(geometry.panel.y);
 
 				drawAttributeBar->pct.SetTar(
-				BarDrawAttributeSurfaceOpacity);
+				in.surfaceOpacity.value_or(BarDrawAttributeSurfaceOpacity));
 			drawAttributeBar->framePct.value().SetTar(0.18);
 		}
 		drawAttributeBar->rw.value().SetTar(8.0 * drawAttributeLayoutScale);
@@ -996,7 +1006,8 @@ namespace Inkeys::UI::Bar
 				auto word = parts.words[button.word];
 				double layoutScale = drawAttributeLayoutScale;
 
-				bool buttonShowsExtension = button.selected
+				bool buttonShowsExtension = in.penTypeExtension
+					&& button.selected
 					&& !in.laser
 					&& PenModeSupportsAnnotationLine(
 						in.pen);
@@ -1035,7 +1046,7 @@ namespace Inkeys::UI::Bar
 
 		}
 
-			bool extensionVisible = in.open && !in.fold
+			bool extensionVisible = in.penTypeExtension && in.open && !in.fold
 			&& !in.laser
 			&& PenModeSupportsAnnotationLine(in.pen);
 		auto selectedExtensionSlot = ResolveBarPenTypeExtensionSlot(

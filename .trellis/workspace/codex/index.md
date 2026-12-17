@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 211
+- **Total Sessions**: 212
 - **Last Active**: 2026-12-17
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1087 | Active |
+| `journal-3.md` | ~1144 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,7 +31,10 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 212 | 2026-12-17 | 形状调色板交互与编辑层脏区更新 | `0020e5c56`, `4ce7946a7` | `refactoring/draw2` |
 | 211 | 2026-12-17 | 白板控件层置顶与脏区合成 | `56da8ff00` | `refactoring/draw` |
+| 210 | 2026-12-17 | 手掌橡皮触摸面积测试与反馈 | `45effdb8f`, `32ec70c65` | `feature/touch-reflection` |
+| 209 | 2026-12-17 | UI3 主栏更多动效和设置预览缩放 | `d305c1b9d`, `6f25555b7` | `refactoring/draw2` |
 | 208 | 2026-12-17 | PPT long-press: owner yields the View; device options | `64c1c297`, `ec4da35d`, `0f1e7b46`, `8e3c5ed2`, `e253545c` | `refactoring/draw` |
 | 207 | 2026-12-16 | PPT long-press View.Next stall A/B/v2 experiment | `e70c84bc8`, `c5399a9ea` | `refactoring/draw` |
 | 206 | 2026-12-16 | PPT long-press self-release fix | `0e234f9f1`, `879fde89c`, `eeb064411` | `refactoring/draw` |

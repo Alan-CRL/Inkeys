@@ -62,6 +62,7 @@
 #include <optional>
 #include <stop_token>
 #include <atomic>
+#include <unordered_map>
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "dwmapi.lib")
 
@@ -89,6 +90,7 @@ import Inkeys.Window;
 import Inkeys.UI.MessageBox;
 import Inkeys.UI.StartupPlacement;
 import Inkeys.Plugin.BarCatalog;
+import Inkeys.Drawing.Draw3.contact_measurement;
 #include "Setting.ComponentEditor.h"
 #include "Setting.Plugins.h"
 #include "Setting.IconTextures.h"
@@ -128,6 +130,26 @@ namespace
 	mutex settingDrainMutex;
 	condition_variable settingDrainCondition;
 	bool settingSessionDrained = true;
+	struct SettingPalmTestContact
+	{
+		Inkeys::Drawing::Draw3::ContactMeasurementSample latest{};
+		Inkeys::Drawing::Draw3::PalmEraser::State palm{};
+		bool isTouch = false;
+	};
+	struct SettingPalmTestRuntime
+	{
+		std::unique_ptr<Inkeys::Drawing::Draw3::ContactMeasurementSession> session;
+		std::unordered_map<std::uint64_t, SettingPalmTestContact> contacts;
+		HWND child = nullptr;
+		RECT region{};
+		bool stopPending = false;
+		bool groupHadContact = false;
+		bool finalVisible = false;
+		bool finalTouch = false;
+		float finalAreaPixels = 0.0F;
+		bool measured = false;
+	};
+	SettingPalmTestRuntime settingPalmTest;
 	// 仅共享渲染线程访问；注销先于协程局部草稿销毁，避免留下悬空捕获。
 	function<void()> settingCommitPendingEdits;
 	struct SettingPendingEditsScope
@@ -1096,6 +1118,7 @@ namespace
 		string ddbOpenJsonPayload;
 		Inkeys::Drawing::Draw3::CanvasRecoveryState recovery;
 		std::uint64_t workspaceFailureRevision = 0;
+		std::uint64_t visibilitySerial = 0;
 		bool flag = false;
 		bool secondaryFlag = false;
 		int showCommand = SW_SHOW;
@@ -1375,11 +1398,30 @@ namespace
 				CloseProgram();
 				return true;
 			case SettingBusinessKind::ShowWindow:
-				return Inkeys::Window::GetService().Show(
-					Inkeys::Window::WindowRole::Setting);
+			{
+				const auto current = [serial = command.visibilitySerial]
+				{
+					lock_guard stateLock(settingStateMutex);
+					return settingSessionState.IsVisible() && settingSessionState.GetOpenRequest().serial == serial;
+				};
+				if (!current()) return true;
+				auto& windows = Inkeys::Window::GetService();
+				constexpr auto role = Inkeys::Window::WindowRole::Setting;
+				const bool shown = windows.Show(role, current);
+				if (IsWindowVisible(windows.Handle(role))) return shown;
+				// 原生显示未生效时，仅撤销这一次 Show，避免让主栏保留过期的高亮。
+				lock_guard stateLock(settingStateMutex);
+				if (settingSessionState.IsVisible() && settingSessionState.GetOpenRequest().serial == command.visibilitySerial)
+					settingSessionState.SetVisible(false);
+				return false;
+			}
 			case SettingBusinessKind::HideWindow:
-				return Inkeys::Window::GetService().Hide(
-					Inkeys::Window::WindowRole::Setting);
+				return Inkeys::Window::GetService().Hide(Inkeys::Window::WindowRole::Setting,
+					[serial = command.visibilitySerial]
+					{
+						lock_guard stateLock(settingStateMutex);
+						return !settingSessionState.IsVisible() && settingSessionState.HideSerial() == serial;
+					});
 			case SettingBusinessKind::ClearInstallerAndSetAutoUpdate:
 			case SettingBusinessKind::ClearInstallerAndSetChannel:
 			case SettingBusinessKind::ClearInstallerAndSetArchitecture:
@@ -2045,6 +2087,463 @@ namespace
 		io.AddMouseSourceEvent(ToImGuiMouseSource(pointer.source));
 		io.AddMousePosEvent(pointer.x, pointer.y);
 	}
+
+	std::uint64_t PalmTestContactKey(const Inkeys::Drawing::Draw3::ContactMeasurementSample& sample) noexcept
+	{
+		return (sample.generation * 0x9E3779B185EBCA87ull)
+			^ (static_cast<std::uint64_t>(sample.tabletContextId) << 32)
+			^ sample.contactId;
+	}
+
+	// 窗口线程独占测量会话。渲染线程只提交可见区域并读取上一批反馈。
+	constexpr UINT PalmTestFrameMessage = WM_APP + 0x534;
+	struct PalmTestExchange
+	{
+		std::mutex mutex;
+		RECT region{};
+		bool requested = false, posted = false, scrolling = false;
+		RECT actualBounds{};
+		HWND target = nullptr;
+		Design::PalmEraserTestFeedback feedback;
+	} palmExchange;
+
+	// 只在 Setting 渲染线程使用。Win7 使用传统 HWND blt 交换链，不依赖分层子窗或 Flip。
+	struct PalmPresentation
+	{
+		Microsoft::WRL::ComPtr<IDXGISwapChain> chain;
+		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> view;
+		HWND target = nullptr;
+		UINT width = 0, height = 0;
+
+		HRESULT Prepare(ID3D11Device* device, HWND child, UINT w, UINT h)
+		{
+			if (target != child) *this = {};
+			HRESULT hr;
+			if (!chain)
+			{
+				Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+				Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+				Microsoft::WRL::ComPtr<IDXGIFactory> factory;
+				if (FAILED(hr = device->QueryInterface(IID_PPV_ARGS(&dxgi)))
+					|| FAILED(hr = dxgi->GetAdapter(&adapter))
+					|| FAILED(hr = adapter->GetParent(IID_PPV_ARGS(&factory)))) return hr;
+				DXGI_SWAP_CHAIN_DESC desc{};
+				desc.BufferDesc.Width = w;
+				desc.BufferDesc.Height = h;
+				desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+				desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+				desc.BufferCount = desc.SampleDesc.Count = 1;
+				desc.OutputWindow = child;
+				desc.Windowed = TRUE;
+				desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+				if (FAILED(hr = factory->CreateSwapChain(device, &desc, &chain))) return hr;
+				target = child;
+			}
+			else if (width != w || height != h)
+			{
+				view.Reset();
+				if (FAILED(hr = chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) return hr;
+			}
+			width = w;
+			height = h;
+			if (view) return S_OK;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> buffer;
+			if (FAILED(hr = chain->GetBuffer(0, IID_PPV_ARGS(&buffer)))) return hr;
+			return device->CreateRenderTargetView(buffer.Get(), nullptr, &view);
+		}
+
+		HRESULT Draw(ID3D11DeviceContext* context, ImDrawList* list, RECT bounds, ImU32 background)
+		{
+			// 父窗坐标的顶点和裁剪矩形共享同一个偏移，只截取实际可见的客户区。
+			ImDrawData data;
+			data.Valid = true;
+			data.DisplayPos = { static_cast<float>(bounds.left), static_cast<float>(bounds.top) };
+			data.DisplaySize = { static_cast<float>(width), static_cast<float>(height) };
+			data.FramebufferScale = { 1, 1 };
+			data.Textures = ImGui::GetDrawData()->Textures;
+			data.AddDrawList(list);
+			const auto color = ImGui::ColorConvertU32ToFloat4(background);
+			const float clear[] = { color.x, color.y, color.z, 1.0F };
+			context->OMSetRenderTargets(1, view.GetAddressOf(), nullptr);
+			context->ClearRenderTargetView(view.Get(), clear);
+			if (data.TotalVtxCount) ImGui_ImplDX11_RenderDrawData(&data);
+			context->OMSetRenderTargets(0, nullptr, nullptr);
+			return ImGui_ImplDX11_GetLastResult();
+		}
+	} palmPresentation;
+
+	void ResetPalmTestState() noexcept
+	{
+		if (settingPalmTest.session)
+		{
+			settingPalmTest.session->Cancel();
+			const auto report = settingPalmTest.session->Stop();
+			// 鼠标生产者未证明停产时保留附着对象，避免析构/重启绕过 Stop 的安全边界。
+			if (!report.complete)
+			{
+				settingPalmTest.stopPending = true;
+			}
+			else
+			{
+				settingPalmTest.session.reset();
+				settingPalmTest.stopPending = false;
+			}
+		}
+		settingPalmTest.contacts.clear();
+		settingPalmTest.region = {};
+		settingPalmTest.groupHadContact = false;
+		settingPalmTest.finalVisible = false;
+		settingPalmTest.finalTouch = false;
+		settingPalmTest.finalAreaPixels = 0.0F;
+		settingPalmTest.measured = false;
+	}
+
+	std::int64_t PalmTestQpcNow() noexcept
+	{
+		LARGE_INTEGER value{};
+		return QueryPerformanceCounter(&value) ? value.QuadPart : 0;
+	}
+
+	std::int64_t PalmTestQpcFrequency() noexcept
+	{
+		static const std::int64_t frequency = []() noexcept
+		{
+			LARGE_INTEGER value{};
+			return QueryPerformanceFrequency(&value) ? value.QuadPart : 0;
+		}();
+		return frequency;
+	}
+
+	Design::PalmEraserTestInputKind PalmTestInputKind(
+		Inkeys::Drawing::Draw3::InputDeviceType type) noexcept
+	{
+		using Type = Inkeys::Drawing::Draw3::InputDeviceType;
+		switch (type)
+		{
+		case Type::MouseLeft: return Design::PalmEraserTestInputKind::MouseLeft;
+		case Type::MouseRight: return Design::PalmEraserTestInputKind::MouseRight;
+		case Type::Touch: return Design::PalmEraserTestInputKind::Touch;
+		case Type::Pen: return Design::PalmEraserTestInputKind::PenTip;
+		default: return Design::PalmEraserTestInputKind::Unknown;
+		}
+	}
+
+	void EnsurePalmTestSession()
+	{
+		if (!settingPalmTest.child) return;
+		if (settingPalmTest.stopPending)
+		{
+			if (!settingPalmTest.session) settingPalmTest.stopPending = false;
+			else
+			{
+				settingPalmTest.session->Cancel();
+				if (!settingPalmTest.session->Stop().complete) return;
+				settingPalmTest.session.reset();
+				settingPalmTest.stopPending = false;
+			}
+		}
+		if (!settingPalmTest.session)
+			settingPalmTest.session = std::make_unique<
+				Inkeys::Drawing::Draw3::ContactMeasurementSession>();
+		if (!settingPalmTest.session->Active())
+		{
+			Inkeys::Drawing::Draw3::ContactMeasurementOptions options;
+			options.includeMouse = true;
+			RECT client{};
+			GetClientRect(settingPalmTest.child, &client);
+			options.region = client;
+			const auto runtime = Inkeys::Drawing::Draw3::ProductHost().RuntimeSnapshot();
+			options.preference = runtime.inputPreference;
+			options.largeScreen = runtime.largeScreenForcedRts;
+			if (!settingPalmTest.session->Start(settingPalmTest.child, options))
+			{
+				// Start 失败时会话可能仍保留窗口附着；统一转入 Stop 重试，不能直接析构。
+				settingPalmTest.stopPending = true;
+				return;
+			}
+		}
+	}
+
+	void PumpPalmTest(const Inkeys::Drawing::Draw3::PalmEraser::Settings& preferences,
+		const Inkeys::Drawing::Draw3::SpeedEraser::DisplayScale& display,
+		Design::PalmEraserTestFeedback& feedback)
+	{
+		feedback = {};
+		feedback.measured = settingPalmTest.measured;
+		if (!settingPalmTest.session || !settingPalmTest.session->Active())
+		{
+			feedback.finalVisible = settingPalmTest.finalVisible;
+			feedback.finalAreaPixels = settingPalmTest.finalAreaPixels;
+			feedback.finalTouch = settingPalmTest.finalTouch;
+			return;
+		}
+
+		std::vector<Inkeys::Drawing::Draw3::ContactMeasurementSample> samples;
+		settingPalmTest.session->Drain(samples);
+		const auto scale = Inkeys::Drawing::Draw3::PalmEraser::ResolvePreviewScale(display);
+		const std::int64_t now = PalmTestQpcNow();
+		const std::int64_t frequency = PalmTestQpcFrequency();
+		for (const auto& sample : samples)
+		{
+			const std::uint64_t key = PalmTestContactKey(sample);
+			if (sample.phase == Inkeys::Drawing::Draw3::ContactPhase::Down)
+			{
+				if (settingPalmTest.contacts.empty())
+				{
+					settingPalmTest.finalVisible = false;
+					settingPalmTest.finalTouch = false;
+					settingPalmTest.finalAreaPixels = 0.0F;
+					settingPalmTest.measured = false;
+				}
+				SettingPalmTestContact contact;
+				using namespace Inkeys::Drawing::Draw3;
+				// 设置页允许在开启功能前校准面积，真实画板仍按工具开关判定。
+				contact.isTouch = sample.deviceType == InputDeviceType::Touch
+					&& (sample.sourceKind == SpeedEraser::SourceKind::Touch || sample.sourceKind == SpeedEraser::SourceKind::Unknown);
+				auto measurement = preferences;
+				measurement.enabled = true;
+				measurement.tools[static_cast<size_t>(PalmEraser::ToolCategory::Pen)] = true;
+				contact.palm.Begin(measurement, scale, PalmEraser::ToolCategory::Pen,
+					sample.qpc > 0 ? sample.qpc : now, frequency);
+				settingPalmTest.contacts[key] = contact;
+				settingPalmTest.groupHadContact = true;
+			}
+			auto found = settingPalmTest.contacts.find(key);
+			if (found == settingPalmTest.contacts.end()) continue;
+			found->second.latest = sample;
+			// 同一条生产路径校验单位、比例与截止时间，红框取窗口内有效最大面积。
+			found->second.palm.Observe({ sample.rawContactSize.width, sample.rawContactSize.height,
+				sample.contactSize.width, sample.contactSize.height, sample.contactAreaUnits },
+				sample.qpc > 0 ? sample.qpc : now);
+
+			if (sample.phase == Inkeys::Drawing::Draw3::ContactPhase::Up
+				|| sample.phase == Inkeys::Drawing::Draw3::ContactPhase::Cancelled)
+			{
+				if (sample.phase == Inkeys::Drawing::Draw3::ContactPhase::Up)
+					found->second.palm.Advance(sample.qpc > 0 ? sample.qpc : now);
+				const bool touch = found->second.isTouch;
+				// 多指只在最后一个接触结束时结算；面积也必须跟随该最后手势，
+				// 不能沿用较早抬起手指的更大面积。
+				settingPalmTest.finalAreaPixels =
+					static_cast<float>(found->second.palm.maximumAreaPx);
+				settingPalmTest.finalTouch = touch;
+				found->second.palm.End();
+				settingPalmTest.contacts.erase(found);
+				if (settingPalmTest.contacts.empty() && settingPalmTest.groupHadContact)
+				{
+					if (sample.phase == Inkeys::Drawing::Draw3::ContactPhase::Cancelled)
+					{
+						settingPalmTest.groupHadContact = false;
+						settingPalmTest.finalVisible = false;
+						settingPalmTest.measured = false;
+						continue;
+					}
+					settingPalmTest.finalVisible = settingPalmTest.finalAreaPixels > 0.0F;
+					settingPalmTest.measured = true;
+					settingPalmTest.groupHadContact = false;
+				}
+			}
+		}
+
+		for (auto& [key, contact] : settingPalmTest.contacts)
+		{
+			contact.palm.Advance(now);
+			Design::PalmEraserTestContact view;
+			view.input = contact.latest.isInvertedCursor && contact.latest.deviceType == Inkeys::Drawing::Draw3::InputDeviceType::Pen
+				? Design::PalmEraserTestInputKind::PenTail : PalmTestInputKind(contact.latest.deviceType);
+			// 测量样本以子窗口为原点，ImGui 仍在父窗口客户区绘制。
+			view.centerX = contact.latest.position.x + static_cast<float>(settingPalmTest.region.left);
+			view.centerY = contact.latest.position.y + static_cast<float>(settingPalmTest.region.top);
+			if (contact.latest.ContactSizeValid())
+			{
+				view.width = contact.latest.contactSize.width;
+				view.height = contact.latest.contactSize.height;
+				view.areaPixels = view.width * view.height;
+				view.hasArea = true;
+				if (display.physicalAvailable && display.cmPerPixelX > 0.0F && display.cmPerPixelY > 0.0F)
+				{
+					view.widthCm = view.width * display.cmPerPixelX;
+					view.heightCm = view.height * display.cmPerPixelY;
+					view.areaCm2 = view.widthCm * view.heightCm;
+					view.hasPhysicalArea = true;
+				}
+			}
+			feedback.contacts.push_back(view);
+		}
+		feedback.measured = settingPalmTest.measured;
+		feedback.finalAreaPixels = settingPalmTest.finalAreaPixels;
+		feedback.finalVisible = settingPalmTest.finalVisible;
+		feedback.finalTouch = settingPalmTest.finalTouch;
+	}
+}
+
+namespace
+{
+	LRESULT CALLBACK PalmTestChildProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+	{
+		// 子窗由共享渲染线程的独立交换链呈现，避免 GDI 擦除已提交的帧。
+		switch (message)
+		{
+		case WM_NCHITTEST: return HTCLIENT;
+		case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+		case WM_ERASEBKGND: return 1;
+		case WM_PAINT:
+			ValidateRect(hwnd, nullptr);
+			return 0;
+		case WM_GESTURE:
+			CloseGestureInfoHandle(reinterpret_cast<HGESTUREINFO>(lParam));
+			return 0;
+		case WM_CONTEXTMENU:
+		case WM_POINTERWHEEL:
+		case WM_POINTERHWHEEL:
+			return 0;
+		case WM_DESTROY:
+			ResetPalmTestState();
+			return 0;
+		case WM_NCDESTROY:
+			if (settingPalmTest.child == hwnd) settingPalmTest.child = nullptr;
+			return DefWindowProcW(hwnd, message, wParam, lParam);
+		}
+		LRESULT result = 0;
+		if (settingPalmTest.session && settingPalmTest.session->HandleMessage(hwnd, message, wParam, lParam, result))
+			return result;
+		// PT_MOUSE 及兼容模式依赖系统默认鼠标提升，提升后的按键仍投递给子窗。
+		return DefWindowProcW(hwnd, message, wParam, lParam);
+	}
+
+	void ClosePalmTestChild()
+	{
+		ResetPalmTestState();
+		if (!settingPalmTest.child) return;
+		if (settingPalmTest.stopPending)
+		{
+			ShowWindow(settingPalmTest.child, SW_HIDE);
+			return;
+		}
+		DestroyWindow(settingPalmTest.child);
+	}
+
+	bool PositionPalmTestChild(HWND parent, RECT region)
+	{
+		auto& test = settingPalmTest;
+		RECT client{};
+		if (!GetClientRect(parent, &client) || !IntersectRect(&region, &client, &region))
+		{
+			// 滚出或弹窗遮挡时释放原生输入，只保留已经结束的测量结果。
+			if (test.child)
+			{
+				const bool measured = test.measured;
+				const auto area = test.finalAreaPixels;
+				const bool visible = test.finalVisible, touch = test.finalTouch;
+				ClosePalmTestChild();
+				test.measured = measured;
+				test.finalAreaPixels = area;
+				test.finalVisible = visible;
+				test.finalTouch = touch;
+			}
+			return false;
+		}
+		if (!test.child)
+		{
+			static constexpr wchar_t name[] = L"Inkeys.Setting.PalmTest";
+			const auto instance = GetModuleHandleW(nullptr);
+			WNDCLASSW wc{};
+			wc.lpfnWndProc = PalmTestChildProc;
+			wc.hInstance = instance;
+			wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+			wc.lpszClassName = name;
+			if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+			test.child = CreateWindowExW(WS_EX_NOPARENTNOTIFY | WS_EX_NOACTIVATE, name, L"",
+				WS_CHILD, 0, 0, 0, 0, parent, nullptr, instance, nullptr);
+			if (!test.child) return false;
+			// 禁止系统将子窗内的滑动转换成父页面的平移手势。
+			GESTURECONFIG gestures{ 0, 0, GC_ALLGESTURES };
+			SetGestureConfig(test.child, 0, 1, &gestures, sizeof(gestures));
+		}
+		if (!EqualRect(&test.region, &region) || !(GetWindowLongPtrW(test.child, GWL_STYLE) & WS_VISIBLE))
+		{
+			if (!SetWindowPos(test.child, HWND_TOP, region.left, region.top,
+				region.right - region.left, region.bottom - region.top,
+				SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOCOPYBITS)) return false;
+			test.region = region;
+		}
+		return true;
+	}
+
+	void SubmitPalmTestFrame(const Inkeys::UI::Setting::LayoutRect* bounds, bool scrolling = false)
+	{
+		std::lock_guard lock(palmExchange.mutex);
+		if (!bounds && !palmExchange.requested) return;
+		palmExchange.requested = bounds != nullptr;
+		palmExchange.scrolling = scrolling;
+		palmExchange.region = bounds ? RECT{ static_cast<LONG>(std::ceil(bounds->left)),
+			static_cast<LONG>(std::ceil(bounds->top)), static_cast<LONG>(std::floor(bounds->right)),
+			static_cast<LONG>(std::floor(bounds->bottom)) } : RECT{};
+		if (!bounds)
+		{
+			palmExchange.feedback = {};
+			palmExchange.actualBounds = {};
+			palmExchange.target = nullptr;
+		}
+		if (!palmExchange.posted)
+			palmExchange.posted = PostMessageW(setting_window, PalmTestFrameMessage, 0, 0) != FALSE;
+	}
+
+	void ProcessPalmTestFrame(HWND hwnd)
+	{
+		RECT region{};
+		bool requested, scrolling;
+		{
+			std::lock_guard lock(palmExchange.mutex);
+			palmExchange.posted = false;
+			requested = palmExchange.requested;
+			scrolling = palmExchange.scrolling;
+			region = palmExchange.region;
+		}
+		if (!requested || !IsWindowVisible(hwnd) || (GetFocus() != hwnd && (!settingPalmTest.child || GetFocus() != settingPalmTest.child)))
+		{
+			ClosePalmTestChild();
+			return;
+		}
+		// 滚动期间父窗已有同一份 ImGui 绘制列表，暂时隐藏原生窗口，避免异步定位拖影。
+		if (scrolling && !IsRectEmpty(&region))
+		{
+			auto& test = settingPalmTest;
+			if (test.child && IsWindowVisible(test.child))
+			{
+				if (test.session)
+				{
+					test.session->SetRegion(RECT{});
+					test.session->Cancel();
+				}
+				test.contacts.clear();
+				test.groupHadContact = false;
+				ShowWindow(test.child, SW_HIDE);
+			}
+		}
+		else if (PositionPalmTestChild(hwnd, region))
+		{
+			EnsurePalmTestSession();
+			RECT client{};
+			if (settingPalmTest.session && GetClientRect(settingPalmTest.child, &client))
+				settingPalmTest.session->SetRegion(client);
+		}
+		Design::PalmEraserTestFeedback feedback;
+		PumpPalmTest(PalmEraserPreferencesSnapshot(),
+			Inkeys::Drawing::Draw3::ProductHost().EraserDisplayScaleSnapshot(), feedback);
+		// 从系统回读实际窗口边界，调试框可反映定位失败或异步布局延迟。
+		RECT actual{};
+		if (settingPalmTest.child && IsWindowVisible(settingPalmTest.child) && GetWindowRect(settingPalmTest.child, &actual))
+			MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&actual), 2);
+		std::lock_guard lock(palmExchange.mutex);
+		if (palmExchange.requested)
+		{
+			palmExchange.feedback = std::move(feedback);
+			palmExchange.actualBounds = actual;
+			palmExchange.target = IsRectEmpty(&actual) ? nullptr : settingPalmTest.child;
+		}
+	}
+
 }
 
 // Win32 消息处理器
@@ -2054,6 +2553,17 @@ namespace
 // 通常，您可以始终将所有输入传递给 dear imgui，并根据这两个标志在应用程序中隐藏它们。
 LRESULT WINAPI ImGuiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+	if (msg == PalmTestFrameMessage)
+	{
+		ProcessPalmTestFrame(hWnd);
+		return 0;
+	}
+	if (msg == WM_KILLFOCUS || msg == WM_DESTROY || msg == WM_CANCELMODE || msg == WM_DPICHANGED
+		|| msg == WM_NCDESTROY || (msg == WM_SHOWWINDOW && !wParam))
+	{
+		SubmitPalmTestFrame(nullptr);
+		ClosePalmTestChild();
+	}
 	// 隐藏、销毁、取消模式与 DPI 变化先结束活动的触摸/笔接触（不产生点击），原有处理照常进行。
 	if (msg == WM_CANCELMODE || msg == WM_DPICHANGED || msg == WM_NCDESTROY || (msg == WM_SHOWWINDOW && !wParam))
 	{
@@ -2980,8 +3490,13 @@ SettingSessionCoroutine RunSettingSession()
 					QueueBusiness(std::move(command));
 			}
 		};
+		bool palmSavePending = false;
+		const auto commitPalmSliders = [&]() {
+			if (std::exchange(palmSavePending, false)) QueueConfigWrite();
+		};
 		auto commitGeneralSliders = [&]()
 		{
+			commitPalmSliders();
 			commitDesktopShortcutName();
 			commitDesktopShortcutName(Inkeys::Business::DesktopShortcut::Kind::Whiteboard);
 			// 导航可能使拖动控件下一帧不再渲染，离页时仍完成已有的释放保存合同。
@@ -3031,6 +3546,8 @@ SettingSessionCoroutine RunSettingSession()
 			ImGui_ImplWin32_NewFrame();
 			ApplySettingPointerOverride();
 			ImGui::NewFrame();
+			ImDrawList* palmList = nullptr;
+			ImU32 palmBackground = 0;
 			ImDrawList* entryRootDraw=nullptr; ImDrawList* entryTitleDraw=nullptr;
 			std::pair<int,int> captionMaskVertices{ 0, 0 }; // 半透明 caption 占位在 entryTitleDraw 中的顶点区间。
 			bool entryRootSuppressed=false;
@@ -3101,6 +3618,8 @@ SettingSessionCoroutine RunSettingSession()
 			// 窗口位移调用失败的降级在帧首生效，本帧拖动不再抵扣已没有视觉反馈的越界量。
 			if (settingPanningBeginFailed.exchange(false, memory_order_acq_rel))
 				Inkeys::UI::Setting::Scroll::SetPanningFeedbackAvailable(false);
+			// 组件页预览浮在列表之上：悬停须在拖动滚动与惯性接住之前归还预览，按在主栏上的这次按下才不被列表接住。
+			Inkeys::UI::Setting::ComponentEditor::ClaimOverlayHoverBeforeScrolling();
 			Design::BeginDragScrolling(navigationState);
 			// 所有页面默认使用 ImFluent Body 字体，局部字号只通过 scoped PushFont 切换。
 			ImFluent::PushFluentStyle();
@@ -3433,6 +3952,11 @@ SettingSessionCoroutine RunSettingSession()
 				const int contentPage = destination.page == Design::PageId::LogsConfig
 					&& destination.section == Design::Section::LogsConfiguration ? settingTabEnum::tabConfiguration
 					: sectionPage ? settingTabEnum::tab2 : settingTab;
+				if (contentPage != settingTabEnum::tab3 || drawingSubpage != Design::DrawingSubpage::PalmEraser)
+				{
+					commitPalmSliders();
+					SubmitPalmTestFrame(nullptr);
+				}
 				if ((contentPage != settingTabEnum::tab3 || drawingSubpage != Design::DrawingSubpage::Cursor) &&
 					cursorOpacitySavePending.exchange(false))
 					QueueConfigWrite();
@@ -4594,12 +5118,52 @@ SettingSessionCoroutine RunSettingSession()
 							draft.referenceAreaCm2 = draft.referenceAreaPixels * scale.mmPerPixelX * scale.mmPerPixelY / 100.0;
 						draft.previewEstimated = scale.estimated;
 						draft.physicalSizeWarning = display.monitor != 0 && scale.available && scale.estimated;
+						{
+							std::lock_guard lock(palmExchange.mutex);
+							draft.testFeedback = palmExchange.feedback;
+						}
 						const auto events = Design::RenderPalmEraser(draft, [&](const Inkeys::UI::Setting::LayoutRect& bounds,
 							Inkeys::Drawing::Draw3::EraserCursorAppearance appearance) {
 							settingEraserCursors.Draw(bounds, appearance);
 						});
+						// 同时覆盖滚轮、拖动滚动条、触摸和惯性。连续滚轮消息间保持短暂静止期。
+						auto* page = ImGui::GetCurrentWindow();
+						auto& storage = page->StateStorage;
+						const auto scrollId = page->GetID("##palm-last-scroll");
+						const auto settleId = page->GetID("##palm-scroll-settle");
+						const float scrollY = contentWindow->Scroll.y;
+						const auto& io = ImGui::GetIO();
+						const bool moving = io.MouseWheel != 0 || io.MouseWheelH != 0
+							|| Inkeys::UI::Setting::Scroll::Animating()
+							|| storage.GetFloat(scrollId, scrollY) != scrollY;
+						storage.SetFloat(scrollId, scrollY);
+						const float settle = moving ? .12F : (std::max)(0.0F, storage.GetFloat(settleId) - io.DeltaTime);
+						storage.SetFloat(settleId, settle);
+						// 动画和连续调节时保留父窗绘制，避免每个刻度都重设子窗与交换链。
+						const bool scrolling = settle > 0 || Inkeys::UI::Setting::Scroll::Dragging()
+							|| holdingPage || pageMotion.opening || pageMotion.exiting
+							|| pageMotion.elapsed < Design::PageMotionTiming::Total
+							|| pageTransition.Opacity() < 1.0F || events.thresholdActive;
+						SubmitPalmTestFrame(events.back ? nullptr : &draft.testRegion, scrolling);
+						if (!events.back && !scrolling && draft.testRegion.Width() > 0 && draft.testRegion.Height() > 0)
+						{
+							palmList = draft.testDrawList;
+							palmBackground = draft.testBackground;
+							if (palmList && Experimental.Inkeys3.DebugMode)
+							{
+								RECT r;
+								{
+									std::lock_guard lock(palmExchange.mutex);
+									r = palmExchange.actualBounds;
+								}
+								if (r.right - r.left > 2 && r.bottom - r.top > 2)
+									palmList->AddRect({ r.left + 1.0F, r.top + 1.0F }, { r.right - 1.0F, r.bottom - 1.0F },
+									IM_COL32(0, 115, 255, 255), 0, 0, 2.0F);
+							}
+						}
 						if (events.back)
 							Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::DrawingSubpage::Overview);
+						const bool palmSliderActive = events.thresholdActive || events.sizeMultiplierActive;
 						if (events.enabledChanged || events.recognitionWindowChanged || events.thresholdChanged
 							|| events.parallelWritingChanged || events.shapeChanged || events.sizeModeChanged || events.sizeMultiplierChanged
 							|| std::any_of(events.sizeMethodsChanged.begin(), events.sizeMethodsChanged.end(), [](bool changed) { return changed; })
@@ -4614,9 +5178,10 @@ SettingSessionCoroutine RunSettingSession()
 							preferences.sizeMode = draft.sizeMode;
 							preferences.sizeMethods = draft.sizeMethods;
 							preferences.sizeMultiplierPercent = draft.sizeMultiplierPercent;
-							// 偏好入口统一发布 Host 并冻结写盘，页面不重复排队保存。
-							SetPalmEraserPreference(preferences);
+							// 与主栏缩放一致，连续编辑实时生效，结束编辑后只请求一次写盘。
+							palmSavePending |= SetPalmEraserPreference(preferences, false);
 						}
+						if (!palmSliderActive || events.back || holdingPage) commitPalmSliders();
 						break;
 					}
 					if (drawingSubpage == Design::DrawingSubpage::SpeedEraser)
@@ -5329,30 +5894,36 @@ SettingSessionCoroutine RunSettingSession()
 				{
 					const auto& component = I18nKey.SettingsUI.Component;
 					Design::PageHeader(IA(component.N).c_str());
-					Inkeys::UI::Setting::ComponentEditor::Draw(contentWindow, QueueConfigWrite,
-						pageTransition.Opacity(), blockContentInput || holdingPage);
-					// 标题与主栏预览固定在页面上方，其余内容放进内层滚动视口：外层内容恰好填满正文视口而不再滚动，
-					// 拖动滚动与滚轮自然落到内层。预览随 More 多行变高时内层同帧变矮。
-					float componentPageBottom = 0.0F;
+					// 标题下是组件列表（内层滚动视口），主栏预览固定在页面底部：外层内容恰好填满正文视口而不再滚动，
+					// 拖动滚动与滚轮自然落到内层。列表与其他页面一样伸到正文窗口底边，预览主栏浮在列表之上；
+					// 列表底部留白使滚到底时最后一项停在主栏本体上方一个行距。属性面板与 More 向上展开时同样盖在列表之上。
+					// 主栏本体与覆盖区的悬停须在列表提交前归还给预览，列表控件才不会与预览同时受理。
+					Inkeys::UI::Setting::ComponentEditor::ClaimOverlayHover();
+					float componentPageBottom = 0.0F, componentPageLeft = 0.0F, componentPreviewBottom = 0.0F, componentLibraryTail = 0.0F;
 					{
 						const float libraryWidth = ImGui::GetContentRegionAvail().x;
-						// 预览块末尾的 Dummy 已含 RowGap，ImGui 又加了一次行距：先退回这次行距，分割线才按标准块间距（上方 5 DIP）排；
-						// 线下不留空隙，直接是组件库的滚动区域。宽度与下方卡片左右对齐。
-						ImGui::SetCursorScreenPos({ ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y });
-						const ImVec2 dividerOrigin = ImGui::GetCursorScreenPos();
-						Design::Divider(false);
+						const ImVec2 libraryOrigin = ImGui::GetCursorScreenPos();
+						componentPageLeft = libraryOrigin.x;
 						// 与其他页面一致：滚动区伸到正文窗口右缘与底边（滚动条贴窗口右缘），底部留白放进滚动内容。
 						// 子窗口裁剪取父级 ClipRect，先放宽到正文窗口外框，在 EndChild 后恢复。
 						const ImRect parentClip = ImGui::GetCurrentWindow()->ClipRect;
 						const ImRect outer = contentWindow->OuterRectClipped;
 						ImGui::PushClipRect(parentClip.Min, outer.Max, false);
 						// 按外层未滚动时的位置计算：旧滚动值（如外层测高滞后的一帧）不会让高度多算，外层下一帧即回到 0。
-						const float libraryTop = ImGui::GetCursorScreenPos().y + contentWindow->Scroll.y;
+						const float libraryTop = libraryOrigin.y + contentWindow->Scroll.y;
 						componentPageBottom = std::floor(contentWindow->InnerRect.Max.y - contentWindow->WindowPadding.y) - 1.0F
 							- contentWindow->Scroll.y;
-						const float libraryHeight = std::floor(contentWindow->Pos.y + contentWindow->Size.y - libraryTop);
+						// 预览块贴底：垃圾桶胶囊下沿到正文底边留一个行距（与最后一项到主栏的间隙一致）。
+						// 主栏本体顶取上一帧已确认的几何（相机只增不减）；首帧无预览时留白取最小值，下一帧即让出主栏。
+						componentPreviewBottom = Inkeys::UI::Setting::ComponentEditor::BlockBottom(contentWindow->InnerRect.Max.y);
+						const float previewBodyTop = componentPreviewBottom - Inkeys::UI::Setting::ComponentEditor::ReservedHeight();
+						const float libraryBottom = contentWindow->Pos.y + contentWindow->Size.y;
+						const float libraryHeight = std::floor(libraryBottom - libraryTop);
+						// 列表被主栏盖住的部分（到主栏本体顶上方一个行距为止）补进底部留白，滚到底时与列表停在主栏上方时一致。
+						componentLibraryTail = contentWindow->WindowPadding.y
+							+ (std::max)(0.0F, std::floor(libraryBottom - (previewBodyTop - Design::Pixels(Design::RowGap))));
 						const float libraryRight = contentWindow->Pos.x + contentWindow->Size.x;
-						Design::BeginScrollChild("##component-library", { (std::max)(libraryWidth, libraryRight - dividerOrigin.x),
+						Design::BeginScrollChild("##component-library", { (std::max)(libraryWidth, libraryRight - libraryOrigin.x),
 							(std::max)(Design::Pixels(1.0F), libraryHeight) }, ImGuiChildFlags_None, ImGuiWindowFlags_None, false, false, false,
 							Design::PageScrollbarAlpha(pageMotion) * pageTransition.Opacity());
 						// 内容宽度固定为页面宽度：无论滚动条是否出现，卡片都与其他页面同宽。
@@ -5369,13 +5940,15 @@ SettingSessionCoroutine RunSettingSession()
 					auto layout = buttons.ReadBarLayout();
 					const auto catalog = buttons.GetLayoutCatalog();
 					// 提交一次编辑：设置页运行在共享渲染线程，Applied 后交设置业务队列写盘；
-					// 过期快照丢弃本次操作。之后统一重读已发布的规范布局。
+					// 过期快照丢弃本次操作。之后统一重读已发布的规范布局。返回是否已应用。
 					auto applyLayout = [&](const BarLayoutModel& next, bool resetLegacy = false)
 					{
-						if (!layout) return;
+						if (!layout) return false;
 						const auto result = buttons.ApplyBarLayout(*layout, next, resetLegacy);
-						if (result == decltype(result)::Applied) QueueConfigWrite();
+						const bool applied = result == decltype(result)::Applied;
+						if (applied) QueueConfigWrite();
 						layout = buttons.ReadBarLayout();
+						return applied;
 					};
 					const int componentFrame = ImGui::GetFrameCount();
 					if (componentPageFrame != componentFrame - 1 || ImGui::GetTime() - componentResetArmedAt > 3.0)
@@ -5414,7 +5987,7 @@ SettingSessionCoroutine RunSettingSession()
 						}
 					}
 
-					// 组件库目录：分类 1–6 与 Tab 1–6（内置组件、桌面操控……ClassIsland）一一对应；“全部”按此顺序连续排列。
+					// 组件库目录：前四个分类固定，之后按插件动态追加；“全部”按此顺序连续排列。
 					// 插件注册的组件排在最后，每个插件一个分类（从 5 起），页签名是插件名称（有插件组件时才有这些栏）。
 					struct ComponentEntry
 					{
@@ -5521,7 +6094,13 @@ SettingSessionCoroutine RunSettingSession()
 						if (present(entry.id))
 							applyLayout(isDivider(entry.id) ? RemoveUserDividers(*layout) : RemoveAllOf(*layout, entry.id, catalog));
 						else if (!isDivider(entry.id))
-							if (auto next = AutoAdd(*layout, entry.id, catalog)) applyLayout(*next);
+							if (auto next = AutoAdd(*layout, entry.id, catalog))
+							{
+								// 已应用且新组件以可见项进了 More（B1 已有 ≥2 个组件）时展开预览的 More；被拒时不展开。
+								if (applyLayout(*next) && std::ranges::any_of((*next)[Segment::More],
+									[&](const auto& item) { return item.Id == entry.id && item.Visible; }))
+									Inkeys::UI::Setting::ComponentEditor::RevealMore();
+							}
 					};
 					const std::string addTooltip = IA(component.AddTooltip), removeTooltip = IA(component.RemoveTooltip);
 					auto beginDrag = [&](const ComponentEntry& entry)
@@ -5621,10 +6200,14 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					// 触摸/笔按住卡片等待抓起时手指静止不产生输入，逐帧请求渲染以推进按住计时。
 					if (libraryHolding) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
-					// 底部留白放进滚动内容（与外层正文底部内边距相同），滚动区本身伸到窗口底边。
-					ImGui::Dummy({ 0.0F, contentWindow->WindowPadding.y });
+					// 底部留白放进滚动内容：正文底部内边距加上被预览主栏盖住的高度，滚动区本身伸到窗口底边。
+					ImGui::Dummy({ 0.0F, componentLibraryTail });
 					ImGui::EndChild();
 					ImGui::PopClipRect();
+					// 主栏预览贴页面底部（胶囊下沿到正文底边一个行距），在列表之后提交以盖住列表。
+					ImGui::SetCursorScreenPos({ componentPageLeft, ImGui::GetCursorScreenPos().y });
+					Inkeys::UI::Setting::ComponentEditor::Draw(contentWindow, QueueConfigWrite,
+						pageTransition.Opacity(), blockContentInput || holdingPage, componentPreviewBottom);
 					// 伸进 gutter/底部内边距的部分不计入页面内容范围，外层不产生横向或纵向滚动。
 					{
 						auto* page = ImGui::GetCurrentWindow();
@@ -6226,8 +6809,10 @@ SettingSessionCoroutine RunSettingSession()
 					static_cast<float>(SettingWindowHeight) / settingGlobalScale, navigationState);
 				ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1.0F);
 				ImGui::BeginDisabled(entryInputBlock);
+				const bool detailPage = (destination.page == Design::PageId::Draw && drawingSubpage != Design::DrawingSubpage::Overview)
+					|| (destination.page == Design::PageId::Plugins && settingPlugInTab != settingPlugInTabEnum::tabPlug1);
 				const auto navigationAction = Design::RenderNavigationPane(navigationGeometry, navigationState, destination,
-					transparentBackdrop);
+					transparentBackdrop, detailPage);
 				ImGui::EndDisabled();
 				ImGui::PopStyleVar();
 				ImFluent::PopFont();
@@ -6293,6 +6878,8 @@ SettingSessionCoroutine RunSettingSession()
 			submissionKey.target=reinterpret_cast<std::uintptr_t>(g_mainRenderTargetView);
 			submissionKey.cacheRevision=settingHomeEntryCache.Revision();
 			submissionKey.demoRevision=settingEraserDemo.Revision();
+			// 组件页预览纹理的像素可在绘制数据不变时改变（局部光栅、拖放浮层），以修订号参与重复帧比较。
+			submissionKey.previewRevision=Inkeys::UI::Setting::ComponentEditor::Revision();
 			const HRESULT frameResources=ImGui_ImplDX11_GetLastResult();
 			const HRESULT frameDevice=g_pd3dDevice->GetDeviceRemovedReason();
 			if (FAILED(frameDevice))
@@ -6302,7 +6889,7 @@ SettingSessionCoroutine RunSettingSession()
 				co_await suspend_always{}; continue;
 			}
 			// NewFrame 不会清除上次 Map/OOM 错误；旧 backend 失败只强制重绘，交由真实 Render 重试。
-			const bool duplicate=settingFrameSubmission.CanSkip(ImGui::GetDrawData(),submissionKey,
+			const bool duplicate=!palmList && !palmPresentation.chain && settingFrameSubmission.CanSkip(ImGui::GetDrawData(),submissionKey,
 				submissionInput || FAILED(frameResources) || Design::RequiresHomeEntrySubmission(homeMotion));
 #if defined(INKEYS_SETTING_ENTRY_PROFILE)
 			const auto entryCpuEnd=entryProfiler.enabled ? SettingEntryProfiler::Clock::now() : SettingEntryProfiler::Clock::time_point{};
@@ -6346,6 +6933,44 @@ SettingSessionCoroutine RunSettingSession()
 				co_await suspend_always{};
 				continue;
 			}
+			if (palmList || palmPresentation.chain)
+			{
+				HWND child;
+				RECT bounds;
+				{
+					std::lock_guard lock(palmExchange.mutex);
+					child = palmExchange.target;
+					bounds = palmExchange.actualBounds;
+				}
+				// DXGI 建链、改尺寸和呈现均可能同步调用窗口线程，不能持有输入锁等待。
+				auto& input = *settingSession.handle.promise().inputLock;
+				HRESULT hr = Inkeys::UI::Setting::WithSettingInputUnlocked(input, [&]() -> HRESULT {
+					if (!palmList || !child || !IsWindow(child) || IsRectEmpty(&bounds))
+					{
+						palmPresentation = {};
+						return S_FALSE;
+					}
+					return palmPresentation.Prepare(g_pd3dDevice, child,
+						bounds.right - bounds.left, bounds.bottom - bounds.top);
+				});
+				if (hr == S_OK)
+				{
+					hr = palmPresentation.Draw(g_pd3dDeviceContext, palmList, bounds, palmBackground);
+					if (SUCCEEDED(hr))
+						hr = Inkeys::UI::Setting::WithSettingInputUnlocked(input,
+							[] { return palmPresentation.chain->Present(0, 0); });
+				}
+				if (FAILED(hr))
+				{
+					Inkeys::UI::Setting::WithSettingInputUnlocked(input, [] { palmPresentation = {}; });
+					if (FAILED(g_pd3dDevice->GetDeviceRemovedReason()))
+					{
+						settingFrameResult = ResolveSettingResourceFailure("PalmPresentation", hr);
+						co_await suspend_always{};
+						continue;
+					}
+				}
+			}
 			const HRESULT result = settingSession.Present(g_pSwapChain);
 			g_SwapChainOccluded = (result == DXGI_STATUS_OCCLUDED);
 #if defined(INKEYS_SETTING_ENTRY_PROFILE)
@@ -6364,6 +6989,7 @@ SettingSessionCoroutine RunSettingSession()
 				}
 				submissionKey.cacheRevision=settingHomeEntryCache.Revision();
 				submissionKey.demoRevision=settingEraserDemo.Revision();
+				submissionKey.previewRevision=Inkeys::UI::Setting::ComponentEditor::Revision();
 				settingFrameSubmission.ConfirmPresented(ImGui::GetDrawData(),submissionKey);
 #if defined(INKEYS_SETTING_ENTRY_PROFILE)
 				entryProfiler.snapshotBytes=settingFrameSubmission.StoredBytes();
@@ -6389,6 +7015,7 @@ SettingSessionCoroutine RunSettingSession()
 		DisableSettingBackdrop(setting_window);
 		settingBackdropMode.store(
 			Inkeys::UI::Setting::BackdropMode::Solid, memory_order_release);
+		palmPresentation = {};
 		// Shutdown 在渲染线程按 backend -> SRV -> presentation 逆序释放。
 		ImGui_ImplDX11_Shutdown();
 		ImGui_ImplWin32_Shutdown();
@@ -6475,6 +7102,7 @@ namespace
 		if (decision.releasePresentation || decision.rebuildDeviceResources || decision.rebuildFonts || decision.resize)
 		{ settingHomeEntryCache.Reset(); settingFrameSubmission.Reset(); }
 		// 预览自行按画布宽度分桶调整目标纹理，普通窗口缩放不重编译播放着色器。
+		if (decision.releasePresentation || decision.rebuildDeviceResources) palmPresentation = {};
 		if (decision.rebuildDeviceResources) { settingEraserDemo.Reset(); settingEraserCursors.Reset(); Inkeys::UI::Setting::IconTextures::Reset(); }
 		if (decision.releasePresentation)
 		{
@@ -6700,9 +7328,10 @@ namespace
 			if (!settingSessionState.IsVisible())
 				settingOptionalChromeVisible.store(false, memory_order_release);
 			settingSessionState.RequestShow(target);
+			// 在同一把锁下发布意图并入队，避免跨线程的 Show/Hide 颠倒原生执行顺序。
+			settingBusinessQueue.Enqueue({ .kind = SettingBusinessKind::ShowWindow,
+				.visibilitySerial = settingSessionState.GetOpenRequest().serial });
 		}
-		// 复用 HWND owner 线程的恢复与激活；不能从 Bar 输入线程直接操作 ImGui 或窗口。
-		settingBusinessQueue.Enqueue({ SettingBusinessKind::ShowWindow });
 		Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
 	}
 }
@@ -6796,12 +7425,13 @@ namespace Inkeys::UI::Setting
 		Inkeys::UI::Setting::Plugins::SetSettingsChangeWake(nullptr);
 		settingInteractiveOperation.store(
 			InteractiveWindowOperation::None, memory_order_release);
+		if (cursorOpacitySavePending.exchange(false)) QueueConfigWrite();
 		{
 			lock_guard stateLock(settingStateMutex);
 			settingSessionState.SetVisible(false);
+			settingBusinessQueue.Enqueue({ .kind = SettingBusinessKind::HideWindow,
+				.visibilitySerial = settingSessionState.HideSerial() });
 		}
-		if (cursorOpacitySavePending.exchange(false)) QueueConfigWrite();
-		settingBusinessQueue.Enqueue({ SettingBusinessKind::HideWindow });
 		const bool drainPosted = QueueFinalSettingDrain(
 			[] { Inkeys::UI::RenderPipeline::Unregister(Inkeys::UI::RenderPipeline::Client::Settings); },
 			[](auto drain) { return Inkeys::UI::RenderPipeline::PostControl(std::move(drain)); }, []
@@ -6834,12 +7464,13 @@ namespace Inkeys::UI::Setting
 		// Hide 可能由 modal loop 外部触发，不能依赖随后一定收到 EXIT。
 		settingInteractiveOperation.store(
 			InteractiveWindowOperation::None, memory_order_release);
+		if (cursorOpacitySavePending.exchange(false)) QueueConfigWrite();
 		{
 			lock_guard stateLock(settingStateMutex);
 			settingSessionState.SetVisible(false);
+			settingBusinessQueue.Enqueue({ .kind = SettingBusinessKind::HideWindow,
+				.visibilitySerial = settingSessionState.HideSerial() });
 		}
-		if (cursorOpacitySavePending.exchange(false)) QueueConfigWrite();
-		settingBusinessQueue.Enqueue({ SettingBusinessKind::HideWindow });
 		Inkeys::UI::RenderPipeline::Request(
 			Inkeys::UI::RenderPipeline::Client::Settings);
 	}
@@ -6854,7 +7485,7 @@ namespace Inkeys::UI::Setting
 			const HWND setting = windowService.Handle(
 				Inkeys::Window::WindowRole::Setting);
 			// Bar 不激活自身，因此以前台线程的真实焦点 HWND 判断 Setting 是否仍有焦点。
-			focused = setting && IsWindow(setting)
+			focused = setting && IsWindowVisible(setting) && !IsIconic(setting)
 				&& GetForegroundWindow() == setting
 				&& Inkeys::Window::Service::LastFocusWindow() == setting;
 		}
@@ -6891,6 +7522,109 @@ WNDPROC SettingWindowProc() noexcept
 
 namespace Inkeys::UI::Setting
 {
+	static bool CheckPalmChildPixels(HWND parent, HWND child)
+	{
+		using Microsoft::WRL::ComPtr;
+		ComPtr<ID3D11Device> device;
+		ComPtr<ID3D11DeviceContext> context;
+		if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+			D3D11_SDK_VERSION, &device, nullptr, &context))) return false;
+		ImGui::CreateContext();
+		ImGui::GetIO().IniFilename = nullptr;
+		ImGui::GetIO().DisplaySize = { 300, 200 };
+		const bool initialized = ImGui_ImplDX11_Init(device.Get(), context.Get());
+		PalmPresentation surface;
+		const auto frame = [&](RECT bounds, bool marker) {
+			if (FAILED(surface.Prepare(device.Get(), child, bounds.right - bounds.left, bounds.bottom - bounds.top))) return false;
+			ImGui_ImplDX11_NewFrame();
+			ImGui::NewFrame();
+			auto* list = ImGui::GetForegroundDrawList();
+			list->AddRectFilled({ 30, 40 }, { 50, 60 }, IM_COL32(0, 115, 255, 255));
+			if (marker) list->AddRectFilled({ 80, 40 }, { 100, 60 }, IM_COL32_WHITE);
+			ImGui::Render();
+			if (FAILED(surface.Draw(context.Get(), list, bounds, IM_COL32_BLACK))) return false;
+			ComPtr<ID3D11Texture2D> buffer, staging;
+			if (FAILED(surface.chain->GetBuffer(0, IID_PPV_ARGS(&buffer)))) return false;
+			D3D11_TEXTURE2D_DESC desc{};
+			buffer->GetDesc(&desc);
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.BindFlags = desc.MiscFlags = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return false;
+			context->CopyResource(staging.Get(), buffer.Get());
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+			const auto* row = reinterpret_cast<const ImU32*>(static_cast<const BYTE*>(mapped.pData)
+				+ (50 - bounds.top) * mapped.RowPitch);
+			const bool valid = row[40 - bounds.left] == IM_COL32(0, 115, 255, 255)
+				&& row[90 - bounds.left] == (marker ? IM_COL32_WHITE : IM_COL32_BLACK);
+			context->Unmap(staging.Get(), 0);
+			return valid && SUCCEEDED(surface.chain->Present(0, 0));
+		};
+		const bool ok = initialized && frame({ 20, 30, 280, 190 }, true)
+			&& frame({ 20, 30, 280, 190 }, false)
+			&& PositionPalmTestChild(parent, { 20, -40, 280, 80 }) && frame({ 20, 0, 280, 80 }, false);
+		if (initialized) ImGui_ImplDX11_Shutdown();
+		ImGui::DestroyContext();
+		std::fprintf(stderr, "[PalmTestChild] draw/clear/resize pixels: %s\n", ok ? "PASS" : "FAIL");
+		return ok;
+	}
+
+	int RunPalmTestChildProbe() noexcept
+	{
+		// 隐藏父窗，覆盖真实子窗的命中、裁剪、关闭与重建，不启动设置 UI。
+		HWND parent = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 50, 50, 300, 200,
+			nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+		if (!parent) return 1;
+		const auto matches = [&](RECT expected) {
+			RECT actual{};
+			if (!GetWindowRect(settingPalmTest.child, &actual)) return false;
+			MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&actual), 2);
+			std::fprintf(stderr, "[PalmTestChild] bounds %ld %ld %ld %ld hit=%d outside=%d\n",
+				actual.left, actual.top, actual.right, actual.bottom,
+				ChildWindowFromPoint(parent, { 25, 35 }) == settingPalmTest.child,
+				ChildWindowFromPoint(parent, { 5, 35 }) == parent);
+			return EqualRect(&actual, &expected) && GetParent(settingPalmTest.child) == parent
+				&& ChildWindowFromPoint(parent, { 25, 35 }) == settingPalmTest.child
+				&& ChildWindowFromPoint(parent, { 5, 35 }) == parent;
+		};
+		bool ok = PositionPalmTestChild(parent, { 20, 30, 280, 190 }) && matches({ 20, 30, 280, 190 });
+		const auto child = settingPalmTest.child;
+		if (ok)
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			settingPalmTest.session = std::make_unique<ContactMeasurementSession>();
+			ContactMeasurementOptions options;
+			options.includeMouse = true;
+			options.preference = InputPreference::MouseCompatibility;
+			ok = settingPalmTest.session->Start(child, options);
+			// 鼠标后端丢弃启动时刻及更早的消息，需使用新时钟刻度的真实队列时间。
+			const DWORD tick = GetTickCount();
+			while (GetTickCount() == tick) Sleep(1);
+			const auto dispatch = [&](UINT message, WPARAM buttons) {
+				MSG queued{};
+				if (!PostMessageW(child, message, buttons, MAKELPARAM(12, 15))
+					|| !PeekMessageW(&queued, child, message, message, PM_REMOVE)) return false;
+				DispatchMessageW(&queued);
+				return true;
+			};
+			ok = ok && dispatch(WM_LBUTTONUP, 0) && dispatch(WM_LBUTTONDOWN, MK_LBUTTON)
+				&& dispatch(WM_LBUTTONUP, 0);
+			std::vector<ContactMeasurementSample> samples;
+			settingPalmTest.session->Drain(samples);
+			std::fprintf(stderr, "[PalmTestChild] started=%d samples=%zu\n", ok, samples.size());
+			ok = ok && samples.size() == 2 && samples.front().phase == ContactPhase::Down
+				&& samples.back().phase == ContactPhase::Up;
+		}
+		ok = ok && CheckPalmChildPixels(parent, child) && matches({ 20, 0, 280, 80 })
+			&& !PositionPalmTestChild(parent, { 20, -80, 280, -5 }) && !IsWindow(child) && !settingPalmTest.session
+			&& PositionPalmTestChild(parent, { 20, 30, 280, 240 }) && matches({ 20, 30, 280, 200 });
+		ClosePalmTestChild();
+		DestroyWindow(parent);
+		std::fprintf(stderr, "[PalmTestChild] isolation and lifetime: %s\n", ok ? "PASS" : "FAIL");
+		return ok ? 0 : 1;
+	}
+
 	int RunTextureRecoveryProductionTest() noexcept
 	{
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS

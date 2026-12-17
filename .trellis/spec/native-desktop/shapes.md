@@ -54,6 +54,8 @@
 - 绘制线程唯一持有`ConstructionSession`/`EditSession`与文档，UI通过`Draw3.ShapeInteraction.h`取不可变快照、发带身份意图。会话、对象/页面、工作区、文档、显示代次均须校验。手势Down身份被冻结；Preview更换revision后仍用同一身份Commit；独立属性/Back/Complete必须匹配当前代次。取消屏障在活动接触期间也须生效，不能等最后Up提交后才处理。
 - 画布宿主的 ShapeEditorLayer 在绘制线程承载 ShapeEditorSurface，命中使用最近成功提交的编辑布局。控制点为共享 `DrawSliderThumb` 的 WinUI3 Thumb（外径20DIP，内芯12/14/10，中心类点8/10/6），旋转钮外径28DIP、距 frameRect 顶边24DIP、1.5DIP连接线；外框为 frameRect 上的2DIP、r6 圆角框；立体外框角缩放点画成沿圆角的L形角标（4/5DIP）；平面图形仅矩形/圆角矩形（四角有真实顶点）补同款装饰角标，椭圆、圆、多边形等不支持四角拖动的只画外框（第八轮）。热区至少44DIP且不可见（alpha≤1）；优先旋转，其次专属点与外框角标取最近者（相等取专属点），最后对象本体。视觉细节以 `11-05-shape-ux-edit-visual/design.md` 为准。
 - 浮条复用标准按钮/独立SingleRow属性list及既有调色内容，只改当前对象；进入主栏工具配置结束编辑。三档宽度来自已有策略；不引入细调滑块/数字框/复制删除翻转组合。小工作区采用受限可滚动扩展区，保持按钮尺寸。主栏自身图形目录、属性list、底部5DIP留白不变。
+- 【2026-12-14】形状只有一种颜色：`BuildShapePropertyCandidate` 的 SetStyle 以修改前可见的一面（有线框取线框，否则取填充）为准，把线框/填充的颜色与透明度写成同值，切换线框/填充不会露出旧值或默认黑；手绘识别/纠正生成的形状同样写两色同值；导入的第三方 UInk 保持原数据。每次 SetStyle 以 `[Draw3.ShapeEdit] action=set_style` 写日志（前后开关、两色、两透明度），不走控制台。浮条颜色块只改当前形状（两色一起），不写笔色。
+- 【2026-12-14】主栏形状属性面板底部属性行最左（面板左下角）是颜色块（`GeometryColorButton`，后接一条分隔线），显示统一笔色 `Pen.Brush1.color`（软笔、硬笔与形状共用，按桌面/浅色/深色白板分槽）。点开为相对颜色入口按钮水平居中、可跨出属性面板并在工作区边缘贴边的 250×75 调色层（11 个预设 + 自定义，排布同浮条，从颜色按钮回弹展开，盖在网格之上、层外按下只收起最上一层）。两处调色层第一行右侧的关闭按钮只收起调色层，画布编辑器的调色层和取色器就近展开，贴边时可覆盖下层；预设经 `ApplyBarPenColorIfRevision` 写笔色，不改已画形状或浮条正在编辑的形状；“自定义”打开主栏共用的 UI3 取色器，来源标记 `drawAttributeBar.colorPickerForGeometry` 决定可用条件（形状模式 + 形状面板）、锚点（形状面板“自定义”色块，收起后沿用最后位置）与展开方向（随形状面板）。控件追加在分段页签之后（`GeometrySegmentEnd` 起），凡按“分段页签”判断的范围须写成 `[GeometrySegmentBegin, GeometrySegmentEnd)`。组件页预览（`editorPreview`）隐藏整条属性行，颜色块不出现。白板栏是交互/渲染两个对象，调色层开合经 `BarExternalSnapshot::geometryPaletteOpen` 镜像；形状面板以任何方式收起都连带复位调色层（白板在 worker 发布快照时一并关闭形状来源的取色器）。
 - 多笔创建首笔冻结工具/样式/ID/显示上下文，真实Up确认参数，预测只重建当前未确认步骤。中间态不入InkCanvas/历史/L2持久层。固定两步最后Up自动提交；折线至少2点、多边形至少3个有效简单多边形顶点后Complete闭合，首点不重复保存。Cancel/Fatal未完成步骤不能物化成圆或矩形降级对象。
 - 主栏提示是Bar场景的独立状态，复用原居中提示位置/外观/动画，包含必要Complete/Back/Forward/Cancel；不得覆盖原bottomDockIndicator状态或新增HWND。全局Undo/Redo在构造中执行Back/Forward，结束后恢复文档Undo/Redo。
 - 旧Cube解码后可能仍持有非正方形raw对角；句柄、深度锚点与编辑均使用从start沿原方向取max(|dx|,|dy|)的正方形角点，零位移不得改变可见几何。Cuboid/Cube深度手势在EditSession::Begin锁定后角；Candidate的editDepthAnchor仅供句柄视图，跨x/y零点不换角，Commit清除，不入codec或journal。
@@ -92,6 +94,8 @@
 - 成员登记表（屏幕像素）覆盖面板、按钮（含色块、粗细胶囊等自绘内容的输入）、分隔线、取色器、手柄、外框、连接线、胶囊与等腰提示；`Draw` 只写 D2D 缓存，对视觉对象的写入（色块 surface、旋转/移动柄图标）都在准备阶段完成，否则纯度检查失败、采样滞后一帧。
 - 光照：订阅共享光照，走 UI3 `AdvanceSubscribedSurfaceLighting`，损伤 = 可见面板 ∩ 光照影响圆（旧 ∪ 新）；点光不经过编辑器时 0 光栅，经过面板只重画受影响区，不再“经过外框带就整块”。
 - 拖动手柄、旋转、面板开合等改变块范围的帧仍整块（Draw3 块规则）；悬停、按压、样式切换与点光是局部。
+- 手动合成也消费编辑块的 UI3 局部损伤：`LayerTable::AddChangedBounds` 把该块的本次损伤与 Draw3 未上屏的 `carry` 合并，裁到块范围，再换成目标客户区坐标交给 `ManualDamage`。备用纹理为追赶修订而补画的历史范围只用于光栅。
+- 只有已提交与候选块的位置、可见性、容量及调试外观允许局部更新时才使用该范围。整块 carry、拒收后的树重建、块移动或调试外观参与提交时，按旧、新块显示范围合成。拒收后的输出补画仍包含 `manualRetryBounds`。无像素的命中变更沿用块提交回执。
 - 测试专用的非图层（ULW 形式）路径已删除：没有 `canvasLayer` 开关、输入覆盖层和 1/255 弹层屏障；golden（`RenderShapeEditorGoldenScene`）同样经图层路径整块光栅后读回。`--ui3-shape-editor-test` 含“局部光栅累积 = 整块重画”逐像素用例与点光计数断言。
 
 ## 编辑焦点层与预览合并（2026-11-05，11-05-shape-ux-edit-performance）

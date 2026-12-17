@@ -1,0 +1,31 @@
+{
+  "id": "draw2-shape-bar-component-fixes",
+  "name": "draw2-shape-bar-component-fixes",
+  "title": "形状颜色、主栏实例独立与组件页布局修复",
+  "description": "refactoring/draw2 上的三项修复：形状颜色同步、主栏三处实例独立与白板按钮双击保护、组件页布局重排",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-12-14",
+  "completedAt": "2026-12-17",
+  "branch": "refactoring/draw2",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-14-shape-color-sync",
+    "12-14-bar-instance-independence",
+    "12-15-component-page-second-round",
+    "12-15-component-page-third-round"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

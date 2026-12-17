@@ -1032,6 +1032,14 @@
           "PreviewDescription": "Çerçeveli alan, geçerli çizim ekranının piksel eşiğini gösterir. Farklı oranları görmek için önizleme oranını değiştirin. Fiziksel boyutu başka ekranlarda farklı olabilir.",
           "PreviewEstimated": "Tahmini piksel eşiği, 100×100 sistem DIP temel alanını ve geçerli yüzdeyi kullanır. Şekli değiştirmek için bir oran seçin; fiziksel boyut değişebilir.",
           "PreviewUnavailable": "Geçerli çizim ekranının ölçeği alınamadığından alan örnekleri henüz gösterilemiyor.",
+          "PreviewTestHint": "Alanı test etmek için avucunuzu aşağıya koyun",
+          "TestInput": "Girdi: {}",
+          "TestAreaPixels": "Alan: {:.0f}px²",
+          "TestAreaPhysical": "Alan: {:.2f}cm²",
+          "TestAreaUnavailable": "Alan kullanılamıyor",
+          "TestStatusUnmeasured": "Teste başlamak için avucunuzu koyun",
+          "TestStatusNotActivated": "Avuç içi silgisi etkin değil",
+          "TestStatusActivated": "Avuç içi silgisi etkin",
           "EnabledTools": "Geçerli araçlar",
           "ParallelWritingMultiTouchNote": "Çok parmakla çizimi açın, aksi halde silerken yazma çalışmaz.",
           "ParallelWriting": "Silerken yazmayı aç",
@@ -1070,7 +1078,8 @@
           "MouseRight": "Sağ fare düğmesi",
           "Touch": "Dokunma",
           "PenTip": "Kalem ucu",
-          "PenTail": "Kalem silgisi"
+          "PenTail": "Kalem silgisi",
+          "Unknown": "Bilinmeyen girdi"
         },
         "Kind":
         {

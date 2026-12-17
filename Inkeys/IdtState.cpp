@@ -1554,7 +1554,7 @@ Inkeys::Drawing::Draw3::PalmEraser::Settings PalmEraserPreferencesSnapshot()
 	std::scoped_lock lock(palmEraserPreferencesMutex);
 	return ReadPalmEraserPreferencesLocked();
 }
-bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options)
+bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options, bool save)
 {
 	const auto normalized = Inkeys::Drawing::Draw3::PalmEraser::NormalizeSettings(options);
 	{
@@ -1574,8 +1574,8 @@ bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings&
 		const std::array fields{ &saved.Tools.Pen, &saved.Tools.HardPen, &saved.Tools.Highlighter,
 			&saved.Tools.Laser, &saved.Tools.Eraser, &saved.Tools.Shape, &saved.Tools.Brush };
 		for (size_t index = 0; index < fields.size(); ++index) *fields[index] = normalized.tools[index];
-		// 与既有橡皮相同，在短锁内捕获并排队保存；不执行磁盘或窗口调用。
-		Inkeys::UI::Setting::RequestConfigWrite();
+		// 滑动期间仍发布运行时偏好，页面在释放或离开时统一请求保存。
+		if (save) Inkeys::UI::Setting::RequestConfigWrite();
 		// 偏好更新与 Host 发布同锁排序，避免旧快照覆盖较新的设置。
 		Inkeys::Drawing::Draw3::ProductHost().SetPalmEraserOptions(normalized);
 	}
@@ -1975,27 +1975,29 @@ namespace
 		draw3ExitSelectionModeRevision.store(nextRevision, std::memory_order_release);
 		stateModeTransitionRevision.store(nextRevision, std::memory_order_release);
 	}
+	// 调用方持模式锁：从未进入过的工作区的初始工具。新工作区沿用宽色偏好；白板默认绘制，其他工作区默认选择/拖拽。
+	StateModeClass DefaultWorkspaceStateModeLocked(Workspace workspace)
+	{
+		auto initial = stateMode;
+		const auto defaultMode = workspace == Workspace::Whiteboard
+			? StateModeSelectEnum::IdtPen : StateModeSelectEnum::IdtSelection;
+		initial.StateModeSelect = defaultMode;
+		initial.StateModeSelectTarget = defaultMode;
+		initial.StateModeSelectEcho = defaultMode;
+		initial.lastAnnotationMode = StateModeSelectEnum::IdtPen;
+		initial.laserActive = false;
+		initial.Pen.ModeSelect = PenModeSelectEnum::IdtPenSoftPen;
+		initial.Shape.ModeSelect = ShapeModeSelectEnum::IdtShapeStraightLine1;
+		initial.Shape.pinnedPreset.reset();
+		return initial;
+	}
 	// 调用方持模式锁；这里只迁移工具记忆/所属工作区，不发布 Bridge 或执行窗口同步。
 	bool RestoreWorkspaceStateModeLocked(Workspace workspace)
 	{
 		if (stateModeWorkspace == workspace) return false;
 		workspaceStateModes[static_cast<std::size_t>(stateModeWorkspace)] = stateMode;
 		auto& saved = workspaceStateModes[static_cast<std::size_t>(workspace)];
-		if (!saved)
-		{
-			// 新工作区沿用宽色偏好；白板默认绘制，其他工作区默认选择/拖拽。
-			saved = stateMode;
-			const auto defaultMode = workspace == Workspace::Whiteboard
-				? StateModeSelectEnum::IdtPen : StateModeSelectEnum::IdtSelection;
-			saved->StateModeSelect = defaultMode;
-			saved->StateModeSelectTarget = defaultMode;
-			saved->StateModeSelectEcho = defaultMode;
-			saved->lastAnnotationMode = StateModeSelectEnum::IdtPen;
-			saved->laserActive = false;
-			saved->Pen.ModeSelect = PenModeSelectEnum::IdtPenSoftPen;
-			saved->Shape.ModeSelect = ShapeModeSelectEnum::IdtShapeStraightLine1;
-			saved->Shape.pinnedPreset.reset();
-		}
+		if (!saved) saved = DefaultWorkspaceStateModeLocked(workspace);
 		const bool exitSelectionPending = ExitSelectionHandoffPending();
 		const auto widthContext = stateMode.penWidthContext;
 		stateMode = *saved;
@@ -2115,6 +2117,44 @@ namespace
         PublishDraw3State();
         return true;
     }
+}
+
+CommittedWorkspaceStateSnapshot GetBarWorkspaceStateSnapshot(bool whiteboard)
+{
+	// 主栏实例只读自己所属工作区的工具：白板栏读白板；桌面栏读主工作区（桌面/放映）。
+	// 进出白板的过渡期两边都不借用对方的实时工具；未进入过的工作区按首次进入时的默认工具显示。
+	// 场景与工具在同一次调用里取得，渲染帧沿用这份组合（不跨两个锁：先读交接，再在工具锁下决定）。
+	const auto handoff = ReadWorkspaceHandoff();
+	const auto project = [](Workspace workspace) noexcept
+	{
+		return workspace == Workspace::Whiteboard ? WorkspaceScene::Whiteboard :
+			workspace == Workspace::Presentation ? WorkspaceScene::Presentation : WorkspaceScene::Desktop;
+	};
+	const WorkspaceSceneSnapshot scene{ project(handoff.desired), project(handoff.committed),
+		handoff.revision, handoff.pending, handoff.minimized, handoff.committedMinimized };
+	// 放映会话查询在工具锁外完成，避免与其它锁嵌套。
+	const auto primary = CurrentPrimaryWorkspace();
+	std::scoped_lock lock(stateModeTransitionMutex);
+	Workspace workspace = Workspace::Whiteboard;
+	if (!whiteboard)
+	{
+		const bool involvesWhiteboard = handoff.committed == Workspace::Whiteboard || handoff.desired == Workspace::Whiteboard;
+		// 不涉及白板时沿用已提交工作区（桌面↔放映交接期间仍显示旧记忆）；
+		// 涉及白板时，实时工具已属于非白板工作区（如退出途中放映结束、业务先恢复桌面）就读实时值。
+		workspace = !involvesWhiteboard ? handoff.committed
+			: stateModeWorkspace != Workspace::Whiteboard ? stateModeWorkspace
+			: handoff.committed != Workspace::Whiteboard ? handoff.committed
+			: handoff.desired != Workspace::Whiteboard ? handoff.desired : primary;
+	}
+	if (stateModeWorkspace == workspace) { auto result = stateMode; ProjectSharedStyles(result, workspace); return { scene, result }; }
+	const auto& saved = workspaceStateModes[static_cast<std::size_t>(workspace)];
+	auto result = saved ? *saved : DefaultWorkspaceStateModeLocked(workspace);
+	ProjectSharedStyles(result, workspace); return { scene, result };
+}
+
+StateModeClass GetBarWorkspaceStateModeSnapshot(bool whiteboard)
+{
+	return GetBarWorkspaceStateSnapshot(whiteboard).state;
 }
 
 void SyncPrimaryWorkspaceStateMode(std::uint64_t expectedWorkspaceEpoch)
@@ -3765,7 +3805,7 @@ int RunStateModeProductionTest() noexcept
 			const auto restore = [&] { ++restores; };
 			const auto request = [&](bool) { ++requests; };
 			const auto cancel = [&](std::uint64_t token) { if (CancelFailedWhiteboardTransitionIfRevision(token)) ++cancels; };
-			Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(true, true, restoring.revision, restore, request, cancel);
+			Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(false, true, true, restoring.revision, restore, request, cancel);
 			require(cancels == 1 && restores == 0 && requests == 0 && ReadWorkspaceHandoff().desired != Workspace::Whiteboard,
 				"failed-restore-button-cancels-exact-ticket-before-physical-min-resume");
 			const auto newer = RequestWorkspace(Workspace::Whiteboard, false);
@@ -3774,7 +3814,7 @@ int RunStateModeProductionTest() noexcept
 			require(cancels == 1 && WorkspaceTransitionFailureRevision() == newer.revision, "stale-button-failure-token-cannot-cancel-new-transition");
 			const auto stableMin = RequestWorkspace(Workspace::Desktop, true);
 			{ std::scoped_lock lock(stateModeTransitionMutex); require(CommitWorkspaceHandoffLocked(stableMin.revision, true, true, false), "button-stable-minimized-fixture"); }
-			Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(false, true, WorkspaceTransitionFailureRevision(), restore, request, cancel);
+			Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(false, false, true, WorkspaceTransitionFailureRevision(), restore, request, cancel);
 			require(restores == 1 && requests == 0 && cancels == 1, "stable-minimized-button-keeps-normal-resume-contract");
 		}
 

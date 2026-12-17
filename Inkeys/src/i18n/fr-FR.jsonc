@@ -1032,6 +1032,14 @@
           "PreviewDescription": "La zone encadrée représente le seuil en pixels de l’écran de dessin actuel. Changez les proportions de l’aperçu pour le visualiser autrement. Sa taille physique peut différer sur un autre écran.",
           "PreviewEstimated": "Ce seuil estimé utilise une surface de base de 100×100 DIP système et le pourcentage actuel. Choisissez un rapport pour modifier les proportions de l’aperçu ; la taille physique peut varier.",
           "PreviewUnavailable": "L’échelle de l’écran de dessin actuel est indisponible ; les exemples de surface ne peuvent pas encore être affichés.",
+          "PreviewTestHint": "Placez votre paume ci-dessous pour tester la surface",
+          "TestInput": "Entrée : {}",
+          "TestAreaPixels": "Surface : {:.0f}px²",
+          "TestAreaPhysical": "Surface : {:.2f}cm²",
+          "TestAreaUnavailable": "Surface indisponible",
+          "TestStatusUnmeasured": "Placez votre paume pour commencer le test",
+          "TestStatusNotActivated": "Gomme palmaire non activée",
+          "TestStatusActivated": "Gomme palmaire activée",
           "EnabledTools": "Outils concernés",
           "ParallelWritingMultiTouchNote": "Activez le dessin à plusieurs doigts, sinon écrire en effaçant ne fonctionnera pas.",
           "ParallelWriting": "Autoriser le dessin pendant le gommage",
@@ -1070,7 +1078,8 @@
           "MouseRight": "Bouton droit de la souris",
           "Touch": "Tactile",
           "PenTip": "Pointe du stylo",
-          "PenTail": "Gomme du stylo"
+          "PenTail": "Gomme du stylo",
+          "Unknown": "Entrée inconnue"
         },
         "Kind":
         {

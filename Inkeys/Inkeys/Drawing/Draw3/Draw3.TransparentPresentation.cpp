@@ -1776,7 +1776,8 @@ namespace Inkeys::Drawing::Draw3
 			// 本次预绘也会写入 carry，须在规划前区分上一批遗留的补画。
 			const bool carry = history.carryFull || !IsRectEmpty(&history.carry);
 			const auto plan = PlanTileRaster(history, desired, reuse ? &source : nullptr);
-			next.partialOutput = !nativeCursor && !carry && !plan.full;
+			// 编辑器的局部 carry 会在合成时并入输出，其余块仍按整块补画。
+			next.partialOutput = !nativeCursor && !plan.full && (!carry || kind == LayerKind::ShapeEditor);
 			next.content = {};
 			const RECT request = plan.full ? RECT{0, 0, desired.capacity.cx, desired.capacity.cy} : plan.request;
 			if (SUCCEEDED(hr) && nativeCursor)
@@ -4405,22 +4406,34 @@ namespace Inkeys::Drawing::Draw3
 			if (ulw.pending.active) damage.Add(ulw.pending.region.Bounds());
 			if (ulw.hasAccumulated) damage.Add(ulw.accumulatedDirty.Bounds());
 		}
-		if (changed) table.AddChangedBounds(damage, hidden, [&](size_t i, size_t j)
+		if (changed)
 		{
-			const auto& prepared = p.prepared[i].manual;
-			if (j < prepared.size() && prepared[j].texture) return prepared[j].partialOutput;
-			// 就地光栅尚未开始，只在历史副本上核对备用槽能否局部重画，不推进实际修订。
-			const auto& tile = table.layers[i]->tiles[j];
-			const auto* spare = p.ManualSpare(i, j);
-			if (!spare || !spare->texture || j >= p.rasterHistories[i].size() ||
-				RasterCarryPending(p.rasterHistories[i], j, tile) || (Layers::order[i] == LayerKind::Cursor && p.cursorTilePainter))
-				return false;
-			D3D11_TEXTURE2D_DESC desc{};
-			spare->texture->GetDesc(&desc);
-			if (LONG(desc.Width) != tile.capacity.cx || LONG(desc.Height) != tile.capacity.cy) return false;
-			auto history = p.rasterHistories[i][j];
-			return !PlanTileRaster(history, tile, &spare->content).full;
-		});
+			const auto& editorHistory = p.rasterHistories[static_cast<size_t>(LayerKind::ShapeEditor)];
+			std::optional<RECT> shapeCarry = RECT{};
+			if (!editorHistory.empty())
+			{
+				const auto& history = editorHistory.front();
+				if (history.carryFull) shapeCarry.reset();
+				else shapeCarry = history.carry;
+			}
+			table.AddChangedBounds(damage, hidden, [&](size_t i, size_t j)
+			{
+				const auto& prepared = p.prepared[i].manual;
+				if (j < prepared.size() && prepared[j].texture) return prepared[j].partialOutput;
+				// 就地光栅尚未开始，只在历史副本上核对备用槽能否局部重画，不推进实际修订。
+				const auto& tile = table.layers[i]->tiles[j];
+				const auto* spare = p.ManualSpare(i, j);
+				if (!spare || !spare->texture || j >= p.rasterHistories[i].size() ||
+					(Layers::order[i] != LayerKind::ShapeEditor && RasterCarryPending(p.rasterHistories[i], j, tile)) ||
+					(Layers::order[i] == LayerKind::Cursor && p.cursorTilePainter))
+					return false;
+				D3D11_TEXTURE2D_DESC desc{};
+				spare->texture->GetDesc(&desc);
+				if (LONG(desc.Width) != tile.capacity.cx || LONG(desc.Height) != tile.capacity.cy) return false;
+				auto history = p.rasterHistories[i][j];
+				return !PlanTileRaster(history, tile, &spare->content).full;
+			}, shapeCarry);
+		}
 		if (!damage.count) return SubmitResult::Unchanged; // 完全在屏外的候选等待下一次实际提交。
 		const bool flip = p.activeMode == TransparentPresentMode::OpaqueHwndFlip;
 		if (flip)

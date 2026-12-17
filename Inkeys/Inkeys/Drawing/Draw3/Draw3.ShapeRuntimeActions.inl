@@ -682,6 +682,18 @@ auto processShapeUiAction = [&](const ShapeUiAction& action,RECT& dirty)
 		action.kind == ShapeUiActionKind::FlipHorizontal || action.kind == ShapeUiActionKind::FlipVertical ||
 		action.kind == ShapeUiActionKind::Rotate45Clockwise || action.kind == ShapeUiActionKind::Rotate90Clockwise) && !shapeUi.editor.gestureActive)
 		candidate = BuildShapePropertyCandidate(*shapeUi.editor.object,action,revision,{scene.displayScale,.25f});
+	// 诊断：记录样式修改前后的线框/填充开关、颜色与透明度，供实机复现颜色不一致时对照。
+	if (action.kind == ShapeUiActionKind::SetStyle && candidate && DiagnosticOutput::Available(DiagnosticOutput::OutInfo))
+	{
+		const auto& a = shapeUi.editor.object->style; const auto& b = candidate->style;
+		DiagnosticOutput::Printf(DiagnosticOutput::OutInfo,
+			"[Draw3.ShapeEdit] action=set_style before=stroke:%d,fill:%d,stroke_rgb:%06X,fill_rgb:%06X,stroke_a:%.3f,fill_a:%.3f"
+			" after=stroke:%d,fill:%d,stroke_rgb:%06X,fill_rgb:%06X,stroke_a:%.3f,fill_a:%.3f\n",
+			a.stroke ? 1 : 0,a.fill ? 1 : 0,static_cast<unsigned>(a.strokeRgb),static_cast<unsigned>(a.fillRgb),
+			static_cast<double>(a.strokeOpacity),static_cast<double>(a.fillOpacity),
+			b.stroke ? 1 : 0,b.fill ? 1 : 0,static_cast<unsigned>(b.strokeRgb),static_cast<unsigned>(b.fillRgb),
+			static_cast<double>(b.strokeOpacity),static_cast<double>(b.fillOpacity));
+	}
 	else if (inGesture && (action.kind == ShapeUiActionKind::PreviewEdit || action.kind == ShapeUiActionKind::CommitEdit))
 	{
 		auto preview = [&](draw3::shapes::EditSession& session, bool predicted)

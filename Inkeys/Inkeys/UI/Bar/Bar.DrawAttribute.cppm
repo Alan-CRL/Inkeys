@@ -88,6 +88,10 @@ namespace Inkeys::UI::Bar
 		double duration = 0, thicknessOpacity = 1;
 		std::array<double, 3> presetDip{};
 		std::array<bool, 3> presetSelected{};
+		// 组件页预览为 false：笔型不显示展开三角与分割线，文字按没有展开入口排布；实栏取默认值。
+		bool penTypeExtension = true;
+		// 面板底板展开透明度：空为实栏的 95%；组件页预览传与预览主栏相同的默认填充。
+		std::optional<double> surfaceOpacity;
 	};
 	struct DrawAttributeTiming
 	{

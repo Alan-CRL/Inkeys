@@ -758,6 +758,18 @@ namespace Inkeys::UI::Bar
 					owner.barState.drawAttribute = true;
 					owner.barButtonSet.StateUpdate();
 					if (!advance(60)) return false;
+					// 颜色改行优先后默认外观不变：默认顺序下第 i 个色块仍在原列优先公式的位置（上下成对）。
+					{
+						const double defaultTop = owner.barState.widgetPosition.primaryBar ? 5.0 : 115.0;
+						bool defaultLook = true;
+						for (int i = 0; i < 12; ++i)
+						{
+							const auto& swatch = owner.shapeMap[static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1) + i)];
+							defaultLook &= swatch && std::abs(swatch->x.tar - (5.0 + 35.0 * (i / 2))) < .001
+								&& std::abs(swatch->y.tar - (defaultTop + 35.0 * (i % 2))) < .001;
+						}
+						if (!check(defaultLook, "default colors keep the original look")) return false;
+					}
 					const auto first = owner.shapeMap[Shape::DrawAttributeBar_ColorSelect1];
 					if (!check(owner.barButtonSet.ApplyPanelLayout(*defaults, ordered) == BarButtonSetClass::ApplyResult::Applied,
 						"apply while open")) return false;
@@ -781,10 +793,14 @@ namespace Inkeys::UI::Bar
 							static_cast<short>(std::lround((shape->inhX + shape->w.val / 2.0) * zoom)),
 							static_cast<short>(std::lround((shape->inhY + shape->h.val / 2.0) * zoom)));
 					};
+					// 行优先：第 k 槽在第 k / 6 行、第 k % 6 列；按身份表找到占该槽的色块。
+					const auto& colorOrder = ordered[PanelListId::DrawColors];
+					const auto& colorKeys = DrawColorKeys();
 					for (int k = 0; k < 12; ++k)
 					{
-						const auto key = static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1) + 11 - k);
-						result &= check(slot(key, 5.0 + 35.0 * (k / 2), (below ? 5.0 : 115.0) + 35.0 * (k % 2)),
+						const auto identity = std::find(colorKeys.begin(), colorKeys.end(), colorOrder[k]) - colorKeys.begin();
+						const auto key = static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1) + static_cast<int>(identity));
+						result &= check(slot(key, 5.0 + 35.0 * (k % 6), (below ? 5.0 : 115.0) + 35.0 * (k / 6)),
 							"color slot and presented ID");
 					}
 					const Shape penTypes[] = {Shape::DrawAttributeBar_Highlight1, Shape::DrawAttributeBar_SoftPen,

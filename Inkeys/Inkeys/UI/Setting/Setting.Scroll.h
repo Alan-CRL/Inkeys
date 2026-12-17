@@ -75,6 +75,7 @@ namespace Inkeys::UI::Setting::Scroll
 	[[nodiscard]] bool TakePanningFeedback(PanningFeedback& out) noexcept;
 	// 惯性进行中（渲染线程）。
 	[[nodiscard]] bool Animating() noexcept;
+	[[nodiscard]] bool Dragging() noexcept;
 	// 窗口位移 API 不可用时只在边界硬停，不累计越界量也不回弹（渲染线程初始化时设置）。
 	void SetPanningFeedbackAvailable(bool available) noexcept;
 	// 设置会话输入重置（隐藏/重开）：停止惯性、放弃当前抓取与越界反馈。

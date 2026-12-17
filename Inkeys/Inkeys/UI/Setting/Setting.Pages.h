@@ -233,6 +233,35 @@ namespace Inkeys::UI::Setting::Design
 	SpeedEraserEvents RenderSpeedEraser(SpeedEraserDraft& draft, const EraserDemoPresenter& presenter = {});
 
 	using EraserCursorPreviewPresenter = std::function<void(const LayoutRect&, Drawing::Draw3::EraserCursorAppearance)>;
+	enum class PalmEraserTestInputKind : std::uint8_t
+	{
+		Unknown, MouseLeft, MouseRight, Touch, PenTip, PenTail
+	};
+	enum class PalmEraserTestResult : std::uint8_t
+	{
+		Unmeasured, NotActivated, Activated
+	};
+	struct PalmEraserTestContact
+	{
+		PalmEraserTestInputKind input = PalmEraserTestInputKind::Unknown;
+		// 接触位置沿用设置窗口客户区物理像素，不随预览滚动。
+		float centerX = 0, centerY = 0, width = 0, height = 0;
+		float areaPixels = 0, areaCm2 = 0, widthCm = 0, heightCm = 0;
+		bool hasArea = false, hasPhysicalArea = false;
+	};
+	struct PalmEraserTestFeedback
+	{
+		std::vector<PalmEraserTestContact> contacts;
+		bool measured = false;
+		float finalAreaPixels = 0;
+		bool finalVisible = false, finalTouch = false;
+		PalmEraserTestResult Result(double threshold) const noexcept
+		{
+			if (!measured) return PalmEraserTestResult::Unmeasured;
+			return finalTouch && finalVisible && threshold > 0 && finalAreaPixels >= threshold
+				? PalmEraserTestResult::Activated : PalmEraserTestResult::NotActivated;
+		}
+	};
 	struct PalmEraserDraft
 	{
 		bool enabled = false;
@@ -248,11 +277,16 @@ namespace Inkeys::UI::Setting::Design
 		// 来自绘制输出已应用标尺的 100% 面积；页面本帧调倍率即可同步预览。
 		double referenceAreaPixels = 0, referenceAreaCm2 = 0;
 		bool previewEstimated = false, physicalSizeWarning = false;
+		// 输入层只填充此视图；页面不会把测试接触发布到生产 Draw3。
+		PalmEraserTestFeedback testFeedback;
+		LayoutRect testRegion{};
+		ImDrawList* testDrawList = nullptr;
+		ImU32 testBackground = 0;
 	};
 	struct PalmEraserEvents
 	{
 		bool back = false, enabledChanged = false, recognitionWindowChanged = false;
-		bool thresholdChanged = false, thresholdReset = false, parallelWritingChanged = false, shapeChanged = false;
+		bool thresholdActive = false, thresholdChanged = false, thresholdReset = false, parallelWritingChanged = false, shapeChanged = false;
 		bool sizeModeChanged = false, sizeMultiplierChanged = false, sizeMultiplierReset = false, sizeMultiplierActive = false;
 		std::array<bool, 3> sizeMethodsChanged{};
 		std::array<bool, 7> toolsChanged{};
@@ -451,7 +485,7 @@ namespace Inkeys::UI::Setting::Design
 	// 按当前语言的实际标签宽度更新展开侧栏与折叠浮层宽度；须在推进导航动画和解析外壳几何之前调用。
 	void UpdateNavigationOpenWidth(NavigationState& state, ImFont* regular, ImFont* strong);
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
-		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false);
+		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false, bool detailPage = false);
 	// >=0 是 PageId；-1 无事件，-2 社区，-3 重启，-4 退出。
 	int RenderNavigationPane(const ShellGeometry& geometry,
 		NavigationState& state, int selectedPage);

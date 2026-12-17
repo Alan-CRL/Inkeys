@@ -1032,6 +1032,14 @@
           "PreviewDescription": "The outlined area shows the current drawing screen’s pixel threshold. Switch the preview ratio to view different proportions. Its physical size may differ on another screen.",
           "PreviewEstimated": "This estimated pixel threshold uses a base area of 100×100 system DIPs and the current percentage. Select a ratio to change its shape; its physical size may vary.",
           "PreviewUnavailable": "The current drawing screen's scale is unavailable, so area examples cannot be shown yet.",
+          "PreviewTestHint": "Place your palm below to test the area",
+          "TestInput": "Input: {}",
+          "TestAreaPixels": "Area: {:.0f}px²",
+          "TestAreaPhysical": "Area: {:.2f}cm²",
+          "TestAreaUnavailable": "Area unavailable",
+          "TestStatusUnmeasured": "Place your palm to start testing",
+          "TestStatusNotActivated": "Palm eraser not activated",
+          "TestStatusActivated": "Palm eraser activated",
           "EnabledTools": "Applicable tools",
           "ParallelWritingMultiTouchNote": "Turn on multi-finger drawing, or writing while erasing will not work.",
           "ParallelWriting": "Enable writing while erasing",
@@ -1070,7 +1078,8 @@
           "MouseRight": "Right mouse button",
           "Touch": "Touch",
           "PenTip": "Pen tip",
-          "PenTail": "Pen eraser"
+          "PenTail": "Pen eraser",
+          "Unknown": "Unknown input"
         },
         "Kind":
         {

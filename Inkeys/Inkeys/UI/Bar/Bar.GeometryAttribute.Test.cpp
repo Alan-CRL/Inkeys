@@ -300,6 +300,56 @@ namespace Inkeys::UI::Bar
 		expect(!owner.geometryAttribute.Active(), "stable panel sleeps between carousel deadlines");
 		auto f = owner.geometryAttribute.PresentationSnapshot();
 		expect(f.visible && f.acceptsInput && f.items[GeometryStyleBegin].Width() == 0 && f.items[GeometryPatternBegin].Width() > 0, "line hides fill style and keeps stroke controls");
+		{
+			auto& panel = owner.geometryAttribute;
+			pointer(WM_LBUTTONDOWN, GeometryColorButton, true);
+			pointer(WM_LBUTTONUP, GeometryColorButton, false);
+			double peakWidth = 0;
+			for (int step = 0; step < 30; ++step)
+			{
+				tick();
+				const auto shown = panel.PresentationSnapshot();
+				peakWidth = (std::max)(peakWidth, shown.palette.Width());
+				if (step == 0) expect(shown.palette.Width() > 0 && shown.palette.Width() < GeometryPaletteWidth &&
+					!shown.hits[GeometrySwatchBegin].enabled, "palette expands from its trigger before accepting input");
+			}
+			const auto settled = panel.PresentationSnapshot();
+			expect(peakWidth > settled.palette.Width() && settled.hits[GeometrySwatchBegin].enabled,
+				"palette overshoots and settles before swatches become interactive");
+			const auto capturePalette = [&] {
+				auto* dc = owner.specTarget.DeviceContext();
+				dc->BeginDraw();
+				dc->SetTransform(D2D1::IdentityMatrix());
+				dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+				panel.Draw(owner.spec, dc);
+				expect(SUCCEEDED(dc->EndDraw()), "shape palette draws for hover readback");
+				const auto r = panel.PresentationSnapshot().palette;
+				const D2D1_RECT_U crop{static_cast<UINT>(std::floor(r.left)), static_cast<UINT>(std::floor(r.top)),
+					static_cast<UINT>(std::ceil(r.right)), static_cast<UINT>(std::ceil(r.bottom))};
+				if (!panel.PresentationSnapshot().paletteVisible || crop.right <= crop.left || crop.bottom <= crop.top)
+					return std::vector<unsigned char>{};
+				return ReadPixels(dc, owner.specTarget.TargetBitmap(), &crop);
+			};
+			for (int item : {GeometrySwatchBegin, GeometryCustomColor})
+			{
+				ExMessage leave{};
+				leave.message = WM_MOUSEMOVE;
+				panel.Pointer(owner, leave, false, false);
+				tick(90);
+				const auto idle = capturePalette();
+				pointer(WM_MOUSEMOVE, item, false);
+				tick(5);
+				expect(!idle.empty() && capturePalette() != idle, "hover changes rendered shape palette pixels");
+				panel.Pointer(owner, leave, false, false);
+				tick(90);
+				expect(capturePalette() == idle, "shape palette pixels restore after pointer leaves");
+			}
+			expect(std::abs(EraserRectCenterX(settled.palette) - EraserRectCenterX(settled.items[GeometryColorButton])) < .01,
+				"shape palette centers on its color button");
+			click(GeometryPaletteClose);
+			expect(!panel.PresentationSnapshot().paletteVisible && owner.barState.geometryAttribute,
+				"palette close leaves shape attributes open");
+		}
 		const auto list = BarGeometryAttributeTestAccess::Categories(owner.geometryAttribute);
 		const auto grid = ResolveBarButtonListLayout(list, BarButtonListLayoutKind::GeometryGrid);
 		expect(list.size() == GeometryCategoryCount && grid.subColumns == 12 && grid.totalRows == 6 && !grid.showDivider, "shape-owned list uses its independent six-column policy");
@@ -350,7 +400,7 @@ namespace Inkeys::UI::Bar
 		expect(!owner.geometryAttribute.Active(), "content transition settles before next timer");
 
 		const auto disabledOpacity = [&] { return ThemeMaterial::DisabledContentOpacity(owner.barStyle.darkStyle ? 0.0 : 1.0); };
-		expect(catalog.size() == 35 && GeometryImplementedCategoryCount == 20 && GeometryControlCount == 70, "35 catalog tools, 20 enabled presets and derived parameter/segment controls");
+		expect(catalog.size() == 35 && GeometryImplementedCategoryCount == 20 && GeometryControlCount == 84, "35 catalog tools, 20 enabled presets and derived parameter/segment/color controls");
 		for (int i = 0; i < GeometryCategoryCount; ++i)
 		{
 			expect(catalog[i].key && catalog[i].resource && !ShapeCategoryLabel(i).empty(), "every catalog entry has stable UI key resource and label");
@@ -1327,7 +1377,7 @@ namespace Inkeys::UI::Bar
 				const bool constraintOption = i >= GeometryTriangleModeBegin && i <= GeometryTrapezoidMode;
 				const std::array<Auxiliary,3> bits{Auxiliary::Center,Auxiliary::Foci,Auxiliary::Diagonals};
 				const bool matchingCategory = std::any_of(catalog.begin(),catalog.end(),[&](const auto& entry){return entry.preset==wanted && entry.category==presented.category;});
-				const bool shown = (i < GeometryCategoryCount && catalog[i].category == presented.category) || i == GeometryCloseButton || i >= GeometrySegmentBegin
+				const bool shown = (i < GeometryCategoryCount && catalog[i].category == presented.category) || i == GeometryCloseButton || (i >= GeometrySegmentBegin && i < GeometrySegmentEnd) || i == GeometryColorButton
 					|| ((i == GeometryCircleCenter || i == GeometryCircleBox) && matchingCategory && wanted == PresetKind::Circle)
 					|| (i >= GeometrySidesBegin && i < GeometrySidesBegin+(wanted == PresetKind::RegularPolygon ? GeometrySidesCount : 6) && matchingCategory && GetToolCapabilities(wanted).regularSides)
 					|| (auxiliaryOption && matchingCategory && stroke && (SupportedAuxiliary(wanted) & bits[i-GeometryAuxBegin]) != Auxiliary::None)
@@ -1467,8 +1517,9 @@ namespace Inkeys::UI::Bar
 		for (int i = 0; i < GeometryCategoryCount; ++i) if (!catalog[i].preset) expect(futurePixelCases[i] > 0, "all fifteen future resources have real emitted pixel evidence");
 		report << "Complete production scene configurations=" << sceneCases << " AA pixel cases=" << antialiasAccepted << '\n'; caseContext = "animated attributes";
 		const auto attributes = BarGeometryAttributeTestAccess::Attributes(owner.geometryAttribute);
-		expect(attributes.size() == 11 && attributes[2]->preset == BarButtonPresetEnum::Divider && attributes[7]->preset == BarButtonPresetEnum::Divider,
-			"attributes retain two style entries with synchronized divider slots");
+		expect(attributes.size() == 13 && attributes[1]->preset == BarButtonPresetEnum::Divider && attributes[4]->preset == BarButtonPresetEnum::Divider
+			&& attributes[9]->preset == BarButtonPresetEnum::Divider,
+			"attributes lead with the color block and retain two style entries with synchronized divider slots");
 		expect(std::find_if(attributes.begin(),attributes.end(),[&](const auto& item)
 		{ return item.get() == &BarGeometryAttributeTestAccess::Button(owner.geometryAttribute,GeometryStyleBegin+2); }) == attributes.end(),
 			"legacy mixed mode has no attribute list entry");

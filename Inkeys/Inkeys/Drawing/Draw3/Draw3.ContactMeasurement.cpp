@@ -36,6 +36,7 @@ namespace Inkeys::Drawing::Draw3
 			sample.generation = generation;
 			sample.phase = snapshot.phase;
 			sample.deviceType = deviceType;
+			sample.isInvertedCursor = snapshot.isInvertedCursor;
 			sample.sourceKind = snapshot.source.kind;
 			sample.position = snapshot.position;
 			sample.contactAreaUnits = snapshot.contactAreaUnits;

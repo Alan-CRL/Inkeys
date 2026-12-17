@@ -1033,6 +1033,16 @@ Three device runs on a 30+ step animation slide located the occasional 0.2-1.1 s
 ### Summary
 
 Removed long-press View.Next stalls (owner yields View, post-Next page reads, single pending slot); added per-device long-press options; archived the task; deferred races recorded in 12-17-pptcom-exit-generation-races
+## Session 209: UI3 主栏更多动效和设置预览缩放
+<!-- trellis-session: v=2 fp=47a1dd56fab2d497 -->
+
+**Date**: 2026-12-17
+**Task**: UI3 主栏更多动效和设置预览缩放
+**Branch**: `refactoring/draw2`
+
+### Summary
+
+恢复更多列表布局动效，修复设置控件页预览增行跳变和删减按钮后无法恢复倍率的问题。Debug ARM64 构建与 1166 项 Host 离屏检查通过。分页缩略图像素断言按用户决定暂缓。
 
 ### Git Commits
 
@@ -1047,6 +1057,36 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Testing
 
 - [OK] Managed tests PASS; InkeysRepo.sln Debug|ARM64 EXIT=0; InkeysHeadlessTests --no-window exit 0; device tests passed (events on/off, animated slides)
+| `d305c1b9d` | fix(bar): animate More layout and stabilize the settings preview |
+| `6f25555b7` | fix(bar): restore settings preview scale after removing buttons |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 210: 手掌橡皮触摸面积测试与反馈
+<!-- trellis-session: v=2 fp=794c2710a8ca65e0 -->
+
+**Date**: 2026-12-17
+**Task**: 手掌橡皮触摸面积测试与反馈
+**Branch**: `feature/touch-reflection`
+
+### Summary
+
+完成手掌橡皮测量子窗口、滚动与动画过渡、深浅主题反馈和阈值实时预览。用户实机验收通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `45effdb8f` | feat(setting): add palm eraser touch feedback in an isolated native child window |
+| `32ec70c65` | fix(setting): keep palm test feedback in sync with scrolling, theme and threshold |
+
+### Testing
+
+- [OK] Debug ARM64 完整构建、指针测试、测量子窗口自检及橡皮专项通过，覆盖 216 项布局和 2053 项手掌策略。
+- [OK] 用户实机复测未发现问题。
 
 ### Status
 
@@ -1072,6 +1112,17 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 - 补充层序、半透明控件局部刷新、光标移动及延迟隐藏的回归用例，更新相关规范。
 
+## Session 212: 形状调色板交互与编辑层脏区更新
+<!-- trellis-session: v=2 fp=0bd177960b775adb -->
+
+**Date**: 2026-12-17
+**Task**: 形状调色板交互与编辑层脏区更新
+**Branch**: `refactoring/draw2`
+
+### Summary
+
+恢复色块悬停反馈，编辑层使用 UI3 脏区更新。属性调色板以颜色入口为中心回弹展开，画布调色板与取色器允许就近覆盖下层，两处调色板均支持关闭按钮和外部收起。
+
 ### Git Commits
 
 | Hash | Message |
@@ -1081,6 +1132,12 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Testing
 
 - [OK] Debug ARM64 完整解决方案构建通过，58 个警告、0 个错误。无窗口测试和 git diff --check 通过。未运行需创建窗口的呈现自检。
+| `0020e5c56` | fix(shapes): restore swatch hover and compose editor dirty regions |
+| `4ce7946a7` | fix(ui3): 调整形状调色板的回弹定位与关闭交互 |
+
+### Testing
+
+- [OK] ARM64 Debug 构建通过，属性离屏 144 帧、编辑器 552 场景均零失败，用户实测通过。
 
 ### Status
 

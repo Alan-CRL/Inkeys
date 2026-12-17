@@ -190,6 +190,8 @@ class BarButtonSetClass
 {
 	BarUISetClass& owner_;
 	std::optional<BarPresentationEnvironment> externalPresentation_;
+	// 新建按钮集（白板窗口每次进入都新建白板栏）的第一次投影直接落定内容，不从初始化内容过渡。
+	bool contentProjected_ = false;
 	std::mutex drawStyleMutex, eraserStyleMutex, geometryStyleMutex;
 	friend class BarGeometryAttributePanel;
 	friend class BarRenderLoopCoordinator;
@@ -263,6 +265,11 @@ bool RegisterButton(
 		std::optional<Inkeys::UI::Bar::PanelLayoutValues> ReadPanelLayout() const;
 		ApplyResult ApplyPanelLayout(const Inkeys::UI::Bar::PanelLayoutValues& expected,
 			const Inkeys::UI::Bar::PanelLayoutValues& next);
+		// 外部快照发布用：返回本实例的面板顺序代次。未持有已提交面板布局（白板交互对象直读配置）时，
+		// 先按上次发布的列表逐项递增；previous 为空表示尚未发布过。
+		Inkeys::UI::Bar::PanelLayoutRevisions PublishedPanelRevisions(
+			const std::optional<Inkeys::UI::Bar::PanelLayoutValues>* previous,
+			const std::optional<Inkeys::UI::Bar::PanelLayoutValues>& next);
 		void InitializeBarLayout();
 		bool ConsumeLayoutReload(std::optional<BarSizeMode> nextSize = std::nullopt);
 		void ReleaseRetiredLayoutInstances(std::optional<std::uint64_t> expectedGeneration = std::nullopt);

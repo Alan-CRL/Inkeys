@@ -1688,7 +1688,7 @@ BarLaserPreviewLayerGeometry ResolveBarLaserPreviewLayerGeometry(
 
 - 绘制属性布局由 `Inkeys.UI.Bar:DrawAttribute` 的 `ResolveDrawAttributeLayout` 从显式传入的面板列表、笔族、栏高、间距、展开侧和水平限位解析。实栏引用现有部件，设置预览自持部件，两边共享 `DrawAttributeParts` 视图、`InitializeDrawAttribute`、`SubmitDrawAttributeTargets` / `SyncDrawAttributeTargets` 及主面板、笔型菜单、曲线和提示的绘制函数。绘制通过调用方的 `UIRendering` 和 `BarPenPreviewRenderer` 完成。
 - 实栏的帧阶段、兼容态、指针与取色器派发、脏区及窗口工作区由原 owner 管理。设置预览根据沙盒笔型、颜色、粗细和菜单状态生成视觉输入。切笔型后用对应笔族的粗细列表，选色或选档仅更新本地视觉。宿主只传笔宽换算上下文，不借用实栏的偏好、画布或命中表。设置预览的像素对照和拖放协议见 [设置组件页](settings-component-editor.md)。
-- 绘制属性使用已提交的 `UI.Bar.Panels.Draw` 顺序。`Colors[k]` 占颜色网格第 k 槽（列 `k/2`、行 `k%2`，x = 5 + 35 × 列，`primaryBar` 为 true 时 y 取 5/40，否则取 115/150）；`PenTypes[i]` 占 y = 5 + 35 × i 的笔型槽，扩展箭头跟随选中笔型。
+- 绘制属性使用已提交的 `UI.Bar.Panels.Draw` 顺序。`ColorRows[k]` 占颜色网格第 k 槽（【2026-12-15】两行行优先：列 `k % 6`、行 `k / 6`，x = 5 + 35 × 列，`primaryBar` 为 true 时 y 取 5/40，否则取 115/150；色块身份由 `DrawColorKeys()` 给出——第 i 项对应 `ColorSelect(i+1)`，与默认顺序无关；未提供面板顺序时按默认顺序排布）；`PenTypes[i]` 占 y = 5 + 35 × i 的笔型槽，扩展箭头跟随选中笔型。
 - 粗细按笔族取 `ThicknessBrush`（硬笔和软笔共用）、`ThicknessHighlighter` 或 `ThicknessLaser`。前两者的四槽 x = 110/145/180/215，Adjust 小三角随其槽位移动；Laser 的三槽 x = 145/180/215。档位数值、选中与点击按 Fine/Medium/Coarse 的语义，命中采用对应按钮的布局矩形。坐标在应用面板倍率前取值。
 
 - Laser 预览固定使用 `NonLaserStable -> EnteringCore -> EnteringShell -> LaserStable -> LeavingShell -> LeavingCore`。进入时芯宽、颜色、曲率/圆角和荧光渐变先在 `0.4s` 内连续到达白色芯端点，随后彩色外壳再用 `0.4s` 从芯宽展开；退出时先收外壳，再改变 semantic core。
@@ -2640,7 +2640,7 @@ bool ConsumeSettingHomeReset(uint64_t resetSerial, uint64_t& consumed,
 - 活动主页入场且Solid backdrop、style.Alpha和WindowBg.w精确为1、RGB有限且在0..1时，可以SetNextWindowBgAlpha(0)省去已由同色不透明Clear建立的根背景填充。根Begin前读取同份backdrop/WindowBg快照供门禁和最终Clear；保留原flags、外框、caption、child与输入。不能使用会同时删除外框的NoBackground；Acrylic、部分alpha或静态终态保持旧路径。必须在真实同色Solid clear下对浅深八阶段full/suppressed精确RGBA及title/border比对，并单独报告透明/部分alpha回退与配对性能，不能将Solid收益推广至Acrylic。
 - HomeEntryFrameKey涵盖客户/内容矩形、FramebufferScale、DIP倍率、字体/atlas身份与序号、语言、主题、设备epoch、atlas UniqueID及尺寸、backdrop透明模式和style.Alpha/WindowBg RGBA五个材质值；任一变化撤销缓存并强制完整页准备并重验实际可见包络，同次Show不重播。弹层/真实输入取消时使用完整页并保留取消帧屏障，普通Tab/点击/滚动不因快路径失效。隐藏/最小化/遮挡继续复用既有调度和时钟重基准，临时页面纹理仅由设置共享渲染线程持有；Hide、尺寸/字体/epoch切换、输入取消、终态和失败均撤销，清理须能从RenderSettingFrame同步执行，不能依赖隐藏协程恢复。无新线程、timer或额外帧请求。
 - CPU侧仍逐帧NewFrame、布局、输入、tooltip/menu延迟、caret、下载文字轮询与动画时钟；最终DrawData精确等于上次成功呈现时，可在Clear之前跳过cache copy/backend/Present，但必须返回Continue。不能从连续两帧相同推导整个设置客户端Idle；共享FrameInterval和Present策略保持。准备/捕获/恢复由RequiresHomeEntrySubmission强制实际提交，skip不调用CompleteHomeEntryFrame或虚增暖帧成功。
-- FrameSubmissionCache单帧存储预算1MiB，只存顶点/索引和命令实际渲染字段的值；ImDrawVert无padding须static_assert，命令逐字段比较ClipRect/GetTexID/VtxOffset/IdxOffset/ElemCount，不比较命令padding，不靠hash。FrameSubmissionKey含HomeEntryFrameKey、clear RGBA、Show/Hide/主题serial、target RTV和页面cache revision。只有backend成功且真实Present==S_OK后ConfirmPresented；热duplicate只memcmp，不复制/扩容，超预算或分配失败回退提交。callback、非OK纹理事务、输入、旧backend失败和所有入场准备事务强制提交；device removed沿旧恢复路径。旧backend Map错误不能在RenderDrawData重置LastResult之前反复提前退出。失败/occluded/Hide/resize/fonts/主题/epoch/teardown撤销基准。
+- FrameSubmissionCache单帧存储预算1MiB，只存顶点/索引和命令实际渲染字段的值；ImDrawVert无padding须static_assert，命令逐字段比较ClipRect/GetTexID/VtxOffset/IdxOffset/ElemCount，不比较命令padding，不靠hash。FrameSubmissionKey含HomeEntryFrameKey、clear RGBA、Show/Hide/主题serial、target RTV和页面cache revision，以及橡皮演示 `demoRevision` 与组件页预览 `previewRevision`（2026-12-15：预览与拖放浮层纹理每次实际光栅前递增，纹理像素可在绘制数据不变时改变）。只有backend成功且真实Present==S_OK后ConfirmPresented；热duplicate只memcmp，不复制/扩容，超预算或分配失败回退提交。callback、非OK纹理事务、输入、旧backend失败和所有入场准备事务强制提交；device removed沿旧恢复路径。旧backend Map错误不能在RenderDrawData重置LastResult之前反复提前退出。失败/occluded/Hide/resize/fonts/主题/epoch/teardown撤销基准。
 - 已有页面cache在覆盖opacity与style alpha精确1、客户矩形经DisplayPos/FramebufferScale映射后四边全为整数像素时可省copy；部分透明、分数边界或缺失DrawData仍copy，截图保留待渐退。每个实际提交仍正常ClearRenderTargetView，不依赖discard backbuffer内容。省Clear的完整覆盖实验无稳定收益，门禁只保留在离屏测试局部，不加入生产API或提交键。
 - 完整归位后仅字标参与4°/6 DIP、1200 DIP透视与约160ms跟随；用未变换布局框和框外120 DIP衰减计算目标。只接受真实鼠标；触摸、笔、按住/拖动、弹层和失焦回正。字标包络完全离屏时不推进姿态或提交字标网格，滚回不制造新Show事件。原彩虹与透明AA保持，文字、按钮和命中矩形不参与运动；一次性按钮装饰仅在hover上升沿触发，不循环。
 - 原曲线轮廓、六组笔画截面/书写时间/索引区块在首次Build缓存；书写按每笔完整前缀选择索引，活动定向半圆共用截面，禁止任意截断全局索引或提前显示终端帽。写完立即复用原完整网格，最终RGBA与静态一致。视差缓存仍以姿态/宽度/DPI/主题为键，入场时钟不进入该键；热路径无重新采样/几何扩容。临时笔头为有界额外顶点，覆盖层与单份字标只增加一个前景批次；不新增Shader、设备、线程或额外渲染请求；页面截图独立于字标网格缓存，只允许一张同设备copy-only纹理。
@@ -2665,7 +2665,7 @@ bool ConsumeSettingHomeReset(uint64_t resetSerial, uint64_t& consumed,
 | 主页无输入 / 仅测量 | 返回 None，不发起外链或配置写入 |
 | 精确duplicate / 完整字标Hold | 保留CPU计时与Continue，跳过实际Clear/copy/backend/Present；不计暖帧成功 |
 | 无后续输入的tooltip/caret / 后台文字变化 | 每帧CPU继续，首次变化即实际提交 |
-| callback / 纹理事务 / 准备捕获恢复 / 上次backend失败 | 强制实际提交；失败后相同下一帧仍能真实重试 |
+| callback / 纹理事务 / 准备捕获恢复 / 上次backend失败 | 强制实际提交；失败后相同下一帧仍能真实重试。例外（2026-12-15）：只切换混合状态的 `ImGui_ImplDX11_PremultipliedBegin/End` 按回调指针与 `UserCallbackData` 的值参与比较，组件页静止时可跳过提交；其余回调仍强制提交 |
 | 整数像素不透明覆盖 / 分数边界或部分alpha | 前者可省cache copy，后者保持copy；实际提交均保留Clear |
 | 冷child/缺席后截图与恢复 / 无内容溢出 | 入场完整帧用稳定轨道且等待本帧native尺寸就绪，缓存和终态首帧WorkRect/hero/正文一致；无溢出保持无条/无额外留白 |
 | 已提交两帧但native ContentSize仍旧 / 六次不收敛 | 不捕获/不发布ready、不消费相应动画时间；预算到达收束，不永久等待 |

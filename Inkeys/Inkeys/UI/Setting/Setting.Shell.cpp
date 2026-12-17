@@ -129,7 +129,7 @@ namespace Inkeys::UI::Setting::Design
 	}
 
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
-		NavigationState& state, NavigationDestination selected, bool translucentBackdrop)
+		NavigationState& state, NavigationDestination selected, bool translucentBackdrop, bool detailPage)
 	{
 		selected = NormalizeDestination(selected);
 		const auto& pane = geometry.pane;
@@ -140,7 +140,7 @@ namespace Inkeys::UI::Setting::Design
 			return state.animationsInitialized ? group.reveal.value
 				: (state.Expanded() && group.expanded ? 1.0F : 0.0F);
 		};
-		if (selected.page == PageId::Debug || selected.page == PageId::Feedback) state.ClearIndicator();
+		if (detailPage || selected.page == PageId::Debug || selected.page == PageId::Feedback) state.ClearIndicator();
 		const auto sections = ResolveNavigationPaneGeometry(pane.Width(), pane.Height(),
 			ImFluent::GetStyle().NavItemHeight);
 		NavigationAction result;
@@ -183,14 +183,15 @@ namespace Inkeys::UI::Setting::Design
 		};
 		auto navigate = [&](NavigationDestination destination, bool dismissOverlay = true) {
 			destination = NormalizeDestination(destination);
-			if (destination != selected) result = { NavigationActionKind::Navigate, destination };
+			// 详情沿用上一级路由排布，但再次点该项仍需导航回上一级。
+			if (detailPage || destination != selected) result = { NavigationActionKind::Navigate, destination };
 			if (auto* group = state.TryGroup(destination.page)) group->lastSection = destination.section;
 			state.CloseFlyout();
 			if (dismissOverlay) state.DismissOverlay();
 			else keepOverlayForGroup = true;
 		};
 		auto markSelected = [&](bool isSelected) {
-			if (!isSelected) return;
+			if (detailPage || !isSelected) return;
 			auto* window = ImGui::GetCurrentWindow();
 			const auto bounds = ItemBounds();
 			indicatorBounds = bounds;
@@ -202,7 +203,7 @@ namespace Inkeys::UI::Setting::Design
 		auto navItem = [&](const char* id, const char* label, bool isSelected, const char* glyph, bool compact) {
 			// 保留 ImFluent 的共享颜色动画；选中条单独移动，避免新旧位置出现两条蓝线。
 			ImFluent::PushStyleColor(ImFluentCol_AccentFillDefault, IM_COL32(0, 0, 0, 0));
-			const bool pressed = ImFluent::NavItemEx(id, label, isSelected, glyph, compact);
+			const bool pressed = ImFluent::NavItemEx(id, label, isSelected && !detailPage, glyph, compact);
 			ImFluent::PopStyleColor();
 			AllowContentDrag();
 			return pressed;
@@ -336,7 +337,8 @@ namespace Inkeys::UI::Setting::Design
 					if (parentPressed)
 					{
 						state.activeGroup = groupIndex;
-						if (state.Expanded())
+						if (detailPage && groupSelected) navigate(selected);
+						else if (state.Expanded())
 						{
 							group.expanded = !group.expanded;
 							// 纯收起不导航，不重置当前子页及正文淡入；覆盖导航留给父行继续开合。
@@ -618,7 +620,7 @@ namespace Inkeys::UI::Setting::Design
 				for (size_t index = 0; index < activeChildren.size(); ++index)
 				{
 					ImGui::PushID(static_cast<int>(index));
-					const bool isSelected = selected.page == activePage && selected.section == activeChildren[index].section;
+					const bool isSelected = !detailPage && selected.page == activePage && selected.section == activeChildren[index].section;
 					if (ImFluent::NavItemEx("##group-child", IA(activeChildren[index].labelKey).c_str(), isSelected, activeChildren[index].glyph, false))
 						navigate({ activePage, activeChildren[index].section });
 					AllowContentDrag();

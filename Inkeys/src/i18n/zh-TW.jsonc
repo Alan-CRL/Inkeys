@@ -703,12 +703,12 @@
         },
         "BackgroundOpacity":
         {
-          "N": "主欄背景透明度",
+          "N": "欄目背景透明度",
           "E": "調整主欄、主按鈕與分頁的背景不透明度；彈出面板不受影響。"
         },
         "ContentOpacity":
         {
-          "N": "主欄內容透明度",
+          "N": "欄目內容透明度",
           "E": "調整主欄、主按鈕與分頁上圖示和文字的不透明度。"
         },
         "SettingBackdropBlur":
@@ -1032,6 +1032,14 @@
           "PreviewDescription": "邊框內面積為目前繪圖螢幕的像素閾值，可切換比例查看。在其他螢幕查看時，實際公分大小可能不同。",
           "PreviewEstimated": "以下按 100×100 系統 DIP 的基礎面積及目前倍率顯示像素閾值（估算），可切換比例查看，實際公分大小可能不同。",
           "PreviewUnavailable": "目前繪圖螢幕的標尺尚不可用，暫時無法顯示面積範例。",
+          "PreviewTestHint": "可將手掌放在下方進行面積測試",
+          "TestInput": "輸入：{}",
+          "TestAreaPixels": "面積：{:.0f}px²",
+          "TestAreaPhysical": "面積：{:.2f}cm²",
+          "TestAreaUnavailable": "面積：無法取得",
+          "TestStatusUnmeasured": "放置手掌開始測試",
+          "TestStatusNotActivated": "手掌橡皮未啟用",
+          "TestStatusActivated": "手掌橡皮已啟用",
           "EnabledTools": "適用工具",
           "ParallelWritingMultiTouchNote": "需要開啟多指繪圖，否則邊擦邊寫無法生效。",
           "ParallelWriting": "啟用邊擦邊寫",
@@ -1070,7 +1078,8 @@
           "MouseRight": "滑鼠右鍵",
           "Touch": "觸控",
           "PenTip": "筆（筆尖）",
-          "PenTail": "筆尾"
+          "PenTail": "筆尾",
+          "Unknown": "未知輸入"
         },
         "Kind":
         {

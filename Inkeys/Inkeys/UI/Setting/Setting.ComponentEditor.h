@@ -27,9 +27,25 @@ struct ImGuiWindow;
 
 namespace Inkeys::UI::Setting::ComponentEditor
 {
-	void Draw(ImGuiWindow* scrollWindow, void (*queueWrite)(), float pageOpacity, bool inputBlocked);
+	// 预览块固定在页面底部：bottom 为块底的屏幕坐标；须在组件列表之后调用，预览与越界面板绘制在列表之上。
+	void Draw(ImGuiWindow* scrollWindow, void (*queueWrite)(), float pageOpacity, bool inputBlocked, float bottom);
+	// 组件列表提交前、在列表与预览共同的页面窗口内调用：指针落在浮于列表之上的主栏本体、面板或 More 上时，
+	// 本帧悬停归该页面窗口（预览按它判定悬停），列表控件不悬停也不受理按下。
+	void ClaimOverlayHover();
+	// 设置帧首、拖动滚动（含惯性接住）之前调用：上一帧画过组件页时，按同一规则提前认领，
+	// 列表惯性滚动中触按主栏不会被惯性接住，按下仍交给预览。
+	void ClaimOverlayHoverBeforeScrolling();
+	// 上一帧已确认的预览主栏本体顶到预览块底的高度（无帧时为 0）；组件列表据此留出底部留白。
+	float ReservedHeight();
+	// 预览块底的屏幕坐标：使垃圾桶胶囊下沿到 edge（正文底边）留一个行距，与列表到主栏的间隙一致。
+	float BlockBottom(float edge);
 	void BeginLibraryDrag(const char* componentId, ImVec2 screenPoint, bool touch);
+	// 组件卡片“+”把组件加入 More 后调用：本帧预览同步布局后展开 More（已展开或没有可见 More 项时不变）。
+	void RevealMore();
 	bool DragActive();
+	// 预览与拖放浮层纹理像素的修订号：每次实际光栅前递增。纹理内容可在绘制数据不变时改变，
+	// 设置帧把它写进提交缓存的比较键，静止时可跳过重复提交，纹理一变就照常提交。
+	std::uint64_t Revision();
 	bool TestPanelLayoutWatcher(const Bar::BarLayoutModel& fixture, bool geometry = false, bool changeSize = false);
 
 	using PreviewPressIdentity = std::variant<Bar::Position, Bar::PanelItemRef>;
@@ -155,11 +171,13 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		}
 
 		bool DismissPanelOnPress(Instance& instance, bool inputBlocked, bool leftPressed, bool rightPressed,
-			bool windowHovered, const PreviewPointerLocation& pointer)
+			bool windowHovered, const PreviewPointerLocation& pointer, bool pressInsideHost = false)
 		{
-			if (inputBlocked || (!leftPressed && !rightPressed) || !windowHovered
-				|| !pointer.ClippedIn() || !pointer.InsidePreview()
-				|| !instance.ShouldDismissPanelOnPress(true, pointer.point)) return false;
+			if (inputBlocked || (!leftPressed && !rightPressed)) return false;
+			const bool overPreview = windowHovered && pointer.ClippedIn() && pointer.InsidePreview();
+			// 预览内按下按命中判定（面板与锚点工具不收起）；宿主内预览以外的按下（组件列表、空白、标题等）一律收起。
+			if (overPreview ? !instance.ShouldDismissPanelOnPress(true, pointer.point)
+				: !pressInsideHost || instance.OpenPanel() == decltype(instance.OpenPanel()){}) return false;
 			instance.ClosePanel();
 			if (drag.Phase() != UI3::DragPhase::Idle
 				&& (pressed.kind == decltype(pressed.kind)::PanelItem || pressed.kind == decltype(pressed.kind)::PanelControl))

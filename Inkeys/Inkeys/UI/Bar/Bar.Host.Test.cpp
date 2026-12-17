@@ -813,8 +813,16 @@ namespace Inkeys::UI::Bar
 			}
 		};
 
+		// 与实栏逐像素对照期间：预览展开面板底板取实栏的 95%（预览默认与主栏默认填充相同，是有意差异），离开作用域恢复。
+		struct DesktopPanelSurfaceScope
+		{
+			DesktopPanelSurfaceScope() { PreviewTestAccess::MatchDesktopPanelSurface(true); }
+			~DesktopPanelSurfaceScope() { PreviewTestAccess::MatchDesktopPanelSurface(false); }
+		};
+
 		void CheckMatchingEraserPanel(Report& report)
 		{
+			const DesktopPanelSurfaceScope desktopSurface;
 			using namespace Inkeys::Drawing::Draw3::SpeedEraser;
 			const PanelMatchMainLayouts layouts(BarButtonId::Eraser);
 			auto owner = std::make_unique<BarUISetClass>();
@@ -1153,6 +1161,8 @@ namespace Inkeys::UI::Bar
 					});
 				report.Check(onlyItemsAndTabs, name + ".no-parameter-or-style-rows");
 				report.Check(steady && frame.scale == closedScale, name + ".tab-switch-keeps-panel-size");
+				report.Check(std::abs(PreviewTestAccess::PanelSurfaceOpacities(preview)[2]
+					- ThemeMaterial::DefaultResidentFillOpacity(GetThemeLightWeight())) < 1e-9, name + ".surface-matches-bar");
 				const bool limited = !surfaces.empty() && ((surfaces[0].left >= body.left - 0.01f && surfaces[0].right <= body.right + 0.01f)
 					|| std::abs((surfaces[0].left + surfaces[0].right) - (body.left + body.right)) < 0.02f);
 				report.Check(limited && surfaces[0].bottom <= body.top, name + ".above-and-within-bar-ends");
@@ -1161,6 +1171,7 @@ namespace Inkeys::UI::Bar
 
 		void CheckMatchingDrawPanel(Report& report)
 		{
+			const DesktopPanelSurfaceScope desktopSurface;
 			struct Restore
 			{
 				PanelLayoutValues layout = config.GetPanelLayout();
@@ -1327,9 +1338,14 @@ namespace Inkeys::UI::Bar
 					};
 					const auto body = preview.Geometry().body;
 					const auto realBody = pixelRect(*DesktopBarInstance().shapeMap.at(BarUISetShapeEnum::MainBar));
+					// 预览不显示笔型展开入口（三角与分割线），实栏选中的软笔、硬笔带该入口：逐像素比对排除实栏入口所在区域。
+					const auto& realExtension = *DesktopBarInstance().shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_PenTypeExtensionHit);
+					const bool realHasExtension = realExtension.w.val > 0 && realExtension.h.val > 0;
+					const auto extensionRect = pixelRect(realExtension);
 					CheckPanelPixels(report, name, sample, pixels, [&](LONG x, LONG y)
 					{
 						return !insideOutset(body, x, y, pad) && !insideOutset(realBody, x, y, pad)
+							&& !(realHasExtension && insideOutset(extensionRect, x, y, pad))
 							&& std::any_of(expected.begin(), expected.end(), [&](auto r) { return insideOutset(r, x, y, pad); });
 					}, 101);
 					// 夹具验证实栏能否到达并重放目标状态；几何与像素各自报告。
@@ -1491,13 +1507,18 @@ namespace Inkeys::UI::Bar
 				&& paintedChange(PanelListId::DrawThicknessLaser, "Coarse"), "switch-to-laser");
 			check(choose(PanelListId::DrawPenTypes, "HardPen")
 				&& DrawItem(preview, PanelListId::DrawThicknessBrush, 3).kind == PreviewHitKind::PanelItem, "switch-to-hard-pen");
-			// 预览不提供笔型展开菜单、粗细滑条与帮助浮窗：绘制面板没有非排序控件。
+			// 预览不提供笔型展开菜单、粗细滑条与帮助浮窗：绘制面板没有非排序控件；
+			// 选中可展开的硬笔时也不显示展开入口（三角与分割线的进度为 0）。
 			input.drawPenContext.paintDevice = 1;
 			input.drawPenContext.effectiveDpi = 1536;
 			check(paint() && DrawExtension(preview, DrawItem(preview, values, PanelListId::DrawPenTypes, "HardPen")).kind == PreviewHitKind::Empty
+				&& PreviewTestAccess::DrawExtensionProgress(preview) == 0.0
 				&& std::none_of(preview.Geometry().panelItems.begin(), preview.Geometry().panelItems.end(),
 					[](const PreviewHit& hit) { return hit.kind == PreviewHitKind::PanelControl; })
 				&& PreviewTestAccess::DrawPanelDrawnBounds(preview).size() == 1, "draw-panel-has-no-controls");
+			// 组件页预览展开面板底板与预览主栏默认填充相同（实栏为 95%）。
+			check(std::abs(PreviewTestAccess::PanelSurfaceOpacities(preview)[0]
+				- ThemeMaterial::DefaultResidentFillOpacity(GetThemeLightWeight())) < 1e-9, "draw-panel-surface-matches-bar");
 			input.drawPenContext = ReadPenWidthContext();
 			if (!paint()) { check(false, "restore-pen-context"); return; }
 			check(realHelp() == helpBefore, "help-keeps-real-tooltip-state");
@@ -1588,9 +1609,9 @@ namespace Inkeys::UI::Bar
 				const auto label = std::to_string(static_cast<int>(list));
 				const auto initialWrites = writes;
 				// 面板内没有互换：压在条目上按偏向哪侧插入。抓起首项后其余项收拢；
-				// 单行/单列在第 2 项后半插到其后（最终下标 2），双行颜色在第 3 项（上行）后半落到下一列上格（最终下标 4）。
+				// 单行/单列与行优先的颜色网格都在第 2 项后半插到其后（最终下标 2）。
 				auto expected = values;
-				const std::size_t probe = list == colors ? 3 : 2, finalIndex = list == colors ? 4 : 2;
+				const std::size_t probe = 2, finalIndex = 2;
 				Move(expected[list], 0, finalIndex);
 				if (!lift(list, 0)) { check(false, "lift-for-side-insert." + label); return; }
 				const auto probeRect = DrawItem(preview, list, probe).rect;
@@ -1611,7 +1632,8 @@ namespace Inkeys::UI::Bar
 				check(tail != gaps.end() && resolve(at).action == DropAction::Insert && commit(at) && paint()
 					&& values == expected && writes == initialWrites + 2, "insert." + label);
 			}
-			for (const std::size_t insertion : {3u, 4u})
+			// 行优先颜色网格：行内插入，以及换行处（上行行尾、下行行首同一下标）。
+			for (const std::size_t insertion : {3u, 4u, 7u})
 			{
 				auto expected = values;
 				const auto first = expected[colors].front();
@@ -1622,10 +1644,36 @@ namespace Inkeys::UI::Bar
 				const auto gap = std::find_if(gaps.begin(), gaps.end(),
 					[&](const auto& entry) { return entry.position == PanelItemRef{colors, insertion}; });
 				const auto at = gap == gaps.end() ? D2D1_POINT_2F{} : GapPoint(*gap);
-				check(gap != gaps.end() && resolve(at).gap == PanelItemRef{colors, insertion}
+				// 换行处的两条同下标线（下行行首、上行行尾）都应解析到该下标。
+				bool everyLine = true;
+				std::size_t lines = 0;
+				for (const auto& entry : gaps)
+					if (entry.position == PanelItemRef{colors, insertion})
+					{
+						++lines;
+						everyLine &= resolve(GapPoint(entry)).gap == PanelItemRef{colors, insertion};
+					}
+				check(gap != gaps.end() && everyLine && lines == (insertion == 7 ? 2u : 1u)
+					&& resolve(at).gap == PanelItemRef{colors, insertion}
 					&& commit(at) && paint() && values == expected, "color-grid-interior-insert." + std::to_string(insertion));
 			}
 			if (!choose(pens, "SoftPen")) { check(false, "return-to-brush-list"); return; }
+			// 抓起后其余项收拢、末端空出一格：悬停在空格远端也插到末尾，不必压在空格与上一项之间。
+			for (const auto list : {pens, brush})
+			{
+				const auto label = std::to_string(static_cast<int>(list));
+				const auto count = values[list].size();
+				const auto moved = values[list].front();
+				if (!lift(list, 0)) { check(false, "lift-for-tail-vacancy." + label); return; }
+				const auto last = DrawItem(preview, list, count - 1).rect;
+				const auto center = Center(last);
+				// 槽距为 30 DIP 控件加 5 DIP 间距；空格中心在最后一项之后一个槽距，取其远端四分之一处。
+				const float pitch = (list == pens ? last.bottom - last.top : last.right - last.left) * 35.f / 30.f;
+				const auto vacancy = list == pens ? D2D1::Point2F(center.x, center.y + pitch * 1.25f)
+					: D2D1::Point2F(center.x + pitch * 1.25f, center.y);
+				check(ghost() && resolve(vacancy).gap == PanelItemRef{list, count} && commit(vacancy) && paint()
+					&& values[list].back() == moved, "tail-vacancy-drop." + label);
+			}
 			const auto adjust = DrawItem(preview, values, brush, "Adjust");
 			if (!adjust.panelItem || !lift(brush, adjust.panelItem->index)) { check(false, "lift-adjust"); return; }
 			const auto& brushGaps = preview.Geometry().panelGaps;
@@ -1962,7 +2010,33 @@ namespace Inkeys::UI::Bar
 					check(lifted && std::abs(shifted.left - slot0.left) < 0.5f && std::abs(shifted.top - slot0.top) < 0.5f
 						&& std::abs(restored.left - slot0.left) < 0.5f && std::abs(restored.top - slot0.top) < 0.5f, "lift-collapses-and-cancel-returns");
 				}
-				check(writes == 9, "queue-once-per-accepted-drop");
+				{
+					// 开启动画时放下：放下项第一帧就在新槽、从零缩放加入（同绘制/橡皮面板），不从末尾的隐藏槽移过去；其余项照常让位。
+					const auto list = PanelListId::GeometryCoordinateFunction;
+					UiAnimationEnabled = true;
+					const bool lifted = lift(list, 0);
+					// 等抓起后的收拢动画落定（动画中插入线不受理）。
+					for (int i = 0; lifted && i < 120 && paint() && frame.active; ++i) {}
+					const auto& gaps = preview.Geometry().panelGaps;
+					const auto gap = std::find_if(gaps.begin(), gaps.end(),
+						[&](const auto& entry) { return entry.position == PanelItemRef{list, 3}; });
+					const auto moved = values[list].front();
+					const bool committed = lifted && gap != gaps.end() && commit(GapPoint(*gap));
+					const int item = committed ? GeometryItemForKey(list, values[list][2]) : -1;
+					const auto first = item >= 0 ? PreviewTestAccess::GeometryItemBounds(preview, item) : D2D1_RECT_F{};
+					const double firstScale = item >= 0 ? PreviewTestAccess::GeometryItemScale(preview, item) : 1.0;
+					// 须每帧绘制成功且推进到静止，才拿稳定帧的位置比较。
+					bool painted = committed;
+					for (int i = 0; painted && i < 120 && frame.active; ++i) painted = paint();
+					const auto settled = item >= 0 ? PreviewTestAccess::GeometryItemBounds(preview, item) : D2D1_RECT_F{};
+					check(committed && painted && !frame.active && values[list][2] == moved && item >= 0 && first.right > first.left
+						&& std::abs(first.left - settled.left) < 0.5f && std::abs(first.top - settled.top) < 0.5f
+						&& firstScale > 0 && firstScale < 0.5 && std::abs(PreviewTestAccess::GeometryItemScale(preview, item) - 1.0) < 1e-6,
+						"drop-joins-at-target");
+					UiAnimationEnabled = false;
+					paint();
+				}
+				check(writes == 10, "queue-once-per-accepted-drop");
 				check(TestPanelLayoutWatcher(model, true), "external-layout-watcher-cancels");
 				check(TestPanelLayoutWatcher(model, true, true), "external-size-watcher-cancels-without-commit");
 			}
@@ -3143,6 +3217,114 @@ namespace Inkeys::UI::Bar
 				auto check = [&](bool ok, const char* label, const std::string& why = {})
 				{ report.Check(ok, "preview.replica." + tag + "." + label, why); };
 				input.sizeMode = mode;
+				{
+					// 单独的预览实例只测 More，让其他面板的目标包络和历史预留不掩盖行数变化。
+					BarLayoutModel layout{};
+					layout.sizeMode = mode;
+					layout[Segment::More] = {{BarComponentId::Control}, {BarComponentId::Explorer}};
+					BarContentInstance growing;
+					growing.SetLayout(layout, 1);
+					growing.SetMoreExpanded(true);
+					auto sample = input;
+					sample.height = 360;
+					sample.bottomAnchoredHeight = 600;
+					Frame rendered;
+					PreviewFrame current;
+					bool painted = true;
+					constexpr float bottom = 600.f;
+					const auto advance = [&]
+					{
+						sample.time += std::chrono::milliseconds(16);
+						current = growing.Advance(sample);
+						painted &= PaintPreview(growing, current, FrameTargetKind::PlainBitmap, UINT(sample.width),
+							UINT(std::ceil(current.bounds.bottom)), rendered);
+						return std::floor(bottom - current.extent.height) + growing.Geometry().body.top - current.bounds.top;
+					};
+					const auto rectOf = [&](PreviewHitKind kind, std::optional<Position> position = {})
+					{
+						for (const auto& hit : growing.Geometry().items)
+							if (hit.kind == kind && (position ? hit.position && hit.position->segment == position->segment && hit.position->index == position->index : !hit.position)) return hit.rect;
+						return D2D1_RECT_F{};
+					};
+					const auto panelHeight = [&] { const auto panel = rectOf(PreviewHitKind::Panel); return panel.bottom - panel.top; };
+					float before = 0;
+					for (int i = 0; i < 40; ++i) before = advance();
+					const float originalPanelHeight = panelHeight();
+					const float originalButtonWidth = rectOf(PreviewHitKind::Item, Position{Segment::More, 0}).right
+						- rectOf(PreviewHitKind::Item, Position{Segment::More, 0}).left;
+					layout[Segment::More].resize(11, {BarComponentId::Explorer});
+					growing.SetLayout(layout, 2);
+					std::array<float, 40> trace{};
+					trace.front() = advance();
+					const float firstPanelHeight = panelHeight();
+					for (auto it = trace.begin() + 1; it != trace.end(); ++it) *it = advance();
+					const float after = trace.back();
+					check(originalPanelHeight > 0.f && firstPanelHeight >= originalPanelHeight - 1.f
+						&& panelHeight() > firstPanelHeight + 1.f, "more-grow-panel-size-interpolates");
+					const auto settled = rectOf(PreviewHitKind::Item, Position{Segment::More, 0});
+					const float startX = (settled.left + settled.right) / 2.f;
+					std::swap(layout[Segment::More][0], layout[Segment::More][1]);
+					growing.SetLayout(layout, 3);
+					advance();
+					const auto moving = rectOf(PreviewHitKind::Item, Position{Segment::More, 1});
+					const auto movingCenter = D2D1::Point2F((moving.left + moving.right) / 2.f, (moving.top + moving.bottom) / 2.f);
+					const auto movingHit = growing.HitTest(movingCenter);
+					for (int i = 0; i < 40; ++i) advance();
+					const auto end = rectOf(PreviewHitKind::Item, Position{Segment::More, 1});
+					const float endX = (end.left + end.right) / 2.f;
+					check(originalButtonWidth > 0.f && movingCenter.x >= (std::min)(startX, endX) - 1.f
+						&& movingCenter.x <= (std::max)(startX, endX) + 1.f && std::abs(endX - movingCenter.x) > 1.f
+						&& movingHit.position && movingHit.position->segment == Segment::More && movingHit.position->index == 1 && !current.active,
+						"more-reorder-keeps-presented-hit-and-settles");
+					const auto [minY, maxY] = std::minmax_element(trace.begin(), trace.end());
+					check(painted && growing.MoreExpanded() && *minY >= (std::min)(before, after) - 1.f
+						&& *maxY <= (std::max)(before, after) + 1.f
+						&& std::abs(trace.front() - before) <= std::abs(after - before) * 0.35f + 1.f,
+						"more-grow-screen-top-continuous",
+						"before=" + std::to_string(before) + " first=" + std::to_string(trace[0])
+						+ " second=" + std::to_string(trace[1]) + " settled=" + std::to_string(after)
+						+ " min=" + std::to_string(*minY) + " max=" + std::to_string(*maxY));
+				}
+				{
+					// 在同一预览内把主栏加宽到必须缩小，再恢复原布局，覆盖控件页提交增删的入口。
+					BarContentInstance resizing;
+					auto sample = input;
+					sample.width = 460;
+					sample.bottomAnchoredHeight = 600;
+					BarLayoutModel narrow{};
+					narrow.sizeMode = mode;
+					narrow[Segment::B1] = {{BarComponentId::Explorer}};
+					auto wide = narrow;
+					wide[Segment::B1].resize(24, {BarComponentId::Explorer});
+					Frame rendered;
+					bool painted = true;
+					const auto advance = [&]
+					{
+						sample.time += std::chrono::milliseconds(16);
+						const auto frame = resizing.Advance(sample);
+						painted &= PaintPreview(resizing, frame, FrameTargetKind::PlainBitmap,
+							UINT(sample.width), UINT(*sample.bottomAnchoredHeight), rendered);
+						return frame.scale;
+					};
+					const auto settle = [&]
+					{
+						double scale = 0;
+						for (int i = 0; i < 32; ++i) scale = advance();
+						return scale;
+					};
+					resizing.SetLayout(narrow, 1);
+					const double original = settle();
+					resizing.SetLayout(wide, 2);
+					const double reduced = settle();
+					resizing.SetLayout(narrow, 3);
+					const double first = advance();
+					const double restored = settle();
+					check(painted && reduced < original - 0.05 && first >= reduced - 1e-6
+						&& first < original - 0.05 && std::abs(restored - original) < 1e-6,
+						"camera-grows-after-removing-main-buttons",
+						"original=" + std::to_string(original) + " reduced=" + std::to_string(reduced)
+						+ " first=" + std::to_string(first) + " restored=" + std::to_string(restored));
+				}
 				auto model = Reset(mode);
 				const auto& a1 = model[Segment::A1];
 				check(std::any_of(a1.begin(), a1.end(), [](const auto& entry) { return entry.Id == BarButtonId::Redo; })
@@ -3181,8 +3363,7 @@ namespace Inkeys::UI::Bar
 					const std::string name = std::string("more-") + suffix;
 					check(confirmedMore && instance.MoreExpanded() && !instance.Geometry().frameId
 						&& instance.HitTest(morePoint).kind == PreviewHitKind::Empty
-						&& instance.InsertionGaps(morePoint).empty()
-						&& !instance.ShouldDismissMoreOnPress(true, morePoint), (name + "-press-before-confirm").c_str());
+						&& instance.InsertionGaps(morePoint).empty(), (name + "-press-before-confirm").c_str());
 					float peak = 0, last = 0;
 					bool bodyStable = true, regionStable = true, scaleStable = true, heightFits = true;
 					for (int i = 0; i < 60; ++i)
@@ -3198,9 +3379,8 @@ namespace Inkeys::UI::Bar
 						for (const auto& item : g.items)
 							if (item.kind == PreviewHitKind::Panel) { last = item.rect.bottom - item.rect.top; peak = (std::max)(peak, last); }
 					}
-					check(instance.Geometry().frameId && instance.HitTest(morePoint).kind == PreviewHitKind::More
-						&& !instance.ShouldDismissMoreOnPress(true, morePoint)
-						&& instance.ShouldDismissMoreOnPress(false, morePoint), (name + "-press-after-confirm").c_str());
+					check(instance.Geometry().frameId && instance.HitTest(morePoint).kind == PreviewHitKind::More,
+						(name + "-press-after-confirm").c_str());
 					check(bodyStable, (name + "-body-stable").c_str());
 					check(regionStable, (name + "-region-stable").c_str(), "closed=" + std::to_string(closedBounds.top) + ".."
 						+ std::to_string(closedBounds.bottom) + " open=" + std::to_string(frame.bounds.top) + ".." + std::to_string(frame.bounds.bottom));
@@ -3528,7 +3708,7 @@ namespace Inkeys::UI::Bar
 				};
 				check(instance.HitTest(outside).kind == PreviewHitKind::More
 					&& std::hypot(outside.x - xPoint.x, outside.y - xPoint.y) >= 4.f, "host-close-outside-fixture");
-				check(!instance.ShouldDismissMoreOnPress(true, xPoint) && pressX(), "host-close-press");
+				check(pressX(), "host-close-press");
 				check(moveX(outside) && PreviewTestAccess::PressTarget(instance, closeHit) == 1.0
 					&& instance.MoreExpanded(), "host-close-leave");
 				check(moveX(xPoint) && PreviewTestAccess::PressTarget(instance, closeHit) == ButtonPressScale
@@ -3562,13 +3742,20 @@ namespace Inkeys::UI::Bar
 					&& !releaseX(xPoint, revision) && instance.MoreExpanded(), "host-close-cancel");
 
 				const auto keepOpenHit = findHit(PreviewHitKind::Item, BarComponentId::Control);
-				check(PreviewTestAccess::KeepMoreOpenAfterAction(instance, keepOpenHit)
-					&& !instance.Activate(keepOpenHit) && instance.MoreExpanded(), "activate-panel-keeps-open");
+				const auto explorerHit = findHit(PreviewHitKind::Item, BarComponentId::Explorer);
+				const auto inMore = [](const PreviewHit& hit) { return hit.position && hit.position->segment == Segment::More; };
+				// 组件页预览：More 面板项不收起 More（便于连续拖入），只由 More 入口、X、打开属性面板与离页收起。
+				check(inMore(keepOpenHit) && inMore(explorerHit)
+					&& !instance.Activate(keepOpenHit) && instance.MoreExpanded()
+					&& !instance.Activate(explorerHit) && instance.MoreExpanded(),
+					"activate-more-item-keeps-open");
 				check(closeHit.kind == PreviewHitKind::Close && instance.Activate(closeHit) && !instance.MoreExpanded(), "activate-close");
-				instance.Activate(moreHit);
-				ok = paint() && ok;
-				check(instance.Activate(findHit(PreviewHitKind::Item, BarComponentId::Explorer)) && !instance.MoreExpanded(),
-					"activate-panel-closes");
+				instance.SetMoreExpanded(true);
+				for (int i = 0; i < 40; ++i) ok = paint() && ok;
+				const double openProgress = PreviewTestAccess::MoreProgress(instance);
+				instance.CollapseMore();
+				check(openProgress > 0.5 && !instance.MoreExpanded() && PreviewTestAccess::MoreProgress(instance) == 0
+					&& paint() && PreviewTestAccess::MoreProgress(instance) == 0, "collapse-more-settles-immediately");
 				instance.SetMoreExpanded(true);
 				for (int i = 0; i < 40; ++i) ok = paint() && ok;
 				if (mode == BarSizeMode::Compact)
@@ -4699,7 +4886,8 @@ namespace Inkeys::UI::Bar
 			owner->barButtonSet.PresetInitialization();
 			owner->barButtonSet.RegisterBuiltInComponents();
 			owner->barButtonSet.Load();
-			const auto tool = GetStateModeSnapshot();
+			// 白板实例按自己的工作区读取工具（与外部快照同源），按钮状态与呈现一致。
+			const auto tool = GetBarWorkspaceStateModeSnapshot(true);
 			owner->barButtonSet.StateUpdate(tool);
 			owner->barState.fold = false;
 			owner->barState.widgetPosition.mainBar = true;

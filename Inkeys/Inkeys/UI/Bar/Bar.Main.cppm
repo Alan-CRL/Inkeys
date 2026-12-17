@@ -452,6 +452,8 @@ namespace Inkeys::UI::Bar
 	wstring ShapeAuxiliaryLabel(draw3::shapes::Auxiliary auxiliary, draw3::shapes::PresetKind preset = draw3::shapes::PresetKind::Rectangle);
 	wstring ShapePlanarConstraintLabel(draw3::shapes::PlanarConstraint constraint);
 	bool ApplyBarThicknessPresetIfRevision(BarUISetClass&, int preset, std::uint64_t revision, bool save = true);
+	// 形状面板颜色块写统一笔色（软笔、硬笔与形状共用），与绘制属性色块同一保存路径。
+	bool ApplyBarPenColorIfRevision(BarUISetClass&, COLORREF color, std::uint64_t revision, bool save = true);
 	// 目录属于UI层；没有真实preset的未来工具只占位，不能进入业务状态或文档。
 	inline constexpr int GeometryCategoryCount = 35, GeometryImplementedCategoryCount = 20;
 	inline constexpr int GeometryCircleCenter = GeometryCategoryCount, GeometryCircleBox = GeometryCircleCenter + 1;
@@ -462,7 +464,14 @@ namespace Inkeys::UI::Bar
 	inline constexpr int GeometryPatternBegin = GeometryStyleBegin + 3, GeometryThicknessBegin = GeometryPatternBegin + 4;
 	inline constexpr int GeometryThicknessCount = 3, GeometryCloseButton = GeometryThicknessBegin + GeometryThicknessCount;
 	inline constexpr int GeometrySegmentBegin = GeometryCloseButton + 1, GeometrySegmentCount = 3;
-	inline constexpr int GeometryControlCount = GeometrySegmentBegin + GeometrySegmentCount;
+	inline constexpr int GeometrySegmentEnd = GeometrySegmentBegin + GeometrySegmentCount;
+	// 属性行左下角的颜色块及其调色层（11 个预设 + 自定义）追加在末尾，不改既有控件下标。
+	inline constexpr int GeometryColorButton = GeometrySegmentEnd;
+	inline constexpr int GeometrySwatchBegin = GeometryColorButton + 1, GeometrySwatchCount = 11;
+	inline constexpr int GeometryCustomColor = GeometrySwatchBegin + GeometrySwatchCount;
+	inline constexpr int GeometryPaletteClose = GeometryCustomColor + 1;
+	inline constexpr int GeometryControlCount = GeometryPaletteClose + 1;
+	inline constexpr double GeometryPaletteWidth = 250, GeometryPaletteHeight = 75;
 	enum class ShapeToolbarCategory { Regular, Solid, CoordinateFunction };
 	struct ShapeCategoryDescriptor
 	{
@@ -481,6 +490,9 @@ namespace Inkeys::UI::Bar
 	struct GeometryAttributePresentation
 	{
 		EraserAttributeRect panel, parameterClip, categoryClip, scrollTrack, scrollThumb, workArea;
+		// 颜色块调色层的呈现矩形；不可见时为空。打开期间只受理调色层内的控件。
+		EraserAttributeRect palette;
+		bool paletteVisible = false;
 		// 类别网格的绘制裁剪：在命中裁剪外放宽一个间距，容纳 1×1 按钮越出边框的角标。
 		EraserAttributeRect categoryPaintClip;
 		std::array<EraserAttributeRect,GeometryControlCount> items{};
@@ -514,6 +526,9 @@ namespace Inkeys::UI::Bar
 		bool open = false, opening = false, below = false, lockSide = false;
 		bool freezePosition = false, centered = true, mainSide = false, dark = false, pinned = false;
 		bool toolInCategory = false;
+		// 颜色块：当前统一笔色与调色层开合（仅实栏；设置预览隐藏整条属性行，颜色块随之不出现）。
+		COLORREF penColor = 0;
+		bool paletteOpen = false;
 		// 设置组件页预览：不显示参数行与样式行，分类区取三个页签中最大的网格，切换页签时面板尺寸不变。实栏为 false。
 		bool editorPreview = false;
 	};
@@ -522,11 +537,10 @@ namespace Inkeys::UI::Bar
 	int GeometryItemForKey(PanelListId list, std::string_view key);
 
 	// 实栏和设置预览各自持有视觉部件与动画；业务和呈现回执由实栏持有。
-	// 组件页预览的拖放状态（实栏不传）：与 DrawVisuals 的 lifted/returning/returnOpacity 同义，采样时读取。
+	// 组件页预览的拖放状态（实栏不传）：与 DrawVisuals 的 lifted 同义，采样时读取。
 	struct GeometryVisualDragState
 	{
-		std::function<int()> lifted, returning;
-		std::function<double()> returnOpacity;
+		std::function<int()> lifted;
 	};
 	class GeometryAttributeVisuals
 	{
@@ -534,13 +548,14 @@ namespace Inkeys::UI::Bar
 		friend class ::BarUISetClass;
 		friend class ::BarGeometryAttributeTestAccess;
 		void Initialize();
+		// lifted / joining 只由组件页预览传入：抓起项不受理命中；放下或回位项的位置直接落在新槽（与新分类落位同一规则），
+		// 加入的缩放由预览在推进前设定按压倍率起点。
 		bool AdvanceVisuals(const GeometryAttributeVisualInput& input, UIRendering& renderer, bool buttonDark,
 			const UiAnimationAdvanceContextClass& context, const UiTimelineClass* parentTimeline,
 			const IdtAtomic<double>& scrollRequest, const IdtAtomic<int>& hovered, const IdtAtomic<int>& pressed,
 			const IdtAtomic<bool>& pressCancelled, const IdtAtomic<bool>& scrollDragging, const std::function<void()>& resetCategory,
-			const std::function<unsigned()>& sampleFeedback, int lifted = -1);
-		void DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed,
-			int lifted = -1, int returning = -1, double returnOpacity = 1);
+			const std::function<unsigned()>& sampleFeedback, int lifted = -1, int joining = -1);
+		void DrawVisuals(UIRendering& renderer, ID2D1DeviceContext* context, const IdtAtomic<int>& pressed, int lifted = -1);
 		void DrawVisualItem(UIRendering& renderer, ID2D1DeviceContext* context, int item);
 		void PrepareVisuals();
 		// UI3 自动脏区成员登记共享入口（实栏与组件页预览共用）；pressed 与 DrawVisuals 的按下项同源。
@@ -579,8 +594,8 @@ namespace Inkeys::UI::Bar
 		std::array<Inkeys::UI::Bar::EraserAttributeRect,Inkeys::UI::Bar::GeometryCategoryCount> categoryAnchors_{};
 		std::array<Inkeys::UI::Bar::EraserAttributeRect,Inkeys::UI::Bar::GeometryStyleBegin-Inkeys::UI::Bar::GeometryCircleCenter> parameterAnchors_{};
 		UiTimelineClass layoutTimeline_;
-		std::array<std::shared_ptr<BarButtonClass>,2> attributeDividers_;
-		std::array<UiValueClass,11> attributeX_;
+		std::array<std::shared_ptr<BarButtonClass>,3> attributeDividers_;
+		std::array<UiValueClass,13> attributeX_;
 		std::uint32_t attributeVisibility_ = ~0u;
 		double attributeMaxWidth_ = 0;
 		std::array<wstring,Inkeys::UI::Bar::GeometryControlCount> resourceTargets_, labelTargets_;
@@ -595,6 +610,13 @@ namespace Inkeys::UI::Bar
 		Inkeys::UI::UI3::ButtonFrameRing ring_;
 		bool ringFailed_ = false, ringShown_ = false;
 		UiShapeClass surface_, scrollRail_, scrollThumb_;
+		// 颜色块调色层：底板、“自定义”色轮与开合透明度；当前笔色供颜色块与自定义核心圆绘制。
+		UiShapeClass paletteSurface_;
+		UiPNGClass colorWheel_;
+		Inkeys::UI::Bar::BarAttributePanelMotion paletteMotion_;
+		COLORREF penColor_ = 0;
+		// “自定义”色块最后一次绘出的位置：调色层收起后取色器退场仍沿用原锚点。
+		EraserAttributeRect lastCustomColor_{};
 		UiValueClass width_{0}, height_{0}, viewportHeight_{0}, scroll_{0};
 		bool initialized_ = false, changed_ = false, active_ = false, previousBelow_ = false;
 		bool sideSwitch_ = false, hadOpen_ = false, requestedOpen_ = false;
@@ -691,9 +713,12 @@ public:
 	std::chrono::steady_clock::time_point ConsumeHoldWake(BarUISetClass& owner,
 		std::chrono::steady_clock::time_point now);
 	RECT Bounds() const;
-	std::array<RECT,1> PresentedRegions() const;
+	std::array<RECT,2> PresentedRegions() const;
 	Inkeys::UI::Bar::GeometryAttributePresentation PresentationSnapshot() const;
 	bool IdleFadeProtected() const noexcept { return motion_.Visible(); }
+	// 形状面板打开的取色器锚定到“自定义”色块，展开方向随形状面板；仅渲染线程调用。
+	std::optional<Inkeys::UI::Bar::EraserAttributeRect> CustomColorAnchor() const;
+	bool OpensBelow() const noexcept { return frame_.below; }
 	// 小尺寸悬停提示：当前悬停按钮的名称（无则空串）；仅渲染线程调用。
 	std::wstring HoverHintText() const;
 	bool HoverHintMotionActive() const noexcept { return motion_.Active(); }
@@ -713,6 +738,8 @@ private:
 	// 长按：输入 worker 写入，render 只读取进度；holdMutex_ 保护。
 	int holdItem_ = -1;
 	HoldProgressState holdProgress_;
+	// 每次按下开始长按计时递增：白板渲染对象只在序号变化时采用 worker 的计时，保留自己推进的淡入淡出相位。
+	std::uint64_t holdSerial_ = 0;
 	POINT holdOrigin_{};
 	bool holdRingWake_ = false, holdCommitted_ = false;
 	// 提交是否被工具状态接受；被拒（旧 revision 等）时进度环不定格满格。
@@ -730,6 +757,8 @@ private:
 	// 按下锁存命中帧对应列表的代次；由 presentationMutex_ 保护。
 	std::uint64_t pressOrderRevision_ = 0;
 	IdtAtomic<bool> pressCancelled_ = false;
+	// 颜色块调色层开合：输入 worker 写入，render 只读取；面板关闭即收起。
+	IdtAtomic<bool> paletteOpen_ = false;
 	std::chrono::steady_clock::time_point carouselDeadline_{};
 	bool carouselEnabled_ = false, carouselArmed_ = false, carouselWakeRequested_ = false;
 	unsigned carouselSides_ = 3;
@@ -1823,6 +1852,8 @@ public:
 			static_cast<double>(snapshot.indicatorBounds.right), static_cast<double>(snapshot.indicatorBounds.bottom)};
 		return PanelOwnsPoint(BarPanelId::BottomDockIndicator, frame, x, y);
 	}
+	// 形状面板“自定义”入口：与绘制属性共用同一取色器（来源标记区分锚点与可用条件），再次点击收起。
+	void ToggleGeometryColorPicker(bool below);
 
 protected:
 	void PreparePresentedButtonHits(const StateModeClass& stateMode, double frameZoom = 0);

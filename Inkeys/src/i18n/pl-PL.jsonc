@@ -1032,6 +1032,14 @@
           "PreviewDescription": "Obramowany obszar przedstawia próg w pikselach bieżącego ekranu rysowania. Zmień proporcje podglądu, aby porównać kształty. Na innym ekranie fizyczny rozmiar w centymetrach może się różnić.",
           "PreviewEstimated": "Ten szacowany próg w pikselach opiera się na bazowej powierzchni 100×100 systemowych DIP i bieżącym mnożniku. Zmień proporcje, aby porównać kształty; fizyczny rozmiar w centymetrach może się różnić.",
           "PreviewUnavailable": "Skala bieżącego ekranu rysowania jest jeszcze niedostępna, więc nie można wyświetlić przykładów powierzchni.",
+          "PreviewTestHint": "Połóż dłoń poniżej, aby przetestować obszar",
+          "TestInput": "Wejście: {}",
+          "TestAreaPixels": "Obszar: {:.0f}px²",
+          "TestAreaPhysical": "Obszar: {:.2f}cm²",
+          "TestAreaUnavailable": "Obszar niedostępny",
+          "TestStatusUnmeasured": "Połóż dłoń, aby rozpocząć test",
+          "TestStatusNotActivated": "Gumka dłoni nieaktywna",
+          "TestStatusActivated": "Gumka dłoni aktywna",
           "EnabledTools": "Dotyczy narzędzi",
           "ParallelWritingMultiTouchNote": "Włącz rysowanie wieloma palcami, w przeciwnym razie pisanie podczas wymazywania nie będzie działać.",
           "ParallelWriting": "Włącz pisanie podczas wymazywania",
@@ -1070,7 +1078,8 @@
           "MouseRight": "Prawy przycisk myszy",
           "Touch": "Dotyk",
           "PenTip": "Końcówka pióra",
-          "PenTail": "Gumka pióra"
+          "PenTail": "Gumka pióra",
+          "Unknown": "Nieznane wejście"
         },
         "Kind":
         {

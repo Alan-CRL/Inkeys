@@ -187,6 +187,10 @@ struct CommittedWorkspaceStateSnapshot
 	StateModeClass state;
 };
 CommittedWorkspaceStateSnapshot GetCommittedWorkspaceStateSnapshot();
+// 主栏实例按所属工作区读取工具（白板栏 / 桌面栏），三处主栏互不借用对方工作区的实时工具。
+// 带场景的版本供渲染帧使用：场景与工具在同一次调用里取得。
+CommittedWorkspaceStateSnapshot GetBarWorkspaceStateSnapshot(bool whiteboard);
+StateModeClass GetBarWorkspaceStateModeSnapshot(bool whiteboard);
 std::uint64_t WorkspaceTransitionFailureRevision() noexcept;
 bool RetryWorkspaceTransitionIfRevision(std::uint64_t revision) noexcept;
 bool CancelFailedWhiteboardTransitionIfRevision(std::uint64_t revision) noexcept;
@@ -305,7 +309,7 @@ Inkeys::Drawing::Draw3::SpeedEraser::InputSettings EraserPreferencesSnapshot();
 void SetGlobalEraserPreference(int baseDiameterDip = -1, int sensitivity = -1, int automatic = -1);
 void SetEraserCursorPreference(int shape = -1, int pattern = -1, int theme = -1);
 Inkeys::Drawing::Draw3::PalmEraser::Settings PalmEraserPreferencesSnapshot();
-bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options);
+bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options, bool save = true);
 bool AutomaticPenResponseAvailable() noexcept;
 int EraserWidthPreference(int entry);
 int EraserPenResponsePreference(int entry);

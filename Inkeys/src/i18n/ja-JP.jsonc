@@ -703,12 +703,12 @@
         },
         "BackgroundOpacity":
         {
-          "N": "メインバー背景の不透明度",
+          "N": "バー背景の不透明度",
           "E": "メインバー・メインボタン・ページ操作部の背景の不透明度を調整します。ポップアップパネルには影響しません。"
         },
         "ContentOpacity":
         {
-          "N": "メインバー内容の不透明度",
+          "N": "バー内容の不透明度",
           "E": "メインバー・メインボタン・ページ操作部のアイコンと文字の不透明度を調整します。"
         },
         "SettingBackdropBlur":
@@ -1032,6 +1032,14 @@
           "PreviewDescription": "枠内の面積は描画先画面のピクセルしきい値です。プレビューの縦横比を切り替えられます。別の画面では実際の大きさが異なる場合があります。",
           "PreviewEstimated": "100×100システムDIPの基準面積と現在の倍率から推定したピクセルしきい値です。プレビューの縦横比を切り替えられます。実際の大きさは異なる場合があります。",
           "PreviewUnavailable": "描画先画面のサイズ情報がまだ利用できないため、面積の例を表示できません。",
+          "PreviewTestHint": "下に手のひらを置いて面積をテストできます",
+          "TestInput": "入力：{}",
+          "TestAreaPixels": "面積：{:.0f}px²",
+          "TestAreaPhysical": "面積：{:.2f}cm²",
+          "TestAreaUnavailable": "面積を取得できません",
+          "TestStatusUnmeasured": "手のひらを置いてテストを開始",
+          "TestStatusNotActivated": "手のひら消しゴムは未起動",
+          "TestStatusActivated": "手のひら消しゴムが起動しました",
           "EnabledTools": "対象ツール",
           "ParallelWritingMultiTouchNote": "複数指での描画を有効にしてください。無効の場合、書きながら消す機能は使えません。",
           "ParallelWriting": "消去と描画を同時に行う",
@@ -1070,7 +1078,8 @@
           "MouseRight": "マウス右ボタン",
           "Touch": "タッチ",
           "PenTip": "ペン先",
-          "PenTail": "ペン後端"
+          "PenTail": "ペン後端",
+          "Unknown": "不明な入力"
         },
         "Kind":
         {

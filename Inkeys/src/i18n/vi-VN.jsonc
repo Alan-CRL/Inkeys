@@ -1032,6 +1032,14 @@
           "PreviewDescription": "Vùng trong viền biểu thị ngưỡng điểm ảnh của màn hình vẽ hiện tại. Đổi tỷ lệ xem trước để xem các hình dạng khác. Kích thước vật lý có thể khác trên màn hình khác.",
           "PreviewEstimated": "Ngưỡng điểm ảnh ước lượng này dùng diện tích cơ sở 100×100 DIP hệ thống và tỷ lệ hiện tại. Chọn tỷ lệ để đổi hình dạng; kích thước vật lý có thể khác.",
           "PreviewUnavailable": "Chưa có thước đo của màn hình vẽ hiện tại nên chưa thể hiển thị ví dụ diện tích.",
+          "PreviewTestHint": "Đặt lòng bàn tay bên dưới để kiểm tra diện tích",
+          "TestInput": "Đầu vào: {}",
+          "TestAreaPixels": "Diện tích: {:.0f}px²",
+          "TestAreaPhysical": "Diện tích: {:.2f}cm²",
+          "TestAreaUnavailable": "Không có diện tích",
+          "TestStatusUnmeasured": "Đặt lòng bàn tay để bắt đầu kiểm tra",
+          "TestStatusNotActivated": "Tẩy lòng bàn tay chưa kích hoạt",
+          "TestStatusActivated": "Tẩy lòng bàn tay đã kích hoạt",
           "EnabledTools": "Công cụ áp dụng",
           "ParallelWritingMultiTouchNote": "Hãy bật vẽ nhiều ngón, nếu không tính năng vừa xóa vừa viết sẽ không hoạt động.",
           "ParallelWriting": "Bật vừa viết vừa tẩy",
@@ -1070,7 +1078,8 @@
           "MouseRight": "Nút chuột phải",
           "Touch": "Cảm ứng",
           "PenTip": "Đầu bút",
-          "PenTail": "Đuôi bút"
+          "PenTail": "Đuôi bút",
+          "Unknown": "Đầu vào không xác định"
         },
         "Kind":
         {

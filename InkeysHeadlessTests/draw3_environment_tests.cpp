@@ -793,6 +793,40 @@ namespace
 			cursor.committedRevision > previous && table.Committed(cursor.kind).tiles.front().bounds.left == 35;
 	}
 
+	bool ShapeEditorManualDamageUsesLocalPlan()
+	{
+		using namespace Layers;
+		LayerTable table;
+		auto& shape = table.Ensure(LayerKind::ShapeEditor);
+		const RECT bounds{30, 10, 100, 70};
+		shape.tiles.push_back({bounds, {80, 64}});
+		const auto apply = [](const auto&, bool) { return true; };
+		const auto submit = [&](bool accept) { return table.Submit(apply, [=] { return accept; }); };
+		const auto checkDamage = [&](std::optional<RECT> carry, bool hidden, RECT expected, bool localRaster = true) {
+			ManualDamage damage{{0, 0, 200, 200}};
+			table.AddChangedBounds(damage, hidden, [=](size_t, size_t) { return localRaster; }, carry);
+			return damage.count == 1 && EqualRect(&damage.rects[0], &expected);
+		};
+		if (submit(true) != SubmitResult::Accepted) return false;
+		auto& tile = shape.tiles.front();
+		tile.redraw = tile.partial = true;
+		tile.damage = {8, 6, 12, 11};
+		if (!checkDamage(RECT{}, false, {38, 16, 42, 21}) ||
+			!checkDamage(RECT{4, 5, 7, 8}, false, {34, 15, 42, 21}) ||
+			!checkDamage(RECT{4, 5, 7, 8}, false, bounds, false) ||
+			!checkDamage(std::nullopt, false, bounds) || !checkDamage(RECT{}, true, bounds))
+			return false;
+		tile.damage = {};
+		if (!checkDamage(RECT{4, 5, 7, 8}, false, {34, 15, 37, 18})) return false;
+		tile.damage = {8, 6, 12, 11};
+		if (submit(false) != SubmitResult::Retry || !checkDamage(RECT{}, false, bounds) ||
+			submit(true) != SubmitResult::Accepted)
+			return false;
+		tile.redraw = true;
+		OffsetRect(&tile.bounds, 2, 0);
+		return checkDamage(RECT{}, false, {30, 10, 102, 70});
+	}
+
 	bool ManualDamageRectangleLimit()
 	{
 		using namespace Layers;
@@ -1769,6 +1803,7 @@ int RunDraw3EnvironmentTests()
 	if (!LayerTableFollowsTargetSession()) { std::fputs("FAIL LayerTableFollowsTargetSession\n", stderr); ++failures; }
 	if (!LayerBatchPublishesOnlyOnAcceptance()) { std::fputs("FAIL LayerBatchPublishesOnlyOnAcceptance\n", stderr); ++failures; }
 	if (!LayerFinalFrameRequiresAcceptance()) { std::fputs("FAIL LayerFinalFrameRequiresAcceptance\n", stderr); ++failures; }
+	if (!ShapeEditorManualDamageUsesLocalPlan()) { std::fputs("FAIL ShapeEditorManualDamageUsesLocalPlan\n", stderr); ++failures; }
 	if (!ManualLayerDamageAndPublication()) { std::fputs("FAIL ManualLayerDamageAndPublication\n", stderr); ++failures; }
 	if (!ManualDamageRectangleLimit()) { std::fputs("FAIL ManualDamageRectangleLimit\n", stderr); ++failures; }
 	if (!ManualCleanCanvasLifetime()) { std::fputs("FAIL ManualCleanCanvasLifetime\n", stderr); ++failures; }
