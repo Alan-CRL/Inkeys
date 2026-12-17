@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 208
+- **Total Sessions**: 211
 - **Last Active**: 2026-12-17
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1057 | Active |
+| `journal-3.md` | ~1087 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 211 | 2026-12-17 | 白板控件层置顶与脏区合成 | `56da8ff00` | `refactoring/draw` |
 | 208 | 2026-12-17 | PPT long-press: owner yields the View; device options | `64c1c297`, `ec4da35d`, `0f1e7b46`, `8e3c5ed2`, `e253545c` | `refactoring/draw` |
 | 207 | 2026-12-16 | PPT long-press View.Next stall A/B/v2 experiment | `e70c84bc8`, `c5399a9ea` | `refactoring/draw` |
 | 206 | 2026-12-16 | PPT long-press self-release fix | `0e234f9f1`, `879fde89c`, `eeb064411` | `refactoring/draw` |

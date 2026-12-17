@@ -1055,3 +1055,33 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Next Steps
 
 - Fix the three deferred PptCOM races with the next PptCOM improvement
+
+
+## Session 211: 白板控件层置顶与脏区合成
+<!-- trellis-session: v=2 fp=1f6c56793e816508 -->
+
+**Date**: 2026-12-17
+**Task**: 白板控件层置顶与脏区合成
+**Branch**: `refactoring/draw`
+
+### Summary
+
+白板 DComp 与手动合成统一按形状编辑、画布光标、控件的顺序绘制，保留层索引及桌面行为。
+
+### Main Changes
+
+- 补充层序、半透明控件局部刷新、光标移动及延迟隐藏的回归用例，更新相关规范。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `56da8ff00` | fix(draw3): keep whiteboard controls above canvas cursors |
+
+### Testing
+
+- [OK] Debug ARM64 完整解决方案构建通过，58 个警告、0 个错误。无窗口测试和 git diff --check 通过。未运行需创建窗口的呈现自检。
+
+### Status
+
+[OK] **Completed**
