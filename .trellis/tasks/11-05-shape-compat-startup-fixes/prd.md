@@ -22,3 +22,7 @@
 - [x] `Inkeys.exe --draw3-shape-core-test`（Shape.EditHistory 冷页历史用例）新增孤儿笔迹恢复与损坏拒绝用例并通过；`--draw3-whiteboard-storage-test` 通过。
 - [x] Debug|ARM64 完整构建成功。
 - [x] 保留原文件编码/BOM/CRLF；提交在 feature/shape 子分支，不 push。
+
+## 收尾
+
+- 2026-12-17：验收项已全部勾选、代码已提交，用户要求归档（原话：“3 个可直接归档的现在归档”）。尚未做的实机项转入中期重构最终集成实机清单。

@@ -31,3 +31,7 @@
 ## 第八轮实施验收完成
 
 2.66s时序、600ms完整停顿、遮罩下真实首帧/动态字形准备、完全不透明CPU/提交快路径及精确门禁Solid省填充已实施。完整Debug|ARM64、--no-window、真实WARP精确RGBA/配对性能和必要原生cold+3warm/小窗检查通过；最终测量及限制见 [research/entry-performance-validation.md](research/entry-performance-validation.md)。本轮无Computer Use、commit或push；人工观感、Win7和真实设备失效保留为后续验收，任务状态继续in_progress。
+
+## 收尾
+
+- 2026-12-17：验收项已全部勾选、代码已提交，用户要求归档（原话：“3 个可直接归档的现在归档”）。尚未做的实机项转入中期重构最终集成实机清单。
