@@ -1174,3 +1174,29 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 214: 优化软件版本概览与更新进度展示
+<!-- trellis-session: v=2 fp=fe2934636416ad42 -->
+
+**Date**: 2026-12-18
+**Task**: 优化软件版本概览与更新进度展示
+**Branch**: `refactoring/draw`
+
+### Summary
+
+软件版本页突出主版本并按需显示后缀和日期，分离版本比较与更新进度，保留目标通道选择上方的独立信息块。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b8d418be7` | feat(settings): 优化软件版本概览与更新进度展示 |
+
+### Testing
+
+- [OK] Debug ARM64 完整解决方案构建、全量无窗口测试、设置行专项及国际化检查通过。未启动交互式 GUI 或实际安装更新。
+
+### Status
+
+[OK] **Completed**
