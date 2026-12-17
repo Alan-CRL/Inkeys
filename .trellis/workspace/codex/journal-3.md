@@ -950,3 +950,31 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 210: 手掌橡皮触摸面积测试与反馈
+<!-- trellis-session: v=2 fp=794c2710a8ca65e0 -->
+
+**Date**: 2026-12-17
+**Task**: 手掌橡皮触摸面积测试与反馈
+**Branch**: `feature/touch-reflection`
+
+### Summary
+
+完成手掌橡皮测量子窗口、滚动与动画过渡、深浅主题反馈和阈值实时预览。用户实机验收通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `45effdb8f` | feat(setting): add palm eraser touch feedback in an isolated native child window |
+| `32ec70c65` | fix(setting): keep palm test feedback in sync with scrolling, theme and threshold |
+
+### Testing
+
+- [OK] Debug ARM64 完整构建、指针测试、测量子窗口自检及橡皮专项通过，覆盖 216 项布局和 2053 项手掌策略。
+- [OK] 用户实机复测未发现问题。
+
+### Status
+
+[OK] **Completed**
