@@ -1021,3 +1021,37 @@ Three device runs on a 30+ step animation slide located the occasional 0.2-1.1 s
 ### Status
 
 [OK] **Completed**
+
+
+## Session 208: PPT long-press: owner yields the View; device options
+<!-- trellis-session: v=2 fp=69adca9b64fce184 -->
+
+**Date**: 2026-12-17
+**Task**: PPT long-press: owner yields the View; device options
+**Branch**: `refactoring/draw`
+
+### Summary
+
+Removed long-press View.Next stalls (owner yields View, post-Next page reads, single pending slot); added per-device long-press options; archived the task; deferred races recorded in 12-17-pptcom-exit-generation-races
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `64c1c297` | fix(ppt): stop long-press View.Next stalls by keeping the owner off the View |
+| `ec4da35d` | docs(spec): document continuous long-press paging and the dynamic ruling |
+| `0f1e7b46` | chore(task): record the PPT long-press owner-yield task |
+| `8e3c5ed2` | feat(ppt): choose which input devices may long-press the page buttons |
+| `e253545c` | chore(task): archive 12-16-ppt-longpress-owner-yield |
+
+### Testing
+
+- [OK] Managed tests PASS; InkeysRepo.sln Debug|ARM64 EXIT=0; InkeysHeadlessTests --no-window exit 0; device tests passed (events on/off, animated slides)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Fix the three deferred PptCOM races with the next PptCOM improvement
