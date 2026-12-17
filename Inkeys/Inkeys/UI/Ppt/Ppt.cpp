@@ -124,6 +124,9 @@ namespace Inkeys::UI::Ppt
 				state.presentationVisible = topmostRefresh.presentationVisible;
 				state.longPressEnabled =
 					Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress;
+				state.longPressMouse = Inkeys::config.PlugIn.PPTHelper.Tentative.PageButtonLongPressMouse;
+				state.longPressTouch = Inkeys::config.PlugIn.PPTHelper.Tentative.PageButtonLongPressTouch;
+				state.longPressPen = Inkeys::config.PlugIn.PPTHelper.Tentative.PageButtonLongPressPen;
 				state.idleFadeSeconds = Inkeys::config.PlugIn.PPTHelper.IdleFadeSeconds;
 				state.idleFadeBottomPair = Inkeys::config.PlugIn.PPTHelper.IdleFadeBottomPair;
 				state.idleFadeMiddlePair = Inkeys::config.PlugIn.PPTHelper.IdleFadeMiddlePair;

@@ -292,6 +292,8 @@ namespace Inkeys::UI::PageControl
 			std::uint64_t pointerGeneration = 0;
 			PptPointerRegion dragRegion = PptPointerRegion::Background;
 			bool pressedNext = false;
+			// 本次按压的输入设备，长按计时期间按它复核设备开关。
+			bool pressedPen = false, pressedTouch = false;
 			POINT dragStartScreen{};
 			PptLayoutState dragStartLayout{};
 			PptLayoutState feasibleLayout{};
@@ -3217,8 +3219,10 @@ namespace Inkeys::UI::PageControl
 							ResolvePptDirectionAction(
 								invokeNext, ppt.currentPage, ppt.totalPage));
 						const auto pressPolicy = ResolvePptDirectionPressPolicy(
-							committed.mode, ppt.longPressEnabled, repeatable);
+							committed.mode, IsPptLongPressEnabledFor(ppt, event.pen, event.touch), repeatable);
 						invokeDirectionOnDown = pressPolicy.invokeOnPointerDown;
+						state.pressedPen = event.pen;
+						state.pressedTouch = event.touch;
 						if (ShouldKeepPptLongPressTracking(
 							pressPolicy.trackLongPress, state.pointerActive, true))
 						{
@@ -3406,7 +3410,7 @@ namespace Inkeys::UI::PageControl
 			if(index>=surfaces.size())return std::chrono::steady_clock::time_point::max();
 			auto& state=surfaces[index];const auto input=InputSnapshot(index);
 			const auto ppt = Snapshot();
-			const bool enabled=input.visible&&!input.locked&&ResolvePptDirectionPressPolicy(input.mode,ppt.longPressEnabled).trackLongPress
+			const bool enabled=input.visible&&!input.locked&&ResolvePptDirectionPressPolicy(input.mode,IsPptLongPressEnabledFor(ppt,state.pressedPen,state.pressedTouch)).trackLongPress
 				&&ppt.presentationVisible&&!ppt.whiteboardCovered&&!::WhiteboardSwitching()
 				&&(!state.pressedWorkspaceEpoch || state.pressedWorkspaceEpoch == PptInputWorkspaceEpoch())
 				&&state.pressedPptSession==ppt.layout.session&&state.pressedPptLayoutEpoch==ppt.layout.epoch

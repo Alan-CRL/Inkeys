@@ -854,7 +854,10 @@ GROUP(UI, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, BottomSideMiddleWidgetScale, 1.0) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, MiddleSideBothWidgetScale, 1.0) \
 			GROUP(Tentative, \
-				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnablePageButtonLongPress, false) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnablePageButtonLongPress, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PageButtonLongPressMouse, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PageButtonLongPressTouch, false) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PageButtonLongPressPen, true) \
 			) \
 		) \
 		GROUP(SuperTop, \

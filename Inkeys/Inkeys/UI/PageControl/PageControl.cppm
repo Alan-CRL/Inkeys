@@ -622,6 +622,8 @@ export namespace Inkeys::UI::PageControl
 		bool numericPageOverride = false;
 		int displayedCurrentPage = -1, displayedTotalPage = -1;
 		bool longPressEnabled = false;
+		// 长按按输入设备单独开关；总开关 longPressEnabled 关闭时不起作用。
+		bool longPressMouse = true, longPressTouch = false, longPressPen = true;
 		// 闲置淡化时长（秒），0 表示关闭；来自 PPTHelper.IdleFadeSeconds 的发布快照。
 		int idleFadeSeconds = 0;
 		bool idleFadeBottomPair = true, idleFadeMiddlePair = true, idleFadeMainBar = false;
@@ -634,6 +636,12 @@ export namespace Inkeys::UI::PageControl
 		// 主栏已落地的小尺寸档位：翻页控件外框短边 42.5，箭头 1×1、页码 2×1。
 		bool compactSize = false;
 	};
+
+	// 按下时的输入设备决定这次按压能否长按：笔优先于触摸判断，其余按鼠标处理。
+	[[nodiscard]] constexpr bool IsPptLongPressEnabledFor(const PptState& state, bool pen, bool touch) noexcept
+	{
+		return state.longPressEnabled && (pen ? state.longPressPen : touch ? state.longPressTouch : state.longPressMouse);
+	}
 
 	// 闲置背景/内容在渲染通道分别取上限，显隐透明度与命中始终独立。
 	inline constexpr double PptIdleFadeOutSeconds = 0.5;
@@ -935,6 +943,9 @@ export namespace Inkeys::UI::PageControl
 			&& left.displayedCurrentPage == right.displayedCurrentPage
 			&& left.displayedTotalPage == right.displayedTotalPage
 			&& left.longPressEnabled == right.longPressEnabled
+			&& left.longPressMouse == right.longPressMouse
+			&& left.longPressTouch == right.longPressTouch
+			&& left.longPressPen == right.longPressPen
 			&& left.idleFadeSeconds == right.idleFadeSeconds
 			&& left.idleFadeBottomPair == right.idleFadeBottomPair
 			&& left.idleFadeMiddlePair == right.idleFadeMiddlePair

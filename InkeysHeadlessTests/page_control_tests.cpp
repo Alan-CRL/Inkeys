@@ -1588,6 +1588,13 @@ namespace
 		PptContinuousPress atEnd{ 3 };
 		Check(!atEnd.Dispatch(3, ResolvePptDirectionAction(true, -1, 5)) && atEnd.Retire(3) == 0,
 			"repeat at EndShow does not dispatch");
+		PptState devices;
+		devices.longPressEnabled = true;
+		Check(IsPptLongPressEnabledFor(devices, false, false) && IsPptLongPressEnabledFor(devices, true, true) &&
+			!IsPptLongPressEnabledFor(devices, false, true), "long press defaults to mouse and pen but not touch");
+		devices.longPressEnabled = false;
+		Check(!IsPptLongPressEnabledFor(devices, false, false) && !IsPptLongPressEnabledFor(devices, true, false),
+			"master switch off disables long press for every device");
 		const auto defaultTiming = ResolvePptKeyboardRepeatTiming(
 			PptKeyboardDelayFallback, PptKeyboardSpeedFallback);
 		const auto slowTiming = ResolvePptKeyboardRepeatTiming(0, 0);

@@ -4139,15 +4139,31 @@ SettingSessionCoroutine RunSettingSession()
 							Inkeys::config.PlugIn.PPTHelper.AutoTakeOverExpand = autoTakeOverExpand;
 							QueueConfigWrite();
 						}
-						bool enableLongPress =
-							Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress;
-						renderToggleCard("##ppt-long-press",
+						// \u957f\u6309\u6309\u8f93\u5165\u8bbe\u5907\u5355\u72ec\u5f00\u5173\uff0c\u8bbe\u5907\u9879\u5185\u8054\u5728\u603b\u5f00\u5173\u4e0b\u65b9\uff1b\u603b\u5f00\u5173\u5173\u95ed\u65f6\u968f\u6761\u4ef6\u52a8\u753b\u6536\u8d77\uff0c\u5404\u9879\u4fdd\u7559\u9009\u62e9\u3002
+						auto& longPressConfig = Inkeys::config.PlugIn.PPTHelper.Tentative;
+						bool enableLongPress = longPressConfig.EnablePageButtonLongPress;
+						bool longPressMouse = longPressConfig.PageButtonLongPressMouse;
+						bool longPressTouch = longPressConfig.PageButtonLongPressTouch;
+						bool longPressPen = longPressConfig.PageButtonLongPressPen;
+						bool longPressMouseChanged = false, longPressTouchChanged = false, longPressPenChanged = false;
+						// \u8bbe\u5907\u540d\u79f0\u6cbf\u7528\u5b9e\u65f6\u7b14\u950b\u7684\u540c\u540d\u6587\u6848\u3002
+						const auto& deviceKeys = I18nKey.SettingsUI.Draw.General.LiveTaper;
+						const auto longPressDevices = Design::InlineCheckboxes("##ppt-long-press-devices", {
+							{ IA(deviceKeys.Mouse), &longPressMouse, &longPressMouseChanged },
+							{ IA(deviceKeys.Touch), &longPressTouch, &longPressTouchChanged },
+							{ IA(deviceKeys.Pen), &longPressPen, &longPressPenChanged } },
+							"##ppt-long-press-devices-visibility", enableLongPress);
+						const bool longPressToggled = Design::ToggleRow("##ppt-long-press",
 							IA(I18nKey.SettingsUI.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress).c_str(),
-							nullptr, "\uec8a", enableLongPress, [&](bool value)
-							{
-								Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress = value;
-								QueueConfigWrite();
-							});
+							nullptr, "\uec8a", enableLongPress, nullptr, &longPressDevices);
+						if (longPressToggled || longPressMouseChanged || longPressTouchChanged || longPressPenChanged)
+						{
+							longPressConfig.EnablePageButtonLongPress = enableLongPress;
+							longPressConfig.PageButtonLongPressMouse = longPressMouse;
+							longPressConfig.PageButtonLongPressTouch = longPressTouch;
+							longPressConfig.PageButtonLongPressPen = longPressPen;
+							QueueConfigWrite();
+						}
 					}
 					if (destination.section == Design::Section::DesktopShortcuts)
 					{
