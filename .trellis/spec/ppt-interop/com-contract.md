@@ -56,6 +56,7 @@ JSON schema version 1 恰含 `schemaVersion/provider/status/fullName/presentatio
 - owner 替换或释放该放映窗口 root 时必须持同一把 `rootGate`：`FullCleanup` 的 root 释放与字段清空、Observe 的 Count=0 退役、换窗安装；锁内只做纯值提交、字段赋值与释放。Observe 的两处提交把 `ObserveWindow`（场次推进）与窗口清空/替换放在**同一次** `rootGate` 内，保证直连锁内复核通过时窗口一定属于该场次。锁顺序固定为 `rootGate` → 会话缓存 gate（直连与 owner 提交相同），事件回调只取会话 gate，`FullCleanup` 先失效 binding 再取 `rootGate`；不得在持会话 gate 时再取 `rootGate`。owner 自身的观察读取不加锁（业务线程与 owner 均为 MTA，同一 RCW 并发调用由 Office 端串行；不得把业务线程改为 STA）。直连卡在 Office 调用时，owner 清理随之等待，同一业务队列的后续命令也会等待，与 owner 自身卡在 Office 调用中的暴露相同，不能用本地超时撤销。ExitShow、ExitAnnotation、View、Activate 仍只经 owner 邮箱。
 - `【直接确认】`（2026-12-16 三轮实测）Office 播放动画时，owner 的任何调用（观察、描述符、ROT、批注）只要与直连 `View.Next` 同时进行，都可能把这次 `Next` 拖到 0.2–1.1 s。`Next` 开始时 owner 空闲：0/132 次超过 200 ms；owner 有调用在进行：22/406 次超过 200 ms。只去掉每步观察无效；owner 完全静默可消除停顿，但当前实现下每步 `Next` 升至约 54 ms，页面确认也会推迟。新增连续翻页期间的 owner 调用前须评估这一影响。数据见归档任务 `12-16-ppt-longpress-next-stall-experiment` 的 `research/experiment-result.md`。
 - 常规文稿/页/拓扑属性、集合和命令必须由生产 C# `dynamic` 访问；字符串 accessor 只是测试/分派边界，不能以 `InvokeMember` 充当 dynamic。只有逐成员有证据说明 dynamic 无法实现的能力才允许包装例外；busy 不触发另一访问方式重复执行有副作用命令。
+- `【直接确认】`（2026-12-16 用户裁定）**为什么用 dynamic**：dynamic 是为 COM 注册损坏、PIA 类型化接口/反射无法使用时准备的，COM 完好时同样适用。目前即使 COM 损坏，也拿不到事件绑定与 HWND，所以这条后备路径并不完整。已知代价：dynamic 读 View 与直连 `View.Next` 并发时，会引发停顿（见上方 2026-12-16 实测条及任务 `12-16-ppt-longpress-owner-yield` 的 `research/slowdown-experiment.md`）。**近期不把 dynamic 换成反射或类型化访问**；等将来 PPT COM 插件化、多线程化以后，再同时提供 dynamic 与 interop（类型化/反射）两种访问方式。
 - **HWND 标量例外**：用户确认历史测试中 dynamic 无法取得 HWND，PIA 元数据亦标为 FRestricted；沿用借用的类型接口标量读取，不要求普通 dynamic 前置重试。包装不可用时仅用有文稿/COM绑定进程与放映窗口关联证据的 Win32 后备；标题唯一或前台窗口不足以证明身份。借用窗口 RCW 不额外释放；未知窗口不阻断已确认COM场次的对象定向基础控制。
 - application、active presentation 和 slide-show window 由 service owner 长期持有，reader/类型标量包装只借用，reader 不释放。`View`、`View.Slide`、`Slides` 及每个 `Slides.Item(i)` 是本次获取的 temporary；必须在 `finally` 按子到父每次恰好 `ReleaseComObject` 一次，不得 `foreach`、链式 COM 属性或 temporary `FinalReleaseComObject`。
 - 禁止通过 `xx.yy.zz` 跨过中间 COM 对象；必须分别取得具名 `a = xx.yy`、`b = a.zz`，并在 `finally` 中先释放 b 再释放 a。不能因访问最终为标量就省略中间对象的显式释放。
@@ -282,6 +283,88 @@ Bad：日志为读取对象名称而触发 COM、使用强引用字典保活 RCW
 IntPtr identity = Marshal.GetIUnknownForObject(value);
 // Correct：只记录已经返回的对象，不再向 Office 获取对象或属性。
 PptComDiagnostics.Acquired(value, "get:View");
+```
+
+## Scenario: 长按连续翻页时 owner 让出 View（`IPptCOMNavigation`，2026-12-17）
+
+### 1. Scope / Trigger
+
+- PageControl 长按重复翻页时，owner 用 dynamic 读 View，与直连 `View.Next` 并发，会让 `Next` 卡 0.2–1.1 s（见上方 2026-12-16 实测条）。连续按压期间 owner 不访问 View，由翻页线程在 `Next` 之后顺序读页。这是跨 C#/C++ 的接口变更，native 侧见 [native-session-ui3.md](native-session-ui3.md) 同日条目。来源任务 `12-16-ppt-longpress-owner-yield`。
+
+### 2. Signatures
+
+- 独立扩展接口，IUnknown，通过 QueryInterface 取得（reg-free manifest 只声明 `clrClass`），IID `FD496327-D7D8-48D4-89A9-75F020BAA518`：
+
+```csharp
+int  BeginContinuousNavigation(long showSessionRevision, long bindingRevision, long pressId);
+int  NavigateContinuous(long showSessionRevision, long bindingRevision, long pressId, bool next, bool readPage);
+void EndContinuousNavigation(long pressId);
+```
+
+- `#import` 生成：`long BeginContinuousNavigation(__int64, __int64, __int64)`、`long NavigateContinuous(__int64, __int64, __int64, VARIANT_BOOL, VARIANT_BOOL)`、`HRESULT EndContinuousNavigation(__int64)`。
+- `IPptCOMSessionState` 状态 JSON 新增第 8 个字段 `continuousSettledPressId`（单调不减）。native 解析器接受 7 或 8 个字段，旧 DLL 仍发 7 个。
+
+### 3. Contracts
+
+- 返回码：1 表示已调用 Office；0 表示场次、绑定或按压不匹配，或正在排空；-1 表示异常；-2 只出现在 Begin，表示 owner 的在途 View 读取超过 100 ms 仍未结束（准入屏障 `AdmissionWaitMilliseconds`）。
+- 准入状态机 Idle / Active / Draining 由叶子锁 `viewAdmissionGate` 保护。锁序为 `rootGate` → 会话 gate → `viewAdmissionGate`；持准入锁时不调 COM，也不取 `rootGate`。
+- owner 的每一次 View 访问（`ObserveBoundShow` 的 View 块、描述符刷新、批注刷新）都必须经 `TryEnterOwnerView` / `ExitOwnerView`。非 Idle 时改走让路分支（`ObserveWithoutView`、描述符与批注让路），非 View 读取照常进行。
+- 结束与清除：
+  - `EndContinuousNavigation` 或新按压到来时进入 Draining，在途翻页归零后回到 Idle；
+  - Active 且没有在途翻页时，1 s 无活动自动排空；
+  - 邮箱里的显式 owner 命令先排空再执行（`TryEnterOwnerCommand`）；
+  - 场次或绑定变化时清除。
+  回到 Idle 后，owner 补做一次完整观察，并发布 `continuousSettledPressId`。
+- 跨页读页：`NavigateContinuous` 在 `rootGate` 内、`Next` 返回后，顺序读 `View.Slide` → `SlideIndex` / `SlideID`（具名 temporary，在 finally 中释放）。
+  - 事件可信时，以“上次读页以来收到过 2013”作为读页条件。实测 2013 在 `Next` 返回后约 0.3 ms 才到，所以通常在下一拍读页，读到的就是上一步跨页后的页。
+  - 事件不可信时，按 native 每次传入的 `readPage` 决定，C# 不保存这个标志。
+  - 读到的样本放进交接槽，由 owner 用 `PublishContinuousPage` 提交。**偏旧的值不丢弃**（用户裁定），只在场次、绑定或按压变化时丢弃。读失败时不记录序号，下一拍重试。
+- 不改变 dynamic 访问（用户裁定）。直连仍持 `rootGate`。旧 DLL 没有这个接口时，native 完全退回原有行为。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| `pressId ≤ 0`、停止中、owner 命令执行中、Draining | Begin 返回 0 |
+| owner View 读取超过 100 ms 未结束 | Begin 返回 -2，native 在下一次重复时重试 |
+| 场次或绑定不匹配、按压不是当前按压 | Navigate 返回 0，native 结束本次按压 |
+| Office 抛出异常 | 返回 -1，native 结束本次按压 |
+| 旧按压的 End 丢失，新按压 Begin | 先排空旧按压；仍有在途调用时，本拍跳过 |
+| 读页期间换场或换绑定 | 丢弃样本，不发布 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：在 30 多步动画的幻灯片上按住“下一页”，连续模式内 321 次翻页没有一次超过 100 ms（修复前约 3.5% 的步骤卡 0.2–1.1 s）。事件可用时每次跨页都读页；不可用时约 330 ms 读一次。
+- Base：旧 DLL 的 QueryInterface 失败，重复请求照旧走 `NextSlideShow`，忙时丢弃。
+- Bad：
+  - 在 2013 回调里读页：回调在换页前触发，读到的是旧页，而且与 `Next` 并发。
+  - “观察代次一变就丢弃读数”：实测约 90% 的读数因此被丢掉。
+
+### 6. Tests Required
+
+- `PptCOM.Tests`：
+  - 进入与排空；1 s 超时只在没有在途翻页时触发；Begin 屏障返回 -2；
+  - 交接槽遇到新代次不丢弃，且不跨按压提交；
+  - `Next` 返回后才到的 2013 会让下一拍读页；
+  - 状态 JSON 为 8 个字段。
+- `InkeysHeadlessTests --ppt-session-only`：分别解析 7 个和 8 个字段，以及托管侧 8 字段的原样包络。
+- 实机：在动画页上按住翻页，回调可用与不可用两种情况下，`Next` 超过 100 ms 都为 0。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```csharp
+// 连续按压期间 owner 照常读 View：与直连 Next 并发，动画中会卡住 Next。
+object view = presentationAccessor.GetProperty(window, "View");
+```
+
+#### Correct
+
+```csharp
+if (!TryEnterOwnerView(out catchUpPressId)) { ObserveWithoutView(stamp, presentation, window, total); return; } // 让路：只读非 View 对象
+try { /* 取得具名 View temporary，读完在 finally 中释放 */ }
+finally { ExitOwnerView(); }
 ```
 
 ## 调查结论与后续架构边界

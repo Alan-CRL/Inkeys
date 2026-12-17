@@ -405,3 +405,93 @@ Correct：淡出冻结最后可见内容；交接期 switching 只作输入门�
 ## 界面尺寸模式（小尺寸）
 
 - 小尺寸（`SizeMode=1`）翻页：PPT 控件 160×42.5（竖向转置），白板控件 155/192.5×42.5；页码封顶 999，不显示状态词；根外框按 lround 取整；拖动直移要求已提交像素的档位一致且布局已落定。详见 native-desktop/rendering-and-ui.md「UI3 界面尺寸模式」。
+
+## Scenario: 长按按压令牌、单个待发槽与墨迹门（2026-12-17）
+
+### 1. Scope / Trigger
+
+- PageControl 长按重复翻页改走 `IPptCOMNavigation`，托管侧合同见 [com-contract.md](com-contract.md) 同日条目。native 负责三件事：按压身份、业务队列的节奏、长按期间的墨迹与页码显示。来源任务 `12-16-ppt-longpress-owner-yield`。
+
+### 2. Signatures
+
+- PageControl `PptCallbacks`：
+  - `repeatPage(bool next, uint64 pressId, const PptSessionToken&, uint64 inputWorkspaceEpoch)`
+  - `endContinuousPress(uint64 pressId)`
+  - 由 `UI::Ppt::BusinessCallbacks` 接到 `IdtPlug-in.cpp` 的 `QueuePptRepeat` / `RetireContinuousPress`。
+- `IdtPlug-in.cpp`：`QueuePptRepeat`、`RetireContinuousPress`、`QueueContinuousEnd`（轻量 `EndContinuous` 命令）、`DispatchPptRepeat`（每次调用前 QueryInterface）、`CompletePptPageCommand`。
+- `Business` 纯值 helper：
+  - `PptRepeatSlot<Request>`（`Submit` / `Take`）、`MatchesPptRepeatPress`、`MatchesPptRepeatContext`（`PptSessionToken.h`）；
+  - `ShouldReadContinuousPptPage`、`MatchesContinuousPptInkSession`、`ShouldOpenContinuousPptInkGate`（`PptSession.h`）。
+
+### 3. Contracts
+
+- **按压令牌**：`pressId` 单调递增，第一个被派发的重复请求进入连续模式。重复请求的方向在入队时就固定为 Next 或 Previous，**绝不变成 EndShow**。
+- **统一结束**：松手、失败、换场、EndShow / ViewShow 都走 `RetireContinuousPress(pressId)`。它只对当前按压生效，负责清空待发槽，并入队 `EndContinuous`（不占翻页槽，也不占退出确认门）。进入连续模式后，任何失败都结束本次按压，不再退回旧路径。
+- **派发前复核**：每次调用 PptCOM 之前（包括 Begin 返回之后），都要复核按压、会话令牌、工作区代次、服务代次和停止状态。
+- **单个待发槽**：
+  - 只对已进入连续模式（Begin 返回 1）的重复请求生效。
+  - 有页命令未完成时，请求停入槽中；同一按压、同一方向的新请求覆盖旧值。记 `native-defer`，结果为 `parked` 或 `overwritten`。
+  - 页命令完成时，`CompletePptPageCommand` 在“连续按压锁 → 业务队列锁”内原子取出槽中请求，复核后补发，并保持 outstanding；复核不过就清掉 outstanding。
+  - 结束按压时清槽，记 `native-discard`，原因为 `defer-cancelled`、`defer-stale` 或 `defer-shutdown`。
+  - `navigationEpoch` 在真正入队时才分配；前台上下文沿用这条请求自己捕获的值。
+  - 单击、尚未进入连续模式的按压、旧 DLL 仍是“忙时丢弃”。
+- **锁序**：`pptContinuousMutex` → `pptUiBusinessMutex` → `pptSessionMutex` / `workspaceHandoffMutex`（后两者是叶子锁）。持 `pptUiBusinessMutex` 时不得再取 `pptContinuousMutex`，锁内也不写日志。
+- **读页节奏**：事件不可信时，native 用 `ShouldReadContinuousPptPage` 决定是否给 `readPage`（距上次准许读页至少 300 ms）。事件可信时，托管侧忽略这个标志。
+- **墨迹门**（用户裁定）：
+  - 进入连续模式就关闭书写。`pptContinuousInkGate` 按 localSession、服务代次、放映代次和绑定匹配，不比较 HWND。
+  - 显示照常跟随翻页：Draw3 切到每一页，并显示该页已有的墨迹。
+  - 门关闭期间，页码标签走 `PageStateMode::BasicControl`，不用 `Pending`（`Pending` 会一直显示“等待”）。
+  - 状态 JSON 的 `continuousSettledPressId >= pressId` 之后才重开，即松手后页面重新确认完成，才恢复书写。
+  - `AcknowledgePptPageUi` 只读原子 `pptContinuousInkSession`，不取 `pptContinuousMutex`。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| Begin 返回 -2 | 本拍不翻页，下一次重复时重试 |
+| Begin 返回其他非 1 的值 | 标记为 legacy，本次按压走旧路径 |
+| 已进入连续模式后，Navigate 返回值不是 1，或抛出 COM 异常 | 结束本次按压 |
+| 补发时会话、工作区或按压已失效 | 丢弃槽中请求（`defer-stale`），清掉 outstanding |
+| 松手时槽中有请求 | 丢弃（`defer-cancelled`）；已经出队的请求由 `DispatchPptRepeat` 的 `readPress` 在调用 COM 前拦截 |
+| 关闭 | 清槽（`defer-shutdown`） |
+
+- 已知残留：原生最后一次复核到托管准入之间约 0.1 ms（实测 p90），这期间松手，这一步仍会执行。这一步在松手前已经发出，复审后决定不加取消通道。
+
+### 5. Good / Base / Bad Cases
+
+- Good：动画页上 `Next` 需要 40–80 ms 时，两次原生调用之间的空隙 p50 从 15–19 ms 降到 0.2–6 ms，每步 p50 从 42–53 ms 降到 36–41 ms。
+- Base：普通页每步 33 ms（键盘重复节奏），不会触发待发槽。
+- Bad：
+  - 在 `pptUiBusinessMutex` 内取 `pptContinuousMutex`：与 `QueueContinuousEnd` 的取锁顺序相反，会死锁。
+  - 完成时先无锁清 outstanding，再另取锁补发：单击可能在中间插入，造成两个页命令同时在途。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests --ppt-session-only`：
+  - `PptRepeatSlot` 的准入、覆盖、按 `pressId` 取消，以及会话或工作区失效；
+  - `ShouldReadContinuousPptPage` 的 300 ms 边界；
+  - 墨迹门匹配不含 HWND；
+  - 状态 JSON 7 / 8 个字段。
+- `--page-control-only`：单击松手不发 End；第一个被派发的重复请求开始连续按压；过期 `pressId` 不能结束新按压，End 只发一次；结束页上的重复请求不派发 EndShow。
+- `Inkeys.exe --state-mode-production-test`：PPT 焦点业务派发（`RunPptFocusProductionTest` 直接弹出 `pptUiBusinessCommands`）。
+- 实机：动画页按住；停顿中松手不多翻；结束屏、末页、第一页回退、白板切换。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```cpp
+// 完成时无锁清 outstanding，再另取锁补发：单击可插到中间，两个页命令同时在途。
+pptUiPageCommandOutstanding = false;
+if (auto pending = TakePendingRepeat()) Requeue(std::move(*pending));
+```
+
+#### Correct
+
+```cpp
+lock_guard pressLock(pptContinuousMutex);
+lock_guard queueLock(pptUiBusinessMutex);
+if (auto pending = pptRepeatSlot.Take(); pending && StillValid(*pending))
+	EnqueuePptRepeat(std::move(*pending));      // outstanding 保持为 true
+else pptUiPageCommandOutstanding = false;
+```
