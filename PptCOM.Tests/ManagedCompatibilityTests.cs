@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -314,6 +314,252 @@ namespace PptCOM.Tests
                         (int)h.Get("showObservationPending") == 0,
                         stage + " busy failure returns -1, releases View once and never retries");
                 }
+        }
+
+        private static int BeginPress(ServerHarness h, long pressId)
+        {
+            SlideShowObservationStamp stamp = h.State.Capture();
+            return h.Server.BeginContinuousNavigation(stamp.Session, stamp.Binding, pressId);
+        }
+
+        private static int NavigatePress(ServerHarness h, long pressId, bool readPage = false)
+        {
+            SlideShowObservationStamp stamp = h.State.Capture();
+            return h.Server.NavigateContinuous(stamp.Session, stamp.Binding, pressId, true, readPage);
+        }
+
+        private static bool EnterOwnerView(ServerHarness h)
+        { return (bool)h.Call("TryEnterOwnerView", 0L); }
+
+        private static string Admission(ServerHarness h)
+        {
+            lock (h.Get("viewAdmissionGate")) return h.Get("viewAdmission").ToString();
+        }
+
+        private static void TestContinuousBeginBarrier()
+        {
+            foreach (int action in new[] { 0, 1, 2 })
+                using (var h = new ServerHarness())
+                {
+                    Check(EnterOwnerView(h), "Idle admits an owner View");
+                    int result = -3;
+                    var begin = new Thread(() => { result = BeginPress(h, 10); }) { IsBackground = true };
+                    begin.Start();
+                    try
+                    {
+                        Check(SpinWait.SpinUntil(() => Admission(h) == "Active", 1000),
+                            "Begin closes admission before waiting for owner View");
+                        Check(!EnterOwnerView(h) && NavigatePress(h, 10) == 0 && h.Accessor.Invoked.Count == 0,
+                            "Begin barrier admits neither owner nor navigation while owner View is in flight");
+                        if (action == 1) h.Server.EndContinuousNavigation(10);
+                        if (action == 2) h.State.InvalidateBinding(2);
+                    }
+                    finally { h.Call("ExitOwnerView"); }
+                    Check(begin.Join(2000) && result == (action == 0 ? 1 : 0),
+                        "Begin rechecks press and binding after its barrier wakes, action=" + action);
+                }
+            using (var h = new ServerHarness())
+            {
+                Check(EnterOwnerView(h), "timeout fixture holds owner admission");
+                try { Check(BeginPress(h, 11) == -2, "occupied owner View causes Begin timeout"); }
+                finally { h.Call("ExitOwnerView"); }
+                Check(Admission(h) == "Active" && !EnterOwnerView(h) && BeginPress(h, 11) == 1,
+                    "Begin timeout keeps admission closed and permits retry of the same press");
+                Check(BeginPress(h, 12) == 1, "new press implicitly ends an abandoned press");
+                h.Server.EndContinuousNavigation(11);
+                Check(Admission(h) == "Active" && NavigatePress(h, 11) == 0 && NavigatePress(h, 12) == 1,
+                    "late End cannot end a newer press");
+            }
+        }
+
+        private static void TestContinuousDrain()
+        {
+            foreach (bool cleanup in new[] { false, true })
+                using (var h = new ServerHarness())
+                using (var entered = new ManualResetEvent(false))
+                using (var release = new ManualResetEvent(false))
+                {
+                    h.Accessor.BeforeAccess = stage =>
+                    {
+                        if (stage == "view.Next")
+                        {
+                            entered.Set();
+                            release.WaitOne(5000);
+                        }
+                    };
+                    Check(BeginPress(h, 20) == 1, "drain fixture admitted press");
+                    int result = -3;
+                    var navigation = new Thread(() => { result = NavigatePress(h, 20); }) { IsBackground = true };
+                    var clean = new Thread(() => h.Call("FullCleanup", false)) { IsBackground = true };
+                    navigation.Start();
+                    try
+                    {
+                        Check(entered.WaitOne(2000), "drain fixture blocks inside Next");
+                        if (cleanup) clean.Start();
+                        else
+                        {
+                            lock (h.Get("viewAdmissionGate"))
+                                h.Set("continuousActivity", System.Diagnostics.Stopwatch.GetTimestamp() -
+                                    System.Diagnostics.Stopwatch.Frequency);
+                            h.Call("ExpireContinuousNavigation");
+                            Check(Admission(h) == "Active" && (int)h.Call("OwnerWaitMilliseconds", 500) == 500,
+                                "Next in flight keeps the press active past its deadline and preserves the owner wait");
+                        }
+                        if (cleanup)
+                            Check(SpinWait.SpinUntil(() => Admission(h) == "Draining", 2000) &&
+                                NavigatePress(h, 20) == 0,
+                                "cleanup drains and rejects new navigation while Next is in flight");
+                        Check(!EnterOwnerView(h) && h.Outstanding("view") == 1,
+                            "owner admission stays closed until the borrowed View is released");
+                    }
+                    finally
+                    {
+                        release.Set();
+                        Check(navigation.Join(5000), "blocked Next finishes");
+                        if (cleanup) Check(clean.Join(5000), "cleanup finishes after blocked Next");
+                    }
+                    Check(result == 1 && h.Outstanding("view") == 0, "last navigation releases View");
+                    if (cleanup)
+                        Check(Admission(h) == "Idle", "cleanup returns to Idle after the last release");
+                    else
+                    {
+                        h.Call("ExpireContinuousNavigation");
+                        Check(Admission(h) == "Active" && NavigatePress(h, 20) == 1,
+                            "press continues accepting navigation after a slow Next returns");
+                        lock (h.Get("viewAdmissionGate"))
+                            h.Set("continuousActivity", System.Diagnostics.Stopwatch.GetTimestamp() -
+                                System.Diagnostics.Stopwatch.Frequency);
+                        h.Call("ExpireContinuousNavigation");
+                        Check(Admission(h) == "Idle", "press expires once inactive with no navigation in flight");
+                    }
+                }
+        }
+
+        private static void TestContinuousPageHandoff()
+        {
+            using (var h = new ServerHarness())
+            {
+                h.Graph.Window.Properties.Remove("HWND");
+                Check(BeginPress(h, 30) == 1, "page fixture admitted press");
+                Check(NavigatePress(h, 30) == 1 && h.AcquiredCount("current") == 0,
+                    "no-event binding honors readPage=false");
+                Check(NavigatePress(h, 30, true) == 1 && h.AcquiredCount("current") == 1 &&
+                    h.Accessor.ReleaseOrder[h.Accessor.ReleaseOrder.Count - 2] == "current" &&
+                    h.Accessor.ReleaseOrder[h.Accessor.ReleaseOrder.Count - 1] == "view",
+                    "no-event binding honors readPage=true and releases Slide before View");
+                h.State.PageChanged();
+                Check(h.Observe() && h.Current == 2 && h.Get("continuousPage") == null,
+                    "a newer observation generation no longer discards the handoff");
+                h.Accessor.BeforeAccess = stage =>
+                {
+                    if (stage == "view.Next") h.Call("DispatchBoundEvent", 1L, 2013);
+                };
+                Check(NavigatePress(h, 30) == 1 && h.AcquiredCount("current") == 2,
+                    "a 2013 inside Next triggers a read despite readPage=false");
+                h.Accessor.BeforeAccess = null;
+                Check(h.Observe() && h.Current == 2 && h.Total == 3 && h.AcquiredCount("current") == 2,
+                    "owner publishes page-only handoff without entering View even without HWND");
+                h.Call("DispatchBoundEvent", 1L, 2013);
+                Check(NavigatePress(h, 30) == 1 && h.AcquiredCount("current") == 3,
+                    "a 2013 arriving after Next returned triggers a read on the next navigation");
+                Check(NavigatePress(h, 30, true) == 1 && h.AcquiredCount("current") == 3,
+                    "trusted event binding ignores readPage=true when no 2013 arrives");
+                h.State.Observe(2, true, 100);
+                h.Set("presentationBindingRevision", 2L);
+                h.Call("DispatchBoundEvent", 1L, 2013);
+                Check(BeginPress(h, 31) == 1 && NavigatePress(h, 31, true) == 1 &&
+                    h.AcquiredCount("current") == 4,
+                    "binding changes clear event trust and a late 2013 cannot restore it");
+            }
+        }
+
+        private static void TestContinuousServiceStop()
+        {
+            using (var h = new ServerHarness())
+            using (var entered = new ManualResetEvent(false))
+            using (var release = new ManualResetEvent(false))
+            {
+                h.Accessor.BeforeAccess = stage =>
+                {
+                    if (stage == "view.State")
+                    {
+                        entered.Set();
+                        release.WaitOne(5000);
+                    }
+                };
+                var service = new Thread(() => h.Server.PptComService()) { IsBackground = true };
+                int result = -3;
+                var begin = new Thread(() => { result = BeginPress(h, 40); }) { IsBackground = true };
+                service.Start();
+                try
+                {
+                    Check(entered.WaitOne(2000), "service stop fixture holds owner View");
+                    begin.Start();
+                    Check(SpinWait.SpinUntil(() => Admission(h) == "Active", 1000),
+                        "service stop fixture waits in Begin");
+                    h.Stop();
+                    Check(begin.Join(2000) && result == 0,
+                        "offSignal wakes Begin while owner View remains blocked");
+                }
+                finally
+                {
+                    h.Stop();
+                    release.Set();
+                    Check(service.Join(5000), "stopping service completes cleanup");
+                }
+                Check(Admission(h) == "Idle" && h.Get("continuousPage") == null && BeginPress(h, 41) == 0,
+                    "service stop invalidates press and rejects new Begin");
+            }
+            using (var h = new ServerHarness())
+            {
+                Check(BeginPress(h, 42) == 1 && NavigatePress(h, 42, true) == 1 &&
+                    h.Get("continuousPage") != null, "service stop fixture has an unpublished page");
+                h.Stop();
+                Check(h.Server.PptComService() == 0 && h.Get("continuousPage") == null &&
+                    Admission(h) == "Idle" && h.Accessor.IsBalanced(),
+                    "service finally drops pending handoff and releases every borrowed reference");
+            }
+        }
+
+        private static long SettledPress(ServerHarness h)
+        { return Convert.ToInt64(Json(h.Server.GetSlideShowState(-1))["continuousSettledPressId"]); }
+
+        private static void TestContinuousSettledPress()
+        {
+            using (var h = new ServerHarness())
+            {
+                Check(h.Observe(), "settled fixture publishes initial observation");
+                h.Call("RefreshPresentationDescriptorIfNeeded", true);
+                Check(BeginPress(h, 50) == 1, "settled fixture admitted press");
+                h.Call("RefreshPresentationDescriptorIfNeeded", true);
+                Check((int)h.Get("presentationDescriptorRefreshPending") == 1 && SettledPress(h) == 0,
+                    "descriptor stays pending and settled id stays unchanged during hold");
+                h.Server.EndContinuousNavigation(50);
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check(SettledPress(h) == 0, "an Idle transition and descriptor alone do not settle a press");
+                Check(h.Observe() && SettledPress(h) == 0,
+                    "full observation alone does not settle a press");
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check(SettledPress(h) == 50, "owner settles only after observation and descriptor publication");
+
+                h.Graph.Presentation.Properties["FullName"] = "";
+                h.Graph.Presentation.Properties["Name"] = "";
+                Check(BeginPress(h, 51) == 1, "degraded descriptor fixture admitted next press");
+                Check(NavigatePress(h, 51, true) == 1 && h.Get("continuousPage") != null,
+                    "invalidation fixture has a pending handoff");
+                SlideShowObservationStamp before = h.State.Capture();
+                h.Call("InvalidateContinuousNavigation", false);
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check(Admission(h) == "Idle" && h.Get("continuousPage") == null && SettledPress(h) == 50,
+                    "invalidation drops the handoff and still requires a full observation to settle");
+                Check(h.Observe() && h.State.Capture().Session == before.Session &&
+                    h.State.Capture().Binding == before.Binding,
+                    "invalidated press has a fresh View observation in the same show");
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check(SettledPress(h) == 51 &&
+                    (string)Json(h.Server.GetSlideShowState(-1))["pageStatus"] == "Unknown",
+                    "page-only catch-up settles the press without promoting page status");
+            }
         }
 
         private static void TestDirectNavigationWhileOwnerBusy()
@@ -1932,6 +2178,11 @@ namespace PptCOM.Tests
             TestDirectNavigation();
             TestDirectNavigationWhileOwnerBusy();
             TestCleanupWaitsForNavigationBorrow();
+            TestContinuousBeginBarrier();
+            TestContinuousDrain();
+            TestContinuousPageHandoff();
+            TestContinuousServiceStop();
+            TestContinuousSettledPress();
             TestPageChangeEventMarksPending();
             TestOwnerObservesBeforeQueuedCommand();
             TestOwnerCommandPriority();

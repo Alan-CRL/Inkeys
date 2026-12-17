@@ -982,6 +982,27 @@ export namespace Inkeys::UI::PageControl
 			&& left.unsaved == right.unsaved && left.menu == right.menu;
 	}
 
+	struct PptContinuousPress
+	{
+		std::uint64_t id = 0;
+		bool dispatched = false;
+
+		[[nodiscard]] constexpr bool Dispatch(std::uint64_t expected, PptDirectionAction action) noexcept
+		{
+			if (!id || id != expected || !IsPptDirectionActionRepeatable(action)) return false;
+			dispatched = true;
+			return true;
+		}
+
+		[[nodiscard]] constexpr std::uint64_t Retire(std::uint64_t expected) noexcept
+		{
+			if (!id || id != expected) return 0;
+			const auto ended = dispatched ? id : 0;
+			*this = {};
+			return ended;
+		}
+	};
+
 	struct PptCallbacks
 	{
 		std::function<void()> previousPage;
@@ -991,6 +1012,8 @@ export namespace Inkeys::UI::PageControl
 		std::function<void(std::size_t, PptLayoutState)> commitPosition;
 		std::function<void(std::uint64_t, std::uint64_t, int, int, std::uint64_t)> pagePresented;
 		std::function<void(PptRecovery::State)> retryCanvas;
+		std::function<void(bool, std::uint64_t, const Business::PptSessionToken&, std::uint64_t)> repeatPage;
+		std::function<void(std::uint64_t)> endContinuousPress;
 	};
 
 	struct WhiteboardCallbacks

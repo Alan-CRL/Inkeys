@@ -76,6 +76,9 @@ namespace
 	using Inkeys::Business::PptFocusRequest;
 	using Inkeys::Business::PptFocusForeground;
 	using Inkeys::Business::PptFocusState;
+	using Inkeys::Business::MatchesPptRepeatContext;
+	using Inkeys::Business::MatchesPptRepeatPress;
+	using Inkeys::Business::PptRepeatAdmission;
 	namespace PptPerf = Inkeys::Business::PptPerf;
 	void WritePptPerfEvent(const PptPerf::Event& value)
 	{
@@ -128,7 +131,7 @@ namespace
 	}
 	enum class PptUiBusinessCommand : unsigned char
 	{
-		Previous, Next, ViewShow, EndShow, ConfirmEndShow, PersistSettings, Focus,
+		Previous, Next, ViewShow, EndShow, ConfirmEndShow, PersistSettings, Focus, EndContinuous,
 	};
 	struct PptUiBusinessRequest
 	{
@@ -141,16 +144,88 @@ namespace
 		std::uint64_t inputWorkspaceEpoch = 0;
 		PptPerf::Stamp perfRequest;
 		PptPerf::Stamp perfQueue;
+		std::uint64_t pressId = 0;
+		bool repeat = false;
 	};
 	mutex pptUiBusinessMutex;
 	condition_variable pptUiBusinessCondition;
 	deque<PptUiBusinessRequest> pptUiBusinessCommands;
 	atomic_bool pptUiPageCommandOutstanding = false;
+	Inkeys::Business::PptRepeatSlot<PptUiBusinessRequest> pptRepeatSlot;
 	atomic_uint64_t pptUiNavigationEpoch = 0;
 	Inkeys::Business::PptEndShowGate pptEndShowGate;
 	constexpr auto PptPageStateCheckInterval = chrono::milliseconds(16);
 	constexpr auto PptIdleStateCheckInterval = chrono::milliseconds(100);
 	constexpr auto PptVisibilityPublishInterval = chrono::milliseconds(500);
+	struct PptContinuousPress
+	{
+		std::uint64_t id = 0;
+		PptSessionToken session;
+		bool entered = false;
+		bool legacy = false;
+		std::optional<chrono::steady_clock::time_point> lastAdmittedReadTime;
+	};
+	struct PptContinuousInkGate
+	{
+		std::uint64_t pressId = 0;
+		PptSessionToken session;
+		std::optional<Inkeys::Drawing::Draw3::Bridge::PresentationReadyIdentity> suspended;
+	};
+	mutex pptContinuousMutex;
+	PptContinuousPress pptContinuousPress;
+	PptContinuousInkGate pptContinuousInkGate;
+	std::atomic_uint64_t pptContinuousInkSession = 0;
+	std::uint64_t newestPptPressId = 0;
+
+	PptPerf::Context PptPagePerfContext(const PptUiBusinessRequest& request) noexcept
+	{
+		return { 0, request.session.localSession, request.navigationEpoch,
+			request.command == PptUiBusinessCommand::Next ? "Next" : "Previous" };
+	}
+
+	// 调用方持连续按压锁。Begin 返回 -2 后也可能需要归还托管准入。
+	PptPerf::Event QueueContinuousEnd(const PptContinuousPress& press)
+	{
+		if (!press.id) return {};
+		PptPerf::Event dropped;
+		bool queuedEnd = false;
+		{
+			lock_guard lock(pptUiBusinessMutex);
+			if (const auto pending = pptRepeatSlot.Take(press.id))
+				dropped = { PptPerfRecorder().Capture("native-discard", PptPagePerfContext(*pending)),
+					"instant", "defer-cancelled" };
+			if (!press.legacy && !offSignal)
+			{
+				PptUiBusinessRequest request{ PptUiBusinessCommand::EndContinuous, press.session };
+				request.pressId = press.id;
+				pptUiBusinessCommands.push_back(std::move(request));
+				queuedEnd = true;
+			}
+		}
+		if (queuedEnd) pptUiBusinessCondition.notify_one();
+		return dropped;
+	}
+
+	void RetireContinuousPress(std::uint64_t pressId)
+	{
+		PptPerf::Event dropped;
+		{
+			lock_guard lock(pptContinuousMutex);
+			if (pptContinuousPress.id != pressId) return;
+			dropped = QueueContinuousEnd(std::exchange(pptContinuousPress, {}));
+		}
+		PptPerfRecorder().Emit(dropped);
+	}
+
+	void RetireActiveContinuousPress()
+	{
+		PptPerf::Event dropped;
+		{
+			lock_guard lock(pptContinuousMutex);
+			dropped = QueueContinuousEnd(std::exchange(pptContinuousPress, {}));
+		}
+		PptPerfRecorder().Emit(dropped);
+	}
 
 	void TracePptNavigation(const char* stage, std::uint64_t session,
 		std::uint64_t epoch, const char* direction) noexcept
@@ -165,9 +240,75 @@ namespace
 				stage, session, epoch, direction);
 	}
 
+	bool RepeatStillCurrent(const PptUiBusinessRequest& request)
+	{
+		return !offSignal && MatchesPptRepeatContext(IsCurrentPptSession(request.session),
+			request.inputWorkspaceEpoch, PptInputWorkspaceEpoch());
+	}
+
+	struct PptRepeatEnqueueTrace
+	{
+		PptPerf::Context context;
+		PptPerf::Stamp request;
+		PptPerf::Stamp queue;
+	};
+
+	PptRepeatEnqueueTrace EnqueuePptRepeat(PptUiBusinessRequest&& request) noexcept
+	{
+		try { pptUiBusinessCommands.push_back(std::move(request)); }
+		catch (...) { return {}; }
+		auto& queued = pptUiBusinessCommands.back();
+		queued.navigationEpoch = pptUiNavigationEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+		auto context = PptPagePerfContext(queued);
+		queued.perfRequest = PptPerfRecorder().Capture("native-request", context);
+		context.parent = queued.perfRequest.span;
+		queued.perfQueue = PptPerfRecorder().Capture("native-queue", context, context.parent != 0);
+		return { context, queued.perfRequest, queued.perfQueue };
+	}
+
+	void PublishPptRepeatEnqueue(const PptRepeatEnqueueTrace& trace) noexcept
+	{
+		if (!trace.context.epoch) return;
+		PptPerfRecorder().Begin(trace.request);
+		PptPerfRecorder().Begin(trace.queue);
+		TracePptNavigation("enqueue", trace.context.localSession, trace.context.epoch,
+			trace.context.operation[0] == 'N' ? "next" : "previous");
+		pptUiBusinessCondition.notify_one();
+	}
+
+	void CompletePptPageCommand()
+	{
+		PptRepeatEnqueueTrace trace;
+		PptPerf::Event dropped;
+		{
+			// 补发时持续占住 outstanding，单击的无锁 exchange 不能在交接途中抢占。
+			lock_guard pressLock(pptContinuousMutex);
+			lock_guard queueLock(pptUiBusinessMutex);
+			if (auto pending = pptRepeatSlot.Take())
+			{
+				const char* reason = "defer-stale";
+				// 会话与工作区 getter 仅取各自的状态锁，持这些锁的代码不会进入业务队列。
+				if (MatchesPptRepeatPress(pending->pressId, pending->session,
+					pptContinuousPress.id, pptContinuousPress.session) && RepeatStillCurrent(*pending))
+				{
+					trace = EnqueuePptRepeat(std::move(*pending));
+					reason = "enqueue-error";
+				}
+				if (!trace.context.epoch)
+					dropped = { PptPerfRecorder().Capture("native-discard", PptPagePerfContext(*pending)),
+						"instant", reason };
+			}
+			if (!trace.context.epoch) pptUiPageCommandOutstanding = false;
+		}
+		PptPerfRecorder().Emit(dropped);
+		PublishPptRepeatEnqueue(trace);
+	}
+
 	void QueuePptUiBusinessCommand(PptUiBusinessCommand command, std::uint64_t requestId = 0,
 		const PptSessionToken* expected = nullptr, const PptFocusForeground* foreground = nullptr)
 	{
+		if (command == PptUiBusinessCommand::EndShow || command == PptUiBusinessCommand::ConfirmEndShow ||
+			command == PptUiBusinessCommand::ViewShow) RetireActiveContinuousPress();
 		const bool pageCommand = command == PptUiBusinessCommand::Previous ||
 			command == PptUiBusinessCommand::Next;
 		if (pageCommand && pptUiPageCommandOutstanding.exchange(true))
@@ -180,7 +321,7 @@ namespace
 		request.focusForeground = foreground ? *foreground : CapturePptForeground();
 		if(pageCommand)
 		{
-			request.inputWorkspaceEpoch=PptInputWorkspaceEpoch();
+			request.inputWorkspaceEpoch = PptInputWorkspaceEpoch();
 			request.navigationEpoch = pptUiNavigationEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
 		}
 		const auto navigationSession = request.session.localSession;
@@ -208,7 +349,7 @@ namespace
 		}
 		catch (...)
 		{
-			if (pageCommand) pptUiPageCommandOutstanding = false;
+			if (pageCommand) CompletePptPageCommand();
 			if (command == PptUiBusinessCommand::EndShow)
 			{
 				lock_guard lock(pptUiBusinessMutex);
@@ -232,6 +373,65 @@ namespace
 		}
 		pptUiBusinessCondition.notify_one();
 	}
+	void QueuePptRepeat(bool next, std::uint64_t pressId, const PptSessionToken& session,
+		std::uint64_t inputWorkspaceEpoch)
+	{
+		if (!pressId || offSignal || !IsCurrentPptSession(session) ||
+			!inputWorkspaceEpoch || inputWorkspaceEpoch != PptInputWorkspaceEpoch())
+		{
+			RetireContinuousPress(pressId);
+			return;
+		}
+		PptUiBusinessRequest request{ next ? PptUiBusinessCommand::Next : PptUiBusinessCommand::Previous, session };
+		request.pressId = pressId;
+		request.repeat = true;
+		request.focusForeground = CapturePptForeground();
+		request.inputWorkspaceEpoch = inputWorkspaceEpoch;
+		PptRepeatEnqueueTrace trace;
+		PptPerf::Event dropped;
+		PptPerf::Event event;
+		{
+			lock_guard pressLock(pptContinuousMutex);
+			if (offSignal) return;
+			if (pptContinuousPress.id != pressId)
+			{
+				if (pressId <= newestPptPressId) return;
+				const auto retired = std::exchange(pptContinuousPress, { pressId, session });
+				newestPptPressId = pressId;
+				dropped = QueueContinuousEnd(retired);
+			}
+			lock_guard queueLock(pptUiBusinessMutex);
+			const auto enteredPressId = pptContinuousPress.entered && !pptContinuousPress.legacy &&
+				MatchesPptRepeatPress(pressId, session, pptContinuousPress.id, pptContinuousPress.session)
+				? pressId : 0;
+			const auto context = PptPagePerfContext(request);
+			const auto admission = pptRepeatSlot.Submit(std::move(request),
+				pptUiPageCommandOutstanding.exchange(true), enteredPressId);
+			switch (admission)
+			{
+			case PptRepeatAdmission::Enqueue:
+				trace = EnqueuePptRepeat(std::move(request));
+				if (!trace.context.epoch)
+				{
+					pptUiPageCommandOutstanding = false;
+					event = { PptPerfRecorder().Capture("native-discard", context), "instant", "enqueue-error" };
+				}
+				break;
+			case PptRepeatAdmission::Discard:
+				event = { PptPerfRecorder().Capture("native-discard", context), "instant", "outstanding" };
+				break;
+			case PptRepeatAdmission::Defer:
+			case PptRepeatAdmission::Overwrite:
+				event = { PptPerfRecorder().Capture("native-defer", context), "instant",
+					admission == PptRepeatAdmission::Overwrite ? "overwritten" : "parked" };
+				break;
+			}
+		}
+		PptPerfRecorder().Emit(dropped);
+		PptPerfRecorder().Emit(event);
+		PublishPptRepeatEnqueue(trace);
+	}
+
 	void QueuePptEntryFocus(bool entered, bool windowAvailable, bool visible,
 		const PptSessionToken& session)
 	{
@@ -272,6 +472,8 @@ namespace
 					*expectedPptUiTarget, session, revision, page, total)) return;
 			ready = Inkeys::Drawing::Draw3::Bridge::ReadyIdentityFor(*expectedPptUiTarget);
 		}
+		// UI 回执持有 Ppt 状态锁；Draw3 会再次核对目标及实际挂起状态。
+		if (pptContinuousInkSession.load(std::memory_order_acquire) == session) return;
 		(void)Inkeys::Drawing::Draw3::PublishProductPresentationUiReady(*ready);
 	}
 
@@ -743,6 +945,14 @@ void ViewPptShow()
 }
 namespace
 {
+	IPptCOMNavigationPtr QueryPptNavigationApi(const IPptCOMServerPtr& server)
+	{
+		IPptCOMNavigationPtr result;
+		if (server) (void)server->QueryInterface(__uuidof(IPptCOMNavigation),
+			reinterpret_cast<void**>(&result));
+		return result;
+	}
+
 	IPptCOMSessionStatePtr QueryPptSessionApi(const IPptCOMServerPtr& server)
 	{
 		IPptCOMSessionStatePtr result;
@@ -826,6 +1036,120 @@ namespace
 			return false;
 		return FocusPptSession(PptFocusRequest{ token, foreground });
 	}
+	void SuspendContinuousInkTarget(const Inkeys::Drawing::Draw3::Bridge::PresentationTarget& target)
+	{
+		namespace D3 = Inkeys::Drawing::Draw3;
+		const auto identity = D3::Bridge::ReadyIdentityFor(target);
+		// 挂起会要求下次发布刷新目标版本，同一按压对同一页只挂起一次。
+		if (pptContinuousInkGate.suspended &&
+			pptContinuousInkGate.suspended->sessionRevision == identity.sessionRevision &&
+			pptContinuousInkGate.suspended->targetRevision == identity.targetRevision) return;
+		if (D3::SetProductPresentationInputSuspended(identity, true))
+			pptContinuousInkGate.suspended = identity;
+	}
+
+	void DispatchContinuousEnd(const PptUiBusinessRequest& request)
+	{
+		if (offSignal || pptComGeneration.load(std::memory_order_acquire) != request.session.serviceGeneration) return;
+		const auto api = QueryPptNavigationApi(GetPptComSnapshot());
+		if (!api || offSignal || pptComGeneration.load(std::memory_order_acquire) != request.session.serviceGeneration) return;
+		try { api->EndContinuousNavigation(static_cast<__int64>(request.pressId)); }
+		catch (const _com_error& error)
+		{
+			PptPerfRecorder().Instant("native-com-error", PptPerf::current, "continuous-end", error.Error());
+		}
+	}
+
+	void DispatchPptRepeat(const PptUiBusinessRequest& request, bool next)
+	{
+		auto readPress = [&]() -> PptContinuousPress
+		{
+			if (!RepeatStillCurrent(request))
+			{
+				RetireContinuousPress(request.pressId);
+				return {};
+			}
+			lock_guard lock(pptContinuousMutex);
+			return MatchesPptRepeatPress(request.pressId, request.session,
+				pptContinuousPress.id, pptContinuousPress.session)
+				? pptContinuousPress : PptContinuousPress{};
+		};
+		auto markLegacy = [&]
+		{
+			lock_guard lock(pptContinuousMutex);
+			if (pptContinuousPress.id == request.pressId && !pptContinuousPress.entered)
+				pptContinuousPress.legacy = true;
+		};
+		auto press = readPress();
+		if (!press.id) return;
+		const auto server = GetPptComSnapshot();
+		if (!readPress().id) return;
+		const auto api = press.legacy ? IPptCOMNavigationPtr{} : QueryPptNavigationApi(server);
+		if (!api)
+		{
+			if (press.entered)
+			{
+				RetireContinuousPress(request.pressId);
+				return;
+			}
+			markLegacy();
+			if (!readPress().id) return;
+			if (next) NextPptSlides();
+			else PreviousPptSlides();
+			return;
+		}
+		if (!readPress().id) return;
+		const auto session = static_cast<__int64>(request.session.showSessionRevision);
+		const auto binding = static_cast<__int64>(request.session.bindingRevision);
+		const auto pressId = static_cast<__int64>(request.pressId);
+		try
+		{
+			PptPerf::Scope callTrace(PptPerfRecorder(), "native-com", PptPerf::current, PptPerf::current.parent != 0);
+			if (!press.entered)
+			{
+				const auto result = api->BeginContinuousNavigation(session, binding, pressId);
+				if (!readPress().id) return;
+				if (result == -2) return;
+				if (result != 1)
+				{
+					markLegacy();
+					return;
+				}
+				lock_guard lock(pptContinuousMutex);
+				if (pptContinuousPress.id != request.pressId) return;
+				pptContinuousPress.entered = true;
+				const auto suspended = Inkeys::Business::MatchesContinuousPptInkSession(
+					pptContinuousInkGate.session, request.session)
+					? pptContinuousInkGate.suspended : std::nullopt;
+				pptContinuousInkGate = { request.pressId, request.session, suspended };
+				pptContinuousInkSession.store(request.session.localSession, std::memory_order_release);
+				const auto bridge = Inkeys::Drawing::Draw3::ProductHost().ProductBridge().Snapshot();
+				if (bridge.presentationTarget && bridge.presentationTarget->sessionRevision == request.session.localSession &&
+					bridge.presentationTarget->bindingRevision == request.session.bindingRevision)
+					SuspendContinuousInkTarget(*bridge.presentationTarget);
+			}
+			Inkeys::Drawing::Draw3::RequestShapeEditorFocusLoss();
+			press = readPress();
+			if (!press.id) return;
+			const auto now = chrono::steady_clock::now();
+			const bool readPage = Inkeys::Business::ShouldReadContinuousPptPage(press.lastAdmittedReadTime, now);
+			const auto result = api->NavigateContinuous(session, binding, pressId,
+				next ? VARIANT_TRUE : VARIANT_FALSE, readPage ? VARIANT_TRUE : VARIANT_FALSE);
+			if (result != 1) RetireContinuousPress(request.pressId);
+			else if (readPage)
+			{
+				lock_guard lock(pptContinuousMutex);
+				if (pptContinuousPress.id == request.pressId) pptContinuousPress.lastAdmittedReadTime = now;
+			}
+			callTrace.Result(result == 1 ? "returned" : "continuous-rejected");
+		}
+		catch (const _com_error& error)
+		{
+			RetireContinuousPress(request.pressId);
+			PptPerfRecorder().Instant("native-com-error", PptPerf::current, "com-error", error.Error());
+		}
+	}
+
 	bool DispatchPptFocusBusinessAction(const PptUiBusinessRequest& request)
 	{
 		const auto command = request.command;
@@ -840,21 +1164,27 @@ namespace
 		if(command!=PptUiBusinessCommand::Focus && (!request.inputWorkspaceEpoch
 			|| request.inputWorkspaceEpoch!=PptInputWorkspaceEpoch()))
 		{
+			if (request.repeat) RetireContinuousPress(request.pressId);
 			PptPerfRecorder().Instant("native-discard", PptPerf::current, "workspace-rejected");
 			return true;
 		}
 		if (command == PptUiBusinessCommand::Previous)
 		{
 			if (pptFocusTestHooks) ++pptFocusTestHooks->previous;
+			else if (request.repeat) DispatchPptRepeat(request, false);
 			else PreviousPptSlides();
 		}
 		else if (command == PptUiBusinessCommand::Next && PptInfoState.CurrentPage > 0)
 		{
 			if (pptFocusTestHooks) ++pptFocusTestHooks->next;
+			else if (request.repeat) DispatchPptRepeat(request, true);
 			else NextPptSlides();
 		}
 		else if (command == PptUiBusinessCommand::Next)
+		{
+			if (request.repeat) RetireContinuousPress(request.pressId);
 			PptPerfRecorder().Instant("native-discard", PptPerf::current, "no-page");
+		}
 		// Down/Up、Move 与长按不会改变前台身份；不得用 LastInput 变化取消正常翻页交接。
 		(void)FocusPptSession(PptFocusRequest{ request.session, request.focusForeground });
 		return true;
@@ -1065,6 +1395,7 @@ void PptInfo()
 	int publishedPage = -2, publishedTotal = -2;
 	std::uint64_t publishedTarget = UINT64_MAX, publishedSession = 0;
 	auto publishedPageMode = Inkeys::UI::Ppt::PageStateMode::Pending;
+	bool publishedContinuousInkClosed = false;
 	int publishedVisible = -1;
 	auto nextVisibility = chrono::steady_clock::time_point::min();
 	auto nextMaintenance = chrono::steady_clock::time_point::min();
@@ -1405,6 +1736,25 @@ void PptInfo()
 		}
 		if (sceneWorkspaceEpoch != 0 && session.active) SyncPrimaryWorkspaceStateMode(sceneWorkspaceEpoch);
 		const auto bridge = D3::ProductHost().ProductBridge().Snapshot();
+		bool continuousInkClosed = false;
+		auto refreshContinuousInkGate = [&]
+		{
+			const bool holding = pptContinuousPress.id == pptContinuousInkGate.pressId &&
+				!pptContinuousPress.legacy;
+			if (pptContinuousInkGate.pressId && Inkeys::Business::ShouldOpenContinuousPptInkGate(
+				pptContinuousInkGate.pressId, pptContinuousInkGate.session, session,
+				pptComGeneration.load(std::memory_order_acquire),
+				!holding && stateReliable && cachedState ? &*cachedState : nullptr))
+			{
+				pptContinuousInkGate = {};
+				pptContinuousInkSession.store(0, std::memory_order_release);
+			}
+			continuousInkClosed = pptContinuousInkGate.pressId != 0;
+		};
+		{
+			lock_guard lock(pptContinuousMutex);
+			refreshContinuousInkGate();
+		}
 		if (sceneWorkspaceEpoch != 0 && session.active && !trustedTarget)
 		{
 			const bool sameBinding = currentService && session.serviceGeneration == serviceGeneration
@@ -1412,8 +1762,13 @@ void PptInfo()
 			if (!basicControl && sameBinding && bridge.presentationTarget
 				&& bridge.presentationTarget->sessionRevision == session.localSession
 				&& bridge.presentationTarget->bindingRevision == session.bindingRevision)
-				(void)D3::SetProductPresentationInputSuspended(
+			{
+				lock_guard lock(pptContinuousMutex);
+				refreshContinuousInkGate();
+				if (continuousInkClosed) SuspendContinuousInkTarget(*bridge.presentationTarget);
+				else (void)D3::SetProductPresentationInputSuspended(
 					D3::Bridge::ReadyIdentityFor(*bridge.presentationTarget), true);
+			}
 			else
 			{
 				// 新文稿/基础模式先撤销旧墨迹目标；原始数字不能把旧画布带到新场。
@@ -1440,7 +1795,30 @@ void PptInfo()
 		}
 		else if (sceneWorkspaceEpoch != 0 && session.active && trustedTarget)
 		{
-			const auto accepted = PublishPrimaryPresentationTarget(&*cachedTarget, sceneWorkspaceEpoch);
+			std::optional<std::uint64_t> accepted;
+			{
+				lock_guard lock(pptContinuousMutex);
+				refreshContinuousInkGate();
+				const auto current = D3::ProductHost().ProductBridge().Snapshot().presentationTarget;
+				if (continuousInkClosed && current)
+				{
+					auto candidate = *cachedTarget;
+					candidate.targetRevision = current->targetRevision;
+					if (candidate == *current &&
+						pptContinuousInkGate.suspended == D3::Bridge::ReadyIdentityFor(*current))
+						accepted = current->targetRevision;
+				}
+				if (!accepted) accepted = PublishPrimaryPresentationTarget(&*cachedTarget, sceneWorkspaceEpoch);
+				if (accepted)
+				{
+					cachedTarget->targetRevision = *accepted;
+					if (continuousInkClosed) SuspendContinuousInkTarget(*cachedTarget);
+					else (void)D3::SetProductPresentationInputSuspended(D3::Bridge::ReadyIdentityFor(*cachedTarget), false);
+					lock_guard sessionLock(pptSessionMutex);
+					if (continuousInkClosed) expectedPptUiTarget.reset();
+					else expectedPptUiTarget = *cachedTarget;
+				}
+			}
 			if (!accepted && tracePptGate && (descriptorChanged || rawChanged))
 			{
 				const auto observedBridge = D3::ProductHost().ProductBridge().Snapshot();
@@ -1465,12 +1843,7 @@ void PptInfo()
 					tracedTargetRevision = *accepted;
 					observationPending = false;
 				}
-				cachedTarget->targetRevision = targetRevision = *accepted;
-				{
-					lock_guard lock(pptSessionMutex);
-					expectedPptUiTarget = *cachedTarget;
-				}
-				(void)D3::SetProductPresentationInputSuspended(D3::Bridge::ReadyIdentityFor(*cachedTarget), false);
+				targetRevision = *accepted;
 				const auto ready = D3::ProductRuntimeSnapshot();
 				if (tracePptGate)
 				{
@@ -1552,14 +1925,25 @@ void PptInfo()
 			targetRevision = 0;
 			pageMode = Inkeys::UI::Ppt::PageStateMode::Pending;
 		}
+		// 长按中显示已提交的数字，Draw3 的页面呈现不授予墨迹回执。
+		if (continuousInkClosed && session.active)
+		{
+			page = controlPage.known ? controlPage.currentPage :
+				(publishedSession == session.localSession ? publishedPage : -1);
+			total = controlPage.known ? controlPage.totalPage :
+				(publishedSession == session.localSession ? publishedTotal : -1);
+			targetRevision = 0;
+			pageMode = Inkeys::UI::Ppt::PageStateMode::BasicControl;
+		}
 		if (!whiteboard && (page != publishedPage || total != publishedTotal
 			|| targetRevision != publishedTarget || session.localSession != publishedSession
-			|| pageMode != publishedPageMode))
+			|| pageMode != publishedPageMode || continuousInkClosed != publishedContinuousInkClosed))
 		{
 			publishedPage = page; publishedTotal = total;
 			publishedTarget = targetRevision; publishedSession = session.localSession;
 			publishedPageMode = pageMode;
-			Inkeys::UI::Ppt::PublishPageState(page, total, targetRevision, pageMode);
+			publishedContinuousInkClosed = continuousInkClosed;
+			Inkeys::UI::Ppt::PublishPageState(page, total, targetRevision, pageMode, continuousInkClosed);
 		}
 		if (whiteboard) { publishedPage = -2; publishedTarget = UINT64_MAX; }
 		if (now >= nextMaintenance)
@@ -1617,6 +2001,8 @@ void PPTLinkageMain()
 		[](std::string payload) { QueuePptUiSettingsPersistence(std::move(payload)); },
 		AcknowledgePptPageUi,
 		RetryPptCanvasRecovery,
+		QueuePptRepeat,
+		RetireContinuousPress,
 	});
 	if (pptUiReady)
 	{
@@ -1678,18 +2064,24 @@ void PPTLinkageMain()
 			(void)WritePptComSettingJson(request.settingsPayload);
 			continue;
 		}
+		if (command == PptUiBusinessCommand::EndContinuous)
+		{
+			DispatchContinuousEnd(request);
+			continue;
+		}
 		struct CompleteRequest
 		{
 			PptUiBusinessCommand command;
 			std::uint64_t request;
 			PptSessionToken session;
 			std::uint64_t navigationEpoch;
+			bool repeat;
 			~CompleteRequest()
 			{
 				if (command == PptUiBusinessCommand::Previous || command == PptUiBusinessCommand::Next)
 				{
-					pptUiPageCommandOutstanding = false;
-					Inkeys::UI::Ppt::CompleteNavigationWaiting(session.localSession, navigationEpoch);
+					CompletePptPageCommand();
+					if (!repeat) Inkeys::UI::Ppt::CompleteNavigationWaiting(session.localSession, navigationEpoch);
 					TracePptNavigation("complete", session.localSession, navigationEpoch,
 						command == PptUiBusinessCommand::Next ? "next" : "previous");
 					PptPerfRecorder().Instant("native-complete", PptPerf::current, "native-return");
@@ -1701,9 +2093,10 @@ void PPTLinkageMain()
 				}
 				if (request) Inkeys::UI::Bar::CompleteEndShowRequest(request);
 			}
-		} completion{ command, request.requestId, request.session, request.navigationEpoch };
+		} completion{ command, request.requestId, request.session, request.navigationEpoch, request.repeat };
 		if (!IsCurrentPptSession(request.session))
 		{
+			if (request.repeat) RetireContinuousPress(request.pressId);
 			PptPerfRecorder().Instant("native-discard", PptPerf::current, "stale-session");
 			businessTrace.Result("discarded");
 			continue;
@@ -1783,12 +2176,17 @@ void PPTLinkageMain()
 	{
 		// 诊断输出在队列锁外，不能把日志 I/O 塞进业务临界区。
 		ShutdownTrace::Scope trace("ppt-drain-business");
+		PptPerf::Event dropped;
 		{
 			lock_guard lock(pptUiBusinessMutex);
+			if (const auto pending = pptRepeatSlot.Take())
+				dropped = { PptPerfRecorder().Capture("native-discard", PptPagePerfContext(*pending)),
+					"instant", "defer-shutdown" };
 			remaining.swap(pptUiBusinessCommands);
 			pptUiPageCommandOutstanding = false;
 			pptEndShowGate.Reset();
 		}
+		PptPerfRecorder().Emit(dropped);
 		for (const auto& request : remaining)
 		{
 			PptPerfRecorder().End(request.perfQueue, "shutdown");

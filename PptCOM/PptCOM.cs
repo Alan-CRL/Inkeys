@@ -120,10 +120,21 @@ namespace PptCOM
         void SetLogCallback(long callback);
     }
 
+    // 独立扩展，通过 QueryInterface 取得。
+    [ComVisible(true)]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("FD496327-D7D8-48D4-89A9-75F020BAA518")]
+    public interface IPptCOMNavigation
+    {
+        int BeginContinuousNavigation(long showSessionRevision, long bindingRevision, long pressId);
+        int NavigateContinuous(long showSessionRevision, long bindingRevision, long pressId, bool next, bool readPage);
+        void EndContinuousNavigation(long pressId);
+    }
+
     [ComVisible(true)]
     [ClassInterface(ClassInterfaceType.None)]
     [Guid("C44270BE-9A52-400F-AD7C-ED42050A77D8")]
-    public class PptCOMServer : IPptCOMServer, IPptCOMSessionState, IPptCOMLogging
+    public class PptCOMServer : IPptCOMServer, IPptCOMSessionState, IPptCOMLogging, IPptCOMNavigation
     {
         private dynamic pptApplication;
         private dynamic pptActivePresentation;
@@ -137,7 +148,31 @@ namespace PptCOM
         private readonly Action<object> rotTemporaryReleaser;
         // 翻页直连在调用线程借用 pptSlideShowWindow；owner 替换或释放该 root 时必须持同一把锁。
         private readonly object rootGate = new object();
-        private readonly SlideShowSessionCache slideShowSession = new SlideShowSessionCache();
+        private readonly SlideShowSessionCache slideShowSession;
+        // 叶子锁：rootGate → 会话 gate → 准入。准入内不调 Office，也不反向取锁。
+        private readonly object viewAdmissionGate = new object();
+        private enum ViewAdmission { Idle, Active, Draining }
+        private const int AdmissionWaitMilliseconds = 100;
+        private ViewAdmission viewAdmission;
+        private int ownerViewInFlight, navigationInFlight;
+        private bool ownerCommandInProgress, continuousStopping;
+        private long continuousPressId, continuousSession, continuousBinding, lastContinuousPressId;
+        private long continuousActivity, continuousCatchUpPressId;
+        // 上次决定读页时的换页序号（准入锁保护）：2013 在 Next 返回后才到，读页以“上次读页以来收到过 2013”为准。
+        private long continuousReadSequence;
+        private int continuousAnnotationRefreshPending;
+        // 只由 owner 使用，描述符发布时复核这次完整观察的代次。
+        private long continuousObservedPressId;
+        private SlideShowObservationStamp continuousObservedStamp;
+        private ContinuousPage continuousPage;
+
+        private sealed class ContinuousPage
+        {
+            public SlideShowObservationStamp Stamp;
+            public long PressId;
+            public int Index;
+            public int? SlideId;
+        }
         private readonly SlideShowOwnerMailbox slideShowOwner = new SlideShowOwnerMailbox();
         private readonly object annotationToolLock = new object();
         private long annotationToolSession, annotationToolBinding, annotationToolWindow;
@@ -179,6 +214,7 @@ namespace PptCOM
 
         internal PptCOMServer(ILateBoundComAccessor accessor)
         {
+            slideShowSession = new SlideShowSessionCache(() => InvalidateContinuousNavigation(false));
             presentationAccessor = accessor;
             presentationDescriptorReader = new PresentationDescriptorReader(
                 presentationAccessor, ResolveWindowProcessId, ResolveSlideShowHwnd);
@@ -296,7 +332,206 @@ namespace PptCOM
 
         private void ProcessSlideShowExitRequests()
         {
-            slideShowOwner.ProcessExits(ExecuteOwnerCommand);
+            slideShowOwner.ProcessExits(ExecuteOwnerCommand, TryEnterOwnerCommand, ExitOwnerCommand);
+        }
+
+        private unsafe bool ContinuousOffSignal()
+        {
+            return continuousStopping || (offSignal != null && Thread.VolatileRead(ref *offSignal) != 0);
+        }
+
+        private bool TryEnterOwnerView(out long catchUpPressId)
+        {
+            lock (viewAdmissionGate)
+            {
+                catchUpPressId = 0;
+                if (viewAdmission != ViewAdmission.Idle) return false;
+                ++ownerViewInFlight;
+                catchUpPressId = continuousCatchUpPressId;
+                return true;
+            }
+        }
+
+        private void ExitOwnerView()
+        {
+            lock (viewAdmissionGate)
+            {
+                --ownerViewInFlight;
+                Monitor.PulseAll(viewAdmissionGate);
+            }
+        }
+
+        private bool IsActivePressLocked(long session, long binding, long pressId)
+        {
+            return viewAdmission == ViewAdmission.Active && continuousPressId == pressId &&
+                continuousSession == session && continuousBinding == binding && !ContinuousOffSignal();
+        }
+
+        public int BeginContinuousNavigation(long showSessionRevision, long bindingRevision, long pressId)
+        {
+            PptPerfSpan perf = PptPerfTrace.Begin("continuous-begin", slideShowSession.Capture());
+            int result = 0;
+            try
+            {
+                Stopwatch timer = Stopwatch.StartNew();
+                long startSequence = slideShowSession.Capture().PageChangeSequence;
+                if (!slideShowSession.WithActiveBinding(showSessionRevision, bindingRevision, () =>
+                {
+                    lock (viewAdmissionGate)
+                    {
+                        if (pressId <= 0 || ContinuousOffSignal() || ownerCommandInProgress ||
+                            viewAdmission == ViewAdmission.Draining) return false;
+                        if (!IsActivePressLocked(showSessionRevision, bindingRevision, pressId))
+                        {
+                            if (pressId <= lastContinuousPressId) return false;
+                            // 新按压补偿旧按压丢失的 End；有在途调用时，本拍仍须跳过。
+                            if (viewAdmission == ViewAdmission.Active) DrainContinuousLocked(false);
+                            if (viewAdmission != ViewAdmission.Idle) return false;
+                            viewAdmission = ViewAdmission.Active;
+                            continuousPressId = lastContinuousPressId = pressId;
+                            continuousSession = showSessionRevision;
+                            continuousBinding = bindingRevision;
+                            continuousReadSequence = startSequence;
+                        }
+                        continuousActivity = Stopwatch.GetTimestamp();
+                        return true;
+                    }
+                })) return result;
+
+                // Wait 只持准入锁，短间隔复核没有独立唤醒信号的 offSignal。
+                bool timedOut = false;
+                lock (viewAdmissionGate)
+                {
+                    while (IsActivePressLocked(showSessionRevision, bindingRevision, pressId) &&
+                        ownerViewInFlight != 0)
+                    {
+                        int remaining = AdmissionWaitMilliseconds - (int)timer.ElapsedMilliseconds;
+                        if (remaining <= 0)
+                        {
+                            timedOut = true;
+                            break;
+                        }
+                        Monitor.Wait(viewAdmissionGate, Math.Min(remaining, 10));
+                    }
+                }
+                // 会话 → 准入，复核迟到唤醒与场次、绑定变化。
+                slideShowSession.WithActiveBinding(showSessionRevision, bindingRevision, () =>
+                {
+                    lock (viewAdmissionGate)
+                    {
+                        if (!IsActivePressLocked(showSessionRevision, bindingRevision, pressId)) return false;
+                        result = timedOut || ownerViewInFlight != 0 ? -2 : 1;
+                        return true;
+                    }
+                });
+                return result;
+            }
+            finally
+            {
+                // begin/end 的 QPC 差记录准入屏障用时。
+                perf.SetResult(result);
+                perf.Dispose();
+            }
+        }
+
+        public void EndContinuousNavigation(long pressId)
+        {
+            PptPerfSpan perf = PptPerfTrace.Begin("continuous-end", slideShowSession.Capture());
+            int result = 0;
+            try
+            {
+                lock (viewAdmissionGate)
+                {
+                    if (viewAdmission != ViewAdmission.Active || continuousPressId != pressId) return;
+                    DrainContinuousLocked(false);
+                    result = 1;
+                }
+            }
+            finally { perf.SetResult(result); perf.Dispose(); }
+        }
+
+        private void DrainContinuousLocked(bool invalidate)
+        {
+            if (invalidate) continuousPage = null;
+            if (viewAdmission == ViewAdmission.Active)
+                viewAdmission = ViewAdmission.Draining;
+            FinishContinuousDrainLocked();
+            Monitor.PulseAll(viewAdmissionGate);
+        }
+
+        private void FinishContinuousDrainLocked()
+        {
+            if (viewAdmission != ViewAdmission.Draining || navigationInFlight != 0) return;
+            // 清理也保留待确认的按压，只有新鲜的完整观察才能发布确认。
+            continuousCatchUpPressId = continuousPressId;
+            viewAdmission = ViewAdmission.Idle;
+            continuousPressId = 0;
+            continuousPage = null;
+            Interlocked.Exchange(ref showObservationPending, 1);
+            Interlocked.Exchange(ref presentationDescriptorRefreshPending, 1);
+            Interlocked.Exchange(ref continuousAnnotationRefreshPending, 1);
+            slideShowOwner.Wake();
+        }
+
+        private void InvalidateContinuousNavigation(bool stopping)
+        {
+            lock (viewAdmissionGate)
+            {
+                if (stopping) continuousStopping = true;
+                DrainContinuousLocked(true);
+            }
+        }
+
+        private void ExpireContinuousNavigation()
+        {
+            lock (viewAdmissionGate)
+            {
+                if (viewAdmission == ViewAdmission.Active && navigationInFlight == 0 &&
+                    Stopwatch.GetTimestamp() - continuousActivity >= Stopwatch.Frequency)
+                    DrainContinuousLocked(false);
+            }
+        }
+
+        private int OwnerWaitMilliseconds(int wait)
+        {
+            lock (viewAdmissionGate)
+            {
+                if (viewAdmission == ViewAdmission.Active)
+                {
+                    long remaining = Stopwatch.Frequency - (Stopwatch.GetTimestamp() - continuousActivity);
+                    if (remaining <= 0 && navigationInFlight != 0) return wait;
+                    return Math.Min(wait, Math.Max(1,
+                        (int)Math.Ceiling(remaining * 1000.0 / Stopwatch.Frequency)));
+                }
+                if (viewAdmission == ViewAdmission.Idle && presentationDescriptorRetryUtc != DateTime.MaxValue)
+                    return Math.Min(wait, Math.Max(1,
+                        (int)(presentationDescriptorRetryUtc - DateTime.UtcNow).TotalMilliseconds));
+                return wait;
+            }
+        }
+
+        private bool TryEnterOwnerCommand()
+        {
+            Stopwatch timer = Stopwatch.StartNew();
+            lock (viewAdmissionGate)
+            {
+                if (ContinuousOffSignal() || ownerCommandInProgress) return false;
+                DrainContinuousLocked(false);
+                while (viewAdmission == ViewAdmission.Draining && !ContinuousOffSignal())
+                {
+                    int remaining = AdmissionWaitMilliseconds - (int)timer.ElapsedMilliseconds;
+                    if (remaining <= 0) return false;
+                    Monitor.Wait(viewAdmissionGate, Math.Min(remaining, 10));
+                }
+                if (ContinuousOffSignal()) return false;
+                ownerCommandInProgress = true;
+                return true;
+            }
+        }
+
+        private void ExitOwnerCommand()
+        {
+            lock (viewAdmissionGate) ownerCommandInProgress = false;
         }
 
         private void PublishSlideShowLifecycle()
@@ -365,10 +600,74 @@ namespace PptCOM
                 return;
             }
 
+            long catchUpPressId;
+            if (!TryEnterOwnerView(out catchUpPressId))
+            {
+                using (PptPerfTrace.Begin("descriptor-yield", stamp)) { }
+                Interlocked.Exchange(ref presentationDescriptorRefreshPending, 1);
+                return;
+            }
+
             string pageStatus = "Unknown";
+            PresentationDescriptorValue candidate;
+            bool requiresFull;
+            try { candidate = ReadPresentationDescriptor(stamp, revision, out pageStatus, out requiresFull); }
+            finally { ExitOwnerView(); }
+            if (!slideShowSession.IsCurrent(stamp))
+            {
+                RequestPresentationDescriptorRefresh();
+                return;
+            }
+
+            // Busy 仍待重试；没有文稿身份的降级发布也能确认 owner 已补做。
+            long settled = candidate.status != "TransientBusy" && catchUpPressId == continuousObservedPressId &&
+                stamp.Session == continuousObservedStamp.Session && stamp.Binding == continuousObservedStamp.Binding &&
+                stamp.Generation == continuousObservedStamp.Generation ? catchUpPressId : 0;
+            if (!slideShowSession.Publish(stamp, candidate, pageStatus, settled))
+            {
+                RequestPresentationDescriptorRefresh();
+                return;
+            }
+            if (settled != 0)
+            {
+                lock (viewAdmissionGate)
+                    if (continuousCatchUpPressId == settled) continuousCatchUpPressId = 0;
+            }
+
+            lock (presentationDescriptorLock)
+            {
+                if (revision != Interlocked.Read(ref presentationBindingRevision) ||
+                    !slideShowSession.IsCurrent(stamp)) return;
+                // 旧稳定画面由 native 保留；两个 getter 都发布本次证据，不能将旧页冒充 Valid。
+                presentationDescriptorCache = candidate.Clone();
+            }
+            if (requiresFull && candidate.status == "StableSlideIds")
+            {
+                stablePresentationTopology = candidate.Clone();
+                stablePresentationTopologySession = stamp.Session;
+            }
+            nextPresentationDescriptorRefreshUtc = now.AddSeconds(3);
+            presentationDescriptorRetryUtc = candidate.status == "TransientBusy"
+                ? now.AddMilliseconds(100) : DateTime.MaxValue;
+            Interlocked.Exchange(ref slideShowHwndCache, candidate.slideShowHwnd);
+            if (candidate.status != "TransientBusy")
+            {
+                string caption = string.Empty;
+                try { using (PptPerfTrace.Begin("caption", stamp)) caption = Convert.ToString(ReadScalar((object)pptApplication, "Caption"), CultureInfo.InvariantCulture); }
+                catch { }
+                string name = candidate.fullName + "\n" + caption;
+                Interlocked.Exchange(ref slideNameCache,
+                    Encoding.UTF8.GetByteCount(name) <= 32768 ? name : string.Empty);
+            }
+        }
+
+        private PresentationDescriptorValue ReadPresentationDescriptor(SlideShowObservationStamp stamp,
+            long revision, out string pageStatus, out bool requiresFull)
+        {
+            pageStatus = "Unknown";
             PresentationDescriptorValue stable = stablePresentationTopology;
             // 同一文稿结束后可另存再放映，不能仅凭 binding 沿用上一场的身份与拓扑。
-            bool requiresFull = stable == null || stablePresentationTopologySession != stamp.Session ||
+            requiresFull = stable == null || stablePresentationTopologySession != stamp.Session ||
                 stable.bindingRevision != revision ||
                 stable.status != "StableSlideIds" || stable.slideIds == null ||
                 stable.totalPage <= 0 || stable.slideIds.Length != stable.totalPage;
@@ -407,43 +706,7 @@ namespace PptCOM
                 candidate.slideShowHwnd = stamp.Window;
                 if (stamp.Window == 0) candidate.applicationProcessId = 0;
             }
-            if (!slideShowSession.IsCurrent(stamp))
-            {
-                RequestPresentationDescriptorRefresh();
-                return;
-            }
-
-            if (!slideShowSession.Publish(stamp, candidate, pageStatus))
-            {
-                RequestPresentationDescriptorRefresh();
-                return;
-            }
-
-            lock (presentationDescriptorLock)
-            {
-                if (revision != Interlocked.Read(ref presentationBindingRevision) ||
-                    !slideShowSession.IsCurrent(stamp)) return;
-                // 旧稳定画面由 native 保留；两个 getter 都发布本次证据，不能将旧页冒充 Valid。
-                presentationDescriptorCache = candidate.Clone();
-            }
-            if (requiresFull && candidate.status == "StableSlideIds")
-            {
-                stablePresentationTopology = candidate.Clone();
-                stablePresentationTopologySession = stamp.Session;
-            }
-            nextPresentationDescriptorRefreshUtc = now.AddSeconds(3);
-            presentationDescriptorRetryUtc = candidate.status == "TransientBusy"
-                ? now.AddMilliseconds(100) : DateTime.MaxValue;
-            Interlocked.Exchange(ref slideShowHwndCache, candidate.slideShowHwnd);
-            if (candidate.status != "TransientBusy")
-            {
-                string caption = string.Empty;
-                try { using (PptPerfTrace.Begin("caption", stamp)) caption = Convert.ToString(ReadScalar((object)pptApplication, "Caption"), CultureInfo.InvariantCulture); }
-                catch { }
-                string name = candidate.fullName + "\n" + caption;
-                Interlocked.Exchange(ref slideNameCache,
-                    Encoding.UTF8.GetByteCount(name) <= 32768 ? name : string.Empty);
-            }
+            return candidate;
         }
 
         // 仅取纯值快照和弱对象标识，不能为诊断额外读取 Office 或增加 COM 引用。
@@ -527,6 +790,7 @@ namespace PptCOM
             using (PptPerfTrace.Begin(final ? "cleanup-final" : "cleanup-rebind"))
             {
                 TraceComState("cleanup.begin", final ? "final" : "rebind");
+                InvalidateContinuousNavigation(final);
                 // 先让 native 无法消费旧 binding，再解绑事件和释放长期 RCW。
                 using (PptPerfTrace.Begin("cleanup-invalidate"))
                 {
@@ -878,11 +1142,11 @@ namespace PptCOM
             return ContainsMoniker(FallbackApplicationMonikers, displayName);
         }
         // 回调参数属于事件适配器的借用；只发提示，不跨回调持有或释放 WnObj。
-        private void SlideShowChange(object WnObj)
+        private void SlideShowChange(long binding)
         {
             // SlideShowNextSlide 在换页前触发（上一页同样触发，只推进动画不触发）：
             // 立即发布同场待定，native 按同场 busy 只暂停墨迹输入，直到 owner 观察到新页。
-            slideShowSession.MarkPagePending();
+            slideShowSession.MarkPagePending(binding);
             Interlocked.Exchange(ref showObservationPending, 1);
             RequestPresentationDescriptorRefresh();
         }
@@ -913,7 +1177,7 @@ namespace PptCOM
             if (PptComDiagnostics.Enabled)
                 PptComDiagnostics.QueueOfficeEvent(binding, Interlocked.Read(ref presentationBindingRevision), kind);
             if (binding != Interlocked.Read(ref presentationBindingRevision)) return;
-            if (kind == 2013) SlideShowChange(null);
+            if (kind == 2013) SlideShowChange(binding);
             else if (kind == 2011) SlideShowBegin(null);
             else if (kind == 2014) SlideShowShowEnd(null);
             else if (kind == 2025)
@@ -1344,6 +1608,7 @@ namespace PptCOM
                         // Count=0 才是明确结束；先废弃场次，再释放旧窗口，不凭旧 Active 可读推断仍放映。
                         // 场次变化与清空窗口在同一次 rootGate 内完成，翻页直连锁内复核时两者一致。
                         // 锁顺序固定为 rootGate → 会话缓存 gate（与直连相同）；锁内只做纯值提交与释放。
+                        if (slideShowSession.IsCurrent(stamp)) InvalidateContinuousNavigation(false);
                         lock (rootGate)
                         {
                             if (!slideShowSession.ObserveWindow(stamp, binding, false, false, 0)) return true;
@@ -1376,6 +1641,13 @@ namespace PptCOM
                 using (PptPerfTrace.Begin("observe-total")) total = GetTotalSlideIndex(activePresentation);
                 int current = -1;
                 bool endScreen = false;
+                long catchUpPressId;
+                if (!TryEnterOwnerView(out catchUpPressId))
+                {
+                    using (PptPerfTrace.Begin("observe-view-yield", stamp))
+                        ObserveWithoutView(stamp, activePresentation, freshWindow, total);
+                    return true;
+                }
                 object view = null;
                 try
                 {
@@ -1390,7 +1662,11 @@ namespace PptCOM
                     if (!endScreen)
                         using (PptPerfTrace.Begin("observe-current")) current = GetCurrentSlideIndexFromView(view);
                 }
-                finally { using (PptPerfTrace.Begin("observe-view-release")) SafeRelease(view); }
+                finally
+                {
+                    try { using (PptPerfTrace.Begin("observe-view-release")) SafeRelease(view); }
+                    finally { ExitOwnerView(); }
+                }
                 if (total <= 0 || total > 10000 || (!endScreen && (current <= 0 || current > total)))
                 { ObserveUnknown(stamp); return true; }
                 long hwnd;
@@ -1424,7 +1700,13 @@ namespace PptCOM
                     *pptCurrentPage = current;
                     *pptTotalPage = total;
                     Interlocked.Exchange(ref slideShowHwndCache, hwnd);
-                    if (changed || stamp.Lifecycle != "Active") RequestPresentationDescriptorRefresh();
+                    if (catchUpPressId != 0 && slideShowSession.IsCurrent(stamp))
+                    {
+                        continuousObservedPressId = catchUpPressId;
+                        continuousObservedStamp = stamp;
+                    }
+                    if (changed || stamp.Lifecycle != "Active" || catchUpPressId != 0)
+                        RequestPresentationDescriptorRefresh();
                 }
                 return true;
             }
@@ -1456,10 +1738,66 @@ namespace PptCOM
             }
         }
 
+        private unsafe void ObserveWithoutView(SlideShowObservationStamp stamp, object presentation,
+            object freshWindow, int total)
+        {
+            // 仍核对窗口与 HWND；同场让路不取 rootGate，以免追在正在翻页的线程后面等待。
+            long hwnd;
+            using (PptPerfTrace.Begin("observe-hwnd"))
+                hwnd = ResolveSlideShowHwnd((object)pptApplication, presentation, freshWindow);
+            bool replaced;
+            using (PptPerfTrace.Begin("observe-window-identity"))
+                replaced = !AreComObjectsEqual((object)pptSlideShowWindow, freshWindow);
+            if (!slideShowSession.IsCurrent(stamp)) return;
+            if (replaced || (stamp.Window != 0 && hwnd != 0 && hwnd != stamp.Window))
+            {
+                // 新窗口要等完整观察取得 View 证据后再提交，期间不能沿用旧窗口的页。
+                InvalidateContinuousNavigation(false);
+                return;
+            }
+            ContinuousPage sample;
+            lock (viewAdmissionGate)
+            {
+                sample = continuousPage;
+                continuousPage = null;
+            }
+            if (sample == null) return;
+            if (total <= 0 || total > 10000 || sample.Index > total)
+            {
+                using (PptPerfTrace.Begin("continuous-page-stale", sample.Stamp)) { }
+                return;
+            }
+
+            PresentationDescriptorValue topology = stablePresentationTopology;
+            bool hasTopology = hwnd != 0 && sample.SlideId.HasValue && topology != null &&
+                topology.bindingRevision == sample.Stamp.Binding &&
+                stablePresentationTopologySession == sample.Stamp.Session &&
+                topology.totalPage == total && topology.slideIds != null && topology.slideIds.Length == total &&
+                topology.slideIds[sample.Index - 1] == sample.SlideId.Value;
+            var candidate = hasTopology ? topology.Clone() :
+                PresentationDescriptorValue.CreateStatus("Unavailable", sample.Stamp.Binding);
+            candidate.currentPage = sample.Index;
+            candidate.totalPage = total;
+            if (hasTopology)
+            {
+                candidate.slideShowHwnd = hwnd;
+                candidate.currentSlideId = sample.SlideId;
+            }
+            bool committed = slideShowSession.PublishContinuousPage(sample.Stamp, candidate,
+                hasTopology ? "Valid" : "Unknown", () => { *pptCurrentPage = sample.Index; *pptTotalPage = total; },
+                // 会话 → 准入（与 WithActiveBinding 同序）：只提交仍在进行或排空中的同一次按压的样本；
+                // 已结束的按压由松手后的完整观察接手，避免跨按压发布旧页。
+                () => { lock (viewAdmissionGate) return viewAdmission != ViewAdmission.Idle && continuousPressId == sample.PressId; });
+            if (committed)
+                lock (presentationDescriptorLock) presentationDescriptorCache = candidate;
+            using (PptPerfTrace.Begin(committed ? "continuous-page-commit" : "continuous-page-stale", sample.Stamp)) { }
+        }
+
         public unsafe int PptComService()
         {
             ManagedLog.Channel(ManagedLog.LevelInfo, "PPT Monitor ReStarted");
             TraceComState("service.begin", "start");
+            lock (viewAdmissionGate) continuousStopping = false;
             slideShowOwner.Start();
             forcePolling = true;
             *pptCurrentPage = *pptTotalPage = -1;
@@ -1467,6 +1805,7 @@ namespace PptCOM
             {
                 while (Thread.VolatileRead(ref *offSignal) == 0)
                 {
+                    ExpireContinuousNavigation();
                     PptComDiagnostics.FlushOfficeEvents();
                     // 先取得最新场次/页面，再让有界命令先于非必要 descriptor，避免旧 stamp 驱动新 Office 状态。
                     // 快速事件只重读绑定对象；ROT 仍保持约 500ms 慢维护，所有 root 都由本 owner 使用。
@@ -1476,12 +1815,12 @@ namespace PptCOM
                     ProcessSlideShowExitRequests();
                     using (PptPerfTrace.Begin("descriptor")) RefreshPresentationDescriptorIfNeeded(false);
                     ProcessSlideShowExitRequests();
+                    if (Interlocked.Exchange(ref continuousAnnotationRefreshPending, 0) != 0)
+                        RefreshSlideShowAnnotationTool();
                     int wait = slideShowOwner.MaintenanceWaitMilliseconds;
                     if (wait > 0)
                     {
-                        if (presentationDescriptorRetryUtc != DateTime.MaxValue)
-                            wait = Math.Min(wait, Math.Max(1, (int)(presentationDescriptorRetryUtc - DateTime.UtcNow).TotalMilliseconds));
-                        slideShowOwner.Wait(wait);
+                        slideShowOwner.Wait(OwnerWaitMilliseconds(wait));
                         continue;
                     }
                     try
@@ -1519,6 +1858,7 @@ namespace PptCOM
                 using (PptPerfTrace.Begin("shutdown-managed-finally"))
                 {
                     TraceComState("service.finally", Thread.VolatileRead(ref *offSignal) == 0 ? "binding-ended" : "off-signal");
+                    InvalidateContinuousNavigation(true);
                     using (PptPerfTrace.Begin("shutdown-mailbox-stop")) slideShowOwner.Stop();
                     FullCleanup(true);
                     // 停止只做有界解除重试；外部 COM 持续拒绝时保留 CP/cookie，不假称已释放。
@@ -1568,6 +1908,12 @@ namespace PptCOM
         private void RefreshSlideShowAnnotationTool()
         {
             SlideShowObservationStamp stamp = slideShowSession.Capture();
+            long unused;
+            if (!TryEnterOwnerView(out unused))
+            {
+                using (PptPerfTrace.Begin("annotation-yield", stamp)) { }
+                return;
+            }
             int tool = SlideShowAnnotationToolNone;
             object view = null;
             PptPerfSpan perf = PptPerfTrace.Begin("annotation", stamp);
@@ -1580,7 +1926,11 @@ namespace PptCOM
                 }
             }
             catch { }
-            finally { SafeRelease(view); perf.Dispose(); }
+            finally
+            {
+                try { SafeRelease(view); perf.Dispose(); }
+                finally { ExitOwnerView(); }
+            }
             SlideShowObservationStamp current = slideShowSession.Capture();
             if (current.Session != stamp.Session || current.Binding != stamp.Binding ||
                 current.Window != stamp.Window || current.Lifecycle != stamp.Lifecycle) return;
@@ -1804,7 +2154,12 @@ namespace PptCOM
                     " session=" + stamp.Session.ToString(CultureInfo.InvariantCulture) +
                     " operation=" + operation);
                 if (slideShowOwner.IsOwner)
-                    return result = request.TryBeginExecution() ? ExecuteOwnerCommand(request) : 0;
+                {
+                    if (!TryEnterOwnerCommand())
+                        return result = slideShowOwner.Enqueue(request) ? 0 : -1;
+                    try { return result = request.TryBeginExecution() ? ExecuteOwnerCommand(request) : 0; }
+                    finally { ExitOwnerCommand(); }
+                }
                 PptPerfSpan wait = PptPerfTrace.Begin("mailbox-wait", request);
                 try { result = slideShowOwner.Request(request, 2000); }
                 finally
@@ -1894,9 +2249,87 @@ namespace PptCOM
         // 返回 1=已调用 Office；0=场次不匹配或无放映窗口，未调用；-1=Office 调用抛异常（不重试）。
         private int NavigateSlideShow(SlideShowOwnerOperation operation)
         {
+            return NavigateSlideShowCore(operation, slideShowSession.Capture(), 0, false);
+        }
+
+        public int NavigateContinuous(long showSessionRevision, long bindingRevision, long pressId, bool next, bool readPage)
+        {
+            if (pressId <= 0 || !slideShowSession.WithActiveBinding(showSessionRevision, bindingRevision, () =>
+            {
+                lock (viewAdmissionGate)
+                {
+                    if (!IsActivePressLocked(showSessionRevision, bindingRevision, pressId) ||
+                        ownerViewInFlight != 0) return false;
+                    ++navigationInFlight;
+                    continuousActivity = Stopwatch.GetTimestamp();
+                    return true;
+                }
+            })) return 0;
+            try
+            {
+                return NavigateSlideShowCore(next ? SlideShowOwnerOperation.Next : SlideShowOwnerOperation.Previous,
+                    new SlideShowObservationStamp { Session = showSessionRevision, Binding = bindingRevision },
+                    pressId, readPage);
+            }
+            finally
+            {
+                // 最后一笔在途导航释放 View 之后，才允许 owner 再进 View。
+                lock (viewAdmissionGate)
+                {
+                    --navigationInFlight;
+                    continuousActivity = Stopwatch.GetTimestamp();
+                    FinishContinuousDrainLocked();
+                    Monitor.PulseAll(viewAdmissionGate);
+                }
+            }
+        }
+
+        private void ReadContinuousPage(object view, SlideShowObservationStamp before, long pressId, bool readPage)
+        {
+            SlideShowObservationStamp stamp = slideShowSession.Capture();
+            if (stamp.Session != before.Session || stamp.Binding != before.Binding ||
+                stamp.Lifecycle != "Active") return;
+            // 实测 2013 在 Next 返回后约 0.3 ms 才到、返回时 Slide 已是新页：事件可信时与上次读页的序号比较，
+            // 跨页后的下一步就会读；不可信（轮询）时由原生按 300 ms 节奏给出 readPage。
+            lock (viewAdmissionGate)
+            {
+                if (!IsActivePressLocked(stamp.Session, stamp.Binding, pressId)) return;
+                bool read = stamp.PageEventsTrusted ? stamp.PageChangeSequence != continuousReadSequence : readPage;
+                if (!read) return;
+            }
+
+            object slide = null;
+            var sample = new ContinuousPage { Stamp = stamp, PressId = pressId };
+            using (PptPerfTrace.Begin("continuous-page-read", stamp))
+            try
+            {
+                slide = presentationAccessor.GetProperty(view, "Slide");
+                sample.Index = Convert.ToInt32(ReadScalar(slide, "SlideIndex"), CultureInfo.InvariantCulture);
+                if (sample.Index <= 0) return;
+                try
+                {
+                    int id = Convert.ToInt32(ReadScalar(slide, "SlideID"), CultureInfo.InvariantCulture);
+                    if (id > 0) sample.SlideId = id;
+                }
+                catch { }
+            }
+            catch { return; } // 结束屏等情况读不到 Slide，交由松手后的完整观察处理。
+            finally { SafeRelease(slide); }
+
+            lock (viewAdmissionGate)
+            {
+                if (!IsActivePressLocked(stamp.Session, stamp.Binding, pressId)) return;
+                continuousPage = sample;
+                // 取得有效页码后才记下读前序号：读失败时下一拍重试，读页期间新到的 2013 也会保留。
+                continuousReadSequence = stamp.PageChangeSequence;
+            }
+        }
+
+        private int NavigateSlideShowCore(SlideShowOwnerOperation operation,
+            SlideShowObservationStamp stamp, long pressId, bool readPage)
+        {
             long id = Interlocked.Increment(ref pptOwnerDiagnosticSequence);
             long started = Stopwatch.GetTimestamp();
-            SlideShowObservationStamp stamp = slideShowSession.Capture();
             PptPerfSpan perf = PptPerfTrace.Begin("managed-request", operation, id, stamp);
             int result = 0;
             try
@@ -1906,7 +2339,14 @@ namespace PptCOM
                 lock (rootGate)
                 {
                     // owner 先推进场次再持锁换窗：锁内复核场次，避免旧按下落到刚装入的新场次窗口。
-                    if (!slideShowSession.Matches(stamp.Session)) return result = 0;
+                    if (pressId == 0)
+                    {
+                        if (!slideShowSession.Matches(stamp.Session)) return result = 0;
+                    }
+                    else if (!slideShowSession.WithActiveBinding(stamp.Session, stamp.Binding, () =>
+                    {
+                        lock (viewAdmissionGate) return IsActivePressLocked(stamp.Session, stamp.Binding, pressId);
+                    })) return result = 0;
                     object window = (object)pptSlideShowWindow;
                     if (window == null) return result = 0;
                     object view = null;
@@ -1915,10 +2355,13 @@ namespace PptCOM
                         // View 是本次独立取得的临时对象，必须在 finally 中恰好释放一次；禁止链式 window.View.Next()。
                         using (PptPerfTrace.Begin("view-get"))
                             view = presentationAccessor.GetProperty(window, "View");
+                        // 以实际 Invoke 为边界，同步事件只在本次调用推进序号时触发读页。
+                        SlideShowObservationStamp before = pressId != 0 ? slideShowSession.Capture() : stamp;
                         using (PptPerfTrace.Begin("invoke"))
                             presentationAccessor.InvokeMethod(view,
                                 operation == SlideShowOwnerOperation.Next ? "Next" : "Previous");
                         result = 1;
+                        if (pressId != 0) ReadContinuousPage(view, before, pressId, readPage);
                     }
                     catch { result = -1; }
                     finally { SafeRelease(view); }

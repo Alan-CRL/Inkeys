@@ -1578,6 +1578,16 @@ namespace
 			&& endShowPress.invokeOnPointerDown
 			&& !endShowPress.trackLongPress,
 			"PPT arrows invoke on down while EndShow and disabled presses do not repeat");
+		PptContinuousPress click{ 1 };
+		Check(click.Retire(1) == 0 && !click.id, "click release never sends continuous End");
+		PptContinuousPress hold{ 2 };
+		Check(!hold.dispatched && hold.Dispatch(2, PptDirectionAction::NextPage) && hold.dispatched,
+			"first dispatched repeat starts continuous press");
+		Check(hold.Retire(1) == 0 && hold.id == 2 && hold.Retire(2) == 2 && hold.Retire(2) == 0,
+			"retirement ignores a stale id and emits End once");
+		PptContinuousPress atEnd{ 3 };
+		Check(!atEnd.Dispatch(3, ResolvePptDirectionAction(true, -1, 5)) && atEnd.Retire(3) == 0,
+			"repeat at EndShow does not dispatch");
 		const auto defaultTiming = ResolvePptKeyboardRepeatTiming(
 			PptKeyboardDelayFallback, PptKeyboardSpeedFallback);
 		const auto slowTiming = ResolvePptKeyboardRepeatTiming(0, 0);

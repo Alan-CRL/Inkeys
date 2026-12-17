@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -13,6 +13,8 @@ namespace PptCOM
         public long Binding;
         public string Lifecycle;
         public long Window;
+        public long PageChangeSequence;
+        public bool PageEventsTrusted;
     }
 
     // 事件只推进轻量代次；JSON 由既有 service owner 构造，getter 永不访问 Office。
@@ -27,6 +29,10 @@ namespace PptCOM
         private string lifecycle = "Unknown";
         private long window;
         private long stateRevision;
+        private long continuousSettledPressId;
+        private long pageChangeSequence;
+        private bool pageEventsTrusted;
+        private readonly Action invalidateContinuousNavigation;
         private string fingerprint;
         private string serialized = string.Empty;
         // 上次实际发布的活动页由 owner 预先序列化成“同场忙碌”形状；换页事件只引用纯值，不在回调里序列化。
@@ -34,8 +40,9 @@ namespace PptCOM
         private long pendingSession;
         private long pendingBinding;
 
-        public SlideShowSessionCache()
+        public SlideShowSessionCache(Action invalidateContinuousNavigation = null)
         {
+            this.invalidateContinuousNavigation = invalidateContinuousNavigation;
             Publish(Capture(), PresentationDescriptorValue.CreateStatus("Unavailable", 0), "Unknown");
         }
 
@@ -43,6 +50,8 @@ namespace PptCOM
         {
             lock (gate)
             {
+                if (invalidateContinuousNavigation != null) invalidateContinuousNavigation();
+                if (binding != bindingRevision) pageEventsTrusted = false;
                 binding = bindingRevision;
                 ++session;
                 ++generation;
@@ -72,6 +81,8 @@ namespace PptCOM
             {
                 if (binding != bindingRevision)
                 {
+                    if (invalidateContinuousNavigation != null) invalidateContinuousNavigation();
+                    pageEventsTrusted = false;
                     binding = bindingRevision;
                     knownActive = false;
                     beginPending = false;
@@ -83,6 +94,7 @@ namespace PptCOM
                 {
                     if (!knownActive || (window != 0 && hwnd != 0 && window != hwnd))
                     {
+                        if (invalidateContinuousNavigation != null) invalidateContinuousNavigation();
                         ++session;
                         ++generation;
                     }
@@ -95,6 +107,7 @@ namespace PptCOM
                 }
                 else if (active == false)
                 {
+                    if (knownActive && invalidateContinuousNavigation != null) invalidateContinuousNavigation();
                     knownActive = false;
                     beginPending = false;
                     window = 0;
@@ -148,10 +161,13 @@ namespace PptCOM
 
         // 换页事件：先让换页前开始的 owner 读取失效；本场已发布活动页时改发同场 TransientBusy，
         // native 按同场 busy 只暂停墨迹输入、保留画布与页码，直到 owner 发布新页。
-        public void MarkPagePending()
+        public void MarkPagePending(long? expectedBinding = null)
         {
             lock (gate)
             {
+                if (expectedBinding.HasValue && expectedBinding.Value != binding) return;
+                ++pageChangeSequence;
+                pageEventsTrusted = true;
                 ++generation;
                 // 非 Active、本场尚无发布或绑定已变时不能借用旧描述符，只推进代次。
                 if (!knownActive || lifecycle != "Active" || pendingDescriptorJson == null ||
@@ -167,7 +183,8 @@ namespace PptCOM
                 return new SlideShowObservationStamp
                 {
                     Generation = generation, Session = session, Binding = binding,
-                    Lifecycle = lifecycle, Window = window
+                    Lifecycle = lifecycle, Window = window,
+                    PageChangeSequence = pageChangeSequence, PageEventsTrusted = pageEventsTrusted
                 };
             }
         }
@@ -181,13 +198,20 @@ namespace PptCOM
             }
         }
 
+        // 与绑定/场次失效串行。回调只操作准入纯值，且不能在这里等待。
+        public bool WithActiveBinding(long expectedSession, long expectedBinding, Func<bool> action)
+        {
+            lock (gate)
+                return binding == expectedBinding && Matches(expectedSession) && action();
+        }
+
         public bool IsCurrent(SlideShowObservationStamp stamp)
         {
             lock (gate) { return stamp.Generation == generation && stamp.Binding == binding; }
         }
 
         public bool Publish(SlideShowObservationStamp stamp,
-            PresentationDescriptorValue descriptor, string pageStatus)
+            PresentationDescriptorValue descriptor, string pageStatus, long settledPressId = 0)
         {
             if (descriptor == null || descriptor.bindingRevision != stamp.Binding) return false;
             if (stamp.Lifecycle != "Active")
@@ -206,16 +230,39 @@ namespace PptCOM
                     // WPS 的 HWND 也用相同 late-bound descriptor，避免依赖 PIA cast 才能识别换窗。
                     if (window != 0 && window != descriptor.slideShowHwnd)
                     {
+                        if (invalidateContinuousNavigation != null) invalidateContinuousNavigation();
+                        settledPressId = 0;
                         ++session;
                         ++generation;
                         stamp.Session = session;
                     }
                     window = descriptor.slideShowHwnd;
                 }
+                if (lifecycle == "Active")
+                    continuousSettledPressId = Math.Max(continuousSettledPressId, settledPressId);
                 pendingDescriptorJson = pendingJson;
                 pendingSession = stamp.Session;
                 pendingBinding = stamp.Binding;
                 CommitLocked(BuildContent(stamp.Session, stamp.Binding, stamp.Lifecycle, pageStatus, descriptorJson));
+                return true;
+            }
+        }
+
+        public bool PublishContinuousPage(SlideShowObservationStamp stamp,
+            PresentationDescriptorValue descriptor, string pageStatus, Action publishPage, Func<bool> admit = null)
+        {
+            string descriptorJson = PresentationDescriptorJson.Serialize(descriptor);
+            string pendingJson = SerializePendingDescriptor(descriptor);
+            lock (gate)
+            {
+                // 用户裁定：偏旧的页码不丢弃（随后的读页或松手后的完整观察会纠正），只在换场时放弃。
+                if (stamp.Session != session || stamp.Binding != binding || lifecycle != "Active" ||
+                    (admit != null && !admit())) return false;
+                publishPage();
+                pendingDescriptorJson = pendingJson;
+                pendingSession = session;
+                pendingBinding = binding;
+                CommitLocked(BuildContent(session, binding, lifecycle, pageStatus, descriptorJson));
                 return true;
             }
         }
@@ -238,11 +285,12 @@ namespace PptCOM
             }
         }
 
-        private static string BuildContent(long showSession, long bindingRevision,
+        private string BuildContent(long showSession, long bindingRevision,
             string showLifecycle, string pageStatus, string descriptorJson)
         {
             return "\"showSessionRevision\":" + showSession.ToString(CultureInfo.InvariantCulture) +
                 ",\"bindingRevision\":" + bindingRevision.ToString(CultureInfo.InvariantCulture) +
+                ",\"continuousSettledPressId\":" + continuousSettledPressId.ToString(CultureInfo.InvariantCulture) +
                 ",\"lifecycle\":\"" + showLifecycle + "\",\"pageStatus\":\"" + pageStatus +
                 "\",\"descriptor\":" + descriptorJson + "}";
         }
@@ -421,19 +469,25 @@ namespace PptCOM
 
         public int Request(SlideShowExitRequest request, int milliseconds)
         {
+            return Enqueue(request) ? request.Wait(milliseconds) : -1;
+        }
+
+        public bool Enqueue(SlideShowExitRequest request)
+        {
             long queuedAt;
             lock (gate)
             {
-                if (!running || exits.Count >= 8) return -1;
+                if (!running || exits.Count >= 8) return false;
                 exits.Enqueue(request);
                 queuedAt = PptPerfTrace.Timestamp();
             }
             wake.Set();
             PptPerfTrace.Instant("mailbox-enqueue", request, queuedAt);
-            return request.Wait(milliseconds);
+            return true;
         }
 
-        public void ProcessExits(Func<SlideShowExitRequest, int> execute)
+        public void ProcessExits(Func<SlideShowExitRequest, int> execute,
+            Func<bool> tryEnterCommand = null, Action exitCommand = null)
         {
             int remaining;
             lock (gate) remaining = exits.Count;
@@ -441,27 +495,48 @@ namespace PptCOM
             for (int index = 0; index < remaining; ++index)
             {
                 SlideShowExitRequest request;
-                long dequeuedAt;
                 lock (gate)
                 {
                     if (exits.Count == 0) return;
-                    request = exits.Dequeue();
-                    dequeuedAt = PptPerfTrace.Timestamp();
+                    request = exits.Peek();
                 }
-                PptPerfTrace.Instant("mailbox-dequeue", request, dequeuedAt);
-                int result = -1;
+                // 排空等待在邮箱锁外完成。超时保留队首和原来的取消期限。
+                bool enteredCommand = !request.IsCancelled && tryEnterCommand != null;
+                if (enteredCommand && !tryEnterCommand()) return;
                 try
                 {
-                    if (request.TryBeginExecution()) result = execute(request);
-                    else PptPerfTrace.Instant("mailbox-skipped", request, PptPerfTrace.Timestamp(), -1);
+                    if (!DequeueAndExecute(request, execute)) return;
                 }
-                catch { result = -1; }
                 finally
                 {
-                    request.Complete(result);
-                    PptPerfTrace.Instant("mailbox-complete", request, PptPerfTrace.Timestamp(), result);
+                    if (enteredCommand) exitCommand();
                 }
             }
+        }
+
+        private bool DequeueAndExecute(SlideShowExitRequest request, Func<SlideShowExitRequest, int> execute)
+        {
+            long dequeuedAt;
+            lock (gate)
+            {
+                if (exits.Count == 0 || exits.Peek() != request) return false;
+                exits.Dequeue();
+                dequeuedAt = PptPerfTrace.Timestamp();
+            }
+            PptPerfTrace.Instant("mailbox-dequeue", request, dequeuedAt);
+            int result = -1;
+            try
+            {
+                if (request.TryBeginExecution()) result = execute(request);
+                else PptPerfTrace.Instant("mailbox-skipped", request, PptPerfTrace.Timestamp(), -1);
+            }
+            catch { result = -1; }
+            finally
+            {
+                request.Complete(result);
+                PptPerfTrace.Instant("mailbox-complete", request, PptPerfTrace.Timestamp(), result);
+            }
+            return true;
         }
     }
 

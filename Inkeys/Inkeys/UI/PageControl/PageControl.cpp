@@ -299,6 +299,9 @@ namespace Inkeys::UI::PageControl
 			std::uint64_t suppressedDirectCandidateTraces = 0;
 			std::uint64_t suppressedPresentationBusyTraces = 0;
 			std::chrono::steady_clock::time_point lastRejectedInputTrace{};
+			PptContinuousPress continuousPress;
+			Business::PptSessionToken pressedShowToken;
+			std::uint64_t pressedWorkspaceEpoch = 0;
 			std::chrono::steady_clock::time_point pressStarted{};
 			std::chrono::steady_clock::time_point lastRepeat{};
 			std::uint64_t pressedCaptureTicket=0;
@@ -899,6 +902,7 @@ namespace Inkeys::UI::PageControl
 			bool next = false, whiteboard = false;
 			std::uint64_t session = 0, epoch = 0;
 			int page = 0;
+			std::uint64_t pressId = 0;
 			bool Pending() const noexcept { return deadline.time_since_epoch().count() != 0; }
 			bool Matches(const PptState& ppt, const WhiteboardState& board) const noexcept
 			{
@@ -986,22 +990,52 @@ namespace Inkeys::UI::PageControl
 				: std::to_wstring((std::min)(maximum, value));
 		}
 
-		void InvokeDirection(std::size_t surfaceIndex,bool next,WorkspaceMode expectedMode=WorkspaceMode::Hidden,bool allowDebugDelay=true)
+		std::atomic_uint64_t nextPptPressId = 0;
+
+		void RetireContinuousPress(PptContinuousPress& press, std::uint64_t pressId)
+		{
+			const auto ended = press.Retire(pressId);
+			if (!ended) return;
+			std::function<void(std::uint64_t)> callback;
+			{ std::scoped_lock lock(callbackMutex); callback = pptCallbacks.endContinuousPress; }
+			if (callback) callback(ended);
+		}
+
+		void RetireContinuousPress(SurfaceState& state, std::uint64_t pressId)
+		{
+			if (!pressId || state.continuousPress.id != pressId) return;
+			state.pressStarted = {};
+			state.lastRepeat = {};
+			state.repeatTiming = {};
+			RetireContinuousPress(state.continuousPress, pressId);
+		}
+
+		void InvokeDirection(std::size_t surfaceIndex,bool next,WorkspaceMode expectedMode=WorkspaceMode::Hidden,
+			bool allowDebugDelay=true, std::uint64_t pressId=0)
 		{
 			if (surfaceIndex >= surfaces.size()) return;
 			{ std::scoped_lock lock(snapshotMutex);
 			  if (debugNavigationDelay.Matches(publishedPpt,{})) return; }
 			std::function<void()> callback;
+			decltype(PptCallbacks::repeatPage) repeatCallback;
+			auto& state = surfaces[surfaceIndex];
+			if (pressId && state.continuousPress.id != pressId) return;
 			const auto ppt = Snapshot();
 			const auto liveMode=ResolvePptWindowMode(SurfaceFor(surfaceIndex),ppt);
 			if (liveMode != WorkspaceMode::PptCompact || (expectedMode != WorkspaceMode::Hidden && expectedMode != liveMode)) return;
+			const auto action = ResolvePptDirectionAction(next, ppt.currentPage, ppt.totalPage);
+			if (pressId && !IsPptDirectionActionRepeatable(action))
+			{
+				RetireContinuousPress(state, pressId);
+				return;
+			}
 			{
 				std::scoped_lock lock(callbackMutex);
-				if (ppt.presentationVisible)
+				if (ppt.presentationVisible && pressId) repeatCallback = pptCallbacks.repeatPage;
+				else if (ppt.presentationVisible)
 				{
-					// 结束页 Next 复用 A2 的确认/退出队列，普通页仍保持翻页回调。
-					switch (ResolvePptDirectionAction(
-						next, ppt.currentPage, ppt.totalPage))
+					// 结束页的首次按下沿用显式退出，重复始终只派发方向。
+					switch (action)
 					{
 					case PptDirectionAction::PreviousPage:
 						callback = pptCallbacks.previousPage;
@@ -1015,8 +1049,8 @@ namespace Inkeys::UI::PageControl
 					}
 				}
 			}
-			UiDiag::Log(SurfaceName(surfaceIndex),nullptr,"action",callback?"direction_callback_dispatched":"no_direction_callback",0,nullptr,"next=%d mode=%u ppt_visible=%d page=%d total=%d",next,static_cast<unsigned>(liveMode),ppt.presentationVisible,ppt.currentPage,ppt.totalPage);
-			if (!callback) return;
+			UiDiag::Log(SurfaceName(surfaceIndex),nullptr,"action",(callback||repeatCallback)?"direction_callback_dispatched":"no_direction_callback",0,nullptr,"next=%d mode=%u ppt_visible=%d page=%d total=%d",next,static_cast<unsigned>(liveMode),ppt.presentationVisible,ppt.currentPage,ppt.totalPage);
+			if (!callback && !repeatCallback) return;
 			if (allowDebugDelay && Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations
 				&& ppt.currentPage > 0 && ppt.recovery.kind == PptRecovery::Kind::None)
 			{
@@ -1024,7 +1058,7 @@ namespace Inkeys::UI::PageControl
 				{ std::scoped_lock lock(snapshotMutex);
 				  debugNavigationDelay = {std::chrono::steady_clock::now()+std::chrono::seconds(10),
 					surfaceIndex,next,false,ppt.layout.session,
-					ppt.layout.epoch,ppt.currentPage};
+					ppt.layout.epoch,ppt.currentPage,pressId};
 				  publishedRevision.fetch_add(1,std::memory_order_release); }
 				RequestAll(); Inkeys::UI::UI3::WakeInteractionWorker();
 				return;
@@ -1033,7 +1067,12 @@ namespace Inkeys::UI::PageControl
 			const auto now = std::chrono::steady_clock::now();
 			lastControlNavigation.store(now.time_since_epoch().count(), std::memory_order_release);
 			MarkIdleActivity(surfaceIndex, now);
-			callback();
+			if (pressId)
+			{
+				if (state.continuousPress.Dispatch(pressId, action))
+					repeatCallback(next, pressId, state.pressedShowToken, state.pressedWorkspaceEpoch);
+			}
+			else callback();
 		}
 
 		void InvokePptPreview(PptRecovery::State pressedRecovery = {})
@@ -2976,7 +3015,7 @@ namespace Inkeys::UI::PageControl
             RequestAll();
             // 退休观察状态后重新走原准入检查；旧页、旧场次和隐藏控件不得迟到翻页。
             if(dispatch&&initialized.load(std::memory_order_acquire)
-                && lifecycle==inputLifecycle.load(std::memory_order_acquire))InvokeDirection(index,pending.next,input.mode,false);
+                && lifecycle==inputLifecycle.load(std::memory_order_acquire))InvokeDirection(index,pending.next,input.mode,false,pending.pressId);
             return std::chrono::steady_clock::time_point::max();
         }
         std::chrono::steady_clock::time_point PageControlInputTick(std::chrono::steady_clock::time_point now,void* context)
@@ -3077,9 +3116,7 @@ namespace Inkeys::UI::PageControl
 						state.pointerActive, sameDirectionHit))
 					{
 						// 拖出箭头后本次按压彻底取消，移回也不能重新启动长按。
-						state.pressStarted = {};
-						state.lastRepeat = {};
-						state.repeatTiming = {};
+						RetireContinuousPress(state, state.continuousPress.id);
 					}
 				}
 				if (logical) state.scene.ApplyPointer(Inkeys::UI::Bar::BarSurfacePointerEventKind::Move,hit,event.screenPoint);
@@ -3097,11 +3134,9 @@ namespace Inkeys::UI::PageControl
 					if (!event.touch)
 					{
 						if (!state.dragging) state.scene.PointerLeave();
-						state.pressStarted = {};
-						state.lastRepeat = {};
-						state.repeatTiming = {};
 					}
 				}
+				if (!event.touch) RetireContinuousPress(state, state.continuousPress.id);
 				if (notifyBorderCursor)
 					if(!offSignal) Inkeys::UI::UI3::NotifyLightingPointer({LightingPointerEventKind::Left,static_cast<std::uintptr_t>(index)+1});
 				return;
@@ -3117,6 +3152,7 @@ namespace Inkeys::UI::PageControl
 				bool promotePpt = false;
 				bool invokeDirectionOnDown = false;
 				bool invokeNext = false;
+				RetireContinuousPress(state, state.continuousPress.id);
 				{
 
 					if (!committed.visible || committed.locked) { UiDiag::Log(SurfaceName(index),hwnd,"worker_reject",!committed.visible?"hidden":"locked",message,&diagnosticSample,""); return; }
@@ -3175,6 +3211,7 @@ namespace Inkeys::UI::PageControl
 					else if (result.pressed == PreviousWidget
 						|| result.pressed == NextWidget)
 					{
+						state.continuousPress.id = ++nextPptPressId;
 						invokeNext = result.pressed == NextWidget;
 						const bool repeatable = IsPptDirectionActionRepeatable(
 							ResolvePptDirectionAction(
@@ -3186,8 +3223,9 @@ namespace Inkeys::UI::PageControl
 							pressPolicy.trackLongPress, state.pointerActive, true))
 						{
 							state.pressedNext = invokeNext;
+							state.pressedShowToken = Business::CapturePptInputSession();
+							state.pressedWorkspaceEpoch = PptInputWorkspaceEpoch();
 							state.pressStarted = InputSampleTime(event);
-							state.lastRepeat = {};
 							state.repeatTiming = QueryPptKeyboardRepeatTiming();
 							RequestSurface(index);
 						}
@@ -3258,10 +3296,8 @@ namespace Inkeys::UI::PageControl
 					state.lastDragCandidateTrace = {};
 					state.suppressedDirectCandidateTraces = 0;
 					state.suppressedPresentationBusyTraces = 0;
-					state.pressStarted = {};
-					state.lastRepeat = {};
-					state.repeatTiming = {};
 				}
+				RetireContinuousPress(state, state.continuousPress.id);
 				const auto dragRelease = hadDragTracking
 					? EndDragTracking(dragPairIndex, dragEnded,state.dragStartLayout)
 					: PptDragReleaseResult{};
@@ -3332,14 +3368,8 @@ namespace Inkeys::UI::PageControl
 					state.lastDragCandidateTrace = {};
 					state.suppressedDirectCandidateTraces = 0;
 					state.suppressedPresentationBusyTraces = 0;
-					state.pressStarted = {};
-					state.lastRepeat = {};
-					state.repeatTiming = {};
-
-
-
-
 				}
+				RetireContinuousPress(state, state.continuousPress.id);
 				if (rollbackDrag)
 				{
 					const auto rollback = RollbackDragTracking(dragPairIndex);
@@ -3378,17 +3408,27 @@ namespace Inkeys::UI::PageControl
 			const auto ppt = Snapshot();
 			const bool enabled=input.visible&&!input.locked&&ResolvePptDirectionPressPolicy(input.mode,ppt.longPressEnabled).trackLongPress
 				&&ppt.presentationVisible&&!ppt.whiteboardCovered&&!::WhiteboardSwitching()
+				&&(!state.pressedWorkspaceEpoch || state.pressedWorkspaceEpoch == PptInputWorkspaceEpoch())
 				&&state.pressedPptSession==ppt.layout.session&&state.pressedPptLayoutEpoch==ppt.layout.epoch
 				&&PressRecoveryIdentity(state.pressedPptRecovery)==PressRecoveryIdentity(ppt.recovery);
-			if(!enabled){state.pressStarted={};state.lastRepeat={};return std::chrono::steady_clock::time_point::max();}
+			if (!enabled)
+			{
+				RetireContinuousPress(state, state.continuousPress.id);
+				return std::chrono::steady_clock::time_point::max();
+			}
 			if(state.pressStarted.time_since_epoch().count()==0)return std::chrono::steady_clock::time_point::max();
 			const bool repeated=state.lastRepeat.time_since_epoch().count()!=0;
 			if(ShouldTriggerPptLongPressRepeat(true,now-state.pressStarted,repeated,repeated?now-state.lastRepeat:std::chrono::steady_clock::duration::zero(),state.repeatTiming)){
+				const bool next = state.pressedNext;
+				const auto pressId = state.continuousPress.id;
+				if (!IsPptDirectionActionRepeatable(ResolvePptDirectionAction(next, ppt.currentPage, ppt.totalPage)))
+				{
+					RetireContinuousPress(state, pressId);
+					return std::chrono::steady_clock::time_point::max();
+				}
 				state.lastRepeat=ResolvePptLongPressRepeatAnchor(state.lastRepeat,now,repeated,state.repeatTiming);
-				UiDiag::Log(SurfaceName(index),nullptr,"action_trigger","long_press_repeat",WM_TIMER,nullptr,"next=%d",state.pressedNext);
-				const bool next=state.pressedNext;
-				if(!IsPptDirectionActionRepeatable(ResolvePptDirectionAction(next,ppt.currentPage,ppt.totalPage))){state.pressStarted={};state.lastRepeat={};}
-				InvokeDirection(index,next,WorkspaceMode::PptCompact);
+				UiDiag::Log(SurfaceName(index),nullptr,"action_trigger","long_press_repeat",WM_TIMER,nullptr,"next=%d",next);
+				InvokeDirection(index,next,WorkspaceMode::PptCompact,true,pressId);
 			}
 			if(state.pressStarted.time_since_epoch().count()==0)return std::chrono::steady_clock::time_point::max();
 			return state.lastRepeat.time_since_epoch().count()?state.lastRepeat+state.repeatTiming.repeatInterval:state.pressStarted+state.repeatTiming.initialDelay;
@@ -4390,11 +4430,15 @@ namespace Inkeys::UI::PageControl
             // 用真正PageControlInputTick验证无长按早退仍保留视觉deadline。
             const bool previous=initialized.exchange(true);const auto saved=loadingDeadlines[0].ticks.load();const auto savedIdle=idleDeadlines[0].ticks.exchange(0);
             const auto press=surfaces[0].pressStarted,repeat=surfaces[0].lastRepeat;
-            surfaces[0].pressStarted={};surfaces[0].lastRepeat={};
+            const auto savedPress = std::exchange(surfaces[0].continuousPress, PptContinuousPress{ 1 });
+            const auto savedTiming = surfaces[0].repeatTiming;
+            RetireContinuousPress(surfaces[0], 1);
             const auto now=std::chrono::steady_clock::now();const auto due=now+std::chrono::seconds(10);
             loadingDeadlines[0].Publish(due);InputRegistrationContext registration{0,inputLifecycle.load()};
             Check(PageControlInputTick(now,&registration)==due,"real PageControl input tick preserves visual deadline with no pointer or long press");
             loadingDeadlines[0].ticks.store(saved);idleDeadlines[0].ticks.store(savedIdle);surfaces[0].pressStarted=press;surfaces[0].lastRepeat=repeat;initialized.store(previous);
+            surfaces[0].continuousPress = savedPress;
+            surfaces[0].repeatTiming = savedTiming;
         }
 		{
 			// 无窗口驱动生产延迟入口与截止，验证不写业务状态、不堆积和旧会话取消。
@@ -5586,6 +5630,9 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			std::array<PptDragCommitTracker,2> oldDragTrackers;{std::scoped_lock lock(dragCommitMutex);oldDragTrackers=dragCommitTrackers;}
 			unsigned pptNext=0,whiteboardNext=0;
 			pptCallbacks.nextPage=[&]{++pptNext;};
+			pptCallbacks.repeatPage=[&](bool next, std::uint64_t, const Business::PptSessionToken&, std::uint64_t) {
+				if (next) ++pptNext;
+			};
 			publishedPpt=ppt;publishedPpt.layout.session=101;publishedPpt.longPressEnabled=true;
 			{std::scoped_lock lock(inputSnapshotMutex);CommitInputPresentationLocked(0,WorkspaceMode::PptCompact,{},true,false,publishedPpt.layout.session);}
 			initialized.store(true,std::memory_order_release);
@@ -5867,17 +5914,26 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				unsigned outerNotifications=0,previous=0,previews=0;
 				Inkeys::UI::UI3::ActivationFeedbackScope outer({&outerNotifications,+[](void* count) noexcept{++*static_cast<unsigned*>(count);}});
 				pptCallbacks.previousPage=[&]{++previous;};pptCallbacks.viewShow=[&]{++previews;};
+				std::uint64_t repeatedPress = 0, endedPress = 0;
+				pptCallbacks.repeatPage = [&](bool next, std::uint64_t pressId,
+					const Business::PptSessionToken&, std::uint64_t) {
+					if (!next) { ++previous; repeatedPress = pressId; }
+				};
+				pptCallbacks.endContinuousPress = [&](std::uint64_t pressId) { endedPress = pressId; };
 				const auto pen=[]{auto source=std::make_shared<Inkeys::Drawing::Draw3::Haptics::ClickSource>();source->pointerId=7;source->downAt=GetTickCount64();return source;};
 				event.message=WM_CANCELMODE;event.feedback={};PageControlInputEvent(event,context);
 				event.semanticRevision=InputSnapshot(0).semanticRevision;event.backgroundHit=false;
 				const auto direction=pen();
 				event.message=WM_LBUTTONDOWN;event.hitButtonId=PreviousWidget;event.feedback=direction;PageControlInputEvent(event,context);
 				const auto downActivated=direction->ActivatedAt();
-				Check(previous==1&&downActivated!=0,"pen PPT direction Down activates its credential as the page turns");
+				Check(previous==1&&downActivated!=0&&repeatedPress==0,
+					"pen PPT direction Down turns the page once without starting the repeat");
 				(void)PageControlInputTick(surfaces[0].pressStarted+surfaces[0].repeatTiming.initialDelay,context);
-				Check(previous==2&&outerNotifications==0,"PPT long-press repeat turns the page without an activation notification");
+				Check(previous==2&&outerNotifications==0&&repeatedPress!=0&&endedPress==0,
+					"PPT long-press repeat sends the press id without an activation notification");
 				event.message=WM_LBUTTONUP;PageControlInputEvent(event,context);
-				Check(direction->ActivatedAt()==downActivated&&outerNotifications==0,"direction Up keeps the Down activation and does not leak outside the scope");
+				Check(direction->ActivatedAt()==downActivated&&outerNotifications==0&&endedPress==repeatedPress,
+					"direction Up retires the dispatched press and keeps the Down activation");
 				const auto page=pen();
 				event.message=WM_LBUTTONDOWN;event.hitButtonId=PageWidget;event.feedback=page;PageControlInputEvent(event,context);
 				Check(page->ActivatedAt()==0,"page button Down does not activate before its click");
@@ -7229,9 +7285,29 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 		return true;
 	}
 
+	static void ResetReleasedSurfaces(std::unique_lock<std::mutex>& lifecycleLock)
+	{
+		std::array<PptContinuousPress, 4> presses{};
+		{
+			std::unique_lock renderLock(renderTransactionMutex);
+			std::scoped_lock inputLock(inputSnapshotMutex);
+			inputPresentations = {};
+			LogSurfaceFrameTargets(false);
+			for (std::size_t i = 0; i < surfaces.size(); ++i)
+			{
+				presses[i] = surfaces[i].continuousPress;
+				surfaces[i] = {};
+			}
+			groupLayoutBudget = {};
+			middleSnap = {};
+		}
+		lifecycleLock.unlock();
+		for (auto& press : presses) RetireContinuousPress(press, press.id);
+	}
+
 	void Release() noexcept
 	{
-		std::scoped_lock lifecycleLock(lifecycleMutex);
+		std::unique_lock lifecycleLock(lifecycleMutex);
 		const unsigned count = referenceCount.load(std::memory_order_acquire);
 		if (count == 0) return;
 		if (count > 1)
@@ -7277,25 +7353,16 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			std::scoped_lock dragLock(dragCommitMutex);
 			dragCommitTrackers = {};
 		}
-		const auto reset=[] {
-			std::unique_lock renderLock(renderTransactionMutex);
-			std::scoped_lock inputLock(inputSnapshotMutex);inputPresentations={};
-			LogSurfaceFrameTargets(false);
-			for(auto& surface:surfaces)surface=SurfaceState{};
-			groupLayoutBudget={};middleSnap={};
-		};
-		if(Inkeys::UI::UI3::DrainInteractionSurfaceCallbacks())reset();
-		else{
-			// 窗口 owner 不能等待可能正在向它提交窗口效果的 worker；排空后再销毁内部对象。
-			(void)QueueUserWorkItem([](void*)->DWORD{
-				std::scoped_lock lifecycleLock(lifecycleMutex);
-				if(referenceCount.load(std::memory_order_acquire)!=0)return 0;
-				if(!Inkeys::UI::UI3::DrainInteractionSurfaceCallbacks())return 0;
-				std::unique_lock renderLock(renderTransactionMutex);
-				std::scoped_lock inputLock(inputSnapshotMutex);inputPresentations={};
-				LogSurfaceFrameTargets(false);
-				for(auto& surface:surfaces)surface=SurfaceState{};groupLayoutBudget={};middleSnap={};return 0;
-			},nullptr,WT_EXECUTEDEFAULT);
+		if (Inkeys::UI::UI3::DrainInteractionSurfaceCallbacks()) ResetReleasedSurfaces(lifecycleLock);
+		else
+		{
+			// 窗口 owner 不能等待可能正在向它提交窗口效果的 worker。
+			(void)QueueUserWorkItem([](void*) -> DWORD {
+				std::unique_lock lock(lifecycleMutex);
+				if (referenceCount.load(std::memory_order_acquire) == 0 &&
+					Inkeys::UI::UI3::DrainInteractionSurfaceCallbacks()) ResetReleasedSurfaces(lock);
+				return 0;
+			}, nullptr, WT_EXECUTEDEFAULT);
 		}
 	}
 

@@ -53,6 +53,7 @@ namespace Inkeys::UI::Ppt
 		PositionState positions;
 		std::uint64_t publicationRevision = 0;
 		PagePresentationState pageState;
+		bool continuousNavigation = false;
 		StablePageNumbers stablePageNumbers;
 		Inkeys::UI::PageControl::PptNavigationWaitingState navigationWaiting;
 		PptRecovery::State pageRecovery;
@@ -135,11 +136,11 @@ namespace Inkeys::UI::Ppt
 				state.navigationWaiting = navigationWaiting.current;
 				state.recovery = pageRecovery.session == positions.session ? pageRecovery : PptRecovery::State{};
 				// 与旧页码和过滤后的同场recovery取同一快照；命令返回不能代替真实页面准备完成。
-				state.pagePreparing = state.presentationActive && state.presentationVisible && state.layout.session != 0
+				state.pagePreparing = !continuousNavigation && state.presentationActive && state.presentationVisible && state.layout.session != 0
 					&& (pageState.mode == PageStateMode::Pending || state.recovery.kind == PptRecovery::Kind::Recovering)
 					&& (state.recovery.kind == PptRecovery::Kind::None || state.recovery.kind == PptRecovery::Kind::Recovering);
 				// 保留控制/ACK页码；恢复或Pending仅覆写数字文本，恢复清除先到也不能泄露未来目标页。
-				state.numericPageOverride = state.presentationActive
+				state.numericPageOverride = !continuousNavigation && state.presentationActive
 					&& (pageState.mode == PageStateMode::Pending || state.recovery.kind == PptRecovery::Kind::Recovering);
 				if(state.numericPageOverride&&stablePageNumbers.session==positions.session){
 					state.displayedCurrentPage=stablePageNumbers.currentPage;state.displayedTotalPage=stablePageNumbers.totalPage;
@@ -245,6 +246,8 @@ namespace Inkeys::UI::Ppt
 			CommitPageLayout,
 			PagePresented,
 			RetryCanvas,
+			std::move(callbackSnapshot.repeatPage),
+			std::move(callbackSnapshot.endContinuousPress),
 		});
 		PublishSnapshot();
 		return true;
@@ -265,6 +268,7 @@ namespace Inkeys::UI::Ppt
 			std::scoped_lock lock(stateMutex);
 			navigationWaiting = {};
 			stablePageNumbers = {};
+			continuousNavigation = false;
 			topmostRefresh = {};
 		}
 		PublishSnapshot();
@@ -300,11 +304,12 @@ namespace Inkeys::UI::Ppt
 	}
 
 	void PublishPageState(int current, int total, std::uint64_t target,
-		PageStateMode mode) noexcept
+		PageStateMode mode, bool continuous) noexcept
 	{
 		if (!initialized.load(std::memory_order_acquire)) return;
 		{
 			std::scoped_lock lock(stateMutex);
+			continuousNavigation = continuous;
 			pageState.Publish(current, total, target, mode);
 			// 只有真实页面发布的InkReady/BasicControl更新缓存；Snapshot/recovery通知不反向授予可信数字。
 			if(positions.active)stablePageNumbers.Observe(positions.session,current,total,mode);
@@ -409,6 +414,7 @@ namespace Inkeys::UI::Ppt
 			{
 				pageState = {};
 				stablePageNumbers = {};
+				continuousNavigation = false;
 				WaitTrace::Capture(WaitTrace::Stage::Session,WaitingFields(),WaitTrace::Result::Reset);
 				navigationWaiting.Clear();
 				if (positions.active) navigationWaiting.BeginSession(positions.session);

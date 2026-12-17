@@ -1,7 +1,8 @@
-module;
+﻿module;
 
 #include <windows.h>
 #include "Ppt.Recovery.h"
+#include "../../Business/PptSessionToken.h"
 
 #include <algorithm>
 #include <array>
@@ -562,6 +563,8 @@ export namespace Inkeys::UI::Ppt
 		std::function<void(std::string)> persistSettings;
 		std::function<void(std::uint64_t, std::uint64_t, int, int)> pagePresented;
 		std::function<void(PptRecovery::State)> retryCanvas;
+		std::function<void(bool, std::uint64_t, const Business::PptSessionToken&, std::uint64_t)> repeatPage;
+		std::function<void(std::uint64_t)> endContinuousPress;
 	};
 
 	// 初始化只注册渲染客户端；窗口本身仍由 Window Service 创建和销毁。
@@ -573,7 +576,7 @@ export namespace Inkeys::UI::Ppt
 	void PublishSession(std::uint64_t session, bool active, HWND showWindow) noexcept;
 	void PublishPageState(int currentPage, int totalPage,
 		std::uint64_t targetRevision = 0,
-		PageStateMode mode = PageStateMode::InkReady) noexcept;
+		PageStateMode mode = PageStateMode::InkReady, bool continuousNavigation = false) noexcept;
 	void PublishNavigationWaiting(std::uint64_t session, std::uint64_t epoch, bool next) noexcept;
 	void CompleteNavigationWaiting(std::uint64_t session, std::uint64_t epoch) noexcept;
 	void ClearNavigationWaiting(std::uint64_t session = 0) noexcept;
