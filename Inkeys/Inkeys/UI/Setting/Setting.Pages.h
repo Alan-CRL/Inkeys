@@ -485,7 +485,7 @@ namespace Inkeys::UI::Setting::Design
 	// 按当前语言的实际标签宽度更新展开侧栏与折叠浮层宽度；须在推进导航动画和解析外壳几何之前调用。
 	void UpdateNavigationOpenWidth(NavigationState& state, ImFont* regular, ImFont* strong);
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
-		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false);
+		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false, bool detailPage = false);
 	// >=0 是 PageId；-1 无事件，-2 社区，-3 重启，-4 退出。
 	int RenderNavigationPane(const ShellGeometry& geometry,
 		NavigationState& state, int selectedPage);

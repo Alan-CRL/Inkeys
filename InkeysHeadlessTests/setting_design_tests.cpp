@@ -5179,7 +5179,7 @@ namespace
 		auto& general = state.Group(PageId::General);
 		Design::NavigationDestination selected;
 		ImVec2 size(960, 700);
-		bool animated = false, dark = false;
+		bool animated = false, dark = false, detailPage = false;
 		float rate = 1;
 		float frameDelta = 1.0F / 60.0F;
 		float constrainedFlyoutBottom = 0;
@@ -5241,7 +5241,7 @@ namespace
 				if (vertex.uv.x == white.x && vertex.uv.y == white.y) frame.flatAlpha = (std::max)(frame.flatAlpha, alpha);
 				else frame.glyphAlpha = (std::max)(frame.glyphAlpha, alpha);
 			}
-			frame.action = Design::RenderNavigationPane(frame.shell, state, selected);
+			frame.action = Design::RenderNavigationPane(frame.shell, state, selected, false, detailPage);
 			if (frame.action.kind == NavigationActionKind::Navigate)
 			{
 				++navigations; selected = Design::NormalizeDestination(frame.action.destination);
@@ -5674,6 +5674,34 @@ namespace
 				"software version remains reachable through the final root at every size/mode/theme");
 			requestedScroll = -1;
 		}
+
+		// 详情与上一级共用路由，但侧栏选中和点击响应按独立页面处理。
+		size = ImVec2(1440, 1100); state.Resize(size.x); state.desktopCompact = false;
+		general.expanded = false;
+		auto& detailDrawGroup = state.Group(PageId::Draw);
+		const auto rememberedDrawSection = detailDrawGroup.lastSection;
+		detailDrawGroup.expanded = true; requestedScroll = 0;
+		for (const auto parent : { Design::NavigationDestination{ PageId::Draw, Section::DrawInteraction },
+			Design::NavigationDestination{ PageId::Plugins } })
+		{
+			selected = parent;
+			Design::NotifyNavigationDestination(state, selected);
+			frame = idle();
+			checks.Expect(frame.indicatorDrawn, "the overview has a visible selection indicator");
+			detailPage = true; frame = idle();
+			checks.Expect(!frame.indicatorDrawn && !state.indicatorInitialized,
+				"an independent detail removes the previous sidebar selection");
+			const auto entry = parent.page == PageId::Draw
+				? detailDrawGroup.childBounds[Design::NavigationChildIndex(parent.page, parent.section)]
+				: state.middleBounds[Design::NavigationEntryIndex(parent.page)];
+			const auto action = click(entry).action;
+			checks.Expect(action.kind == NavigationActionKind::Navigate && action.destination == parent,
+				"clicking the parent destination from a detail navigates back to its overview");
+			detailPage = false; frame = idle();
+			checks.Expect(frame.indicatorDrawn, "returning from a detail restores the overview selection");
+		}
+		detailDrawGroup.expanded = false;
+		detailDrawGroup.lastSection = rememberedDrawSection;
 
 		// 动画参数推动真实 pane/DrawData，同时检验反向、速率及关闭，不只测补间公式。
 		size = ImVec2(960, 700); state.Resize(size.x); state.desktopCompact = false;

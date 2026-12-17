@@ -1075,6 +1075,7 @@ namespace
 		string ddbOpenJsonPayload;
 		Inkeys::Drawing::Draw3::CanvasRecoveryState recovery;
 		std::uint64_t workspaceFailureRevision = 0;
+		std::uint64_t visibilitySerial = 0;
 		bool flag = false;
 		bool secondaryFlag = false;
 		int showCommand = SW_SHOW;
@@ -1352,11 +1353,30 @@ namespace
 				CloseProgram();
 				return true;
 			case SettingBusinessKind::ShowWindow:
-				return Inkeys::Window::GetService().Show(
-					Inkeys::Window::WindowRole::Setting);
+			{
+				const auto current = [serial = command.visibilitySerial]
+				{
+					lock_guard stateLock(settingStateMutex);
+					return settingSessionState.IsVisible() && settingSessionState.GetOpenRequest().serial == serial;
+				};
+				if (!current()) return true;
+				auto& windows = Inkeys::Window::GetService();
+				constexpr auto role = Inkeys::Window::WindowRole::Setting;
+				const bool shown = windows.Show(role, current);
+				if (IsWindowVisible(windows.Handle(role))) return shown;
+				// 原生显示未生效时，仅撤销这一次 Show，避免让主栏保留过期的高亮。
+				lock_guard stateLock(settingStateMutex);
+				if (settingSessionState.IsVisible() && settingSessionState.GetOpenRequest().serial == command.visibilitySerial)
+					settingSessionState.SetVisible(false);
+				return false;
+			}
 			case SettingBusinessKind::HideWindow:
-				return Inkeys::Window::GetService().Hide(
-					Inkeys::Window::WindowRole::Setting);
+				return Inkeys::Window::GetService().Hide(Inkeys::Window::WindowRole::Setting,
+					[serial = command.visibilitySerial]
+					{
+						lock_guard stateLock(settingStateMutex);
+						return !settingSessionState.IsVisible() && settingSessionState.HideSerial() == serial;
+					});
 			case SettingBusinessKind::ClearInstallerAndSetAutoUpdate:
 			case SettingBusinessKind::ClearInstallerAndSetChannel:
 			case SettingBusinessKind::ClearInstallerAndSetArchitecture:
@@ -6535,8 +6555,10 @@ SettingSessionCoroutine RunSettingSession()
 					static_cast<float>(SettingWindowHeight) / settingGlobalScale, navigationState);
 				ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1.0F);
 				ImGui::BeginDisabled(entryInputBlock);
+				const bool detailPage = (destination.page == Design::PageId::Draw && drawingSubpage != Design::DrawingSubpage::Overview)
+					|| (destination.page == Design::PageId::Plugins && settingPlugInTab != settingPlugInTabEnum::tabPlug1);
 				const auto navigationAction = Design::RenderNavigationPane(navigationGeometry, navigationState, destination,
-					transparentBackdrop);
+					transparentBackdrop, detailPage);
 				ImGui::EndDisabled();
 				ImGui::PopStyleVar();
 				ImFluent::PopFont();
@@ -7052,9 +7074,10 @@ namespace
 			if (!settingSessionState.IsVisible())
 				settingOptionalChromeVisible.store(false, memory_order_release);
 			settingSessionState.RequestShow(target);
+			// 在同一把锁下发布意图并入队，避免跨线程的 Show/Hide 颠倒原生执行顺序。
+			settingBusinessQueue.Enqueue({ .kind = SettingBusinessKind::ShowWindow,
+				.visibilitySerial = settingSessionState.GetOpenRequest().serial });
 		}
-		// 复用 HWND owner 线程的恢复与激活；不能从 Bar 输入线程直接操作 ImGui 或窗口。
-		settingBusinessQueue.Enqueue({ SettingBusinessKind::ShowWindow });
 		Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Settings);
 	}
 }
@@ -7144,12 +7167,13 @@ namespace Inkeys::UI::Setting
 		if (!settingInitialized.exchange(false, memory_order_acq_rel)) return;
 		settingInteractiveOperation.store(
 			InteractiveWindowOperation::None, memory_order_release);
+		if (cursorOpacitySavePending.exchange(false)) QueueConfigWrite();
 		{
 			lock_guard stateLock(settingStateMutex);
 			settingSessionState.SetVisible(false);
+			settingBusinessQueue.Enqueue({ .kind = SettingBusinessKind::HideWindow,
+				.visibilitySerial = settingSessionState.HideSerial() });
 		}
-		if (cursorOpacitySavePending.exchange(false)) QueueConfigWrite();
-		settingBusinessQueue.Enqueue({ SettingBusinessKind::HideWindow });
 		const bool drainPosted = QueueFinalSettingDrain(
 			[] { Inkeys::UI::RenderPipeline::Unregister(Inkeys::UI::RenderPipeline::Client::Settings); },
 			[](auto drain) { return Inkeys::UI::RenderPipeline::PostControl(std::move(drain)); }, []
@@ -7182,12 +7206,13 @@ namespace Inkeys::UI::Setting
 		// Hide 可能由 modal loop 外部触发，不能依赖随后一定收到 EXIT。
 		settingInteractiveOperation.store(
 			InteractiveWindowOperation::None, memory_order_release);
+		if (cursorOpacitySavePending.exchange(false)) QueueConfigWrite();
 		{
 			lock_guard stateLock(settingStateMutex);
 			settingSessionState.SetVisible(false);
+			settingBusinessQueue.Enqueue({ .kind = SettingBusinessKind::HideWindow,
+				.visibilitySerial = settingSessionState.HideSerial() });
 		}
-		if (cursorOpacitySavePending.exchange(false)) QueueConfigWrite();
-		settingBusinessQueue.Enqueue({ SettingBusinessKind::HideWindow });
 		Inkeys::UI::RenderPipeline::Request(
 			Inkeys::UI::RenderPipeline::Client::Settings);
 	}
@@ -7202,7 +7227,7 @@ namespace Inkeys::UI::Setting
 			const HWND setting = windowService.Handle(
 				Inkeys::Window::WindowRole::Setting);
 			// Bar 不激活自身，因此以前台线程的真实焦点 HWND 判断 Setting 是否仍有焦点。
-			focused = setting && IsWindow(setting)
+			focused = setting && IsWindowVisible(setting) && !IsIconic(setting)
 				&& GetForegroundWindow() == setting
 				&& Inkeys::Window::Service::LastFocusWindow() == setting;
 		}
