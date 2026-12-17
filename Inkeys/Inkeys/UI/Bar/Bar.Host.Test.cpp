@@ -3002,6 +3002,74 @@ namespace Inkeys::UI::Bar
 				auto check = [&](bool ok, const char* label, const std::string& why = {})
 				{ report.Check(ok, "preview.replica." + tag + "." + label, why); };
 				input.sizeMode = mode;
+				{
+					// 单独的预览实例只测 More，让其他面板的目标包络和历史预留不掩盖行数变化。
+					BarLayoutModel layout{};
+					layout.sizeMode = mode;
+					layout[Segment::More] = {{BarComponentId::Control}, {BarComponentId::Explorer}};
+					BarContentInstance growing;
+					growing.SetLayout(layout, 1);
+					growing.SetMoreExpanded(true);
+					auto sample = input;
+					sample.height = 360;
+					sample.bottomAnchoredHeight = 600;
+					Frame rendered;
+					PreviewFrame current;
+					bool painted = true;
+					constexpr float bottom = 600.f;
+					const auto advance = [&]
+					{
+						sample.time += std::chrono::milliseconds(16);
+						current = growing.Advance(sample);
+						painted &= PaintPreview(growing, current, FrameTargetKind::PlainBitmap, UINT(sample.width),
+							UINT(std::ceil(current.bounds.bottom)), rendered);
+						return std::floor(bottom - current.extent.height) + growing.Geometry().body.top - current.bounds.top;
+					};
+					const auto rectOf = [&](PreviewHitKind kind, std::optional<Position> position = {})
+					{
+						for (const auto& hit : growing.Geometry().items)
+							if (hit.kind == kind && (position ? hit.position && hit.position->segment == position->segment && hit.position->index == position->index : !hit.position)) return hit.rect;
+						return D2D1_RECT_F{};
+					};
+					const auto panelHeight = [&] { const auto panel = rectOf(PreviewHitKind::Panel); return panel.bottom - panel.top; };
+					float before = 0;
+					for (int i = 0; i < 40; ++i) before = advance();
+					const float originalPanelHeight = panelHeight();
+					const float originalButtonWidth = rectOf(PreviewHitKind::Item, Position{Segment::More, 0}).right
+						- rectOf(PreviewHitKind::Item, Position{Segment::More, 0}).left;
+					layout[Segment::More].resize(11, {BarComponentId::Explorer});
+					growing.SetLayout(layout, 2);
+					std::array<float, 40> trace{};
+					trace.front() = advance();
+					const float firstPanelHeight = panelHeight();
+					for (auto it = trace.begin() + 1; it != trace.end(); ++it) *it = advance();
+					const float after = trace.back();
+					check(originalPanelHeight > 0.f && firstPanelHeight >= originalPanelHeight - 1.f
+						&& panelHeight() > firstPanelHeight + 1.f, "more-grow-panel-size-interpolates");
+					const auto settled = rectOf(PreviewHitKind::Item, Position{Segment::More, 0});
+					const float startX = (settled.left + settled.right) / 2.f;
+					std::swap(layout[Segment::More][0], layout[Segment::More][1]);
+					growing.SetLayout(layout, 3);
+					advance();
+					const auto moving = rectOf(PreviewHitKind::Item, Position{Segment::More, 1});
+					const auto movingCenter = D2D1::Point2F((moving.left + moving.right) / 2.f, (moving.top + moving.bottom) / 2.f);
+					const auto movingHit = growing.HitTest(movingCenter);
+					for (int i = 0; i < 40; ++i) advance();
+					const auto end = rectOf(PreviewHitKind::Item, Position{Segment::More, 1});
+					const float endX = (end.left + end.right) / 2.f;
+					check(originalButtonWidth > 0.f && movingCenter.x >= (std::min)(startX, endX) - 1.f
+						&& movingCenter.x <= (std::max)(startX, endX) + 1.f && std::abs(endX - movingCenter.x) > 1.f
+						&& movingHit.position && movingHit.position->segment == Segment::More && movingHit.position->index == 1 && !current.active,
+						"more-reorder-keeps-presented-hit-and-settles");
+					const auto [minY, maxY] = std::minmax_element(trace.begin(), trace.end());
+					check(painted && growing.MoreExpanded() && *minY >= (std::min)(before, after) - 1.f
+						&& *maxY <= (std::max)(before, after) + 1.f
+						&& std::abs(trace.front() - before) <= std::abs(after - before) * 0.35f + 1.f,
+						"more-grow-screen-top-continuous",
+						"before=" + std::to_string(before) + " first=" + std::to_string(trace[0])
+						+ " second=" + std::to_string(trace[1]) + " settled=" + std::to_string(after)
+						+ " min=" + std::to_string(*minY) + " max=" + std::to_string(*maxY));
+				}
 				auto model = Reset(mode);
 				const auto& a1 = model[Segment::A1];
 				check(std::any_of(a1.begin(), a1.end(), [](const auto& entry) { return entry.Id == BarButtonId::Redo; })

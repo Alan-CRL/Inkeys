@@ -1145,6 +1145,8 @@ struct BarRenderLoopState
 	UiTimelineClass drawAttributeTimeline;
 	// 本帧推进时按活动标签累计的“是否在动”；收集可见外框与预测包络按掩码读取，不再各列一份属性清单。
 	UiActivityAccumulator animationActivity;
+	Inkeys::UI::Bar::MoreLayoutMotion moreLayout;
+	UiAnimationAdvanceResultClass moreLayoutActivity;
 	UiValueClass morePanelProgress{ 0.0 };
 	UiValueClass morePanelOpacity{ 0.0 };
 	// 主按钮独立于其他浮层；收展仅改变这一个材质权重。
@@ -4913,8 +4915,10 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 			const double half = state.mainButtonBaseSize / 2.0;
 			limit = { mainButton->x.val - half, mainButton->x.val + half, static_cast<bool>(state.barState.widgetPosition.mainBar) };
 		}
-		Inkeys::UI::Bar::PositionContentMore({ panel.get(), divider.get(), close.get(), closeSvg.get(), state.moreClosePressScale },
-			moreButton, *state.shapeMap[BarUISetShapeEnum::MainBar], snapshot, state.sizeMode,
+		state.moreLayoutActivity = Inkeys::UI::Bar::PositionContentMore(
+			{ panel.get(), divider.get(), close.get(), closeSvg.get(), state.moreClosePressScale },
+			moreButton, *state.shapeMap[BarUISetShapeEnum::MainBar], snapshot, state.sizeMode, state.moreLayout,
+			UiAnimationAdvanceContextClass::ForFrame(animationDtSeconds, currentAnimationSpeedRate, frame.settleAnimations),
 			state.morePanelProgress, state.morePanelOpacity, open, side, state.barWindow.w, state.barWindow.h,
 			frameZoom, limit, state.barStyle.darkStyle, state.barState.moreClosePress, state.moreCloseHoverStage, state.spec);
 	}
@@ -5159,6 +5163,12 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 	}
 	if (!state.drawAttributeColorPickerEntryPressScale.IsSame())
 		ChangeValue(state.drawAttributeColorPickerEntryPressScale, false, drawAttributeDirtyKey);
+	state.animationActivity.Observe(UiActivityTag::OuterFrame, state.moreLayoutActivity.changed, state.moreLayoutActivity.active);
+	if (state.moreLayoutActivity.changed || state.moreLayoutActivity.active)
+	{
+		state.dirtyRegionTracker.MarkChanged(moreDirtyKey);
+		needRendering = true;
+	}
 	if (!state.morePanelProgress.IsSame())
 		ChangeTagged(state.morePanelProgress, moreDirtyKey, UiActivityTag::OuterFrame);
 	if (!state.morePanelOpacity.IsSame())

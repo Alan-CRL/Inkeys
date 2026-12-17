@@ -509,8 +509,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		// 提示浮窗按设置窗口的系统 DIP 缩放，不随预览（主栏）缩放与尺寸档位变化。
 		in.hintScale = Design::Pixels(1.0F);
 		in.sizeMode = published->sizeMode;
-		// 预览块上方到正文可视区上沿（标题栏下沿）的空间，属性面板可以向上越界覆盖组件列表与页面标题。
-		in.overflowTop = (std::max)(0.f, std::floor(origin.y - window->ClipRect.Min.y));
+		// 将固定底边到裁剪上沿的空间交给预览，块高和纹理原点由同一帧的相机决定。
+		in.bottomAnchoredHeight = (std::max)(heightLimit, std::floor(bottom - window->ClipRect.Min.y));
 		// 预览的绘制与指针判定共用的宿主裁剪：上沿为页面可视区上沿，下沿放宽到正文窗口外框（块底可越进底部内边距）。
 		const ImRect hostClip(window->ClipRect.Min, scroll->OuterRectClipped.Max);
 		in.drawPenContext = ReadPenWidthContext();
@@ -620,7 +620,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 							in.targetHeight,
 							in.sizeMode,
 							in.iconOrder,
-							in.overflowTop,
+							*in.bottomAnchoredHeight,
 							in.edgeLighting,
 							in.dynamicLighting,
 							in.fractionalFont,
@@ -634,7 +634,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		// 是否光栅、光栅哪里只由预览的表面帧管线决定（ui3-layers §7）；宿主只报告样式变化（无视觉键登记的结构变化）。
 		// 静止时纹理保留已确认的像素，不再重画。
 		{
-			const bool ok = e.Present(epoch, frame, UINT(in.width), UINT(std::ceil(in.overflowTop + in.height)),
+			const bool ok = e.Present(epoch, frame, UINT(in.width), UINT(std::ceil(*in.bottomAnchoredHeight)),
 				!e.style || *e.style != style);
 			e.dirty = !ok;
 			if (ok)
@@ -652,7 +652,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			}
 		}
 		e.previewReady = !inputBlocked;
-		// 块高随本帧相机落定后重新贴底（块高变化只发生在进入页面或 More 多行扩展时，最多滞后一帧）。
+		// 本帧块高和纹理原点都已确认，贴图与松手命中使用同一个偏移。
 		origin.y = std::floor(bottom - e.visible.extent.height);
 		e.lastOrigin = origin;
 		offset = Offset(origin, e.visible);

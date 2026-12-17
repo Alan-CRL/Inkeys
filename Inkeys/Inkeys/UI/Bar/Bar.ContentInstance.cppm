@@ -46,6 +46,8 @@ export namespace Inkeys::UI::Bar
 		// 预览块上沿到宿主可视区上沿（标题栏下沿）的像素：属性面板可越出预览块向上覆盖这段区域。
 		// 纹理高度为 overflowTop + height，预览块从纹理的 overflowTop 处开始（frame.bounds.top）。
 		double overflowTop = 0;
+		// 贴底宿主提供从裁剪上沿到固定底边的空间，预览按本帧块高求越界区。
+		std::optional<double> bottomAnchoredHeight;
 		// 宿主仅发布笔宽上下文；笔型、颜色和档位由预览独立维护。
 		Business::PenWidth::Context drawPenContext;
 		bool whiteboard = false;
@@ -287,10 +289,22 @@ namespace Inkeys::UI::Bar
 		UiSVGClass* closeSvg;
 		UiValueClass& pressScale;
 	};
+	struct MoreLayoutMotion
+	{
+		struct Slot
+		{
+			std::weak_ptr<BarButtonClass> button;
+			UiValueClass x, y, opacity;
+		};
+		std::unordered_map<BarButtonClass*, Slot> slots;
+		UiValueClass width, height, dividerY, dividerOpacity;
+		bool initialized = false;
+	};
 	struct MoreSideLimit { double left, right; bool side; };
 	// surfaceOpacity：面板底板展开透明度，空为实栏的 95%；组件页预览传与预览主栏相同的默认填充。
-	void PositionContentMore(MoreChrome chrome, BarButtonClass* moreButton, UiShapeClass& body,
-		const BarMoreButtonSnapshotClass& snapshot, BarSizeMode sizeMode,
+	UI3::UiAnimationAdvanceResultClass PositionContentMore(MoreChrome chrome, BarButtonClass* moreButton, UiShapeClass& body,
+		const BarMoreButtonSnapshotClass& snapshot, BarSizeMode sizeMode, MoreLayoutMotion& layout,
+		const UI3::UiAnimationAdvanceContextClass& tick,
 		UiValueClass& progress, UiValueClass& opacity, bool open, bool side,
 		double windowWidth, double windowHeight, double frameZoom, std::optional<MoreSideLimit> limit,
 		bool dark, bool closePressed, IdtAtomic<ButtonHoverStageEnum>& closeHover, UIRendering& labelRenderer, std::optional<double> viewportMargin = {},
