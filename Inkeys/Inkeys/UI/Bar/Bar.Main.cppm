@@ -469,7 +469,9 @@ namespace Inkeys::UI::Bar
 	inline constexpr int GeometryColorButton = GeometrySegmentEnd;
 	inline constexpr int GeometrySwatchBegin = GeometryColorButton + 1, GeometrySwatchCount = 11;
 	inline constexpr int GeometryCustomColor = GeometrySwatchBegin + GeometrySwatchCount;
-	inline constexpr int GeometryControlCount = GeometryCustomColor + 1;
+	inline constexpr int GeometryPaletteClose = GeometryCustomColor + 1;
+	inline constexpr int GeometryControlCount = GeometryPaletteClose + 1;
+	inline constexpr double GeometryPaletteWidth = 250, GeometryPaletteHeight = 75;
 	enum class ShapeToolbarCategory { Regular, Solid, CoordinateFunction };
 	struct ShapeCategoryDescriptor
 	{
@@ -611,7 +613,7 @@ namespace Inkeys::UI::Bar
 		// 颜色块调色层：底板、“自定义”色轮与开合透明度；当前笔色供颜色块与自定义核心圆绘制。
 		UiShapeClass paletteSurface_;
 		UiPNGClass colorWheel_;
-		UiValueClass paletteOpacity_{0};
+		Inkeys::UI::Bar::BarAttributePanelMotion paletteMotion_;
 		COLORREF penColor_ = 0;
 		// “自定义”色块最后一次绘出的位置：调色层收起后取色器退场仍沿用原锚点。
 		EraserAttributeRect lastCustomColor_{};
@@ -711,7 +713,7 @@ public:
 	std::chrono::steady_clock::time_point ConsumeHoldWake(BarUISetClass& owner,
 		std::chrono::steady_clock::time_point now);
 	RECT Bounds() const;
-	std::array<RECT,1> PresentedRegions() const;
+	std::array<RECT,2> PresentedRegions() const;
 	Inkeys::UI::Bar::GeometryAttributePresentation PresentationSnapshot() const;
 	bool IdleFadeProtected() const noexcept { return motion_.Visible(); }
 	// 形状面板打开的取色器锚定到“自定义”色块，展开方向随形状面板；仅渲染线程调用。

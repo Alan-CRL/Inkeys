@@ -42,8 +42,9 @@ namespace
 	constexpr int SidesBegin = GeometrySidesBegin, AuxBegin = GeometryAuxBegin, StyleBegin = GeometryStyleBegin, PatternBegin = GeometryPatternBegin;
 	constexpr int SegmentBegin = GeometrySegmentBegin;
 	constexpr int SegmentEnd = GeometrySegmentEnd, ColorButton = GeometryColorButton, SwatchBegin = GeometrySwatchBegin, CustomColor = GeometryCustomColor;
-	// 调色层与形状编辑浮条一致：215×75 底板，11 个预设 6 列两行（中心距 35、色块 30），“自定义”在右下。
-	constexpr double PaletteWidth = 215, PaletteHeight = 75, PaletteSwatchSide = 30;
+	// 调色层与形状编辑浮条一致：250×75 底板，11 个预设 6 列两行（中心距 35、色块 30），“自定义”在右下。
+	constexpr int PaletteClose = GeometryPaletteClose;
+	constexpr double PaletteWidth = GeometryPaletteWidth, PaletteHeight = GeometryPaletteHeight, PaletteSwatchSide = 30;
 	constexpr bool PaletteItem(int item) noexcept { return item >= SwatchBegin && item <= CustomColor; }
 	struct GeometryPage
 	{
@@ -144,7 +145,7 @@ namespace
 			return std::array<const wchar_t*,3>{L"barShapeAuxCenter",L"barShapeAuxFoci",L"barShapeAuxDiagonals"}[item - AuxBegin];
 		if (item >= GeometryTriangleModeBegin && item < GeometryTrapezoidMode) return L"barShapeTriangle";
 		if (item == GeometryTrapezoidMode) return L"barShapeTrapezoid";
-		if (item == CloseButton) return L"barCloseSmall";
+		if (item == CloseButton || item == PaletteClose) return L"barCloseSmall";
 		// 预设色块与“自定义”只在选中时显示对勾（同浮条调色层）。
 		if (PaletteItem(item)) return L"colorSelect";
 		return {};
@@ -610,7 +611,8 @@ namespace
 			}
 		}
 		// 调色层浮在属性行上方，覆盖网格；色块排布与浮条调色层相同。
-		palette = {left + g, attributeTop - g - PaletteHeight, left + g + PaletteWidth, attributeTop - g};
+		const double paletteLeft = EraserRectCenterX(slots[ColorButton]) - PaletteWidth / 2;
+		palette = {paletteLeft, attributeTop - g - PaletteHeight, paletteLeft + PaletteWidth, attributeTop - g};
 		const auto paletteSlot = [&](double x, double y)
 		{
 			const double half = PaletteSwatchSide / 2;
@@ -618,6 +620,7 @@ namespace
 		};
 		for (int k = 0; k < GeometrySwatchCount; ++k) slots[SwatchBegin + k] = paletteSlot(20 + (k % 6) * 35, 20 + (k / 6) * 35);
 		slots[CustomColor] = paletteSlot(195, 55);
+		slots[PaletteClose] = paletteSlot(PaletteWidth - 20, 20);
 		return result;
 	}
 }
@@ -975,16 +978,14 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 			changed_ |= result.changed; active_ |= result.active;
 		}
 	}
-	// 颜色块随属性行显示（设置预览隐藏整条属性行）；调色层随开合淡入淡出，面板关闭即收起。
+	// 与编辑栏使用同一开合时间线，回弹过程中只显示色块，落定后再受理选色。
 	const bool showColor = !input.editorPreview;
 	const bool paletteShown = showColor && open && input.paletteOpen;
-	if (initializeLayout) paletteOpacity_.SetDirect(paletteShown ? 1.0 : 0.0);
-	else paletteOpacity_.SetTar(paletteShown ? 1.0 : 0.0, ButtonHoverTransitionDuration);
-	if (UiHoldOnZeroDt(context) && !paletteOpacity_.IsSame()) active_ = true;
-	else { const auto advanced = UiAdvanceAnimation(paletteOpacity_, context); changed_ |= advanced.changed; active_ |= advanced.active; }
+	changed_ |= paletteMotion_.Retarget(paletteShown, paletteShown ? .4 : .24);
+	changed_ |= paletteMotion_.Advance(context);
+	active_ |= paletteMotion_.Active();
 	changed_ |= penColor_ != input.penColor; penColor_ = input.penColor;
-	const bool paletteDrawn = paletteOpacity_.val > 0.000001;
-	const bool paletteInput = paletteShown && paletteOpacity_.IsSame();
+	const bool paletteInput = paletteShown && !paletteMotion_.Active();
 	const std::uint32_t visibility = (showStyle ? 1u : 0u) | (showStroke ? 2u : 0u) | (showColor ? 4u : 0u);
 	if (initializeLayout || visibility != attributeVisibility_)
 	{
@@ -1009,6 +1010,9 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	const auto layout = ResolveGeometryAttributeLayout(panel, rows, width, viewport, scrollMaximum, offset, categoryLayout_.height,
 		pf.pose, grid, categoryAnchors_, parameterAnchors_, categoryTabSlots_, attributeX_, optionTextWidths_);
 	const auto& [slots, lines, posedPanel, categoryClip, categoryPaintClip, parameterClip, scrollTrack, scrollThumb, attributeTop, parameterOpacity, paletteRect] = layout;
+	// 色面、图标和命中共用从颜色按钮展开的姿态，允许跨出属性面板，仅在工作区边缘贴边。
+	const auto paletteFrame = UiResolvePanelFrame(paletteMotion_, paletteRect, slots[ColorButton], 60);
+	const auto palettePose = UiFitSurfacePose(UiComposeSurfacePose(pf.pose, paletteFrame.pose), paletteRect, work);
 	std::copy_n(slots.begin(), CategoryCount, categoryAnchors_.begin());
 	next.panel = posedPanel;
 	next.categoryClip = categoryClip; next.categoryPaintClip = categoryPaintClip; next.parameterClip = parameterClip;
@@ -1030,13 +1034,14 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		auto& b = *buttons_[i];
 		const bool segment = i >= SegmentBegin && i < SegmentEnd, auxiliaryOption = i >= AuxBegin && i < GeometryTriangleModeBegin;
 		const bool paletteItem = PaletteItem(i);
+		const bool inPalette = paletteItem || i == PaletteClose;
 		const bool constraintOption = i >= GeometryTriangleModeBegin && i <= GeometryTrapezoidMode;
 		const bool wanted = (i < CategoryCount && ShapeCategoryCatalog()[i].category == category_ && b.userVisible) || i == CloseButton || segment
 			|| ((i == CircleCenter || i == CircleBox) && circle) || (i >= SidesBegin && i < SidesBegin+sidesCount && polygon)
 			|| (auxiliaryOption && hasAuxiliary && (supportedAuxiliary & AuxiliaryBits[i-AuxBegin]) != Auxiliary::None)
 			|| (constraintOption && ((triangle && i < GeometryTrapezoidMode) || (trapezoid && i == GeometryTrapezoidMode)))
 			|| (i >= StyleBegin && i < StyleBegin+2 && showStyle) || (i >= PatternBegin && i < CloseButton && showStroke)
-			|| (i == ColorButton && showColor) || (paletteItem && paletteShown);
+			|| (i == ColorButton && showColor) || (inPalette && paletteFrame.visible);
 		const bool available = i >= CategoryCount || ShapeCategoryCatalog()[i].preset.has_value();
 		const auto shapeFillMode = input.fillMode;
 		const bool selected = i < CategoryCount ? available && tool.preset == *ShapeCategoryCatalog()[i].preset
@@ -1116,7 +1121,8 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 			b.icon.pct.SetDirect(opacity); b.name.pct.SetDirect(opacity);
 			if (!wanted) { b.button.pct.SetDirect(0); b.button.frameLightPct->SetDirect(0); }
 		}
-		const double scale = pf.pose.scale;
+		const auto& itemPose = inPalette ? palettePose : pf.pose;
+		const double scale = itemPose.scale;
 		const bool category = i < CategoryCount, circleOption = i == CircleCenter || i == CircleBox;
 		if (category)
 		{
@@ -1135,6 +1141,11 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 			b.button.ft->SetDirect(ButtonFrameThicknessDip * scale);
 			b.icon.x.SetDirect(labeledOption ? -(textWidth + 4) * scale / 2 : 0); b.icon.y.SetDirect(0);
 			b.icon.SetWH(20 * scale, 20 * scale); b.icon.w.SetDirect(b.icon.w.tar); b.icon.h.SetDirect(b.icon.h.tar);
+			if (i == PaletteClose)
+			{
+				b.icon.SetWH(18 * scale, 18 * scale);
+				b.icon.w.SetDirect(b.icon.w.tar); b.icon.h.SetDirect(b.icon.h.tar);
+			}
 			if (paletteItem)
 			{
 				// 色块对勾 15 DIP 居中；“自定义”的对勾偏到右下，不遮住核心色。
@@ -1170,7 +1181,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		else if (category) categoriesAcceptInput &= b.icon.pct.IsSame() && b.name.pct.IsSame()
 			&& (!wanted || (categoryX_[i].IsSame() && categoryY_[i].IsSame()));
 		const bool drawn = wanted || HasButtonOpacity(b); b.hide = !drawn;
-		next.items[i] = drawn ? pf.pose.Apply(slots[i]) : EraserAttributeRect{};
+		next.items[i] = drawn ? itemPose.Apply(slots[i]) : EraserAttributeRect{};
 		Place(b.button, next.items[i]);
 		next.hits[i] = ResolveButtonHitSnapshot(b, UiInheritClass(b.button.inhX, b.button.inhY));
 		// 自定义色轮的圆形反馈仍沿用色块原有热区。
@@ -1190,7 +1201,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	for (int item = CircleCenter; item < CloseButton; ++item) next.hits[item].enabled &= rowsAcceptInput_;
 	next.hits[ColorButton].enabled &= rowsAcceptInput_;
 	// 调色层完全展开后才受理色块；淡入淡出期间不提交颜色。
-	for (int item = SwatchBegin; item <= CustomColor; ++item) next.hits[item].enabled &= paletteInput;
+	for (int item = SwatchBegin; item <= PaletteClose; ++item) next.hits[item].enabled &= paletteInput;
 	// 稳定类别仍可重定向行动画，但分类自身移动或淡入退场时不能提交工具。
 	next.categoriesAcceptInput &= categoriesAcceptInput;
 	for (int item = 0; item < CategoryCount; ++item) next.hits[item].enabled &= next.categoriesAcceptInput;
@@ -1223,14 +1234,13 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	surface_.ft->SetDirect(ButtonFrameThicknessDip * scale);
 	changed_ |= surface_.fill->val != GetThemeColor(ThemeColorEnum::Surface);
 	surface_.fill->SetDirect(GetThemeColor(ThemeColorEnum::Surface)); surface_.frame->SetDirect(GetThemeColor(ThemeColorEnum::SurfaceFrame));
-	// 调色层底板与呈现矩形：淡出期间保留位置，完全收起后清空命中区域。
-	next.paletteVisible = next.visible && paletteDrawn;
-	next.palette = next.paletteVisible ? pf.pose.Apply(paletteRect) : EraserAttributeRect{};
+	next.paletteVisible = next.visible && paletteFrame.visible;
+	next.palette = next.paletteVisible ? palettePose.Apply(paletteRect) : EraserAttributeRect{};
 	Place(paletteSurface_, next.palette); paletteSurface_.enable.Initialization(next.paletteVisible);
-	paletteSurface_.rw->SetDirect(8 * scale); paletteSurface_.rh->SetDirect(8 * scale);
-	paletteSurface_.ft->SetDirect(ButtonFrameThicknessDip * scale);
+	paletteSurface_.rw->SetDirect(8 * palettePose.scale); paletteSurface_.rh->SetDirect(8 * palettePose.scale);
+	paletteSurface_.ft->SetDirect(ButtonFrameThicknessDip * palettePose.scale);
 	paletteSurface_.fill->SetDirect(GetThemeColor(ThemeColorEnum::Surface)); paletteSurface_.frame->SetDirect(GetThemeColor(ThemeColorEnum::SurfaceFrame));
-	colorWheel_.SetWH(PaletteSwatchSide * scale, PaletteSwatchSide * scale);
+	colorWheel_.SetWH(PaletteSwatchSide * palettePose.scale, PaletteSwatchSide * palettePose.scale);
 	colorWheel_.w.SetDirect(colorWheel_.w.tar); colorWheel_.h.SetDirect(colorWheel_.h.tar);
 	for (size_t i = 0; i < lines.size(); ++i)
 	{
@@ -1339,7 +1349,8 @@ void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceCon
 			options.drawIcon = PaletteItem(static_cast<int>(i));
 			auto drawColor = [&, i](UIRendering& r, ID2D1DeviceContext* dc, ButtonClass& button, const ButtonVisualInheritance& inh)
 			{
-				const float z = static_cast<float>(frame_.zoom), scale = static_cast<float>(frame_.pose.scale);
+				const float z = static_cast<float>(frame_.zoom);
+				const float scale = static_cast<float>(static_cast<int>(i) == ColorButton ? frame_.pose.scale : frame_.palette.Width() / PaletteWidth);
 				const float cx = static_cast<float>((inh.button.x + button.button.w.val / 2) * z);
 				const float cy = static_cast<float>((inh.button.y + button.button.h.val / 2) * z);
 				const float content = static_cast<float>(button.name.pct.val);
@@ -1434,20 +1445,24 @@ void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceCon
 		for (int i : {1,2}) { auto& divider = dividers_[i]; if (divider.enable.val) renderer.Shape(context,divider,UiInheritClass(divider.inhX,divider.inhY)); }
 		context->PopAxisAlignedClip(); context->PopLayer();
 	}
+	context->PopAxisAlignedClip(); context->PopLayer();
 	if (frame_.paletteVisible && frame_.palette.Width() > 0)
 	{
-		// 调色层浮在网格与属性行之上，整体随开合透明度淡入淡出。
-		renderer.PushPanelOpacity(context, PixelRect(frame_.palette, frame_.zoom), paletteOpacity_.val);
+		renderer.SetFrameDiffuseMaskGeometryScale(PaletteWidth / frame_.palette.Width());
+		renderer.PushPanelOpacity(context, PixelRect(frame_.palette, frame_.zoom), panel_.Opacity() * paletteMotion_.Opacity());
 		renderer.Shape(context, paletteSurface_, UiInheritClass(paletteSurface_.inhX, paletteSurface_.inhY));
-		for (int i = SwatchBegin; i <= CustomColor; ++i) drawButton(static_cast<size_t>(i));
+		for (int i = SwatchBegin; i <= PaletteClose; ++i) drawButton(static_cast<size_t>(i));
+		renderer.SetFrameDiffuseMaskGeometryScale(1 / frame_.pose.scale);
 		context->PopLayer();
 	}
 	if (auxiliaryHintVisible_)
 	{
+		renderer.PushPanelOpacity(context, PixelRect(frame_.panel, frame_.zoom), panel_.Opacity());
 		renderer.Shape(context,auxiliaryHintSurface_,UiInheritClass(auxiliaryHintSurface_.inhX,auxiliaryHintSurface_.inhY));
 		renderer.Word(context,auxiliaryHint_,UiInheritClass(auxiliaryHintSurface_.inhX,auxiliaryHintSurface_.inhY),DWRITE_FONT_WEIGHT_NORMAL);
+		context->PopLayer();
 	}
-	context->PopAxisAlignedClip(); context->PopLayer(); renderer.SetFrameDiffuseMaskGeometryScale(1);
+	renderer.SetFrameDiffuseMaskGeometryScale(1);
 }
 
 void BarGeometryAttributePanel::Draw(UIRendering& renderer, ID2D1DeviceContext* context)
@@ -1589,10 +1604,10 @@ bool GeometryAttributeVisuals::RegisterVisuals(VisualDirtyRegistry& registry, co
 	const auto palette = registry.AddGroup([this, writeRect](VisualGroupSample& out)
 		{
 			out.visible = frame_.paletteVisible && frame_.palette.Width() > 0; if (!out.visible) return;
-			out.state.Real(paletteOpacity_.val); writeRect(out.state, frame_.palette);
+			out.state.Real(paletteMotion_.Opacity()); writeRect(out.state, frame_.palette);
 		}, panel);
 	(void)registry.Add(palette, MakeVisualSampler(paletteSurface_, sampler));
-	for (int i = SwatchBegin; i <= CustomColor; ++i) addButton(palette, buttons_[i], i, Clip::None);
+	for (int i = SwatchBegin; i <= PaletteClose; ++i) addButton(palette, buttons_[i], i, Clip::None);
 	(void)registry.Add(panel, [this, context](VisualSample& out)
 		{
 			if (!auxiliaryHintVisible_) return;
@@ -1618,14 +1633,17 @@ void BarGeometryAttributePanel::UpdatePanelFrame(bool open)
 {
 	panel_.SetExternalState(open, motion_.Geometry(), frame_.opacity);
 	const int padding = static_cast<int>(ceil((ButtonFrameThicknessDip * frame_.pose.scale + RenderingAttribute::pointLightDiffuseExtraWidth) * frame_.zoom)) + RenderingAttribute::dirtyAntialiasPadding;
-	panel_.SetCandidate(IntegerRect(frame_.panel, frame_.zoom, padding), frame_.HitRegion(), frame_.visible);
+	RECT bounds = IntegerRect(frame_.panel, frame_.zoom, padding);
+	if (frame_.paletteVisible) RenderingAttribute::UnionRectInPlace(bounds, IntegerRect(frame_.palette, frame_.zoom, padding));
+	panel_.SetCandidate(bounds, frame_.HitRegion(), frame_.visible);
 }
 RECT BarGeometryAttributePanel::Bounds() const { return panel_.CandidateBounds(); }
 void BarGeometryAttributePanel::CommitPresented() { std::lock_guard lock(presentationMutex_); presented_ = frame_; panel_.CommitPresented(); }
 GeometryAttributePresentation BarGeometryAttributePanel::PresentationSnapshot() const { std::lock_guard lock(presentationMutex_); return presented_; }
-std::array<RECT,1> BarGeometryAttributePanel::PresentedRegions() const
+std::array<RECT,2> BarGeometryAttributePanel::PresentedRegions() const
 {
-	std::lock_guard lock(presentationMutex_); return {panel_.PresentedInteractionBounds()};
+	std::lock_guard lock(presentationMutex_);
+	return {panel_.PresentedInteractionBounds(), presented_.paletteVisible ? IntegerRect(presented_.palette, presented_.zoom, 0) : RECT{}};
 }
 void BarGeometryAttributePanel::Close(BarUISetClass& owner)
 {
@@ -1698,12 +1716,13 @@ bool BarGeometryAttributePanel::Execute(BarUISetClass& owner, int item, std::uin
 	else if (item >= SwatchBegin && item < CustomColor)
 		(void)ApplyBarPenColorIfRevision(owner, GetPresetColor(static_cast<BarThemePresetColorEnum>(item - SwatchBegin)), revision);
 	else if (item == CustomColor) owner.ToggleGeometryColorPicker(presented_.below);
+	else if (item == PaletteClose) paletteOpen_ = false;
 	else if (item >= StyleBegin && item < PatternBegin) SetShapeFillModeIfRevision(static_cast<draw3::shapes::FillMode>(item - StyleBegin), revision);
 	else if (item >= PatternBegin && item < ThicknessBegin) SetShapeLinePatternIfRevision(static_cast<LinePattern>(item - PatternBegin), revision);
 	else if (item >= ThicknessBegin && item < ThicknessBegin + ThicknessCount) ApplyBarThicknessPresetIfRevision(owner, item - ThicknessBegin, revision);
 	else if (item == CloseButton) Close(owner);
 	// 仅有效动作报告接受；重复选择也推进 revision，不能把面板消费消息当作按钮成功。
-	if (accepted) *accepted = item == CloseButton || (item >= SegmentBegin && item < SegmentEnd) || item == ColorButton || item == CustomColor
+	if (accepted) *accepted = item == CloseButton || item == PaletteClose || (item >= SegmentBegin && item < SegmentEnd) || item == ColorButton || item == CustomColor
 		|| StateModeTransitionRevision() == revision + 1;
 	return true;
 }
@@ -1715,7 +1734,8 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 	{ std::lock_guard lock(presentationMutex_); f = presented_; panelFrame = panel_.Presented(); }
 	if (!f.visible && pressed_ < 0 && !scrollDragging_) return false;
 	const double x = message.x / f.zoom, y = message.y / f.zoom;
-	const bool inside = owner.PanelOwnsPoint(BarPanelId::GeometryAttribute, panelFrame, message.x, message.y);
+	const bool inPalette = f.paletteVisible && Contains(f.palette, x, y);
+	const bool inside = inPalette || owner.PanelOwnsPoint(BarPanelId::GeometryAttribute, panelFrame, message.x, message.y);
 	const auto currentState = GetStateModeVersionedSnapshot();
 	const bool ownsTool = owner.barState.geometryAttribute && currentState.state.StateModeSelect == StateModeSelectEnum::IdtShape;
 	if (scrollDragging_)
@@ -1742,7 +1762,6 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 		return false;
 	}
 	// 调色层打开时只受理层内色块；层外控件不穿透到层下（层下的网格与属性行此时不可点）。
-	const bool inPalette = f.paletteVisible && Contains(f.palette, x, y);
 	if (message.message == WM_MOUSEWHEEL)
 	{
 		if (ownsTool && f.acceptsInput && f.scrollMaximum > 0 && (Contains(f.categoryClip,x,y) || Contains(f.scrollTrack,x,y)))
@@ -1789,7 +1808,7 @@ bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& m
 	}
 	int hit = -1;
 	if (inside && !blockedByRow && f.acceptsInput && categoryRequest_ == static_cast<int>(f.category)) for (size_t i = 0; i < f.hits.size(); ++i)
-		if (PaletteItem(static_cast<int>(i)) == inPalette && !(i < CategoryCount && scrollPending) && HitTestButton(f.hits[i],x,y)) { hit = static_cast<int>(i); break; }
+		if ((PaletteItem(static_cast<int>(i)) || i == PaletteClose) == inPalette && !(i < CategoryCount && scrollPending) && HitTestButton(f.hits[i],x,y)) { hit = static_cast<int>(i); break; }
 	if (message.message == WM_MOUSEMOVE)
 	{
 		if (pressed_ >= 0 && hit != pressed_) pressCancelled_ = true;

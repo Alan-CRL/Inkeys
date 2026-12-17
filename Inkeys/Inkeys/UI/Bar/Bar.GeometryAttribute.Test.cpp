@@ -302,7 +302,20 @@ namespace Inkeys::UI::Bar
 		expect(f.visible && f.acceptsInput && f.items[GeometryStyleBegin].Width() == 0 && f.items[GeometryPatternBegin].Width() > 0, "line hides fill style and keeps stroke controls");
 		{
 			auto& panel = owner.geometryAttribute;
-			click(GeometryColorButton);
+			pointer(WM_LBUTTONDOWN, GeometryColorButton, true);
+			pointer(WM_LBUTTONUP, GeometryColorButton, false);
+			double peakWidth = 0;
+			for (int step = 0; step < 30; ++step)
+			{
+				tick();
+				const auto shown = panel.PresentationSnapshot();
+				peakWidth = (std::max)(peakWidth, shown.palette.Width());
+				if (step == 0) expect(shown.palette.Width() > 0 && shown.palette.Width() < GeometryPaletteWidth &&
+					!shown.hits[GeometrySwatchBegin].enabled, "palette expands from its trigger before accepting input");
+			}
+			const auto settled = panel.PresentationSnapshot();
+			expect(peakWidth > settled.palette.Width() && settled.hits[GeometrySwatchBegin].enabled,
+				"palette overshoots and settles before swatches become interactive");
 			const auto capturePalette = [&] {
 				auto* dc = owner.specTarget.DeviceContext();
 				dc->BeginDraw();
@@ -331,7 +344,11 @@ namespace Inkeys::UI::Bar
 				tick(90);
 				expect(capturePalette() == idle, "shape palette pixels restore after pointer leaves");
 			}
-			click(GeometryColorButton);
+			expect(std::abs(EraserRectCenterX(settled.palette) - EraserRectCenterX(settled.items[GeometryColorButton])) < .01,
+				"shape palette centers on its color button");
+			click(GeometryPaletteClose);
+			expect(!panel.PresentationSnapshot().paletteVisible && owner.barState.geometryAttribute,
+				"palette close leaves shape attributes open");
 		}
 		const auto list = BarGeometryAttributeTestAccess::Categories(owner.geometryAttribute);
 		const auto grid = ResolveBarButtonListLayout(list, BarButtonListLayoutKind::GeometryGrid);
@@ -383,7 +400,7 @@ namespace Inkeys::UI::Bar
 		expect(!owner.geometryAttribute.Active(), "content transition settles before next timer");
 
 		const auto disabledOpacity = [&] { return ThemeMaterial::DisabledContentOpacity(owner.barStyle.darkStyle ? 0.0 : 1.0); };
-		expect(catalog.size() == 35 && GeometryImplementedCategoryCount == 20 && GeometryControlCount == 83, "35 catalog tools, 20 enabled presets and derived parameter/segment/color controls");
+		expect(catalog.size() == 35 && GeometryImplementedCategoryCount == 20 && GeometryControlCount == 84, "35 catalog tools, 20 enabled presets and derived parameter/segment/color controls");
 		for (int i = 0; i < GeometryCategoryCount; ++i)
 		{
 			expect(catalog[i].key && catalog[i].resource && !ShapeCategoryLabel(i).empty(), "every catalog entry has stable UI key resource and label");

@@ -92,7 +92,7 @@ namespace Inkeys::UI::Bar
 
 		constexpr unsigned Color = 1, Style = 2, Pattern = 5, Thickness = 9, Sides = 12, Swatch = Sides+GeometrySidesCount, Tone = Swatch+11, Rotate = Tone+1;
 		constexpr unsigned SidesEntry = Rotate+1, Aux = SidesEntry+1, Custom = Aux+3, PickerClose = Custom+1;
-		constexpr unsigned TriangleMode = PickerClose+1, TrapezoidMode = TriangleMode+3, Finish = TrapezoidMode+1, FlipHorizontal = Finish+1, FlipVertical = FlipHorizontal+1, Rotate45 = FlipVertical+1, Rotate90 = Rotate45+1, Count = Rotate90+1;
+		constexpr unsigned TriangleMode = PickerClose+1, TrapezoidMode = TriangleMode+3, Finish = TrapezoidMode+1, FlipHorizontal = Finish+1, FlipVertical = FlipHorizontal+1, Rotate45 = FlipVertical+1, Rotate90 = Rotate45+1, PaletteClose = Rotate90+1, Count = PaletteClose+1;
 		constexpr unsigned PaletteHit = 100, OutsideLayerHit = 101;
 		// 样式栏操作后保持不动的时长（同主栏撤回 chrome 空闲期）；停指后预测外推的最长存活。
 		constexpr auto ToolbarIdleHold = std::chrono::seconds(3);
@@ -103,7 +103,7 @@ namespace Inkeys::UI::Bar
 		constexpr std::array<unsigned, 8> GroupStarts{Style, Pattern, Thickness, SidesEntry, TriangleMode, TrapezoidMode, Aux, Finish};
 		unsigned EditorPanel(unsigned id)
 		{
-			return id >= Sides && id<Swatch ? 1 : (id >= Swatch && id<Tone) || id == Custom ? 2 : id == Tone || id == PickerClose ? 3 : 0;
+			return id >= Sides && id<Swatch ? 1 : (id >= Swatch && id<Tone) || id == Custom || id == PaletteClose ? 2 : id == Tone || id == PickerClose ? 3 : 0;
 		}
 		double ShapeWidthScale(const ShapeObject& object)
 		{
@@ -136,77 +136,17 @@ namespace Inkeys::UI::Bar
 			return pose;
 		}
 		EraserSurfacePose ResolveEditorPickerPose(double geometryProgress, EraserAttributeRect work,
-			EraserAttributeRect barRect, EraserAttributeRect paletteRect, double triggerX, double triggerY, bool preferBelow, bool barBelow, bool& placedBelow)
+			EraserAttributeRect paletteRect, double triggerX, double triggerY, bool preferBelow, bool& placedBelow)
 		{
 			const EraserAttributeRect panel{0, 0, 300, 209};
-			// 两个下层表面最多切出16个空闲矩形；回弹全过程也在同一个空闲包络内适配。
-			std::array<EraserAttributeRect, 16> regions{};
-			regions[0] = work;
-			size_t regionCount = 1;
-			for (const auto blocker : {barRect, paletteRect})
-			{
-				std::array<EraserAttributeRect, 16> remaining{};
-				size_t count = 0;
-				for (size_t i = 0; i<regionCount; ++i)
-				{
-					const auto r = regions[i];
-					if (r.right <= blocker.left || r.left >= blocker.right || r.bottom <= blocker.top || r.top >= blocker.bottom)
-					{
-						remaining[count++] = r;
-						continue;
-					}
-					for (const auto freeRect : std::array<EraserAttributeRect, 4>{{
-						{r.left, r.top, (std::min)(r.right, blocker.left), r.bottom},
-						{(std::max)(r.left, blocker.right), r.top, r.right, r.bottom},
-						{r.left, r.top, r.right, (std::min)(r.bottom, blocker.top)},
-						{r.left, (std::max)(r.top, blocker.bottom), r.right, r.bottom}}})
-						if (freeRect.Width()>0 && freeRect.Height()>0) remaining[count++] = freeRect;
-				}
-				regions = remaining; regionCount = count;
-			}
-			const double alignedX = (std::clamp)(triggerX-panel.Width()/2, work.left, (std::max)(work.left, work.right-panel.Width()));
-			const std::array<EraserSurfacePose, 4> candidates{{
-				{1, alignedX, preferBelow ? paletteRect.bottom+8 : paletteRect.top-8-panel.Height()},
-				{1, paletteRect.right+8, paletteRect.top},
-				{1, paletteRect.left-8-panel.Width(), paletteRect.top},
-				{1, alignedX, barBelow ? barRect.top-8-panel.Height() : barRect.bottom+8}}};
-			EraserSurfacePose base = candidates[0];
-			EraserAttributeRect envelope{};
-			bool found = false;
-			// 按设计顺序取第一个完整容纳的位置，不能先夹紧到工作区而盖住下层。
-			for (const auto pose : candidates)
-			{
-				const auto target = pose.Apply(panel);
-				for (size_t i = 0; i<regionCount; ++i)
-				{
-					const auto r = regions[i];
-					if (target.left >= r.left && target.top >= r.top && target.right <= r.right && target.bottom <= r.bottom)
-					{
-						base = pose; envelope = r; found = true; break;
-					}
-				}
-				if (found) break;
-			}
-			if (!found)
-			{
-				double bestScale = 0, bestDistance = (std::numeric_limits<double>::max)();
-				for (size_t i = 0; i<regionCount; ++i)
-				{
-					const auto pose = FitEditorPose(candidates[0], panel, regions[i]);
-					const double distance = std::hypot(pose.x-candidates[0].x, pose.y-candidates[0].y);
-					if (pose.scale>bestScale || (pose.scale == bestScale && distance<bestDistance))
-					{
-						bestScale = pose.scale; bestDistance = distance; envelope = regions[i];
-					}
-				}
-				// 工作区被下层完全占满时保留零面积姿态，绝不覆盖下层。
-				if (bestScale <= 0) return {0, work.left, work.top};
-				base = FitEditorPose(candidates[0], panel, envelope);
-			}
+			// 就近贴住色板，空间不足时允许盖住下层，只按工作区限制尺寸。
+			const double fit = (std::min)({1., work.Width()/panel.Width(), work.Height()/panel.Height()});
+			const double top = preferBelow ? paletteRect.bottom+8 : paletteRect.top-8-panel.Height()*fit;
+			const auto base = FitEditorPose({fit, triggerX-panel.Width()*fit/2, top}, panel, work);
 			placedBelow = EraserRectCenterY(base.Apply(panel)) >= EraserRectCenterY(paletteRect);
 			const double ax = (triggerX-base.x)/base.scale, ay = (triggerY-base.y)/base.scale;
 			const auto pose = UiResolveSurfacePose(panel, {ax, ay, ax, ay}, geometryProgress, 300.*60./370.);
-			return FitEditorPose(UiComposeSurfacePose(base, pose), panel, envelope);
+			return FitEditorPose(UiComposeSurfacePose(base, pose), panel, work);
 		}
 		bool EmptyRect(RECT r)
 		{
@@ -399,6 +339,7 @@ namespace Inkeys::UI::Bar
 			if (id == Rotate90) return L"barShapeRotate90";
 			if (id == Rotate) return L"barShapeRotate";
 			if (id == Tone) return L"colorSun";
+			if (id == PaletteClose) return L"barCloseSmall";
 			if ((id >= Swatch && id<Tone) || id == Custom) return L"colorSelect";
 			return {};
 		}
@@ -794,8 +735,10 @@ namespace Inkeys::UI::Bar
 				p->icon.enable.Initialization(!resource.empty());
 				if (!resource.empty()) p->icon.InitializationFromResource(L"UI", resource);
 				// 公共oneOne布局必须在载荷就绪后解析SVG比例；它默认没有文字槽。
-				ConfigureButtonVisualTargets(renderer, *p, ButtonVisualLayoutKind::StandardOneOne, 0, 1, true, id >= Swatch
-					&& id<Tone || id == Custom ? std::optional<double>(15) : std::nullopt);
+				std::optional<double> iconHeight;
+				if ((id >= Swatch && id < Tone) || id == Custom) iconHeight = 15;
+				if (id == PaletteClose) iconHeight = 18;
+				ConfigureButtonVisualTargets(renderer, *p, ButtonVisualLayoutKind::StandardOneOne, 0, 1, true, iconHeight);
 				p->name.enable.Initialization(true);
 				if ((id >= Sides && id<Swatch) || id == SidesEntry)
 				{
@@ -986,6 +929,7 @@ namespace Inkeys::UI::Bar
 			{
 				layerHit(2, Swatch, Tone);
 				if (front==2 && HitTestButton(frame.buttons[Custom], lx, ly)) hit.button = Custom;
+				if (front==2 && HitTestButton(frame.buttons[PaletteClose], lx, ly)) hit.button = PaletteClose;
 				return hit;
 			}
 			if (frame.sidesLayer) { layerHit(1, Sides, Swatch); return hit; }
@@ -1478,19 +1422,19 @@ namespace Inkeys::UI::Bar
 				std::scoped_lock lock(inputMutex); toolbarHoldX=poses[0].x*scale; toolbarHoldY=poses[0].y*scale;
 			}
 			const bool below = toolbarBelow;
-			const auto layerBase = [&](EraserAttributeRect panel, EraserAttributeRect parent, double triggerX, bool preferBelow, bool& placedBelow)
+			const auto layerBase = [&](EraserAttributeRect panel, EraserAttributeRect parent, double triggerX, bool preferBelow, bool& placedBelow, bool allowOverlap)
 			{
 				const double fit = (std::min)({1., safeWork.Width()/panel.Width(), safeWork.Height()/panel.Height()});
 				placedBelow = preferBelow;
 				double top = preferBelow ? parent.bottom+8 : parent.top-8-panel.Height()*fit;
-				if (top<safeWork.top || top+panel.Height()*fit>safeWork.bottom) { placedBelow = !preferBelow; top = placedBelow ? parent.bottom+8 : parent.top-8-panel.Height()*fit; }
+				if ((top<safeWork.top || top+panel.Height()*fit>safeWork.bottom) && !allowOverlap) { placedBelow = !preferBelow; top = placedBelow ? parent.bottom+8 : parent.top-8-panel.Height()*fit; }
 				return FitEditorPose({fit, triggerX-panel.Width()*fit/2, top}, panel, safeWork);
 			};
 			const auto layerPose = [&](const BarAttributePanelMotion& motion, EraserAttributeRect panel, EraserAttributeRect parent,
-				double triggerX, double triggerY, bool preferBelow, bool& placedBelow)
+				double triggerX, double triggerY, bool preferBelow, bool& placedBelow, bool allowOverlap)
 			{
 				const double fit = (std::min)({1., safeWork.Width()/panel.Width(), safeWork.Height()/panel.Height()});
-				const auto base = layerBase(panel, parent, triggerX, preferBelow, placedBelow);
+				const auto base = layerBase(panel, parent, triggerX, preferBelow, placedBelow, allowOverlap);
 				const double ax = (triggerX-base.x)/fit, ay = (triggerY-base.y)/fit;
 				const auto frame = UiResolvePanelFrame(motion, panel, {ax, ay, ax, ay}, 60);
 				return FitEditorPose(UiComposeSurfacePose(base, frame.pose), panel, safeWork);
@@ -1499,14 +1443,14 @@ namespace Inkeys::UI::Bar
 			bool layerBelow = below, sidesBelow = below, pickerBelow = below;
 			const double sidesPanelWidth = preset == PresetKind::RegularPolygon ? 192.5 : 117.5, sidesPanelHeight = preset == PresetKind::RegularPolygon ? 117.5 : 80;
 			poses[1] = layerPose(sidesMotion, {0, 0, sidesPanelWidth, sidesPanelHeight}, barRect, poses[0].x+targetX[SidesEntry]*poses[0].scale,
-				poses[0].y+targetY[SidesEntry]*poses[0].scale, below, sidesBelow);
-			poses[2] = layerPose(paletteMotion, {0, 0, 215, 75}, barRect, poses[0].x+targetX[Color]*poses[0].scale,
-				poses[0].y+targetY[Color]*poses[0].scale, below, layerBelow);
-			const auto paletteRect = poses[2].Apply({0, 0, 215, 75});
-			if (colorPicker.Visible()) poses[3] = ResolveEditorPickerPose(colorPicker.Geometry(), safeWork, barRect, paletteRect,
-				poses[2].x+195*poses[2].scale, poses[2].y+55*poses[2].scale, layerBelow, below, pickerBelow);
+				poses[0].y+targetY[SidesEntry]*poses[0].scale, below, sidesBelow, false);
+			poses[2] = layerPose(paletteMotion, {0, 0, GeometryPaletteWidth, GeometryPaletteHeight}, barRect, poses[0].x+targetX[Color]*poses[0].scale,
+				poses[0].y+targetY[Color]*poses[0].scale, below, layerBelow, true);
+			const auto paletteRect = poses[2].Apply({0, 0, GeometryPaletteWidth, GeometryPaletteHeight});
+			if (colorPicker.Visible()) poses[3] = ResolveEditorPickerPose(colorPicker.Geometry(), safeWork, paletteRect,
+				poses[2].x+195*poses[2].scale, poses[2].y+55*poses[2].scale, layerBelow, pickerBelow);
 			// 字号取整目标取展开态链（几何进度 1，面板姿态为恒等）：工具栏按目标宽高的静止 fit，参数/色板以工具栏展开态为父级，
-			// 取色器以工具栏与色板展开态求空闲区域。不追当前回弹、紧凑倍率与收缩中的下层矩形，开合全程目标不变、文字与表面等比。
+			// 取色器按工作区适配。不追当前回弹、紧凑倍率与收缩中的下层矩形，开合全程目标不变、文字与表面等比。
 			// 后续用户展开倍率须乘在各层展开态姿态上。
 			{
 				const double toolbarRestFit = (std::min)({1., available/(std::max)(1., targetWidth), available/(std::max)(1., targetHeight)});
@@ -1517,16 +1461,16 @@ namespace Inkeys::UI::Bar
 				const auto barExpanded = toolbarExpanded.Apply(restShell);
 				const auto expandedLayer = [&](const BarAttributePanelMotion& motion, EraserAttributeRect panel, unsigned trigger, bool& placedBelow)
 				{
-					const auto base = layerBase(panel, barExpanded, toolbarExpanded.x+targetX[trigger]*toolbarExpanded.scale, below, placedBelow);
+					const auto base = layerBase(panel, barExpanded, toolbarExpanded.x+targetX[trigger]*toolbarExpanded.scale, below, placedBelow, trigger == Color);
 					return FitEditorPose(UiComposeSurfacePose(base, UiResolvePanelFrame(motion, panel, {0, 0, 0, 0}, 60).expandedPose), panel, safeWork);
 				};
 				bool sidesExpandedBelow = below, paletteExpandedBelow = below, pickerExpandedBelow = below;
 				fontTargetScales[1] = expandedLayer(sidesMotion, {0, 0, sidesPanelWidth, sidesPanelHeight}, SidesEntry, sidesExpandedBelow).scale;
-				const auto paletteExpanded = expandedLayer(paletteMotion, {0, 0, 215, 75}, Color, paletteExpandedBelow);
+				const auto paletteExpanded = expandedLayer(paletteMotion, {0, 0, GeometryPaletteWidth, GeometryPaletteHeight}, Color, paletteExpandedBelow);
 				fontTargetScales[2] = paletteExpanded.scale;
 				if (colorPicker.Visible())
-					fontTargetScales[3] = ResolveEditorPickerPose(1.0, safeWork, barExpanded, paletteExpanded.Apply({0, 0, 215, 75}),
-						paletteExpanded.x+195*paletteExpanded.scale, paletteExpanded.y+55*paletteExpanded.scale, paletteExpandedBelow, below, pickerExpandedBelow).scale;
+					fontTargetScales[3] = ResolveEditorPickerPose(1.0, safeWork, paletteExpanded.Apply({0, 0, GeometryPaletteWidth, GeometryPaletteHeight}),
+						paletteExpanded.x+195*paletteExpanded.scale, paletteExpanded.y+55*paletteExpanded.scale, paletteExpandedBelow, pickerExpandedBelow).scale;
 			}
 			RECT nextBounds{};
 			std::array<RECT,4> panelVisualBounds{};
@@ -1588,13 +1532,14 @@ namespace Inkeys::UI::Bar
 			next.poses = poses; next.fontTargetScales = fontTargetScales;
 			next.toolbar = EditorRect(poses[0].Apply({0, 0, toolbarWidth, toolbarHeight}));
 			if (next.sidesLayer) next.parameters = EditorRect(poses[1].Apply({0, 0, sidesPanelWidth, sidesPanelHeight}));
-			if (next.paletteLayer) next.colors = EditorRect(poses[2].Apply({0, 0, 215, 75}));
+			if (next.paletteLayer) next.colors = EditorRect(poses[2].Apply({0, 0, GeometryPaletteWidth, GeometryPaletteHeight}));
 			if (next.pickerLayer) { next.picker = EditorRect(poses[3].Apply({0, 0, 300, 209})); next.palette = EditorRect(poses[3].Apply({5, 40, 295, 172})); }
 			PlaceShape(toolbar, 0, 0, toolbarWidth, toolbarHeight); PlaceShape(sidesPanel, 0, 0, sidesPanelWidth, sidesPanelHeight);
-			PlaceShape(palettePanel, 0, 0, 215, 75);
+			PlaceShape(palettePanel, 0, 0, GeometryPaletteWidth, GeometryPaletteHeight);
 			for (unsigned k = 0; k<GeometrySidesCount; ++k) { wanted[Sides+k] = next.sidesLayer && (preset == PresetKind::RegularPolygon || k < 6); const unsigned columns = preset == PresetKind::RegularPolygon ? 5 : 3; targetX[Sides+k] = 21.25+(k%columns)*37.5; targetY[Sides+k] = 21.25+(k/columns)*37.5; }
 			for (unsigned k = 0; k<11; ++k) { wanted[Swatch+k] = next.paletteLayer; targetX[Swatch+k] = 20+(k%6)*35; targetY[Swatch+k] = 20+(k/6)*35; }
 			wanted[Custom] = next.paletteLayer; targetX[Custom] = 195; targetY[Custom] = 55;
+			wanted[PaletteClose] = next.paletteLayer; targetX[PaletteClose] = GeometryPaletteWidth-20; targetY[PaletteClose] = 20;
 			buttons[SidesEntry]->name.SetStringImmediate(std::to_wstring(object.construction ? object.construction->tool.sides : 3));
 			const COLORREF currentColor = ShapeRgbToUiColor(object.style.stroke ? object.style.strokeRgb : object.style.fillRgb);
 			bool rowStable = toolbarWidthValue.IsSame() && toolbarHeightValue.IsSame();
@@ -1628,7 +1573,7 @@ namespace Inkeys::UI::Bar
 				active |= result.active; changed |= result.changed; p.hide = !wanted[id] && !HasOpacity(p);
 				const bool auxiliary = id >= Aux && id<Aux+3;
 				const bool constraint = id >= TriangleMode && id<TriangleMode+3 || id == TrapezoidMode;
-				const double side = badge || panel == 3 ? 30 : ButtonOneSideDip;
+				const double side = panel == 2 || panel == 3 ? 30 : ButtonOneSideDip;
 				const double width = auxiliary ? auxiliaryWidths[id-Aux] : constraint ? constraintWidths[id == TrapezoidMode ? 3 : id-TriangleMode] : side;
 				PlaceShape(p.button, x[id].val-width/2, y[id].val-side/2, width, side);
 				next.buttons[id] = ResolveButtonHitSnapshot(p, {p.button.inhX, p.button.inhY});
@@ -1911,6 +1856,7 @@ namespace Inkeys::UI::Bar
 			for (unsigned id = Sides; id<Swatch; ++id) f(id, 1u);
 			for (unsigned id = Swatch; id<Tone; ++id) f(id, 2u);
 			f(Custom, 2u);
+			f(PaletteClose, 2u);
 		}
 
 		// 准备阶段（推进末尾、绘制之前）：原先在 Draw 中改写视觉对象的字段前移到这里，Draw 只读；
@@ -2449,7 +2395,7 @@ namespace Inkeys::UI::Bar
 					}
 				}
 				else if (panel == 1) for (unsigned id = Sides; id<Swatch; ++id) DrawButton(id, dc);
-				else if (panel == 2) { for (unsigned id = Swatch; id<Tone; ++id) DrawButton(id, dc); DrawButton(Custom, dc); }
+				else if (panel == 2) { for (unsigned id = Swatch; id<Tone; ++id) DrawButton(id, dc); DrawButton(Custom, dc); DrawButton(PaletteClose, dc); }
 				else colorPicker.Draw(renderer, dc);
 				renderer.SetResidentContentOpacity(1); renderer.SetFrameDiffuseMaskGeometryScale(1);
 				dc->SetTransform(original); dc->PopLayer();
@@ -2490,6 +2436,7 @@ namespace Inkeys::UI::Bar
 				return;
 			}
 			if (id == SidesEntry) { sidesOpen = !sidesOpen.load(); colorOpen = pickerOpen = false; return; }
+			if (id == PaletteClose) { colorOpen = false; return; }
 			if (id == Custom) { pickerOpen = true; return; }
 			if (id == PickerClose) { colorPicker.Activate(ColorPickerPart::Close); return; }
 			if (id == Finish) { ShapeUiAction a; a.identity = frame.snapshot->identity; a.kind = ShapeUiActionKind::CloseEditor; a.finishEditing = true; colorOpen = sidesOpen = pickerOpen = false; Emit(a); return; }
@@ -3788,6 +3735,17 @@ namespace Inkeys::UI::Bar
 						const auto& cell = candidate.buttons[id].boundsDip;
 						const double cx = (cell.left+cell.right)/2, cy = (cell.top+cell.bottom)/2;
 						const auto color = EditorPixelRgb(pixels, receipt, static_cast<int>(cx*candidate.scale), static_cast<int>(cy*candidate.scale));
+						// 取色器可以覆盖下层色块，遮挡处检查前景绘制和命中归属。
+						if ((candidate.pickerLayer && Inside(candidate.picker, cx, cy))
+							|| (id == Color && candidate.paletteLayer && Inside(candidate.colors, cx, cy)))
+						{
+							const POINT point{candidate.bounds.left + static_cast<LONG>(cx*candidate.scale),
+								candidate.bounds.top + static_cast<LONG>(cy*candidate.scale)};
+							const auto hit = scene.impl_->Hit(candidate, point);
+							expect(color[0] >= 0 && hit.occupied && hit.button != id,
+								"overlapping popup paints and intercepts the covered swatch");
+							continue;
+						}
 						const auto expected = id == Color ? candidate.pickerColor : GetPresetColor(static_cast<BarThemePresetColorEnum>(id-Swatch));
 						if (id >= Swatch && b.state->state == WidgetState::Selected) glyph(id, false, RGB(255, 255, 255));
 						else
@@ -4432,36 +4390,12 @@ namespace Inkeys::UI::Bar
 			}
 		}
 
-		// 每个候选都有单独的阻塞布局，确保优先级和最终fit都经过生产放置入口。
+		// 下方空间只差一小段时，贴边覆盖色板，仍与入口对齐且保持原尺寸。
 		{
-			BarAttributePanelMotion motion; motion.Retarget(true, .4); motion.Advance({1, 1, true, false});
-			struct PickerPlacementCase
-			{
-				EraserAttributeRect work, barRect, paletteRect;
-				double triggerX, triggerY, expectedX, expectedY;
-				bool paletteBelow, barBelow, fitted;
-			};
-			const std::array<PickerPlacementCase, 6> placements{{
-				{{0, 0, 1000, 1000}, {100, 200, 500, 242.5}, {100, 250.5, 315, 325.5}, 295, 305.5, 145, 333.5, true, true, false},
-				{{0, 0, 1000, 600}, {100, 289.5, 500, 332}, {100, 340, 315, 415}, 295, 395, 323, 340, true, true, false},
-				{{0, 0, 560, 600}, {100, 289.5, 500, 332}, {320, 340, 535, 415}, 515, 395, 12, 340, true, true, false},
-				{{0, 0, 500, 600}, {20, 289.5, 480, 332}, {100, 340, 315, 415}, 295, 395, 145, 72.5, true, true, false},
-				{{0, 0, 250, 210}, {5, 50, 245, 92.5}, {5, 100.5, 220, 175.5}, 200, 155.5, 0, 0, true, true, true},
-				{{0, 0, 1000, 1000}, {100, 757.5, 500, 800}, {100, 674.5, 315, 749.5}, 295, 694.5, 145, 457.5, false, false, false}}};
-			for (const auto& c : placements)
-			{
-				bool placedBelow = c.paletteBelow;
-				const auto pose = ResolveEditorPickerPose(motion.Geometry(), c.work, c.barRect, c.paletteRect,
-					c.triggerX, c.triggerY, c.paletteBelow, c.barBelow, placedBelow);
-				const auto rect = pose.Apply({0, 0, 300, 209});
-				const auto disjoint = [&](EraserAttributeRect r) { return rect.right <= r.left+.000001 || rect.left >= r.right-.000001
-					|| rect.bottom <= r.top+.000001 || rect.top >= r.bottom-.000001; };
-				expect(rect.left >= c.work.left-.000001 && rect.top >= c.work.top-.000001 && rect.right <= c.work.right+.000001
-					&& rect.bottom <= c.work.bottom+.000001 && disjoint(c.barRect) && disjoint(c.paletteRect), "ordered picker placement fits without covering either lower layer");
-				expect(c.fitted ? pose.scale>0 && pose.scale<1 : std::abs(pose.scale-1)<.000001
-					&& std::abs(pose.x-c.expectedX)<.000001 && std::abs(pose.y-c.expectedY)<.000001,
-					"picker chooses far side, right, left, object side, then uniform fit in that order");
-			}
+			bool below = true;
+			const auto pose = ResolveEditorPickerPose(1, {0, 0, 1000, 600}, {100, 340, 315, 415}, 295, 395, true, below);
+			expect(below && pose.scale == 1 && pose.x == 145 && pose.y == 391,
+				"picker stays near its trigger and overlaps the palette at the work edge");
 		}
 		// 四角与固定像素小工作区：命中、适配和批次都使用生产surface，不复制布局算法。
 		for (float scale : {1.f, 1.5f, 2.f}) for (unsigned workSize = 0; workSize<3; ++workSize) for (unsigned corner = 0; corner<4; ++corner)
@@ -4508,10 +4442,8 @@ namespace Inkeys::UI::Bar
 						if (frame.pickerLayer)
 						{
 							expect(contained(frame.picker), "picker Back overshoot remains in work area");
-							const auto disjoint = [&](D2D1_RECT_F r) { return frame.picker.right <= r.left+.001f || frame.picker.left >= r.right-.001f
-								|| frame.picker.bottom <= r.top+.001f || frame.picker.top >= r.bottom-.001f; };
-							expect(frame.picker.right>frame.picker.left && frame.picker.bottom>frame.picker.top
-								&& disjoint(frame.toolbar) && disjoint(frame.colors), "picker never covers bar or palette during any motion frame");
+							expect(frame.picker.right > frame.picker.left && frame.picker.bottom > frame.picker.top,
+								"picker retains positive area even when lower panels occupy the work area");
 						}
 					}
 				}
@@ -4563,6 +4495,10 @@ namespace Inkeys::UI::Bar
 			scene.impl_->CloseTopLayer(); settle(); actions.clear();
 			click(Color); settle();
 			expect(contained(scene.impl_->candidate.toolbar) && contained(scene.impl_->candidate.colors), "bar and palette fit four corners and small work area");
+			click(PaletteClose); settle();
+			expect(!scene.impl_->candidate.paletteLayer && scene.impl_->candidate.visible && actions.empty(),
+				"palette close leaves the editor active without changing the shape");
+			click(Color); settle();
 			click(Custom); settle();
 			expect(contained(scene.impl_->candidate.toolbar) && contained(scene.impl_->candidate.colors) && contained(scene.impl_->candidate.picker), "bar plus both layers remain inside work area");
 			expect(scene.impl_->palettePanel.pct.val == BarDrawAttributeSurfaceOpacity && !scene.impl_->palettePanel.residentSurface
@@ -4674,7 +4610,7 @@ namespace Inkeys::UI::Bar
 		{
 			++scenes;
 			bool exercised = false;
-			for (const LONG width : {LONG{340}, LONG{380}, LONG{420}, LONG{470}})
+			for (const LONG width : {LONG{280}, LONG{260}, LONG{240}, LONG{220}})
 			{
 				const RECT work{0, 0, width, 430};
 				ToolSpec tool; tool.preset = PresetKind::RegularPolygon; tool.creationMode = CreationMode::CenterRadius; tool.sides = 5;
