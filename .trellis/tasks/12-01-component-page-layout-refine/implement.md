@@ -21,3 +21,7 @@
 - UTF-8 BOM + CRLF；只改必要行。
 - 依赖 `12-14-shape-color-sync` 的 R8，实现顺序上放在形状子任务之后，或在形状子任务完成后复核 AC6。
 - 全部子任务完成并实机后统一提交。
+
+## 收尾
+
+- 2026-12-17：用户要求归档（原话：“把父任务和 12-01 也一起归档，不推送”）。代码 f9fdb993（2026-12-15，refactoring/draw2）；后续问题由 `12-15-component-page-second-round`、`12-15-component-page-third-round` 修正并实机通过，均已归档。未推送。
