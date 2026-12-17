@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 212
+- **Total Sessions**: 213
 - **Last Active**: 2026-12-17
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1144 | Active |
+| `journal-3.md` | ~1176 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 213 | 2026-12-17 | 合并 refactoring/draw2 到 refactoring/draw | `26e8e74b9` | `refactoring/draw` |
 | 212 | 2026-12-17 | 形状调色板交互与编辑层脏区更新 | `0020e5c56`, `4ce7946a7` | `refactoring/draw2` |
 | 211 | 2026-12-17 | 白板控件层置顶与脏区合成 | `56da8ff00` | `refactoring/draw` |
 | 210 | 2026-12-17 | 手掌橡皮触摸面积测试与反馈 | `45effdb8f`, `32ec70c65` | `feature/touch-reflection` |

@@ -1142,3 +1142,35 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 213: 合并 refactoring/draw2 到 refactoring/draw
+<!-- trellis-session: v=2 fp=edf990c25096637f -->
+
+**Date**: 2026-12-17
+**Task**: 合并 refactoring/draw2 到 refactoring/draw
+**Branch**: `refactoring/draw`
+
+### Summary
+
+解决 5 个文件冲突，保留 Draw3 分块合成、形状编辑器未上屏损伤、白板控件层序及组件页插件功能。
+
+### Main Changes
+
+- 整合组件库底部预览、动态插件分类与图标、手掌橡皮反馈和设备清理，补充局部光栅不可用时的整块回退测试。
+- 合并组件页规范与两侧会话索引。指定模型 ccs-xxy-codex/gpt-6.2-sol 依据差异摘录及验证证据复审，未发现可证实的合并回归。其本地读取工具失败，未独立读取完整暂存树。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `26e8e74b9` | Merge branch 'refactoring/draw2' into refactoring/draw |
+
+### Testing
+
+- [OK] Debug ARM64 完整解决方案构建通过，0 个错误、332 个警告。20 语言检查、完整 --no-window、形状编辑器、几何属性、主栏宿主和属性脏区四项离屏测试均通过。
+- [OK] 合并提交树与受测树 0420bd3af 一致。未做真实窗口、触摸设备和 PPT 放映验证。
+
+### Status
+
+[OK] **Completed**
