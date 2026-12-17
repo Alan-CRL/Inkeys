@@ -21,3 +21,11 @@
    - 「自动」下：绘制属性展开后落笔收起、绘制中主动展开、纯书写。
    - 「手动合成」（重启生效）下重复以上三项。
    - 对照 UI 间隔、画布提交间隔 P95/P99、首次墨迹提交延迟。观感以用户为准。
+
+## 追加：M0 + M1（2026-12-17 晚）
+
+1. M1：修改 `AddChangedBounds` 的块损伤计算（design §6），只改输出损伤口径，不改光栅、受理与重试路径。补一个无窗口用例：局部更新的输出损伤只包含块内损伤，移动、显隐、整块、重试时仍为整块；并验证局部更新后合成结果与整块合成逐像素一致（若已有手动合成像素对照自检可复用，优先复用）。
+2. M0：在 `WhiteboardPacingDiagnostics` 与 `PresentManual` 中增加 design §6 列出的计数与计时，写进 `[WhiteboardPacing]` 汇总行，更新 `ui3-render-diagnostics.md`。
+3. 规范：`draw3-integration.md` 分层合成一节与 `whiteboard.md` 手动链说明更新输出损伤口径。
+4. 构建 `Debug|ARM64`，跑 `--composition-clock-only` 及受影响的无窗口专项、完整 `--no-window`，以及 `--draw3-layers-test`、`--draw3-whiteboard-window-test`（开窗自检可直接跑）。
+5. 用户实测：手动合成下，鼠标在画布空白处、主栏附近、主栏上方各悬停移动约 10 秒，与「自动」对照。
