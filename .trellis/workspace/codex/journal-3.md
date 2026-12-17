@@ -1200,3 +1200,25 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 215: 智能绘图子页与识别图解
+<!-- trellis-session: v=2 fp=15ef6042d218abaf -->
+
+**Date**: 2026-12-18
+**Task**: 智能绘图子页与识别图解
+**Branch**: `refactoring/draw`
+
+### Summary
+
+将四项智能绘图设置移至独立子页，增加线形对照、形状三页自动轮播及停留操作图解。Debug ARM64 构建、全量无窗口测试与 20 种语言检查通过，未启动交互式 GUI。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ed675b34` | feat(settings): 新增智能绘图子页和识别图解轮播 |
+
+### Status
+
+[OK] **Completed**

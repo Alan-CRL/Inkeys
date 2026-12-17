@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 214
+- **Total Sessions**: 215
 - **Last Active**: 2026-12-18
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1202 | Active |
+| `journal-3.md` | ~1224 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 215 | 2026-12-18 | 智能绘图子页与识别图解 | `ed675b34` | `refactoring/draw` |
 | 214 | 2026-12-18 | 优化软件版本概览与更新进度展示 | `b8d418be7` | `refactoring/draw` |
 | 213 | 2026-12-17 | 合并 refactoring/draw2 到 refactoring/draw | `26e8e74b9` | `refactoring/draw` |
 | 212 | 2026-12-17 | 形状调色板交互与编辑层脏区更新 | `0020e5c56`, `4ce7946a7` | `refactoring/draw2` |
