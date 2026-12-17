@@ -14,6 +14,7 @@
 #endif
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <system_error>
@@ -558,6 +559,219 @@ namespace Inkeys::UI::Setting::Design
 	{
 		// 旧页整棵内容（含自绘文字/图标和子卡片）作为一块淡出；块内重叠控件不各自透出下层。
 		ApplyGroupOpacity(window, alpha);
+	}
+
+	VersionParts FormatVersion(const std::string& version, const std::string& date)
+	{
+		VersionParts result{ version, {}, {} };
+		const auto isTriplet = [](std::string_view value)
+		{
+			for (int i = 0; i < 3; ++i)
+			{
+				const auto end = value.find_first_not_of("0123456789");
+				if (value.empty() || end == 0) return false;
+				if (i == 2) return end == std::string_view::npos;
+				if (end == std::string_view::npos || value[end] != '.') return false;
+				value.remove_prefix(end + 1);
+			}
+			return false;
+		};
+		const auto split = version.find_first_of("-+");
+		if (split != std::string::npos && split + 1 < version.size() && isTriplet(std::string_view(version).substr(0, split)))
+		{
+			result.main = version.substr(0, split);
+			result.suffix = version.substr(split);
+		}
+
+		// 日期版本只做显示转换，版本前缀与修订字母仍由更新模块按原值比较。
+		std::string_view digits(date);
+		const auto dash = digits.find('-');
+		if (dash != std::string_view::npos && isTriplet(digits.substr(0, dash))) digits.remove_prefix(dash + 1);
+		if (digits.size() < 8 || digits.substr(0, 8).find_first_not_of("0123456789") != std::string_view::npos ||
+			digits.substr(8).find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string_view::npos) return result;
+		unsigned value = 0;
+		std::from_chars(digits.data(), digits.data() + 8, value);
+		const std::chrono::year_month_day day{ std::chrono::year(static_cast<int>(value / 10000)),
+			std::chrono::month(value / 100 % 100), std::chrono::day(value % 100) };
+		if (value >= 10000 && day.ok())
+			result.date = std::format("{}-{}-{}", digits.substr(0, 4), digits.substr(4, 2), digits.substr(6, 2));
+		return result;
+	}
+
+	VersionAction RenderVersionOverview(const VersionContent& content)
+	{
+		PageBlockScope motion("##version-overview");
+		const auto& palette = GetPalette();
+		const auto& keys = I18nKey.SettingsUI.Version.Overview;
+		const auto parts = FormatVersion(content.version, content.date);
+		const auto origin = ImGui::GetCursorScreenPos();
+		const float width = ImGui::GetContentRegionAvail().x;
+		const float pad = Pixels(width >= Pixels(520) ? 24.0F : 16.0F);
+		const float left = origin.x + pad, inner = (std::max)(1.0F, width - 2 * pad);
+		const float gap = Pixels(16);
+		const float numberSize = inner >= Pixels(420) ? 54.0F : 40.0F;
+		const float suffixSize = numberSize / 3;
+		const auto caption = ImFluentTextStyle_Caption;
+		const auto body = ImFluentTextStyle_Body;
+		const auto bold = ImFluentTextStyle_BodyStrong;
+		const auto number = MeasureInline({ { parts.main } }, inner, bold, false, numberSize, numberSize + 8);
+		const auto suffix = MeasureInline({ { parts.suffix } }, inner, body, false, suffixSize, suffixSize + 6);
+		const float numberWidth = number.fragments.empty() ? 0 : number.fragments.front().width;
+		const float suffixWidth = suffix.fragments.empty() ? 0 : suffix.fragments.front().width;
+		const bool wrapSuffix = number.fragments.size() > 1 || suffix.fragments.size() > 1 || numberWidth + suffixWidth > inner;
+		const float numberHeight = number.height + (wrapSuffix ? suffix.height : 0);
+		const auto date = parts.date.empty() ? std::string{} : IA(keys.Date) + "  " + parts.date;
+		const auto badge = content.status == VersionStatus::Latest ? IA(keys.Latest) :
+			content.status == VersionStatus::Available ? IA(keys.Available) :
+			content.status == VersionStatus::Ahead ? IA(keys.Ahead) : std::string{};
+		const float dateWidth = TextWidth(date.c_str(), caption);
+		const float badgeWidth = badge.empty() ? 0 : (std::min)(inner, TextWidth(badge.c_str(), caption) + Pixels(20));
+		const float badgeTextWidth = (std::max)(1.0F, badgeWidth - Pixels(20));
+		const float badgeHeight = badge.empty() ? 0 : TextHeight(badge.c_str(), badgeTextWidth, caption) + Pixels(8);
+		const float dateHeight = date.empty() ? 0 : TextHeight(date.c_str(), inner, caption);
+		const float badgeOffset = date.empty() ? 0 : dateWidth + Pixels(12);
+		// 先给文字留位。宽度不足时先收起字标，再把较长的状态放到下一行。
+		const bool stackBadge = badgeHeight && dateHeight && badgeOffset + badgeWidth > inner;
+		const float lineHeight = stackBadge ? dateHeight + Pixels(6) + badgeHeight : (std::max)(dateHeight, badgeHeight);
+		const float brandWidth = (std::min)(Pixels(160), inner * .26F);
+		const bool showBrand = inner >= Pixels(340) && !wrapSuffix && !stackBadge &&
+			(std::max)(numberWidth + suffixWidth, badgeOffset + badgeWidth) + gap + brandWidth <= inner;
+		const float lineY = origin.y + pad + numberHeight + (lineHeight ? Pixels(8) : 0);
+		const float fieldsY = (std::max)(lineY + lineHeight, origin.y + pad + (showBrand ? HomeBrand::Height(brandWidth) : 0)) + Pixels(20);
+
+		struct Field { std::string label, value; float top = 0, labelHeight = 0; };
+		Field fields[] = {
+			{ IA(keys.Channel), content.channel },
+			{ IA(keys.Arch), content.architectures },
+			{ IA(keys.Build), IA(content.release ? keys.Release : keys.Debug) + " · " + (content.automated ? "CI/CD" : IA(keys.Manual)) },
+			{ IA(I18nKey.SettingsUI.CICD.BuildTime), content.buildTime }
+		};
+		float preferred = Pixels(112);
+		for (const auto& field : fields)
+			preferred = (std::max)({ preferred, TextWidth(field.label.c_str(), caption), TextWidth(field.value.c_str(), body) });
+		const int columns = inner >= preferred * 4 + gap * 3 ? 4 : inner >= Pixels(248) + gap ? 2 : 1;
+		const float cell = (inner - gap * (columns - 1)) / columns;
+		float y = fieldsY;
+		for (int row = 0; row < 4; row += columns)
+		{
+			float bottom = y;
+			for (int i = row; i < row + columns; ++i)
+			{
+				auto& field = fields[i];
+				field.top = y;
+				field.labelHeight = TextHeight(field.label.c_str(), cell, caption) + Pixels(4);
+				bottom = (std::max)(bottom, y + field.labelHeight + TextHeight(field.value.c_str(), cell, body));
+			}
+			y = bottom + gap;
+		}
+
+		const float ruleY = y;
+		struct Destination { std::string label; VersionAction action; ImVec2 pos{}; float width = 0, height = 0; };
+		Destination links[] = { { IA(keys.Changes), VersionAction::Changes }, { IA(keys.Download), VersionAction::Download },
+			{ IA(keys.Details), VersionAction::BuildDetails } };
+		const int count = content.automated ? 3 : 2;
+		float x = 0, rowHeight = 0;
+		y += Pixels(12);
+		for (int i = 0; i < count; ++i)
+		{
+			auto& link = links[i];
+			link.width = (std::min)(inner, TextWidth(link.label.c_str(), body) + Pixels(21));
+			if (x && x + link.width > inner) { y += rowHeight + Pixels(8); x = rowHeight = 0; }
+			link.pos = { left + (i == 2 ? inner - link.width : x), y };
+			link.height = TextHeight(link.label.c_str(), (std::max)(1.0F, link.width - Pixels(20)), body);
+			rowHeight = (std::max)(rowHeight, link.height);
+			x += link.width + Pixels(24);
+		}
+		const float height = y + rowHeight + Pixels(14) - origin.y;
+		ImGui::Dummy({ width, height });
+		auto* draw = ImGui::GetWindowDrawList();
+		HeroBackground(draw, origin, width, height);
+		if (showBrand) HomeBrand::Draw(draw, { left + inner - brandWidth, origin.y + pad }, brandWidth, IsDarkMode());
+		HomeAction ignored = HomeAction::None;
+		DrawInline("##version-main", number, { left, origin.y + pad }, bold, TextPrimary, ignored, numberSize, numberSize + 8);
+		if (!parts.suffix.empty())
+		{
+			const float offset = wrapSuffix ? number.height : Pixels(1 + (numberSize - suffixSize) * .78F);
+			DrawInline("##version-suffix", suffix, { left + (wrapSuffix ? 0 : numberWidth), origin.y + pad + offset },
+				body, palette.heroDescription, ignored, suffixSize, suffixSize + 6);
+		}
+		if (!date.empty()) TextAt(date.c_str(), { left, lineY + (stackBadge ? 0 : (lineHeight - dateHeight) * .5F) }, inner, caption, palette.heroDescription);
+		if (!badge.empty())
+		{
+			const ImVec2 pos{ left + (stackBadge ? 0 : badgeOffset), lineY + (stackBadge ? dateHeight + Pixels(6) : (lineHeight - badgeHeight) * .5F) };
+			const bool latest = content.status == VersionStatus::Latest;
+			draw->AddRectFilled(pos, { pos.x + badgeWidth, pos.y + badgeHeight }, latest ? palette.performanceFill[1] : palette.artPenSelection, Pixels(12));
+			TextAt(badge.c_str(), { pos.x + Pixels(10), pos.y + Pixels(4) }, badgeTextWidth, caption, latest ? palette.performanceAccent[1] : Accent);
+		}
+		for (int i = 0; i < 4; ++i)
+		{
+			const float columnX = left + (i % columns) * (cell + gap);
+			TextAt(fields[i].label.c_str(), { columnX, fields[i].top }, cell, caption, palette.heroDescription);
+			TextAt(fields[i].value.c_str(), { columnX, fields[i].top + fields[i].labelHeight }, cell, body);
+		}
+		draw->AddLine({ left, ruleY }, { left + inner, ruleY }, palette.artRule, Pixels(1));
+		VersionAction action = VersionAction::None;
+		ImGui::PushID("##version-links");
+		for (int i = 0; i < count; ++i)
+		{
+			const auto& link = links[i];
+			ImGui::PushID(i);
+			ImGui::SetCursorScreenPos(link.pos);
+			if (ImGui::InvisibleButton("##open", { link.width, link.height }, ImGuiButtonFlags_EnableNav)) action = link.action;
+			AllowContentDrag();
+			const bool hovered = ImGui::IsItemHovered();
+			if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+			const auto color = ImFluent::GetColorU32(hovered ? ImFluentCol_AccentTextSecondary : ImFluentCol_AccentTextPrimary);
+			TextAt(link.label.c_str(), link.pos, (std::max)(1.0F, link.width - Pixels(20)), body, color);
+			const float right = link.pos.x + link.width - Pixels(3), mid = link.pos.y + Pixels(10);
+			const float a = Pixels(4);
+			if (i == 2)
+			{
+				draw->AddLine({right-a,mid-a}, {right,mid}, color, Pixels(1.3F));
+				draw->AddLine({right,mid}, {right-a,mid+a}, color, Pixels(1.3F));
+			}
+			else
+			{
+				draw->AddLine({right-2*a,mid+a}, {right,mid-a}, color, Pixels(1.3F));
+				draw->AddLine({right-2*a,mid-a}, {right,mid-a}, color, Pixels(1.3F));
+				draw->AddLine({right,mid-a}, {right,mid+a}, color, Pixels(1.3F));
+			}
+			ImGui::PopID();
+		}
+		ImGui::PopID();
+		ImGui::SetCursorScreenPos({ origin.x, origin.y + height + Pixels(RowGap) });
+		return action;
+	}
+
+	bool RenderVersionDownload(const char* status, const char* check, unsigned long long downloaded, unsigned long long total)
+	{
+		InlineRowContent progress;
+		const bool known = total && downloaded <= total;
+		if (known)
+		{
+			const double fraction = static_cast<double>(downloaded) / total;
+			progress.height = [](float) { return Pixels(16); };
+			progress.render = [fraction](const LayoutRect& bounds)
+			{
+				const auto percent = std::format("{:.1f}%", fraction * 100);
+				const float textWidth = TextWidth(percent.c_str(), ImFluentTextStyle_Caption) + Pixels(1);
+				const float right = bounds.right - textWidth - Pixels(10);
+				const float middle = (bounds.top + bounds.bottom) * .5F, radius = Pixels(2);
+				const auto bar = [&](float end, ImU32 color)
+				{
+					if (end > bounds.left) ImGui::GetWindowDrawList()->AddRectFilled(
+						{ bounds.left, middle - radius }, { end, middle + radius }, color, radius);
+				};
+				bar(right, GetPalette().artRule);
+				bar(bounds.left + (right - bounds.left) * static_cast<float>(fraction), Accent);
+				TextAt(percent.c_str(), { bounds.right - textWidth, bounds.top }, textWidth, ImFluentTextStyle_Caption, Accent);
+			};
+		}
+		bool clicked = false;
+		SettingRow("##update-download", status, nullptr, "\uf190", ButtonWidth(check), ControlHeight,
+			[&](const LayoutRect& bounds) { clicked = Button(check, { bounds.Width(), bounds.Height() }); },
+			Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, known ? &progress : nullptr);
+		return clicked;
 	}
 
 	CicdAction RenderCicdDetails(const CicdContent& content)

@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "软件版本",
+      "Overview":
+      {
+        "Date": "版本日期",
+        "Channel": "更新通道",
+        "Arch": "软件 / 系统架构",
+        "Build": "构建模式 / 来源",
+        "Release": "发布版",
+        "Debug": "调试版",
+        "Manual": "手动构建",
+        "Latest": "已是最新版本",
+        "Available": "发现新版本",
+        "Ahead": "当前版本新于服务器最新版",
+        "Changes": "更新日志",
+        "Download": "官网下载",
+        "Details": "构建详情",
+        "AutoDescription": "在后台静默下载新版本。",
+        "ArchDescription": "选择要下载的软件架构。",
+        "Transfer": "正在下载（线路{}）"
+      },
       "ManualUpdate":
       {
         "N": "发现软件新版本",

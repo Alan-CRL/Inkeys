@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "軟體版本",
+      "Overview":
+      {
+        "Date": "版本日期",
+        "Channel": "更新通道",
+        "Arch": "軟體 / 系統架構",
+        "Build": "組建模式 / 來源",
+        "Release": "發行版",
+        "Debug": "偵錯版",
+        "Manual": "手動組建",
+        "Latest": "已是最新版本",
+        "Available": "發現新版本",
+        "Ahead": "目前版本比伺服器上的最新版更新",
+        "Changes": "更新記錄",
+        "Download": "官網下載",
+        "Details": "組建詳情",
+        "AutoDescription": "在背景自動下載新版本。",
+        "ArchDescription": "選擇要下載的軟體架構。",
+        "Transfer": "正在下載（線路{}）"
+      },
       "ManualUpdate":
       {
         "N": "發現軟體新版本",

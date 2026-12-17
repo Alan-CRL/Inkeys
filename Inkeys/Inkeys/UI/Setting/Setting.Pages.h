@@ -460,6 +460,19 @@ namespace Inkeys::UI::Setting::Design
 		bool openLogFolder = false;
 	};
 
+	enum class VersionAction { None, Changes, Download, BuildDetails };
+	enum class VersionStatus { Unknown, Latest, Available, Ahead };
+	struct VersionContent
+	{
+		std::string version, date, channel, architectures, buildTime;
+		bool release, automated;
+		VersionStatus status;
+	};
+	struct VersionParts { std::string main, suffix, date; };
+	VersionParts FormatVersion(const std::string& version, const std::string& date);
+	VersionAction RenderVersionOverview(const VersionContent& content);
+	bool RenderVersionDownload(const char* status, const char* check, unsigned long long downloaded, unsigned long long total);
+
 	struct CicdContent
 	{
 		std::string url, repoUrl, branch, submitter, buildTime;

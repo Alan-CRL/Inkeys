@@ -542,6 +542,25 @@ inline constexpr struct I18nKeyRoot
         struct Node__SettingsUI__Version
         {
             const char* N = "SettingsUI/Version/N";
+            struct Node__SettingsUI__Version__Overview
+            {
+                const char* Date = "SettingsUI/Version/Overview/Date";
+                const char* Channel = "SettingsUI/Version/Overview/Channel";
+                const char* Arch = "SettingsUI/Version/Overview/Arch";
+                const char* Build = "SettingsUI/Version/Overview/Build";
+                const char* Release = "SettingsUI/Version/Overview/Release";
+                const char* Debug = "SettingsUI/Version/Overview/Debug";
+                const char* Manual = "SettingsUI/Version/Overview/Manual";
+                const char* Latest = "SettingsUI/Version/Overview/Latest";
+                const char* Available = "SettingsUI/Version/Overview/Available";
+                const char* Ahead = "SettingsUI/Version/Overview/Ahead";
+                const char* Changes = "SettingsUI/Version/Overview/Changes";
+                const char* Download = "SettingsUI/Version/Overview/Download";
+                const char* Details = "SettingsUI/Version/Overview/Details";
+                const char* AutoDescription = "SettingsUI/Version/Overview/AutoDescription";
+                const char* ArchDescription = "SettingsUI/Version/Overview/ArchDescription";
+                const char* Transfer = "SettingsUI/Version/Overview/Transfer";
+            } Overview{};
             struct Node__SettingsUI__Version__ManualUpdate
             {
                 const char* N = "SettingsUI/Version/ManualUpdate/N";

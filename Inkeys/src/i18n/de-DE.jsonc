@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "Softwareversion",
+      "Overview":
+      {
+        "Date": "Versionsdatum",
+        "Channel": "Updatekanal",
+        "Arch": "App- / Systemarchitektur",
+        "Build": "Buildmodus / Quelle",
+        "Release": "Release",
+        "Debug": "Debug",
+        "Manual": "Manuell",
+        "Latest": "Auf dem neuesten Stand",
+        "Available": "Update verfügbar",
+        "Ahead": "Neuer als die letzte Version auf dem Server",
+        "Changes": "Versionshinweise",
+        "Download": "Download von der Website",
+        "Details": "Builddetails",
+        "AutoDescription": "Updates im Hintergrund herunterladen.",
+        "ArchDescription": "Architektur für den Download auswählen.",
+        "Transfer": "Download läuft (Verbindung {})"
+      },
       "ManualUpdate":
       {
         "N": "Neue Version verfügbar",

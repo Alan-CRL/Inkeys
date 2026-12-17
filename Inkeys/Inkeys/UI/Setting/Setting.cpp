@@ -4074,111 +4074,38 @@ SettingSessionCoroutine RunSettingSession()
 				{
 					Design::PageHeader(IA(I18nKey.SettingsUI.Version.N).c_str());
 					Design::PageContentStart();
+					using enum AutomaticUpdateStateEnum;
+					const auto& overview = I18nKey.SettingsUI.Version.Overview;
+					const auto versionTarget = Inkeys::config.GetUpdateTarget();
+					const auto comparison = GetVersionComparison(versionTarget.channel, versionTarget.architecture);
+					const auto versionStatus = comparison == UpdateLatest ? Design::VersionStatus::Latest :
+						comparison == UpdateNew ? Design::VersionStatus::Available :
+						comparison == UpdateNewer ? Design::VersionStatus::Ahead : Design::VersionStatus::Unknown;
+					const auto architectureLabel = [](const wstring& value) -> string
 					{
-						// 原固定底栏的状态和动作移到版本页，仍使用发布版状态机和 FIFO。
-						using enum AutomaticUpdateStateEnum;
-						const auto updateState = AutomaticUpdateState;
-						const char* statusKey = I18nKey.SettingsUI.Update.NotStarted;
-						ImFluentInfoSeverity severity = ImFluentInfoSeverity_Informational;
-						bool manualDownload = false;
-						switch (updateState)
-						{
-						case UpdateNotStarted: severity = ImFluentInfoSeverity_Warning; manualDownload = true; break;
-						case UpdateObtainInformation: statusKey = I18nKey.SettingsUI.Update.ObtainInformation; manualDownload = true; break;
-						case UpdateInformationFail: statusKey = I18nKey.SettingsUI.Update.InformationFail; severity = ImFluentInfoSeverity_Critical; manualDownload = true; break;
-						case UpdateInformationDamage: statusKey = I18nKey.SettingsUI.Update.InformationDamage; severity = ImFluentInfoSeverity_Critical; manualDownload = true; break;
-						case UpdateInformationUnStandardized: statusKey = I18nKey.SettingsUI.Update.InformationUnStandardized; severity = ImFluentInfoSeverity_Critical; manualDownload = true; break;
-						case UpdateDownloading: statusKey = I18nKey.SettingsUI.Update.Downloading; break;
-						case UpdateDownloadFail: statusKey = I18nKey.SettingsUI.Update.DownloadFail; severity = ImFluentInfoSeverity_Critical; manualDownload = true; break;
-						case UpdateDownloadDamage: statusKey = I18nKey.SettingsUI.Update.DownloadDamage; severity = ImFluentInfoSeverity_Critical; manualDownload = true; break;
-						case UpdateRestart: statusKey = I18nKey.SettingsUI.Update.Restart; break;
-						case UpdateLatest: statusKey = I18nKey.SettingsUI.Update.Latest; severity = ImFluentInfoSeverity_Success; break;
-						case UpdateNewer: statusKey = I18nKey.SettingsUI.Update.Newer; severity = ImFluentInfoSeverity_Success; break;
-						case UpdateNew: statusKey = I18nKey.SettingsUI.Update.New; severity = ImFluentInfoSeverity_Warning; break;
-						}
-						string status = IA(statusKey);
-						if (updateState == UpdateDownloading)
-						{
-							try { status = vformat(status, make_format_args(downloadLine)); }
-							catch (...) {}
-							const double downloaded = static_cast<double>(downloadNewProgramState.downloadedSize.load());
-							const double size = static_cast<double>(downloadNewProgramState.fileSize.load());
-							if (size > 0.0 && downloaded <= size) status += format(" {:.1f}%", downloaded / size * 100.0);
-						}
-						if (updateState == UpdateLatest || updateState == UpdateNewer)
-						{
-							const string channel = GetUpdateChannel();
-							const char* channelKey = channel == "LTS" ? I18nKey.SettingsUI.Update.Channel.LTS
-								: channel == "Insider" ? I18nKey.SettingsUI.Update.Channel.Insider
-								: channel == "Dev" ? I18nKey.SettingsUI.Update.Channel.Dev
-								: channel == "Canary" ? I18nKey.SettingsUI.Update.Channel.Canary : I18nKey.SettingsUI.Update.Channel.Other;
-							status += " (" + IA(channelKey) + ")";
-						}
-						const auto unavailableInformation = [&]
-						{
-							QueueInformation(I18n::getWOr(I18nKey.Dialogs.UpdateModuleUnavailable.Body,
-								L"The automatic update module is not active, which indicates that this is not an official release.\nGo to Software Version and select Repair Software."));
-						};
-						Design::Notice("##update-status", IA(I18nKey.SettingsUI.Version.StatusTitle).c_str(), status.c_str(), severity);
-						const string check = IA(I18nKey.SettingsUI.Update.Check);
-						const string manual = IA(I18nKey.SettingsUI.Update.ManualDownload);
-						if (updateState == UpdateNotStarted)
-						{
-							const int action = Design::ButtonGroupRow("##update-actions", IA(I18nKey.SettingsUI.Update.Check).c_str(),
-								nullptr, "\uf190", { { "repair", IA(I18nKey.SettingsUI.Update.Repair) }, { "manual", manual }, { "check", check } });
-							if (action == 0 || action == 2) unavailableInformation();
-							else if (action == 1) ShellExecuteW(0, 0, L"https://www.inkeys.top/", 0, 0, SW_SHOW);
-						}
-						else if (manualDownload)
-						{
-							const int action = Design::ButtonGroupRow("##update-actions", IA(I18nKey.SettingsUI.Update.Check).c_str(),
-								nullptr, "\uf190", { { "manual", manual }, { "check", check } });
-							if (action == 0) ShellExecuteW(0, 0, L"https://www.inkeys.top/", 0, 0, SW_SHOW);
-							else if (action == 1) AutomaticUpdateState = UpdateObtainInformation;
-						}
-						else if (updateState == UpdateNew)
-						{
-							const int action = Design::ButtonGroupRow("##update-actions", IA(I18nKey.SettingsUI.Update.Check).c_str(),
-								nullptr, "\uf190", { { "update", IA(I18nKey.SettingsUI.Update.UpdateNow), true }, { "check", check } });
-							if (action >= 0)
-							{
-								if (action == 0) mandatoryUpdate = true;
-								AutomaticUpdateState = UpdateObtainInformation;
-							}
-						}
-						else if (Design::ButtonRow("##update-check", check.c_str(), nullptr, "\uf190", check.c_str()))
-							AutomaticUpdateState = UpdateObtainInformation;
-					}
-					// 更新状态/动作始终位于页首，版本信息使用同一蓝色说明块。
-					wstring versionText;
-					versionText += IW(I18nKey.SettingsUI.Version.Info.ReleaseVersion) + L" "
-						+ editionVersion + L"(" + editionDate + L")\n";
-					versionText += IW(I18nKey.SettingsUI.Version.Info.ReleaseDate) + L" " + buildTime + L"\n";
-					versionText += IW(I18nKey.SettingsUI.Version.Info.ReleaseArch) + L" "
-						+ programArchitecture + L" | " + targetArchitecture + L"\n";
-					versionText += IW(I18nKey.SettingsUI.Version.Update.Channel.N) + L" "
-						+ utf8ToUtf16(GetUpdateChannel()) + L"\n";
-				#ifdef IDT_RELEASE
-					versionText += IW(I18nKey.SettingsUI.Version.Info.ReleaseTag);
-				#else
-					versionText += IW(I18nKey.SettingsUI.Version.Info.DebugTag);
-				#endif
-					versionText += L"\n" + IW(settingCICD.url.empty()
-						? I18nKey.SettingsUI.Version.Info.ManualBuild : I18nKey.SettingsUI.Version.Info.AutoBuild);
-					if (Design::Notice("##version-info", IA(I18nKey.SettingsUI.Version.N).c_str(),
-						utf16ToUtf8(versionText).c_str(), ImFluentInfoSeverity_Informational,
-						settingCICD.url.empty() ? nullptr : IA(I18nKey.SettingsUI.Version.Info.CICDInfo).c_str()))
-						settingTab = settingTabEnum::tabCICD;
-
-					if (Design::ConditionalBlock block{"##version-manual-visibility",
-						AutomaticUpdateState == AutomaticUpdateStateEnum::UpdateNew}; block)
+						if (value == L"win64") return string("x64");
+						if (value == L"win32") return string("x86");
+						if (value == L"arm64") return string("ARM64");
+						return utf16ToUtf8(value);
+					};
+					constexpr auto downloadUrl = L"https://inkeys.top/download";
+					const Design::VersionContent content{
+						utf16ToUtf8(editionVersion), utf16ToUtf8(editionDate), versionTarget.channel,
+						architectureLabel(programArchitecture) + " / " + architectureLabel(targetArchitecture),
+						utf16ToUtf8(buildTime),
+#ifdef IDT_RELEASE
+						true,
+#else
+						false,
+#endif
+						!settingCICD.url.empty(), versionStatus
+					};
+					switch (Design::RenderVersionOverview(content))
 					{
-						if (Design::ButtonRow("##version-manual-update", IA(I18nKey.SettingsUI.Version.ManualUpdate.N).c_str(),
-								nullptr, "\uf190", IA(I18nKey.SettingsUI.Version.ManualUpdate.ManualUpdate).c_str()))
-						{
-							mandatoryUpdate = true;
-							AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
-						}
+					case Design::VersionAction::Changes: ShellExecuteW(0, 0, L"https://inkeys.top/version/", 0, 0, SW_SHOW); break;
+					case Design::VersionAction::Download: ShellExecuteW(0, 0, downloadUrl, 0, 0, SW_SHOW); break;
+					case Design::VersionAction::BuildDetails: settingTab = settingTabEnum::tabCICD; break;
+					default: break;
 					}
 					if (Design::ConditionalBlock block{"##version-architecture-visibility", inconsistentArchitecture}; block)
 					{
@@ -4190,11 +4117,10 @@ SettingSessionCoroutine RunSettingSession()
 
 					Design::SectionHeader(
 						IA(I18nKey.SettingsUI.Version.UserInfo.N).c_str());
-					const string userIdDescription = IA(I18nKey.SettingsUI.Version.UserInfo.UserId)
-						+ " " + utf16ToUtf8(userId);
+					const string userIdDescription = utf16ToUtf8(userId);
 					{
 						if (Design::ButtonRow("##version-user-id",
-							IA(I18nKey.SettingsUI.Version.UserInfo.CopyUserId).c_str(),
+							IA(I18nKey.SettingsUI.Version.UserInfo.UserId).c_str(),
 							userIdDescription.c_str(), "\uf32b",
 							IA(I18nKey.Operate.Copy).c_str()))
 						{
@@ -4238,7 +4164,7 @@ SettingSessionCoroutine RunSettingSession()
 							if (AutomaticUpdateState == AutomaticUpdateStateEnum::UpdateNotStarted)
 								QueueAutomaticUpdate();
 							else
-								AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
+								RequestVersionCheck();
 						}
 					}
 					{
@@ -4250,11 +4176,78 @@ SettingSessionCoroutine RunSettingSession()
 
 					Design::SectionHeader(IA(I18nKey.SettingsUI.Version.Update.N).c_str());
 					{
+						const auto updateState = AutomaticUpdateState.load();
+						const char* statusKey = I18nKey.SettingsUI.Update.NotStarted;
+						bool manualDownload = false;
+						switch (updateState)
+						{
+						case UpdateNotStarted: manualDownload = true; break;
+						case UpdateObtainInformation: statusKey = I18nKey.SettingsUI.Update.ObtainInformation; manualDownload = true; break;
+						case UpdateInformationFail: statusKey = I18nKey.SettingsUI.Update.InformationFail; manualDownload = true; break;
+						case UpdateInformationDamage: statusKey = I18nKey.SettingsUI.Update.InformationDamage; manualDownload = true; break;
+						case UpdateInformationUnStandardized: statusKey = I18nKey.SettingsUI.Update.InformationUnStandardized; manualDownload = true; break;
+						case UpdateDownloading: statusKey = overview.Transfer; break;
+						case UpdateDownloadFail: statusKey = I18nKey.SettingsUI.Update.DownloadFail; manualDownload = true; break;
+						case UpdateDownloadDamage: statusKey = I18nKey.SettingsUI.Update.DownloadDamage; manualDownload = true; break;
+						case UpdateRestart: statusKey = I18nKey.SettingsUI.Update.Restart; break;
+						case UpdateLatest: statusKey = overview.Latest; break;
+						case UpdateNewer: statusKey = overview.Ahead; break;
+						case UpdateNew: statusKey = overview.Available; break;
+						}
+						string status = IA(statusKey);
+						if (updateState == UpdateDownloading)
+						{
+							const int line = downloadLine.load();
+							try { status = vformat(status, make_format_args(line)); }
+							catch (const format_error&) { status = IA(I18nKey.SettingsUI.Update.Check); }
+						}
+						const auto unavailableInformation = [&]
+						{
+							QueueInformation(I18n::getWOr(I18nKey.Dialogs.UpdateModuleUnavailable.Body,
+								L"The automatic update module is not active, which indicates that this is not an official release.\nGo to Software Version and select Repair Software."));
+						};
+						const string check = IA(I18nKey.SettingsUI.Update.Check);
+						const string manual = IA(I18nKey.SettingsUI.Update.ManualDownload);
+						if (updateState == UpdateNotStarted)
+						{
+							const int action = Design::ButtonGroupRow("##update-actions", status.c_str(),
+								nullptr, "\uf190", { { "repair", IA(I18nKey.SettingsUI.Update.Repair) }, { "manual", manual }, { "check", check } });
+							if (action == 0 || action == 2) unavailableInformation();
+							else if (action == 1) ShellExecuteW(0, 0, downloadUrl, 0, 0, SW_SHOW);
+						}
+						else if (manualDownload)
+						{
+							const int action = Design::ButtonGroupRow("##update-actions", status.c_str(),
+								nullptr, "\uf190", { { "manual", manual }, { "check", check } });
+							if (action == 0) ShellExecuteW(0, 0, downloadUrl, 0, 0, SW_SHOW);
+							else if (action == 1) RequestVersionCheck();
+						}
+						else if (updateState == UpdateNew)
+						{
+							const int action = Design::ButtonGroupRow("##update-actions", status.c_str(),
+								nullptr, "\uf190", { { "update", IA(I18nKey.SettingsUI.Update.UpdateNow), true }, { "check", check } });
+							if (action >= 0)
+							{
+								if (action == 0) mandatoryUpdate = true;
+								RequestVersionCheck();
+							}
+						}
+						else if (updateState == UpdateDownloading)
+						{
+							const auto total = downloadNewProgramState.fileSize.load();
+							const auto downloaded = downloadNewProgramState.downloadedSize.load();
+							if (Design::RenderVersionDownload(status.c_str(), check.c_str(), downloaded, total))
+								RequestVersionCheck();
+						}
+						else if (Design::ButtonRow("##update-check", status.c_str(), nullptr, "\uf190", check.c_str()))
+							RequestVersionCheck();
+					}
+					{
 						const bool previousAutoUpdate = EnableAutoUpdate;
 						Design::ToggleRow("##version-auto-update",
 							IA(I18nKey.SettingsUI.Version.Update.AutoUpate).c_str(),
-							nullptr, "\uf190",
-							EnableAutoUpdate);
+							IA(overview.AutoDescription).c_str(), "\uf190",
+							EnableAutoUpdate, IA(I18nKey.SettingsUI.Design.RestartRequired).c_str());
 						if (previousAutoUpdate != EnableAutoUpdate)
 						{
 							if (!EnableAutoUpdate
@@ -4264,7 +4257,7 @@ SettingSessionCoroutine RunSettingSession()
 								command.kind = SettingBusinessKind::ClearInstallerAndSetAutoUpdate;
 								command.flag = EnableAutoUpdate;
 								QueueBusiness(std::move(command));
-								AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
+								RequestVersionCheck();
 							}
 							else
 							{
@@ -4272,7 +4265,7 @@ SettingSessionCoroutine RunSettingSession()
 								QueueConfigWrite();
 								if (EnableAutoUpdate
 									&& AutomaticUpdateState == AutomaticUpdateStateEnum::UpdateNew)
-									AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
+									RequestVersionCheck();
 							}
 						}
 					}
@@ -4305,14 +4298,14 @@ SettingSessionCoroutine RunSettingSession()
 									command.kind = SettingBusinessKind::ClearInstallerAndSetChannel;
 									command.value = selectedChannel;
 									QueueBusiness(std::move(command));
-									AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
+									RequestVersionCheck();
 								}
 								else
 								{
 									SetUpdateChannel(selectedChannel);
 									QueueConfigWrite();
 									if (AutomaticUpdateState != AutomaticUpdateStateEnum::UpdateNotStarted)
-										AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
+										RequestVersionCheck();
 								}
 							}
 						}
@@ -4329,8 +4322,8 @@ SettingSessionCoroutine RunSettingSession()
 						const int previousArchitectureIndex = architectureIndex;
 						if (Design::ComboRow("##version-update-architecture",
 							IA(I18nKey.SettingsUI.Version.Update.Arch.N).c_str(),
-							IA(I18nKey.SettingsUI.Version.Update.Arch.E).c_str(), "\uf462",
-							architectureIndex, architectures)
+							IA(overview.ArchDescription).c_str(), "\uf462",
+							architectureIndex, architectures, IA(I18nKey.SettingsUI.Version.Update.Arch.E).c_str())
 							&& previousArchitectureIndex != architectureIndex)
 						{
 							const string selectedArchitecture = architectureIndex == 0 ? "win64"
@@ -4343,14 +4336,14 @@ SettingSessionCoroutine RunSettingSession()
 									command.kind = SettingBusinessKind::ClearInstallerAndSetArchitecture;
 									command.value = selectedArchitecture;
 									QueueBusiness(std::move(command));
-									AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
+									RequestVersionCheck();
 								}
 								else
 								{
 									SetUpdateArchitecture(selectedArchitecture);
 									QueueConfigWrite();
 									if (AutomaticUpdateState != AutomaticUpdateStateEnum::UpdateNotStarted)
-										AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
+										RequestVersionCheck();
 								}
 							}
 						}

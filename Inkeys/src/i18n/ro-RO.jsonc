@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "Versiunea programului",
+      "Overview":
+      {
+        "Date": "Data versiunii",
+        "Channel": "Canal de actualizare",
+        "Arch": "Arhitectura aplicației / sistemului",
+        "Build": "Compilare / sursă",
+        "Release": "Lansare",
+        "Debug": "Depanare",
+        "Manual": "Manuală",
+        "Latest": "La zi",
+        "Available": "Actualizare disponibilă",
+        "Ahead": "Versiune mai nouă decât cea de pe server",
+        "Changes": "Note de lansare",
+        "Download": "Descarcă de pe site",
+        "Details": "Detalii compilare",
+        "AutoDescription": "Descarcă actualizările în fundal.",
+        "ArchDescription": "Alege arhitectura de descărcat.",
+        "Transfer": "Se descarcă (ruta {})"
+      },
       "ManualUpdate":
       {
         "N": "Versiune nouă disponibilă",

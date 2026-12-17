@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "Version du logiciel",
+      "Overview":
+      {
+        "Date": "Date de version",
+        "Channel": "Canal de mise à jour",
+        "Arch": "Architecture appli / système",
+        "Build": "Compilation / source",
+        "Release": "Production",
+        "Debug": "Débogage",
+        "Manual": "Manuelle",
+        "Latest": "À jour",
+        "Available": "Mise à jour disponible",
+        "Ahead": "Version plus récente que celle du serveur",
+        "Changes": "Notes de version",
+        "Download": "Télécharger sur le site",
+        "Details": "Détails de compilation",
+        "AutoDescription": "Télécharger les mises à jour en arrière-plan.",
+        "ArchDescription": "Choisissez l’architecture à télécharger.",
+        "Transfer": "Téléchargement en cours (ligne {})"
+      },
       "ManualUpdate":
       {
         "N": "Nouvelle version disponible",

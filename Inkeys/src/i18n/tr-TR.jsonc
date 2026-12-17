@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "Yazılım sürümü",
+      "Overview":
+      {
+        "Date": "Sürüm tarihi",
+        "Channel": "Güncelleme kanalı",
+        "Arch": "Uygulama / sistem mimarisi",
+        "Build": "Derleme türü / kaynak",
+        "Release": "Yayın",
+        "Debug": "Hata ayıklama",
+        "Manual": "Elle",
+        "Latest": "Güncel",
+        "Available": "Güncelleme var",
+        "Ahead": "Sunucudaki son sürümden daha yeni",
+        "Changes": "Sürüm notları",
+        "Download": "Resmî siteden indir",
+        "Details": "Derleme ayrıntıları",
+        "AutoDescription": "Güncellemeleri arka planda indir.",
+        "ArchDescription": "İndirilecek mimariyi seçin.",
+        "Transfer": "İndiriliyor (hat {})"
+      },
       "ManualUpdate":
       {
         "N": "Yeni sürüm var",

@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "Wersja programu",
+      "Overview":
+      {
+        "Date": "Data wersji",
+        "Channel": "Kanał aktualizacji",
+        "Arch": "Architektura aplikacji / systemu",
+        "Build": "Tryb kompilacji / źródło",
+        "Release": "Wydanie",
+        "Debug": "Debugowanie",
+        "Manual": "Ręczna",
+        "Latest": "Wersja aktualna",
+        "Available": "Dostępna aktualizacja",
+        "Ahead": "Wersja nowsza niż najnowsza na serwerze",
+        "Changes": "Lista zmian",
+        "Download": "Pobierz z oficjalnej strony",
+        "Details": "Szczegóły kompilacji",
+        "AutoDescription": "Pobieraj aktualizacje w tle.",
+        "ArchDescription": "Wybierz architekturę do pobrania.",
+        "Transfer": "Pobieranie (łącze {})"
+      },
       "ManualUpdate":
       {
         "N": "Dostępna nowa wersja",

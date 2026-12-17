@@ -368,6 +368,7 @@ int IdtTest::RunI18nLocaleTests()
 		formatted(I18nKey.SettingsUI.Draw.Eraser.PalmEraser.ThresholdSizePixels, "125", pxWidth, pxHeight);
 		formatted(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.Ind, "1.25", scale);
 		formatted(I18nKey.SettingsUI.Update.Downloading, "42", downloadSourceLine);
+		formatted(I18nKey.SettingsUI.Version.Overview.Transfer, "42", downloadSourceLine);
 		std::string backend = "WM_POINTER", fallbackBackend = "RealTimeStylus";
 		formatted(I18nKey.SettingsUI.Performance.InputMode.FallbackFormat, backend.c_str(), backend, fallbackBackend);
 		formatted(I18nKey.SettingsUI.Performance.InputMode.FallbackFormat, fallbackBackend.c_str(), backend, fallbackBackend);

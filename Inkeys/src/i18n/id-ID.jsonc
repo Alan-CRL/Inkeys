@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "Versi perangkat lunak",
+      "Overview":
+      {
+        "Date": "Tanggal versi",
+        "Channel": "Saluran pembaruan",
+        "Arch": "Arsitektur aplikasi / sistem",
+        "Build": "Mode build / sumber",
+        "Release": "Rilis",
+        "Debug": "Debug",
+        "Manual": "Manual",
+        "Latest": "Sudah terbaru",
+        "Available": "Pembaruan tersedia",
+        "Ahead": "Versi ini lebih baru dari versi terbaru di server",
+        "Changes": "Catatan rilis",
+        "Download": "Unduh dari situs resmi",
+        "Details": "Detail build",
+        "AutoDescription": "Unduh pembaruan di latar belakang.",
+        "ArchDescription": "Pilih arsitektur yang akan diunduh.",
+        "Transfer": "Mengunduh (jalur {})"
+      },
       "ManualUpdate":
       {
         "N": "Versi baru tersedia",

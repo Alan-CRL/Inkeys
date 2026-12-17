@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "소프트웨어 버전",
+      "Overview":
+      {
+        "Date": "버전 날짜",
+        "Channel": "업데이트 채널",
+        "Arch": "앱 / 시스템 아키텍처",
+        "Build": "빌드 모드 / 출처",
+        "Release": "릴리스",
+        "Debug": "디버그",
+        "Manual": "수동",
+        "Latest": "최신 버전입니다",
+        "Available": "새 버전이 있습니다",
+        "Ahead": "서버의 최신 버전보다 새 버전입니다",
+        "Changes": "릴리스 정보",
+        "Download": "공식 사이트에서 다운로드",
+        "Details": "빌드 정보",
+        "AutoDescription": "백그라운드에서 업데이트를 다운로드합니다.",
+        "ArchDescription": "다운로드할 아키텍처를 선택하세요.",
+        "Transfer": "다운로드 중 (회선 {})"
+      },
       "ManualUpdate":
       {
         "N": "새 버전이 있습니다",

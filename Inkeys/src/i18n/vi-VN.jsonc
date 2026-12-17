@@ -539,6 +539,25 @@
     "Version":
     {
       "N": "Phiên bản phần mềm",
+      "Overview":
+      {
+        "Date": "Ngày phiên bản",
+        "Channel": "Kênh cập nhật",
+        "Arch": "Kiến trúc ứng dụng / hệ thống",
+        "Build": "Chế độ dựng / nguồn",
+        "Release": "Phát hành",
+        "Debug": "Gỡ lỗi",
+        "Manual": "Thủ công",
+        "Latest": "Đã cập nhật",
+        "Available": "Có phiên bản mới",
+        "Ahead": "Mới hơn phiên bản mới nhất trên máy chủ",
+        "Changes": "Nhật ký thay đổi",
+        "Download": "Tải từ trang chính thức",
+        "Details": "Chi tiết bản dựng",
+        "AutoDescription": "Tự động tải bản cập nhật dưới nền.",
+        "ArchDescription": "Chọn kiến trúc cần tải.",
+        "Transfer": "Đang tải (tuyến {})"
+      },
       "ManualUpdate":
       {
         "N": "Có phiên bản mới",

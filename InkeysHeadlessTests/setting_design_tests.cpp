@@ -1186,6 +1186,83 @@ namespace
 			"a single overlong localized button remains inside the available action width");
 	}
 
+	void CheckVersionOverview(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale)
+	{
+		using namespace Design;
+		BindTextFonts(regular, strong);
+		ImFluent::SetIconFont(icons);
+		auto& io = ImGui::GetIO();
+		const auto previousSize = io.DisplaySize;
+		const bool previousDark = IsDarkMode();
+		const bool trickle = io.ConfigInputTrickleEventQueue;
+		io.ConfigInputTrickleEventQueue = false;
+		VersionContent fixture{ "3.0.0-dev.14163", "3.0.0-20261109a", "Canary", "x64 / ARM64",
+			"2026-11-09 18:26:43", true, true, VersionStatus::Available };
+		for (bool dark : { false, true }) for (float width : { 290.0F, 780.0F })
+		{
+			ApplyPalette(dark);
+			ConfigureRowAnimations(0, false, 1);
+			float height = 0, progressHeight = 0;
+			ImVec2 link{};
+			auto frame = [&](ImVec2 mouse, bool down, unsigned downloaded, unsigned total)
+			{
+				io.DisplaySize = { 920 * scale, 920 * scale };
+				io.AddMousePosEvent(mouse.x, mouse.y);
+				io.AddMouseButtonEvent(0, down);
+				ImGui::NewFrame();
+				ImGui::SetNextWindowPos({ 0, 0 });
+				ImGui::SetNextWindowSize({ width * scale, 900 * scale });
+				ImGui::Begin("##version-overview-test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+				const auto origin = ImGui::GetCursorScreenPos();
+				const auto action = RenderVersionOverview(fixture);
+				const float next = ImGui::GetCursorScreenPos().y;
+				height = next - origin.y;
+				const auto item = ImGui::GetItemRectMin();
+				link = { item.x + 3 * scale, item.y + 5 * scale };
+				checks.Expect(ImGui::GetItemRectMax().y < next, "version links stay inside the overview");
+				RenderVersionDownload("Downloading", "Check", downloaded, total);
+				progressHeight = ImGui::GetCursorScreenPos().y - next;
+				ImGui::End();
+				ImGui::Render();
+				CheckDrawData(checks);
+				return action;
+			};
+			const ImVec2 outside(-100, -100);
+			fixture.automated = true;
+			fixture.status = VersionStatus::Available;
+			frame(outside, false, 0, 0);
+			const float unknown = progressHeight;
+			checks.Expect(frame(outside, false, 468, 1000) == VersionAction::None && progressHeight > unknown,
+				"valid progress adds a measured inline bar and does not activate a link");
+			const float known = progressHeight;
+			frame(outside, false, 0, 100);
+			checks.Expect(progressHeight == known, "zero percent is a known progress value");
+			frame(outside, false, 101, 100);
+			checks.Expect(progressHeight == unknown, "invalid byte counts remove the progress area");
+			frame(outside, false, 100, 100);
+			checks.Expect(progressHeight == known, "completed download occupies the same progress area");
+			const float shortHeight = height;
+			frame(link, true, 0, 0);
+			checks.Expect(frame(link, false, 0, 0) == VersionAction::BuildDetails, "build details dispatch without opening a window");
+			fixture.automated = false;
+			fixture.status = VersionStatus::Unknown;
+			frame(outside, false, 0, 0);
+			frame(link, true, 0, 0);
+			checks.Expect(frame(link, false, 0, 0) == VersionAction::Download, "manual build omits the details link");
+			const auto saved = fixture.version;
+			fixture.version += std::string(240, 'W');
+			fixture.status = VersionStatus::Ahead;
+			frame(outside, false, 0, 0);
+			checks.Expect(height > shortHeight, "long version text reflows in the current frame");
+			fixture.version = saved;
+			fixture.status = VersionStatus::Latest;
+			frame(outside, false, 0, 0);
+		}
+		io.ConfigInputTrickleEventQueue = trickle;
+		io.DisplaySize = previousSize;
+		ApplyPalette(previousDark);
+	}
+
 	void CheckCicdAndSponsorContent(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale)
 	{
 		Design::BindTextFonts(regular, strong); ImFluent::SetIconFont(icons);
@@ -9343,6 +9420,16 @@ namespace
 int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bool generalOnly, bool fontPagesOnly)
 {
 	Checks checks;
+	const auto development = Design::FormatVersion("3.0.0-dev.14163", "3.0.0-20261109a");
+	checks.Expect(development.main == "3.0.0" && development.suffix == "-dev.14163" && development.date == "2026-11-09",
+		"version date drops only the version prefix and revision");
+	const auto release = Design::FormatVersion("3.1.0", "3.1.0");
+	checks.Expect(release.main == "3.1.0" && release.suffix.empty() && release.date.empty(),
+		"plain version has neither a suffix nor a synthetic date");
+	checks.Expect(Design::FormatVersion("preview-x", "20280229").main == "preview-x" &&
+		Design::FormatVersion("3.1.0+meta", "20280229").date == "2028-02-29" &&
+		Design::FormatVersion("3.1.0", "20260229").date.empty() &&
+		Design::FormatVersion("3.1.0", "3.1.0-20260431a").date.empty(), "version formatting validates calendar dates");
 	CheckSettingOpenNavigation(checks);
 	CheckNavigation(checks);
 	CheckNavigationPaneGeometry(checks);
@@ -9611,6 +9698,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 				CheckSpeedEraserPage(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale, scale == 1.0F);
 				CheckPalmEraserPage(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale, scale == 1.0F);
 				CheckSpeedEraserDemoPage(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
+				CheckVersionOverview(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckCicdAndSponsorContent(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckHomeFeedbackContent(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckCopyAndCardPolish(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], scale);
