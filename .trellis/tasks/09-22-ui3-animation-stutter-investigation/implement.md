@@ -63,3 +63,7 @@ headless 使用项目已有 `InkeysHeadlessTests` 构建目标/依赖，在当�
 ## 2026-09-23 执行结果
 
 S1-S4、对应窄规范更新及全范围独立审查已完成；两次完整Solution构建均退出0，最终headless --no-window退出0。新增C4127已修复，构建附带的跟踪PptCOM.dll已还原。无GUI、无Git提交。正式结果与残余现场验收项见 [verification/first-batch-result.md](verification/first-batch-result.md)。
+
+## 收尾
+
+- 2026-12-17：作为“已被取代或不再跟进”归档（原话：“11 个全部归档”（作为“已被取代或不再跟进”一并归档，2026-12-17））。代码 1124f57b 已提交；AC1–8 已勾，AC9 原始故障未再确认，不再单独跟进。

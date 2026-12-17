@@ -201,3 +201,7 @@
 - `InkeysHeadlessTests/`、`inkStrokeModelerTestTests/` 及 managed ownership tests。
 
 不计划修改 `Inkeys/IdtDrawpad.cpp`、Whiteboard UI、UInk codec wire version或 Desktop 历史布局。
+
+## 收尾
+
+- 2026-12-17：作为“已被取代或不再跟进”归档（原话：“11 个全部归档”（作为“已被取代或不再跟进”一并归档，2026-12-17））。代码 8de54747 已提交；PPT/WPS 实机未做。已被 C1.4（UInk 1.1）重写取代。

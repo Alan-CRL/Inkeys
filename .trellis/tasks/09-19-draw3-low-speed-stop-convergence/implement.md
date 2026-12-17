@@ -142,3 +142,7 @@
 - 新增纯轨迹门禁、整批 Up、未收敛恢复、精确 endpoint 去重、交替 raw/empty 帧、30/60/120/240 FPS × 低/中/高速 × Kalman/StrokeEnd/Disabled、internal settled `<=200ms`、10 秒点数恒定及 SoftPen/HardPen/click 边界测试。
 - `inkStrokeModelerTest.sln Debug|ARM64`、`ARM64/Debug/inkStrokeModelerTestTests.exe`、`InkeysRepo.sln Debug|ARM64`、`Build/ARM64/Debug/InkeysHeadlessTests.exe --no-window`、`Build/ARM64/Debug/Inkeys.exe --draw3-hidden-test` 均通过；编译 warning 仍为既有第三方编码/数值转换 warning。
 - 可见 GUI 与真实鼠标/触控笔速度矩阵未执行；按仓库规则保留为维护者人工验收项。本轮未创建 commit，也未结束或归档任务。
+
+## 收尾
+
+- 2026-12-17：作为“已被取代或不再跟进”归档（原话：“11 个全部归档”（作为“已被取代或不再跟进”一并归档，2026-12-17））。代码 d13712dc 已提交；“高速大曲率转弯末端拐动”标为暂缓、未解决，C2.3/C2.4 处理过同类抬笔收尾问题；不再单独跟进。
