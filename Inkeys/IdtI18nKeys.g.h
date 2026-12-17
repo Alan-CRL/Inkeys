@@ -824,6 +824,39 @@ inline constexpr struct I18nKeyRoot
             const char* N = "SettingsUI/Draw/N";
             const char* WhiteboardSection = "SettingsUI/Draw/WhiteboardSection";
             const char* ShapeRecognitionSection = "SettingsUI/Draw/ShapeRecognitionSection";
+            struct Node__SettingsUI__Draw__SmartDrawing
+            {
+                const char* Name = "SettingsUI/Draw/SmartDrawing/Name";
+                const char* Entry = "SettingsUI/Draw/SmartDrawing/Entry";
+                const char* LineHint = "SettingsUI/Draw/SmartDrawing/LineHint";
+                const char* StraightTip = "SettingsUI/Draw/SmartDrawing/StraightTip";
+                const char* DashTip = "SettingsUI/Draw/SmartDrawing/DashTip";
+                const char* ArrowTip = "SettingsUI/Draw/SmartDrawing/ArrowTip";
+                const char* AgainTitle = "SettingsUI/Draw/SmartDrawing/AgainTitle";
+                const char* AgainHint = "SettingsUI/Draw/SmartDrawing/AgainHint";
+                const char* ThreeSides = "SettingsUI/Draw/SmartDrawing/ThreeSides";
+                const char* FourthSide = "SettingsUI/Draw/SmartDrawing/FourthSide";
+                const char* RectangleResult = "SettingsUI/Draw/SmartDrawing/RectangleResult";
+                const char* OrderTitle = "SettingsUI/Draw/SmartDrawing/OrderTitle";
+                const char* OrderHint = "SettingsUI/Draw/SmartDrawing/OrderHint";
+                const char* HalfSide = "SettingsUI/Draw/SmartDrawing/HalfSide";
+                const char* CornerStep = "SettingsUI/Draw/SmartDrawing/CornerStep";
+                const char* CloseOutline = "SettingsUI/Draw/SmartDrawing/CloseOutline";
+                const char* OverlapTitle = "SettingsUI/Draw/SmartDrawing/OverlapTitle";
+                const char* OverlapHint = "SettingsUI/Draw/SmartDrawing/OverlapHint";
+                const char* FirstArc = "SettingsUI/Draw/SmartDrawing/FirstArc";
+                const char* TraceArc = "SettingsUI/Draw/SmartDrawing/TraceArc";
+                const char* CircleResult = "SettingsUI/Draw/SmartDrawing/CircleResult";
+                const char* Gallery = "SettingsUI/Draw/SmartDrawing/Gallery";
+                const char* RightTriangle = "SettingsUI/Draw/SmartDrawing/RightTriangle";
+                const char* ConvexQuad = "SettingsUI/Draw/SmartDrawing/ConvexQuad";
+                const char* Pentagon = "SettingsUI/Draw/SmartDrawing/Pentagon";
+                const char* Hexagon = "SettingsUI/Draw/SmartDrawing/Hexagon";
+                const char* HoldHint = "SettingsUI/Draw/SmartDrawing/HoldHint";
+                const char* KeepDown = "SettingsUI/Draw/SmartDrawing/KeepDown";
+                const char* OneSecond = "SettingsUI/Draw/SmartDrawing/OneSecond";
+                const char* AdjustEnd = "SettingsUI/Draw/SmartDrawing/AdjustEnd";
+            } SmartDrawing{};
             struct Node__SettingsUI__Draw__General
             {
                 struct Node__SettingsUI__Draw__General__MultiTouch

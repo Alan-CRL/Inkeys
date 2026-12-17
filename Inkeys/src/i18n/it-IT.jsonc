@@ -821,6 +821,39 @@
       "N": "Disegno",
       "WhiteboardSection": "Lavagna",
       "ShapeRecognitionSection": "Riconoscimento delle forme",
+      "SmartDrawing":
+      {
+        "Name": "Disegno intelligente",
+        "Entry": "Configura la correzione di linee e forme, la correzione con pausa e la priorità di riconoscimento.",
+        "LineHint": "Traccia in una direzione. Rallenta alla fine e fermati un attimo prima di sollevare la penna per facilitare il riconoscimento della retta.",
+        "StraightTip": "Mantieni la direzione",
+        "DashTip": "Almeno tre tratti equidistanti",
+        "ArrowTip": "Aggiungi due ali a un’estremità",
+        "AgainTitle": "Un tratto per riconoscere la figura",
+        "AgainHint": "Anche se tre lati sono già stati raddrizzati, aggiungendo il quarto i tratti possono formare un unico rettangolo.",
+        "ThreeSides": "Tre lati",
+        "FourthSide": "Quarto lato",
+        "RectangleResult": "Rettangolo",
+        "OrderTitle": "Disegna i lati in qualsiasi ordine",
+        "OrderHint": "Disegna metà del lato superiore e poi l’angolo in basso a destra in un solo tratto. Completa il contorno del rettangolo.",
+        "HalfSide": "Mezzo lato",
+        "CornerStep": "Angolo retto",
+        "CloseOutline": "Chiudi il contorno",
+        "OverlapTitle": "Sovrapponi i tratti liberamente",
+        "OverlapHint": "Disegnando un cerchio in più tratti puoi ripassare il contorno quanto vuoi. Anche interi archi ripassati più volte possono formare un solo cerchio.",
+        "FirstArc": "Disegna un arco",
+        "TraceArc": "Ripassalo",
+        "CircleResult": "Cerchio",
+        "Gallery": "Forme riconosciute",
+        "RightTriangle": "Triangolo rettangolo",
+        "ConvexQuad": "Quadrilatero convesso",
+        "Pentagon": "Pentagono regolare",
+        "Hexagon": "Esagono regolare",
+        "HoldHint": "La pausa funziona in modo indipendente. Trascina l’estremità della retta o fermati vicino a un punto di controllo della forma e trascinalo.",
+        "KeepDown": "Non alzare la penna",
+        "OneSecond": "Attendi circa 1 secondo",
+        "AdjustEnd": "Trascina l’estremità"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Correzione delle forme",
-          "E": "Corregge automaticamente le forme disegnate a mano durante il disegno."
+          "E": "Trasforma un contorno chiuso di uno o più tratti in una figura geometrica al sollevamento della penna."
         },
         "LineStraightening":
         {
           "N": "Correzione linee",
-          "E": "Corregge le linee in base all’intenzione del tratto quando si solleva la penna. Supporta linee rette, linee tratteggiate e frecce."
+          "E": "Raddrizza le linee e regola i tratteggi e le frecce quando sollevi la penna."
         },
         "DwellCorrection":
         {
           "N": "Tieni fermo per correggere",
-          "E": "Tieni fermo lo stilo per circa 1 secondo mentre disegni per raddrizzare la linea o correggere la forma sul posto, poi continua a trascinare per regolarla."
+          "E": "Tieni la penna ferma a contatto per circa 1 secondo per correggere una linea o una forma."
         },
         "RecognitionPriority":
         {
           "N": "Priorità del riconoscimento in background",
-          "E": "Priorità del calcolo in background per la correzione delle linee e la correzione delle forme.",
+          "E": "Si applica a linee e forme.",
           "Low": "Bassa",
           "Standard": "Standard"
         },

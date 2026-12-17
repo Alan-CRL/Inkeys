@@ -821,6 +821,39 @@
       "N": "Vẽ",
       "WhiteboardSection": "Bảng trắng",
       "ShapeRecognitionSection": "Nhận dạng hình",
+      "SmartDrawing":
+      {
+        "Name": "Vẽ thông minh",
+        "Entry": "Thiết lập chỉnh đường, hình, thao tác giữ và ưu tiên nhận dạng.",
+        "LineHint": "Vẽ theo một hướng. Giảm tốc ở cuối nét và dừng một chút trước khi nhấc bút để dễ nhận dạng đường thẳng.",
+        "StraightTip": "Vẽ theo một hướng",
+        "DashTip": "Ít nhất ba đoạn cách đều",
+        "ArrowTip": "Thêm hai cánh ở một đầu",
+        "AgainTitle": "Thêm nét để nhận dạng lại",
+        "AgainHint": "Ngay cả khi ba cạnh đã được làm thẳng, thêm cạnh thứ tư vẫn có thể tạo thành một hình chữ nhật duy nhất.",
+        "ThreeSides": "Vẽ ba cạnh",
+        "FourthSide": "Thêm cạnh thứ tư",
+        "RectangleResult": "Hình chữ nhật",
+        "OrderTitle": "Vẽ theo thứ tự bất kỳ",
+        "OrderHint": "Vẽ nửa cạnh trên rồi vẽ góc dưới bên phải bằng một nét. Nối phần còn lại thành hình chữ nhật.",
+        "HalfSide": "Nửa cạnh",
+        "CornerStep": "Góc vuông",
+        "CloseOutline": "Khép kín hình",
+        "OverlapTitle": "Các nét có thể chồng lên nhau tùy ý",
+        "OverlapHint": "Khi vẽ hình tròn bằng nhiều nét, bạn có thể tô lại đường viền tùy ý. Ngay cả khi tô lại cả cung nhiều lần, vẫn có thể nhận dạng một hình tròn.",
+        "FirstArc": "Vẽ cung",
+        "TraceArc": "Tô lại cung",
+        "CircleResult": "Hình tròn",
+        "Gallery": "Hình được hỗ trợ",
+        "RightTriangle": "Tam giác vuông",
+        "ConvexQuad": "Tứ giác lồi",
+        "Pentagon": "Ngũ giác đều",
+        "Hexagon": "Lục giác đều",
+        "HoldHint": "Thao tác giữ hoạt động độc lập. Kéo đầu mút của đoạn thẳng hoặc dừng gần điểm điều khiển của hình rồi kéo để chỉnh.",
+        "KeepDown": "Chưa nhấc bút",
+        "OneSecond": "Giữ khoảng 1 giây",
+        "AdjustEnd": "Kéo đầu mút"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Chỉnh sửa hình",
-          "E": "Tự động chỉnh sửa các hình vẽ tay khi vẽ."
+          "E": "Chuyển đường viền kín gồm một hoặc nhiều nét thành hình hình học khi nhấc bút."
         },
         "LineStraightening":
         {
           "N": "Chỉnh đường",
-          "E": "Khi nhấc bút, chỉnh đường theo ý định vẽ. Hỗ trợ đường thẳng, đường nét đứt và mũi tên."
+          "E": "Làm thẳng đường và chỉnh nét đứt, mũi tên khi nhấc bút."
         },
         "DwellCorrection":
         {
           "N": "Giữ để chỉnh",
-          "E": "Giữ yên bút khoảng 1 giây khi vẽ để làm thẳng đường hoặc chỉnh hình ngay tại chỗ, sau đó tiếp tục kéo để điều chỉnh."
+          "E": "Giữ yên bút khoảng 1 giây mà không nhấc lên để chỉnh đường hoặc hình."
         },
         "RecognitionPriority":
         {
           "N": "Mức ưu tiên nhận dạng nền",
-          "E": "Mức ưu tiên của phép tính nền cho chỉnh đường và chỉnh sửa hình.",
+          "E": "Áp dụng cho chỉnh đường và hình.",
           "Low": "Thấp",
           "Standard": "Tiêu chuẩn"
         },

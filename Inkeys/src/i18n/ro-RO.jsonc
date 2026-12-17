@@ -821,6 +821,39 @@
       "N": "Desen",
       "WhiteboardSection": "Tablă albă",
       "ShapeRecognitionSection": "Recunoașterea formelor",
+      "SmartDrawing":
+      {
+        "Name": "Desen inteligent",
+        "Entry": "Configurează corectarea liniilor și formelor, menținerea și prioritatea recunoașterii.",
+        "LineHint": "Trasează într-o direcție. Încetinește spre final și oprește-te puțin înainte de a ridica stiloul pentru a facilita recunoașterea liniei drepte.",
+        "StraightTip": "Păstrează direcția",
+        "DashTip": "Cel puțin trei segmente la distanțe egale",
+        "ArrowTip": "Adaugă două aripi la capăt",
+        "AgainTitle": "Adaugă o linie pentru o nouă recunoaștere",
+        "AgainHint": "Chiar dacă trei laturi au fost îndreptate, după adăugarea celei de-a patra pot fi recunoscute împreună ca dreptunghi.",
+        "ThreeSides": "Trei laturi",
+        "FourthSide": "A patra latură",
+        "RectangleResult": "Dreptunghi",
+        "OrderTitle": "Desenează în orice ordine",
+        "OrderHint": "Trasează jumătate din latura de sus, apoi colțul din dreapta jos dintr-o mișcare. Completează conturul dreptunghiului.",
+        "HalfSide": "Jumătate de latură",
+        "CornerStep": "Unghi drept",
+        "CloseOutline": "Închide conturul",
+        "OverlapTitle": "Liniile se pot suprapune liber",
+        "OverlapHint": "Când desenezi un cerc din mai multe mișcări, poți retrasa orice porțiune. Chiar și arcele întregi repetate pot forma un singur cerc.",
+        "FirstArc": "Trasează un arc",
+        "TraceArc": "Retrasează arcul",
+        "CircleResult": "Cerc",
+        "Gallery": "Forme acceptate",
+        "RightTriangle": "Triunghi dreptunghic",
+        "ConvexQuad": "Patrulater convex",
+        "Pentagon": "Pentagon regulat",
+        "Hexagon": "Hexagon regulat",
+        "HoldHint": "Menținerea funcționează independent. Trage de capătul liniei sau oprește-te lângă un punct de control al formei și trage de el.",
+        "KeepDown": "Nu ridica stiloul",
+        "OneSecond": "Așteaptă circa 1 secundă",
+        "AdjustEnd": "Trage de capăt"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Corectarea formelor",
-          "E": "Corectează automat formele desenate de mână în timpul desenării."
+          "E": "Transformă conturul închis trasat din una sau mai multe mișcări într-o figură geometrică la ridicarea stiloului."
         },
         "LineStraightening":
         {
           "N": "Corectarea liniilor",
-          "E": "Corectează liniile în funcție de intenția desenului la ridicarea stiloului. Acceptă linii drepte, linii întrerupte și săgeți."
+          "E": "Îndreaptă liniile și corectează liniile întrerupte și săgețile la ridicarea stiloului."
         },
         "DwellCorrection":
         {
           "N": "Ține apăsat pentru corectare",
-          "E": "Țineți creionul nemișcat aproximativ 1 secundă în timp ce desenați pentru a îndrepta linia sau a corecta forma pe loc, apoi continuați să trageți pentru a o ajusta."
+          "E": "Ține stiloul nemișcat în contact aproximativ 1 secundă pentru a corecta linia sau forma."
         },
         "RecognitionPriority":
         {
           "N": "Prioritatea recunoașterii în fundal",
-          "E": "Prioritatea calculului în fundal pentru corectarea liniilor și corectarea formelor.",
+          "E": "Se aplică liniilor și formelor.",
           "Low": "Scăzută",
           "Standard": "Standard"
         },

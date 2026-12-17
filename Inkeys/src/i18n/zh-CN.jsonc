@@ -821,6 +821,39 @@
       "N": "绘制",
       "WhiteboardSection": "白板",
       "ShapeRecognitionSection": "形状识别",
+      "SmartDrawing":
+      {
+        "Name": "智能绘图",
+        "Entry": "设置线形纠正、形状纠正、停留纠正和后台识别优先级。",
+        "LineHint": "画直线时，尽量沿同一方向运笔。快到终点时放慢速度，稍停一下再抬笔，更容易识别为直线。",
+        "StraightTip": "沿同一方向画线",
+        "DashTip": "至少画三段，间隔均匀",
+        "ArrowTip": "在线段一端补画两翼",
+        "AgainTitle": "补上一笔，重新识别",
+        "AgainHint": "即使前三条边已经分别拉直，补上最后一边后，四笔仍能一起识别为矩形。",
+        "ThreeSides": "先画三条边",
+        "FourthSide": "补上第四边",
+        "RectangleResult": "识别为矩形",
+        "OrderTitle": "先画哪条边都可以",
+        "OrderHint": "先画半条上边，再到右下角一笔画出直角。接着补齐其余部分，就能拼成矩形。",
+        "HalfSide": "画半条边",
+        "CornerStep": "另画直角",
+        "CloseOutline": "补全轮廓",
+        "OverlapTitle": "多笔之间可以自由重叠",
+        "OverlapHint": "分几笔画圆时，沿着轮廓想重描多少都可以。哪怕整段圆弧重复画了几遍，也能识别成一个圆。",
+        "FirstArc": "先画一段弧",
+        "TraceArc": "沿弧重描",
+        "CircleResult": "识别为圆",
+        "Gallery": "支持识别的形状",
+        "RightTriangle": "直角三角形",
+        "ConvexQuad": "一般凸四边形",
+        "Pentagon": "正五边形",
+        "Hexagon": "正六边形",
+        "HoldHint": "停留纠正可单独使用。拉直后可拖动终点。画形状时，停在控制点附近也能拖动调整。",
+        "KeepDown": "到终点先不抬笔",
+        "OneSecond": "停留约 1 秒",
+        "AdjustEnd": "拖动调整终点"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "形状纠正",
-          "E": "绘制时自动纠正手绘的形状。"
+          "E": "抬笔后，将一笔或多笔画成的闭合轮廓规整为几何图形。"
         },
         "LineStraightening":
         {
           "N": "线形纠正",
-          "E": "抬笔时根据绘制意图纠正线条，支持直线、虚线和箭头。"
+          "E": "抬笔后，自动拉直线条，规整虚线和箭头。"
         },
         "DwellCorrection":
         {
           "N": "停留纠正",
-          "E": "书写时停笔约 1 秒，就地拉直直线或纠正形状，并可继续拖动调整。"
+          "E": "画完先不抬笔，原地停留约 1 秒，即可拉直线条或纠正形状。"
         },
         "RecognitionPriority":
         {
           "N": "后台识别优先级",
-          "E": "线形纠正与形状纠正在后台计算时的优先级。",
+          "E": "适用于线形纠正和形状纠正。",
           "Low": "低",
           "Standard": "标准"
         },

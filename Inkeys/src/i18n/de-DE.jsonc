@@ -821,6 +821,39 @@
       "N": "Zeichnen",
       "WhiteboardSection": "Whiteboard",
       "ShapeRecognitionSection": "Formerkennung",
+      "SmartDrawing":
+      {
+        "Name": "Intelligentes Zeichnen",
+        "Entry": "Linien, Formen, Haltekorrektur und Erkennungspriorität einstellen.",
+        "LineHint": "Zeichnen Sie in eine Richtung. Bremsen Sie am Ende ab und halten Sie kurz inne, bevor Sie den Stift abheben. Das erleichtert die Erkennung einer Geraden.",
+        "StraightTip": "In eine Richtung zeichnen",
+        "DashTip": "Mindestens drei gleichmäßig verteilte Striche",
+        "ArrowTip": "Zwei Flügel am Ende ergänzen",
+        "AgainTitle": "Mit einem Strich neu erkennen",
+        "AgainHint": "Auch wenn drei Seiten bereits begradigt sind, können alle vier Striche nach der letzten Seite als Rechteck erkannt werden.",
+        "ThreeSides": "Drei Seiten",
+        "FourthSide": "Vierte Seite",
+        "RectangleResult": "Rechteck",
+        "OrderTitle": "Beliebige Reihenfolge",
+        "OrderHint": "Zeichnen Sie die halbe Oberkante und dann die rechte untere Ecke in einem Zug. Ergänzen Sie die fehlenden Teile zum Rechteck.",
+        "HalfSide": "Halbe Seite",
+        "CornerStep": "Rechter Winkel",
+        "CloseOutline": "Umriss schließen",
+        "OverlapTitle": "Striche dürfen sich beliebig überlagern",
+        "OverlapHint": "Zeichnen Sie den Kreis in mehreren Zügen. Selbst wenn Sie ganze Bögen mehrfach nachziehen, kann ein einziger Kreis erkannt werden.",
+        "FirstArc": "Bogen zeichnen",
+        "TraceArc": "Nachziehen",
+        "CircleResult": "Kreis",
+        "Gallery": "Unterstützte Formen",
+        "RightTriangle": "Rechtwinkliges Dreieck",
+        "ConvexQuad": "Konvexes Viereck",
+        "Pentagon": "Regelmäßiges Fünfeck",
+        "Hexagon": "Regelmäßiges Sechseck",
+        "HoldHint": "Die Haltekorrektur funktioniert unabhängig. Ziehen Sie den Endpunkt der Geraden oder halten Sie bei Formen nahe einem Kontrollpunkt inne und ziehen Sie ihn.",
+        "KeepDown": "Stift aufgesetzt lassen",
+        "OneSecond": "Etwa 1 Sekunde halten",
+        "AdjustEnd": "Endpunkt ziehen"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Formkorrektur",
-          "E": "Korrigiert handgezeichnete Formen beim Zeichnen automatisch."
+          "E": "Beim Abheben geschlossene Umrisse aus einem oder mehreren Strichen in geometrische Formen umwandeln."
         },
         "LineStraightening":
         {
           "N": "Linienkorrektur",
-          "E": "Korrigiert Linien beim Anheben des Stifts anhand der Zeichenabsicht. Unterstützt gerade Linien, gestrichelte Linien und Pfeile."
+          "E": "Beim Abheben Linien begradigen und gestrichelte Linien und Pfeile korrigieren."
         },
         "DwellCorrection":
         {
           "N": "Korrektur durch Halten",
-          "E": "Halten Sie den Stift beim Zeichnen etwa 1 Sekunde still, um die Linie an Ort und Stelle zu begradigen oder die Form zu korrigieren; danach können Sie weiterziehen, um sie anzupassen."
+          "E": "Stift etwa 1 Sekunde aufgesetzt stillhalten, um Linien oder Formen zu korrigieren."
         },
         "RecognitionPriority":
         {
           "N": "Priorität der Hintergrunderkennung",
-          "E": "Priorität der Hintergrundberechnung für Linienkorrektur und Formkorrektur.",
+          "E": "Gilt für Linien- und Formkorrektur.",
           "Low": "Niedrig",
           "Standard": "Standard"
         },

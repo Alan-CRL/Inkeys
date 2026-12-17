@@ -3741,6 +3741,55 @@ namespace
 		io.DisplaySize=oldSize;
 	}
 
+	void CheckSmartDrawing(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale)
+	{
+		using namespace Design;
+		BindTextFonts(regular, strong); ImFluent::SetIconFont(icons);
+		auto& io = ImGui::GetIO();
+		const auto previousSize = io.DisplaySize;
+		for (bool dark : { false, true })
+		{
+			ApplyPalette(dark);
+			NavigationState navigation;
+			SmartDrawingDraft draft{ true, true, true, 1 };
+			SmartDrawingDemo demo;
+			io.DisplaySize = { (dark ? 368 : 920) * scale, 2400 * scale };
+			auto draw = [&](float delta, bool clipped = false) {
+				io.AddMousePosEvent(-100, -100); io.AddMouseButtonEvent(0, false);
+				ImGui::NewFrame(); BeginDragScrolling(navigation); ConfigureRowAnimations(0, false, 1);
+				ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize); ImGui::SetNextWindowScroll({ 0, 0 });
+				ImGui::Begin("##smart-drawing-layout", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+				ImFluent::PushFont(ImFluentTextStyle_Body);
+				if (clipped) ImGui::PushClipRect({ 0, 0 }, { 1, 1 }, true);
+				const auto changes = RenderSmartDrawing(draft, demo, delta);
+				const float height = ImGui::GetCursorPosY();
+				if (clipped) ImGui::PopClipRect();
+				checks.Expect(!changes.back && !changes.line && !changes.shape && !changes.dwell && !changes.priority
+					&& draft.priority == 1, "smart drawing examples do not edit options or navigate");
+				ImFluent::PopFont(); ImGui::End(); ApplyDragScrolling(navigation); ImGui::Render();
+				return height;
+			};
+			draw(0);
+			const float full = draw(7.75F);
+			checks.Expect(demo.scene == 0 && Near(demo.elapsed, 7.75F), "first scene stays visible for eight seconds");
+			draw(1, true);
+			checks.Expect(demo.scene == 0 && Near(demo.elapsed, 7.75F), "clipped example does not consume the visible interval");
+			for (int i = 1; i <= 3; ++i)
+			{
+				const float height = draw(i == 1 ? .25F : 8.0F);
+				checks.Expect(demo.scene == i % 3 && Near(height, full), "localized carousel wraps without moving the gallery or lower rows");
+			}
+			draft.shape = false;
+			const float withoutShapes = draw(8);
+			checks.Expect(demo.scene == 0 && withoutShapes < full && draft.line && draft.dwell, "hiding shapes stops playback independently");
+			draft.line = false;
+			const float onlyHold = draw(0);
+			draft.dwell = false;
+			checks.Expect(draw(0) < onlyHold && onlyHold < withoutShapes, "line and hold illustrations collapse independently");
+		}
+		ApplyPalette(false); io.DisplaySize = previousSize;
+	}
+
 	void CheckDrawingSubpageScroll(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale)
 	{
 		using namespace Design;
@@ -3748,6 +3797,7 @@ namespace
 		NavigationState navigation; navigation.animationsEnabled = true;
 		NotifyNavigationDestination(navigation, { PageId::Draw });
 		DrawingSubpage subpage = DrawingSubpage::Overview; SpeedEraserDraft draft; PalmEraserDraft palm; CursorPageDraft cursorDraft;
+		SmartDrawingDemo smartDemo; SmartDrawingDraft smart{ true, true, true, 0 };
 		palm.referenceAreaPixels = 40000;
 		auto& io = ImGui::GetIO(); const auto oldSize = io.DisplaySize;
 		auto draw = [&](DrawingSubpage requested, float scroll = -1.0F, ImVec2 mouse = ImVec2(-100, -100), bool down = false) {
@@ -3761,6 +3811,7 @@ namespace
 			BeginScrollChild("##setting-content", { 640 * scale, 400 * scale }, ImGuiChildFlags_AlwaysUseWindowPadding);
 			auto* host = ImGui::GetCurrentWindow();
 			if (subpage == DrawingSubpage::SpeedEraser) (void)RenderSpeedEraser(draft);
+			else if (subpage == DrawingSubpage::SmartDrawing) (void)RenderSmartDrawing(smart, smartDemo, 0);
 			else if (subpage == DrawingSubpage::PalmEraser) (void)RenderPalmEraser(palm);
 			else if (subpage == DrawingSubpage::Cursor) (void)RenderCursorPage(cursorDraft);
 			else
@@ -3787,6 +3838,14 @@ namespace
 		auto* revisited = draw(DrawingSubpage::SpeedEraser);
 		checks.Expect(revisited == detail && storedDetail > 0 && Near(revisited->Scroll.y, storedDetail),
 			"reopening eraser detail preserves its own scroll position independently");
+		auto* smartDetail = draw(DrawingSubpage::SmartDrawing);
+		checks.Expect(smartDetail != detail && smartDetail != overview && Near(smartDetail->Scroll.y, 0),
+			"smart drawing has a separate scroll host");
+		draw(DrawingSubpage::SmartDrawing, 60 * scale);
+		const float smartScroll = draw(DrawingSubpage::SmartDrawing)->Scroll.y;
+		checks.Expect(draw(DrawingSubpage::Overview) == overview && Near(overview->Scroll.y, storedOverview)
+			&& smartScroll > 0 && Near(draw(DrawingSubpage::SmartDrawing)->Scroll.y, smartScroll),
+			"smart drawing and the interaction overview each restore their own scroll position");
 		auto* palmDetail = draw(DrawingSubpage::PalmEraser);
 		checks.Expect(palmDetail != detail && palmDetail != overview && Near(palmDetail->Scroll.y, 0)
 			&& navigation.contentPage == static_cast<int>(PageId::Draw),
@@ -9613,6 +9672,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 				CheckPalmEraserPage(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale,
 					scale == 1.0F || scale == 1.875F);
 				CheckSpeedEraserDemoPage(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
+				CheckSmartDrawing(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckEraserCursorCard(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 			}
 			if (scale == 1.0F || scale == 1.875F) CheckDrawingSubpageScroll(checks, fonts[0], fonts[1], fonts.back(), scale);
@@ -9698,6 +9758,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 				CheckSpeedEraserPage(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale, scale == 1.0F);
 				CheckPalmEraserPage(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale, scale == 1.0F);
 				CheckSpeedEraserDemoPage(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
+				CheckSmartDrawing(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckVersionOverview(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckCicdAndSponsorContent(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckHomeFeedbackContent(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);

@@ -821,6 +821,39 @@
       "N": "Menggambar",
       "WhiteboardSection": "Papan tulis",
       "ShapeRecognitionSection": "Pengenalan bentuk",
+      "SmartDrawing":
+      {
+        "Name": "Gambar cerdas",
+        "Entry": "Atur koreksi garis, bentuk, penahanan, dan prioritas pengenalan.",
+        "LineHint": "Gambar searah. Perlambat di ujung dan berhenti sebentar sebelum mengangkat pena agar garis lurus lebih mudah dikenali.",
+        "StraightTip": "Gambar searah",
+        "DashTip": "Minimal tiga garis berjarak sama",
+        "ArrowTip": "Tambahkan dua sayap di ujung",
+        "AgainTitle": "Tambah goresan untuk mengenali ulang",
+        "AgainHint": "Meski tiga sisi telah diluruskan, menambah sisi keempat dapat membuat semuanya dikenali sebagai satu persegi panjang.",
+        "ThreeSides": "Tiga sisi",
+        "FourthSide": "Sisi keempat",
+        "RectangleResult": "Persegi panjang",
+        "OrderTitle": "Urutan menggambar bebas",
+        "OrderHint": "Gambar separuh sisi atas lalu sudut kanan bawah dalam satu goresan. Lengkapi sisanya menjadi persegi panjang.",
+        "HalfSide": "Separuh sisi",
+        "CornerStep": "Sudut siku-siku",
+        "CloseOutline": "Tutup kontur",
+        "OverlapTitle": "Goresan bebas bertumpuk",
+        "OverlapHint": "Saat menggambar lingkaran dengan beberapa goresan, tebalkan bagian mana pun sesuka hati. Bahkan seluruh busur yang diulang bisa membentuk satu lingkaran.",
+        "FirstArc": "Gambar busur",
+        "TraceArc": "Jiplak kembali",
+        "CircleResult": "Lingkaran",
+        "Gallery": "Bentuk yang didukung",
+        "RightTriangle": "Segitiga siku-siku",
+        "ConvexQuad": "Segi empat cembung",
+        "Pentagon": "Segi lima beraturan",
+        "Hexagon": "Segi enam beraturan",
+        "HoldHint": "Penahanan bekerja mandiri. Seret ujung garis lurus atau berhenti di dekat titik kontrol bentuk dan seret titik tersebut.",
+        "KeepDown": "Jangan angkat pena",
+        "OneSecond": "Tahan sekitar 1 detik",
+        "AdjustEnd": "Seret ujungnya"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Koreksi bentuk",
-          "E": "Mengoreksi bentuk gambar tangan secara otomatis saat menggambar."
+          "E": "Mengubah kontur tertutup dari satu atau beberapa goresan menjadi bentuk geometris saat pena diangkat."
         },
         "LineStraightening":
         {
           "N": "Koreksi garis",
-          "E": "Mengoreksi garis sesuai maksud gambar saat pena diangkat. Mendukung garis lurus, garis putus-putus, dan panah."
+          "E": "Meluruskan garis serta merapikan garis putus-putus dan panah saat pena diangkat."
         },
         "DwellCorrection":
         {
           "N": "Tahan untuk mengoreksi",
-          "E": "Tahan pena diam sekitar 1 detik saat menggambar untuk meluruskan garis atau mengoreksi bentuk di tempat, lalu terus seret untuk menyesuaikannya."
+          "E": "Tahan pena tanpa mengangkatnya sekitar 1 detik untuk mengoreksi garis atau bentuk."
         },
         "RecognitionPriority":
         {
           "N": "Prioritas pengenalan latar belakang",
-          "E": "Prioritas perhitungan latar belakang untuk koreksi garis dan koreksi bentuk.",
+          "E": "Berlaku untuk koreksi garis dan bentuk.",
           "Low": "Rendah",
           "Standard": "Standar"
         },

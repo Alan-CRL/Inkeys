@@ -187,7 +187,25 @@ namespace Inkeys::UI::Setting::Design
 		}
 	};
 
-	enum class DrawingSubpage : int { Overview, SpeedEraser, PalmEraser, Cursor, EraserShape };
+	enum class DrawingSubpage : int { Overview, SpeedEraser, PalmEraser, Cursor, EraserShape, SmartDrawing };
+
+	struct SmartDrawingDraft
+	{
+		bool line, shape, dwell;
+		int priority;
+	};
+	struct SmartDrawingEvents
+	{
+		bool back, line, shape, dwell, priority;
+	};
+	// 轮播进度只属于设置窗口，不随绘图偏好写入配置。
+	struct SmartDrawingDemo
+	{
+		int scene = 0;
+		float elapsed = 0;
+	};
+	SmartDrawingEvents RenderSmartDrawing(SmartDrawingDraft& draft, SmartDrawingDemo& demo, float delta);
+
 	DrawingSubpage RenderDrawingEraserEntries(DrawingSubpage current);
 
 	inline void NavigateDrawingSubpage(NavigationState& navigation, DrawingSubpage& current,

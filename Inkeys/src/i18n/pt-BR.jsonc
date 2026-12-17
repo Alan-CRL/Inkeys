@@ -821,6 +821,39 @@
       "N": "Desenho",
       "WhiteboardSection": "Quadro branco",
       "ShapeRecognitionSection": "Reconhecimento de formas",
+      "SmartDrawing":
+      {
+        "Name": "Desenho inteligente",
+        "Entry": "Ajuste a correção de linhas, formas e por pausa e a prioridade de reconhecimento.",
+        "LineHint": "Trace em uma direção. Desacelere no final e pare um instante antes de levantar a caneta para facilitar a identificação da reta.",
+        "StraightTip": "Siga uma direção",
+        "DashTip": "Pelo menos três traços bem espaçados",
+        "ArrowTip": "Adicione duas asas na ponta",
+        "AgainTitle": "Um traço a mais para reconhecer a forma",
+        "AgainHint": "Mesmo se três lados já estiverem retos, o quarto traço permite reconhecer os quatro como um único retângulo.",
+        "ThreeSides": "Três lados",
+        "FourthSide": "Quarto lado",
+        "RectangleResult": "Retângulo",
+        "OrderTitle": "Desenhe em qualquer ordem",
+        "OrderHint": "Trace metade da borda superior e depois o canto inferior direito em um só traço. Complete o contorno para formar o retângulo.",
+        "HalfSide": "Meio lado",
+        "CornerStep": "Ângulo reto",
+        "CloseOutline": "Feche o contorno",
+        "OverlapTitle": "Sobreponha os traços livremente",
+        "OverlapHint": "Ao desenhar um círculo em vários traços, refaça o contorno à vontade. Mesmo arcos inteiros repetidos podem formar um só círculo.",
+        "FirstArc": "Trace um arco",
+        "TraceArc": "Refaça o arco",
+        "CircleResult": "Círculo",
+        "Gallery": "Formas reconhecidas",
+        "RightTriangle": "Triângulo retângulo",
+        "ConvexQuad": "Quadrilátero convexo",
+        "Pentagon": "Pentágono regular",
+        "Hexagon": "Hexágono regular",
+        "HoldHint": "A pausa funciona de forma independente. Arraste a ponta da reta ou pare perto de um ponto de controle da forma e arraste-o.",
+        "KeepDown": "Mantenha o contato",
+        "OneSecond": "Espere cerca de 1 segundo",
+        "AdjustEnd": "Arraste a ponta"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Correção de formas",
-          "E": "Corrige automaticamente as formas desenhadas à mão ao desenhar."
+          "E": "Converte contornos fechados de um ou mais traços em formas geométricas ao levantar a caneta."
         },
         "LineStraightening":
         {
           "N": "Correção de linhas",
-          "E": "Corrige as linhas conforme a intenção do traço ao levantar a caneta. Suporta linhas retas, linhas tracejadas e setas."
+          "E": "Endireita linhas e ajusta tracejados e setas ao levantar a caneta."
         },
         "DwellCorrection":
         {
           "N": "Segurar para corrigir",
-          "E": "Mantenha a caneta parada por cerca de 1 segundo enquanto desenha para endireitar a linha ou corrigir a forma no lugar; depois continue arrastando para ajustá-la."
+          "E": "Mantenha a caneta imóvel em contato por cerca de 1 segundo para corrigir linhas ou formas."
         },
         "RecognitionPriority":
         {
           "N": "Prioridade do reconhecimento em segundo plano",
-          "E": "Prioridade do cálculo em segundo plano para correção de linhas e correção de formas.",
+          "E": "Aplica-se à correção de linhas e formas.",
           "Low": "Baixa",
           "Standard": "Padrão"
         },

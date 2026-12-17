@@ -804,6 +804,300 @@ namespace Inkeys::UI::Setting::Design
 		return action;
 	}
 
+	namespace
+	{
+		// 示例只向设置页的绘制列表提交矢量轮廓，不创建画布或命中区域。
+		struct GuidePen
+		{
+			ImDrawList* draw;
+			ImVec2 center;
+			float scale, weight;
+
+			ImVec2 At(float x, float y) const { return { center.x + x * scale, center.y + y * scale }; }
+			void Path(ImU32 color, std::initializer_list<ImVec2> points, bool closed = false) const
+			{
+				for (auto p : points) draw->PathLineTo(At(p.x, p.y));
+				draw->PathStroke(color, closed ? ImDrawFlags_Closed : ImDrawFlags_None, weight);
+			}
+			void Arc(ImU32 color, float radius, float from, float to) const
+			{
+				draw->PathArcTo(center, scale * radius, from, to, 36);
+				draw->PathStroke(color, ImDrawFlags_None, weight);
+			}
+		};
+
+		void DrawLineExample(const GuidePen& pen, int kind)
+		{
+			pen.Path(TextSecondary, { {-6,0}, {6,0} });
+			pen.Path(TextSecondary, { {1,-5}, {6,0}, {1,5} });
+			if (kind == 1)
+			{
+				// 手绘和纠正后的虚线都显示识别所需的最少三段。
+				for (int i = 0; i < 3; ++i)
+				{
+					const float x = 21.0F * i, y = 8.0F - 6.0F * i;
+					pen.Path(TextPrimary, { {x-77,y}, {x-70,y-(i == 1 ? 1.0F : 3.0F)}, {x-63,y-4} });
+					pen.Path(Accent, { {x+21,y}, {x+35,y-4} });
+				}
+				return;
+			}
+			pen.Path(TextPrimary, { {-77,8}, {-64,3}, {-53,2}, {-40,-3}, {-32,-3}, {-21,-8} });
+			pen.Path(Accent, { {21,8}, {77,-8} });
+			if (kind == 2)
+			{
+				pen.Path(TextPrimary, { {-36,-12}, {-21,-8}, {-31,4} });
+				pen.Path(Accent, { {62,-12}, {77,-8}, {66,4} });
+			}
+		}
+
+		void DrawShapeStep(const GuidePen& pen, int scene, int step)
+		{
+			const auto fresh = GetPalette().artGreen;
+			if (scene == 0)
+			{
+				pen.Path(step == 2 ? Accent : TextPrimary, { {-44,27}, {-44,-27}, {44,-27}, {44,27} }, step == 2);
+				if (step == 1) pen.Path(fresh, { {-44,27}, {-24,25}, {0,27}, {21,29}, {44,27} });
+			}
+			else if (scene == 1)
+			{
+				// 半条上边与对角先分开，最后补齐轮廓，展示无固定笔顺的拼接。
+				if (step == 3)
+				{
+					pen.Path(Accent, { {-44,27}, {-44,-27}, {44,-27}, {44,27} }, true);
+					return;
+				}
+				pen.Path(TextPrimary, { {-44,-27}, {-23,-28}, {0,-26} });
+				if (step >= 1) pen.Path(step == 1 ? fresh : TextPrimary, { {43,0}, {44,26}, {0,27} });
+				if (step == 2)
+				{
+					pen.Path(fresh, { {0,-26}, {43,-28}, {43,0} });
+					pen.Path(fresh, { {-44,-27}, {-43,27}, {0,27} });
+				}
+			}
+			else if (step == 3)
+				pen.draw->AddCircle(pen.center, pen.scale * 29, Accent, 40, pen.weight);
+			else
+			{
+				// 整段圆弧重复描画。稍微错开半径，避免后画的一笔完全遮住原稿。
+				pen.Arc(TextPrimary, 31, 2.6F, 6.7F);
+				if (step >= 1) pen.Arc(step == 1 ? fresh : TextPrimary, 27, 2.9F, 7.8F);
+				if (step == 2) pen.Arc(fresh, 29, -0.4F, 4.3F);
+			}
+		}
+
+		void DrawHoldStep(const GuidePen& pen, int step)
+		{
+			const auto end = pen.At(30, -7);
+			if (step == 0) pen.Path(TextPrimary, { {-42,12}, {-23,7}, {-9,6}, {13,-3}, {30,-7} });
+			if (step == 1)
+			{
+				pen.Path(Accent, { {-42,12}, {30,-7} });
+				GuidePen{ pen.draw, end, pen.scale, pen.weight }.Arc(Accent, 11, -1.57F, 3.6F);
+			}
+			if (step == 2)
+			{
+				for (int i = 0; i < 6; ++i)
+				{
+					const float x = -42.0F + 12 * i, y = 12.0F - 3.2F * i;
+					pen.Path(TextSecondary, { {x,y}, {x+6,y-1.6F} });
+				}
+				pen.Path(TextSecondary, { {35,-12}, {43,-8}, {46,2}, {40,-1} });
+				pen.Path(TextSecondary, { {46,2}, {50,-4} });
+				pen.Path(Accent, { {-42,12}, {46,11} });
+			}
+			pen.draw->AddCircleFilled(step == 2 ? pen.At(46,11) : end, pen.weight * 1.45F, Accent);
+		}
+
+		void DrawGalleryShape(const GuidePen& pen, int index)
+		{
+			switch (index)
+			{
+			case 0: pen.draw->AddCircle(pen.center, 14 * pen.scale, Accent, 32, pen.weight); break;
+			case 1:
+				pen.draw->AddEllipse(pen.center, { 21 * pen.scale, 13 * pen.scale }, Accent, 0, 36, pen.weight);
+				break;
+			case 2: pen.Path(Accent, { {-19,13}, {0,-13}, {19,13} }, true); break;
+			case 3: pen.Path(Accent, { {-18,-13}, {-18,13}, {18,13} }, true); break;
+			case 4: pen.Path(Accent, { {-14,-14}, {14,-14}, {14,14}, {-14,14} }, true); break;
+			case 5: pen.Path(Accent, { {-21,-12}, {21,-12}, {21,12}, {-21,12} }, true); break;
+			case 6: pen.Path(Accent, { {-22,0}, {0,-14}, {22,0}, {0,14} }, true); break;
+			case 7: pen.Path(Accent, { {-11,-12}, {22,-12}, {11,12}, {-22,12} }, true); break;
+			case 8: pen.Path(Accent, { {-11,-12}, {11,-12}, {22,12}, {-22,12} }, true); break;
+			case 9: pen.Path(Accent, { {-20,11}, {-12,-14}, {20,-6}, {13,14} }, true); break;
+			case 10: pen.Path(Accent, { {0,-16}, {15.22F,-4.94F}, {9.4F,12.94F}, {-9.4F,12.94F}, {-15.22F,-4.94F} }, true); break;
+			case 11: pen.draw->AddNgon(pen.center, 16 * pen.scale, Accent, 6, pen.weight); break;
+			}
+		}
+
+		enum class GuideKind { Lines, Shapes, Hold };
+
+		// 测高与绘制共用排版，内联区展开时仍按完整宽度换行。三页取各项最大高度，避免翻页时推移图集。
+		float DrawingGuide(GuideKind kind, float width, const LayoutRect* bounds, SmartDrawingDemo& demo, float delta)
+		{
+			const auto& k = I18nKey.SettingsUI.Draw.SmartDrawing;
+			const auto& g = I18nKey.UI.Bar.GeometryAttributes;
+			const auto& palette = GetPalette();
+			auto* draw = bounds ? ImGui::GetWindowDrawList() : nullptr;
+			const float x = bounds ? bounds->left : 0, top = bounds ? bounds->top : 0;
+			const float gap = Pixels(8), padding = Pixels(12);
+			const bool shapes = kind == GuideKind::Shapes, lines = kind == GuideKind::Lines;
+			const bool stacked = lines && width < Pixels(540);
+			const float iconHeight = Pixels(shapes ? 64.0F : 44.0F);
+			constexpr auto caption = ImFluentTextStyle_Caption;
+			constexpr auto heading = ImFluentTextStyle_BodyStrong;
+			struct Scene
+			{
+				const char* title;
+				const char* hint;
+				std::array<const char*, 4> labels;
+				int Count() const { return labels[3] ? 4 : 3; }
+			};
+			const Scene examples[] = {
+				{ k.AgainTitle, k.AgainHint, { k.ThreeSides, k.FourthSide, k.RectangleResult } },
+				{ k.OrderTitle, k.OrderHint, { k.HalfSide, k.CornerStep, k.CloseOutline, k.RectangleResult } },
+				{ k.OverlapTitle, k.OverlapHint, { k.FirstArc, k.TraceArc, k.CloseOutline, k.CircleResult } }
+			};
+			const Scene line{ nullptr, k.LineHint, { g.StraightLineLabel, g.DashedLabel, g.ArrowLabel } };
+			const Scene hold{ nullptr, k.HoldHint, { k.KeepDown, k.OneSecond, k.AdjustEnd } };
+			const char* tips[] = { k.StraightTip, k.DashTip, k.ArrowTip };
+			const auto labelWidth = [&](int count) {
+				return (std::max)(1.0F, (stacked ? width * .52F : width / count) - gap * 2);
+			};
+			float titleHeight = 0, hintHeight = 0, labelHeight = 0, tipHeight = 0;
+			for (int page = 0; page < (shapes ? 3 : 1); ++page)
+			{
+				const auto& item = shapes ? examples[page] : lines ? line : hold;
+				if (item.title) titleHeight = (std::max)(titleHeight, TextHeight(IA(item.title).c_str(), width, heading) + Pixels(4));
+				hintHeight = (std::max)(hintHeight, TextHeight(IA(item.hint).c_str(), width));
+				const float available = labelWidth(item.Count());
+				for (int i = 0; i < item.Count(); ++i)
+				{
+					labelHeight = (std::max)(labelHeight, TextHeight(IA(item.labels[i]).c_str(), available, caption));
+					if (lines) tipHeight = (std::max)(tipHeight, TextHeight(IA(tips[i]).c_str(), available, caption));
+				}
+			}
+			const float board = top + titleHeight + hintHeight + padding;
+			const float row = stacked ? (std::max)(iconHeight, labelHeight + tipHeight) + gap * 2
+				: iconHeight + labelHeight + tipHeight + padding * 2;
+			const float bottom = board + (stacked ? 3 : 1) * row;
+			const auto centerText = [&](const char* key, float mid, float y, float available, ImU32 color) {
+				const auto text = IA(key);
+				const float extent = (std::min)(available, TextWidth(text.c_str(), caption) + Pixels(1));
+				TextAt(text.c_str(), { mid - extent * .5F, y }, extent, caption, color);
+			};
+			if (draw && ImGui::IsRectVisible({ x, top }, { x + width, bottom }))
+			{
+				// 只累计示例可见期间的真实帧时间。禁用动效时仍按八秒换页，圆点只作指示。
+				if (shapes && ImGui::IsRectVisible({ x, board }, { x + width, bottom }))
+				{
+					demo.elapsed += delta;
+					if (demo.elapsed >= 8.0F)
+					{
+						demo.elapsed = std::fmod(demo.elapsed, 8.0F);
+						demo.scene = (demo.scene + 1) % 3;
+					}
+				}
+				const auto& scene = shapes ? examples[demo.scene] : lines ? line : hold;
+				if (scene.title) TextAt(IA(scene.title).c_str(), { x, top }, width, heading);
+				TextAt(IA(scene.hint).c_str(), { x, top + titleHeight }, width, ImFluentTextStyle_Body, shapes ? TextSecondary : TextPrimary);
+				draw->AddRectFilled({ x, board }, { x + width, bottom }, palette.featureTint[0], Pixels(6));
+				const float pitch = Pixels(12);
+				for (float dy = board + pitch * .5F; dy < bottom - Pixels(3); dy += pitch)
+					for (float dx = x + pitch * .5F; dx < x + width - Pixels(3); dx += pitch)
+						draw->AddCircleFilled({ dx, dy }, Pixels(.7F), palette.artCool, 4);
+				const float col = stacked ? width : width / scene.Count();
+				const float available = labelWidth(scene.Count());
+				for (int i = 0; i < scene.Count(); ++i)
+				{
+					const float left = x + (stacked ? 0 : col * i);
+					const float y = board + (stacked ? row * i : 0);
+					const float mid = left + col * (stacked ? .24F : .5F);
+					const float cy = y + (stacked ? row * .5F : padding + iconHeight * .5F);
+					const float space = (std::max)(1.0F, col * (stacked ? .48F : 1.0F) - gap * 2);
+					GuidePen pen{ draw, { mid, cy }, (std::min)(space / (lines ? 172 : 112), iconHeight / (shapes ? 74 : 48)), Pixels(2) };
+					if (i > 0 && lines)
+					{
+						if (stacked) draw->AddLine({ x + gap, y }, { x + width - gap, y }, Stroke);
+						else draw->AddLine({ left, y + gap }, { left, bottom - gap }, Stroke);
+					}
+					else if (i > 0)
+					{
+						GuidePen{ draw, { left, cy }, Pixels(1), Pixels(1.3F) }.Path(TextSecondary, { {-2,-4}, {2,0}, {-2,4} });
+					}
+					if (lines) DrawLineExample(pen, i);
+					else if (shapes) DrawShapeStep(pen, demo.scene, i);
+					else DrawHoldStep(pen, i);
+					const float tx = stacked ? x + width * .74F : mid;
+					const float ty = stacked ? y + (row - labelHeight - tipHeight) * .5F : y + padding + iconHeight;
+					centerText(scene.labels[i], tx, ty, available, TextPrimary);
+					if (lines) centerText(tips[i], tx, ty + labelHeight, available, TextSecondary);
+				}
+			}
+			if (!shapes) return bottom - top;
+
+			const float rule = bottom + Pixels(30);
+			const auto title = IA(k.Gallery);
+			if (draw)
+			{
+				for (int i = 0; i < 3; ++i)
+					draw->AddCircleFilled({ x + width * .5F + (i - 1) * Pixels(13), bottom + Pixels(15) },
+						Pixels(3), i == demo.scene ? Accent : palette.artRule);
+				draw->AddLine({ x, rule }, { x + width, rule }, Stroke);
+				TextAt(title.c_str(), { x, rule + padding }, width, heading);
+			}
+			const char* gallery[] = { g.CircleLabel, g.EllipseLabel, g.TriangleLabel, k.RightTriangle,
+				I18nKey.SettingsUI.Draw.Cursor.Eraser.Square, g.RectangleLabel, g.RhombusLabel, g.ParallelogramLabel,
+				g.TrapezoidLabel, k.ConvexQuad, k.Pentagon, k.Hexagon };
+			float cell = Pixels(88);
+			for (auto key : gallery) cell = (std::max)(cell, TextWidth(IA(key).c_str(), caption) + gap);
+			// 优先均分十二个图形，长译文允许在两列中继续折行。
+			const int cols = width >= 6 * cell ? 6 : width >= 4 * cell ? 4 : width >= 3 * cell ? 3 : 2;
+			const float col = width / cols, available = (std::max)(1.0F, col - gap);
+			float y = rule + padding + TextHeight(title.c_str(), width, heading);
+			for (int group = 0; group < 12; group += cols)
+			{
+				float height = 0;
+				for (int j = 0; j < cols; ++j)
+				{
+					const auto key = gallery[group + j];
+					height = (std::max)(height, TextHeight(IA(key).c_str(), available, caption));
+					if (!draw) continue;
+					const float mid = x + col * (j + .5F);
+					DrawGalleryShape({ draw, { mid, y + Pixels(28) }, (std::min)(Pixels(.9F), available / 50), Pixels(1.8F) }, group + j);
+					centerText(key, mid, y + Pixels(48), available, TextSecondary);
+				}
+				y += Pixels(48) + height;
+			}
+			return y - top;
+		}
+	}
+
+	SmartDrawingEvents RenderSmartDrawing(SmartDrawingDraft& draft, SmartDrawingDemo& demo, float delta)
+	{
+		SmartDrawingEvents changes{};
+		const auto& keys = I18nKey.SettingsUI.Draw.General;
+		changes.back = IconButton("##smart-drawing-back", "\uf15b");
+		PageHeader(IA(I18nKey.SettingsUI.Draw.SmartDrawing.Name).c_str());
+		PageContentStart();
+		const auto toggle = [&](const char* id, const auto& labels, const char* icon, bool& enabled, GuideKind kind) {
+			InlineRowContent guide;
+			guide.visibilityId = "##drawing-guide";
+			guide.visible = enabled;
+			guide.height = [&](float width) { return DrawingGuide(kind, width, nullptr, demo, 0); };
+			guide.render = [&](const LayoutRect& area) {
+				DrawingGuide(kind, area.Width(), &area, demo, enabled ? delta : 0);
+			};
+			return ToggleRow(id, IA(labels.N).c_str(), IA(labels.E).c_str(), icon, enabled, nullptr, &guide);
+		};
+		changes.line = toggle("##draw-line-straightening", keys.LineStraightening, "\ue8d7", draft.line, GuideKind::Lines);
+		changes.shape = toggle("##draw-shape-correction", keys.ShapeCorrection, "\ue91b", draft.shape, GuideKind::Shapes);
+		changes.dwell = toggle("##draw-dwell-correction", keys.DwellCorrection, "\ue823", draft.dwell, GuideKind::Hold);
+		const auto& priority = keys.RecognitionPriority;
+		changes.priority = ComboRow("##draw-recognition-priority", IA(priority.N).c_str(), IA(priority.E).c_str(),
+			"\ue9e0", draft.priority, { IA(priority.Low) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix), IA(priority.Standard) });
+		return changes;
+	}
+
 	DrawingSubpage RenderDrawingEraserEntries(DrawingSubpage current)
 	{
 		const auto& eraser = I18nKey.SettingsUI.Draw.Eraser;

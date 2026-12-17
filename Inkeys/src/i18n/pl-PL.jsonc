@@ -821,6 +821,39 @@
       "N": "Rysowanie",
       "WhiteboardSection": "Tablica",
       "ShapeRecognitionSection": "Rozpoznawanie kształtów",
+      "SmartDrawing":
+      {
+        "Name": "Inteligentne rysowanie",
+        "Entry": "Ustaw korektę linii i kształtów, korektę przez przytrzymanie oraz priorytet rozpoznawania.",
+        "LineHint": "Rysuj w jednym kierunku. Zwolnij na końcu i zatrzymaj na chwilę pióro przed jego podniesieniem, aby ułatwić wykrycie prostej.",
+        "StraightTip": "Rysuj w jednym kierunku",
+        "DashTip": "Co najmniej trzy kreski w równych odstępach",
+        "ArrowTip": "Dorysuj grot z dwóch kresek",
+        "AgainTitle": "Dodaj kreskę, by ponowić rozpoznanie",
+        "AgainHint": "Nawet gdy trzy boki są już wyprostowane, po dodaniu czwartego wszystkie mogą utworzyć jeden prostokąt.",
+        "ThreeSides": "Trzy boki",
+        "FourthSide": "Czwarty bok",
+        "RectangleResult": "Prostokąt",
+        "OrderTitle": "Dowolna kolejność boków",
+        "OrderHint": "Narysuj połowę górnej krawędzi, potem jednym ruchem prawy dolny róg. Uzupełnij kontur prostokąta.",
+        "HalfSide": "Pół boku",
+        "CornerStep": "Kąt prosty",
+        "CloseOutline": "Zamknij kontur",
+        "OverlapTitle": "Kreski mogą się dowolnie nakładać",
+        "OverlapHint": "Rysując okrąg kilkoma ruchami, możesz wielokrotnie obrysować dowolną część. Nawet powtórzone całe łuki mogą utworzyć jeden okrąg.",
+        "FirstArc": "Narysuj łuk",
+        "TraceArc": "Powtórz łuk",
+        "CircleResult": "Okrąg",
+        "Gallery": "Obsługiwane kształty",
+        "RightTriangle": "Trójkąt prostokątny",
+        "ConvexQuad": "Czworokąt wypukły",
+        "Pentagon": "Pięciokąt foremny",
+        "Hexagon": "Sześciokąt foremny",
+        "HoldHint": "Przytrzymanie działa niezależnie. Przeciągnij koniec prostej lub zatrzymaj pióro przy punkcie kontrolnym kształtu i przeciągnij go.",
+        "KeepDown": "Nie podnoś pióra",
+        "OneSecond": "Poczekaj około 1 sekundy",
+        "AdjustEnd": "Przesuń koniec"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Korekta kształtów",
-          "E": "Automatycznie koryguje odręcznie narysowane kształty podczas rysowania."
+          "E": "Po podniesieniu pióra zamienia zamknięty kontur z jednej lub kilku kresek w figurę geometryczną."
         },
         "LineStraightening":
         {
           "N": "Korekta linii",
-          "E": "Koryguje linie zgodnie z intencją rysowania po podniesieniu pióra. Obsługuje linie proste, linie przerywane i strzałki."
+          "E": "Prostuje linie i poprawia linie przerywane oraz strzałki po podniesieniu pióra."
         },
         "DwellCorrection":
         {
           "N": "Przytrzymaj, aby poprawić",
-          "E": "Zatrzymaj pióro na około 1 sekundę podczas rysowania, aby wyprostować linię lub poprawić kształt w miejscu, a następnie przeciągaj dalej, aby go dopasować."
+          "E": "Przytrzymaj pióro nieruchomo przez około 1 sekundę bez podnoszenia, aby poprawić linię lub kształt."
         },
         "RecognitionPriority":
         {
           "N": "Priorytet rozpoznawania w tle",
-          "E": "Priorytet obliczeń w tle dla korekty linii i korekty kształtów.",
+          "E": "Dotyczy korekty linii i kształtów.",
           "Low": "Niski",
           "Standard": "Standardowy"
         },

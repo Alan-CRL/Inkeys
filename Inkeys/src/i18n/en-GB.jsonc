@@ -821,6 +821,39 @@
       "N": "Drawing",
       "WhiteboardSection": "Whiteboard",
       "ShapeRecognitionSection": "Shape recognition",
+      "SmartDrawing":
+      {
+        "Name": "Smart drawing",
+        "Entry": "Adjust line, shape and hold correction and background recognition priority.",
+        "LineHint": "Draw in one direction. Slow down near the end and pause briefly before lifting the pen to help identify a straight line.",
+        "StraightTip": "Draw in one direction",
+        "DashTip": "Space at least three dashes evenly",
+        "ArrowTip": "Add two wings at one end",
+        "AgainTitle": "Add a stroke to recognise the whole shape",
+        "AgainHint": "Even if three sides have already been straightened, adding the fourth can turn all four strokes into one rectangle.",
+        "ThreeSides": "Draw three sides",
+        "FourthSide": "Add the fourth",
+        "RectangleResult": "Rectangle",
+        "OrderTitle": "Draw the sides in any order",
+        "OrderHint": "Draw half the top edge, then the bottom right corner in one stroke. Fill in the rest to make a rectangle.",
+        "HalfSide": "Half an edge",
+        "CornerStep": "A right angle",
+        "CloseOutline": "Close the outline",
+        "OverlapTitle": "Strokes can overlap freely",
+        "OverlapHint": "When drawing a circle in several strokes, retrace as much of the outline as you like. Even full arcs drawn several times can form a single circle.",
+        "FirstArc": "Draw an arc",
+        "TraceArc": "Trace over it",
+        "CircleResult": "Circle",
+        "Gallery": "Supported shapes",
+        "RightTriangle": "Right triangle",
+        "ConvexQuad": "Convex quadrilateral",
+        "Pentagon": "Regular pentagon",
+        "Hexagon": "Regular hexagon",
+        "HoldHint": "Hold correction works independently. Drag the end of a straightened line to adjust it. For shapes, hold near a control point and drag it.",
+        "KeepDown": "Keep the pen down",
+        "OneSecond": "Hold for about 1 second",
+        "AdjustEnd": "Drag the endpoint"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Shape correction",
-          "E": "Automatically correct hand-drawn shapes while drawing."
+          "E": "Turn a closed outline drawn in one or more strokes into a geometric shape on pen lift."
         },
         "LineStraightening":
         {
           "N": "Line correction",
-          "E": "Corrects lines based on your drawing intent when you lift the pen. Supports straight lines, dashed lines and arrows."
+          "E": "Straighten lines and tidy up dashes and arrows when you lift the pen."
         },
         "DwellCorrection":
         {
           "N": "Hold to correct",
-          "E": "Hold the pen still for about 1 second while drawing to straighten the line or correct the shape in place, then keep dragging to adjust it."
+          "E": "Keep the pen down and still for about 1 second to straighten a line or correct a shape."
         },
         "RecognitionPriority":
         {
           "N": "Background recognition priority",
-          "E": "Priority of the background work for line correction and shape correction.",
+          "E": "Applies to line and shape correction.",
           "Low": "Low",
           "Standard": "Standard"
         },

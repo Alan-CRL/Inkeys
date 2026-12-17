@@ -821,6 +821,39 @@
       "N": "Dibujo",
       "WhiteboardSection": "Pizarra",
       "ShapeRecognitionSection": "Reconocimiento de formas",
+      "SmartDrawing":
+      {
+        "Name": "Dibujo inteligente",
+        "Entry": "Configura la corrección de líneas, formas y por pausa, y la prioridad del reconocimiento.",
+        "LineHint": "Dibuja en una dirección. Reduce la velocidad al final y haz una breve pausa antes de levantar el lápiz para facilitar el reconocimiento de la recta.",
+        "StraightTip": "Sigue una dirección",
+        "DashTip": "Al menos tres trazos equidistantes",
+        "ArrowTip": "Añade dos alas en un extremo",
+        "AgainTitle": "Un trazo más para reconocer la figura",
+        "AgainHint": "Aunque ya se hayan enderezado tres lados, al añadir el cuarto se pueden reconocer los cuatro como un rectángulo.",
+        "ThreeSides": "Tres lados",
+        "FourthSide": "Cuarto lado",
+        "RectangleResult": "Rectángulo",
+        "OrderTitle": "Dibuja los lados en cualquier orden",
+        "OrderHint": "Traza la mitad del lado superior y luego la esquina inferior derecha de un trazo. Completa el contorno para formar el rectángulo.",
+        "HalfSide": "Medio lado",
+        "CornerStep": "Ángulo recto",
+        "CloseOutline": "Cierra el contorno",
+        "OverlapTitle": "Superpón los trazos libremente",
+        "OverlapHint": "Si dibujas un círculo en varios trazos, repasa el contorno cuanto quieras. Incluso si repites arcos enteros se puede reconocer un solo círculo.",
+        "FirstArc": "Traza un arco",
+        "TraceArc": "Repásalo",
+        "CircleResult": "Círculo",
+        "Gallery": "Formas compatibles",
+        "RightTriangle": "Triángulo rectángulo",
+        "ConvexQuad": "Cuadrilátero convexo",
+        "Pentagon": "Pentágono regular",
+        "Hexagon": "Hexágono regular",
+        "HoldHint": "La pausa funciona de forma independiente. Arrastra el extremo de la recta. En una forma, detente cerca de un punto de control y arrástralo.",
+        "KeepDown": "Mantén el contacto",
+        "OneSecond": "Espera 1 segundo aprox.",
+        "AdjustEnd": "Arrastra el extremo"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Corrección de formas",
-          "E": "Corrige automáticamente las formas dibujadas a mano al dibujar."
+          "E": "Convierte un contorno cerrado de uno o varios trazos en una figura geométrica al levantar el lápiz."
         },
         "LineStraightening":
         {
           "N": "Corrección de líneas",
-          "E": "Corrige las líneas según la intención del trazo al levantar el lápiz. Admite líneas rectas, líneas discontinuas y flechas."
+          "E": "Endereza líneas y ajusta trazos discontinuos y flechas al levantar el lápiz."
         },
         "DwellCorrection":
         {
           "N": "Mantener para corregir",
-          "E": "Mantén el lápiz quieto durante aproximadamente 1 segundo mientras dibujas para enderezar la línea o corregir la forma en el sitio; después puedes seguir arrastrando para ajustarla."
+          "E": "Mantén el lápiz quieto sin levantarlo durante 1 segundo aprox. para corregir una línea o forma."
         },
         "RecognitionPriority":
         {
           "N": "Prioridad del reconocimiento en segundo plano",
-          "E": "Prioridad del cálculo en segundo plano para la corrección de líneas y la corrección de formas.",
+          "E": "Se aplica a las líneas y formas.",
           "Low": "Baja",
           "Standard": "Estándar"
         },

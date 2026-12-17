@@ -20,7 +20,8 @@
 - 空页（窗口与显示器·显示器、日志与配置·日志）保留导航入口，只渲染页标题；后续功能接入时只在对应 `RenderXxx` 补内容，不改导航表。
 - `NormalizeDestination` 是旧入口的唯一重定向点：`PageId::Configuration`→日志与配置·配置；`PageId::HotKeys`→按键与快捷键；有子页的页面收到不属于自己的 section 回落到首个子页；无子页页面 section 恒为 `None`。`PageId::Storage`（22，已从侧栏隐藏）→绘制·保存；`PageId::Linkage`（17，已撤销）→窗口与显示器·放映场景。旧页面编号保留，不复用；新页面 18/19/20（画布缓存内容见 [settings-storage.md](settings-storage.md)）。
 - 每个带子页的分组各自保存展开状态、动画、命中框与记忆子页；允许多个分组同时展开；同一时刻只有 `activeGroup` 拥有浮层/子项焦点/回焦。紧凑侧栏的 flyout 内容取自活动分组的子页。禁止再为单个页面复制 `childKeys/childGlyphs` 之类的并行列表。
-- 页面路由键 `(page<<32)|subpage`：普通页 `subpage=section`；绘制页 `subpage=(section<<4)|DrawingSubpage`（详情层：Overview/SpeedEraser/PalmEraser/Cursor），详情页仍属于“交互与手势”，侧栏高亮不变。
+- 页面路由键 `(page<<32)|subpage`：普通页 `subpage=section`；绘制页 `subpage=(section<<4)|DrawingSubpage`（详情层：Overview/SpeedEraser/PalmEraser/Cursor/EraserShape/SmartDrawing），详情页仍属于“交互与手势”，侧栏高亮不变。
+- 智能绘图由交互与手势的形状识别分组进入。三个开关各自控制内联图解，后台识别优先级沿用下拉行。形状示例按可见时间每 8 秒自动换页，页码圆点只作指示，三页高度按最长内容预留。切页不写回配置。
 - 放映场景页先由 `RenderGeneral` 画主栏行，再由 `Setting.cpp` 同一分支用 `Section::WindowPresentationScene` 守卫渲染 PPT 演示助手控件设置，写回、`QueuePptComWriteSetting` 与 `Ppt::NotifyConfigurationChanged` 原样沿用。“接管放映批注”的“每次放映至多接管一次/接管成功时展开主栏”是开关下的内联复选框，开关关闭时随条件动画收起。插件页只保留 PPT 演示助手的介绍、版本号（同一行间隔 8 DIP 跟“详细介绍”官网链接，`PageHeaderWithLink`）、页头下方的“权限提示”信息块与版本异常/管理员告警（位置同 DDB 授权告警，位于“使用插件”分区之前），以及总开关。
 - 通用类页面的事件接线集中在 `Setting.cpp` 的同一分支，用 `destination.section`/`page` 守卫仅作用于当前页的“从草稿回写”语句；事件驱动语句不需要守卫。配置页（日志与配置·配置）仍走独立业务分支。
 - 墨迹预测、多指绘图共用一次 `SetGeneralDrawingOptions` 下发：每帧都先读取两项配置，只有当前页渲染的控件会改变值，因此绘制效果与交互与手势两页可各自提交而互不覆盖；拆页时不得改为只下发其中一项。

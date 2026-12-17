@@ -821,6 +821,39 @@
       "N": "Dessin",
       "WhiteboardSection": "Tableau blanc",
       "ShapeRecognitionSection": "Reconnaissance des formes",
+      "SmartDrawing":
+      {
+        "Name": "Dessin intelligent",
+        "Entry": "Régler les corrections des lignes, des formes et par maintien, ainsi que la priorité de reconnaissance.",
+        "LineHint": "Tracez dans un seul sens. Ralentissez à la fin et marquez une courte pause avant de lever le stylet pour faciliter la détection d’une droite.",
+        "StraightTip": "Gardez le même sens",
+        "DashTip": "Au moins trois traits à intervalles réguliers",
+        "ArrowTip": "Ajoutez deux ailes au bout",
+        "AgainTitle": "Un trait de plus pour relancer la détection",
+        "AgainHint": "Même si trois côtés ont déjà été redressés, le quatrième peut réunir les quatre traits en un rectangle.",
+        "ThreeSides": "Trois côtés",
+        "FourthSide": "Dernier côté",
+        "RectangleResult": "Rectangle",
+        "OrderTitle": "Tracez les côtés dans l’ordre de votre choix",
+        "OrderHint": "Tracez la moitié du haut, puis l’angle inférieur droit d’un seul geste. Complétez le contour pour former un rectangle.",
+        "HalfSide": "Demi-côté",
+        "CornerStep": "Angle droit",
+        "CloseOutline": "Fermez le contour",
+        "OverlapTitle": "Les traits peuvent se superposer librement",
+        "OverlapHint": "Pour dessiner un cercle en plusieurs traits, repassez autant que voulu sur le contour. Même des arcs entiers retracés plusieurs fois peuvent former un seul cercle.",
+        "FirstArc": "Tracez un arc",
+        "TraceArc": "Repassez dessus",
+        "CircleResult": "Cercle",
+        "Gallery": "Formes reconnues",
+        "RightTriangle": "Triangle rectangle",
+        "ConvexQuad": "Quadrilatère convexe",
+        "Pentagon": "Pentagone régulier",
+        "Hexagon": "Hexagone régulier",
+        "HoldHint": "Le maintien fonctionne seul. Faites glisser l’extrémité de la droite. Pour une forme, arrêtez-vous près d’un point de contrôle et faites-le glisser.",
+        "KeepDown": "Gardez le contact",
+        "OneSecond": "Attendez environ 1 seconde",
+        "AdjustEnd": "Déplacez le bout"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Correction des formes",
-          "E": "Corrige automatiquement les formes tracées à la main pendant le dessin."
+          "E": "Transformer un contour fermé en un ou plusieurs traits en figure géométrique au lever du stylet."
         },
         "LineStraightening":
         {
           "N": "Correction des lignes",
-          "E": "Corrige les lignes selon l’intention du tracé lorsque vous levez le stylet. Prend en charge les lignes droites, les lignes en pointillés et les flèches."
+          "E": "Redresser les lignes et ajuster les pointillés et les flèches au lever du stylet."
         },
         "DwellCorrection":
         {
           "N": "Maintenir pour corriger",
-          "E": "Immobilisez le stylet environ 1 seconde pendant le tracé pour redresser la ligne ou corriger la forme sur place, puis continuez à faire glisser pour l’ajuster."
+          "E": "Gardez le stylet immobile en contact environ 1 seconde pour corriger une ligne ou une forme."
         },
         "RecognitionPriority":
         {
           "N": "Priorité de la reconnaissance en arrière-plan",
-          "E": "Priorité du calcul en arrière-plan pour la correction des lignes et la correction des formes.",
+          "E": "S’applique aux lignes et aux formes.",
           "Low": "Basse",
           "Standard": "Standard"
         },

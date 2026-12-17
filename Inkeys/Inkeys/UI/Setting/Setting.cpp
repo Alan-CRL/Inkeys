@@ -3433,6 +3433,7 @@ SettingSessionCoroutine RunSettingSession()
 		double componentResetArmedAt = 0.0;
 		int componentPageFrame = -2;
 		Design::DrawingSubpage drawingSubpage = Design::DrawingSubpage::Overview;
+		Design::SmartDrawingDemo smartDrawingDemo;
 		// 橡皮形状专页可从交互与手势页或光标页进入，返回时回到进入前的子页。
 		Design::DrawingSubpage eraserShapeReturn = Design::DrawingSubpage::Overview;
 		Inkeys::UI::Setting::Design::NavigationState navigationState;
@@ -4994,6 +4995,26 @@ SettingSessionCoroutine RunSettingSession()
 				// 绘制
 				case settingTabEnum::tab3:
 				{
+					if (drawingSubpage == Design::DrawingSubpage::SmartDrawing)
+					{
+						auto& options = Inkeys::config.Drawing;
+						Design::SmartDrawingDraft draft{ options.LineStraightening.load(), options.ShapeCorrection.load(),
+							options.DwellCorrection.load(), options.RecognitionPriority.load() == 1 ? 1 : 0 };
+						const auto changes = Design::RenderSmartDrawing(draft, smartDrawingDemo, navigationDelta);
+						if (changes.back)
+							Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::DrawingSubpage::Overview);
+						// 只回写发生编辑的字段，轮播与页面切换均不发布绘制状态。
+						if (changes.line || changes.shape || changes.dwell || changes.priority)
+						{
+							if (changes.line) options.LineStraightening = draft.line;
+							if (changes.shape) options.ShapeCorrection = draft.shape;
+							if (changes.dwell) options.DwellCorrection = draft.dwell;
+							if (changes.priority) options.RecognitionPriority = draft.priority;
+							SyncDraw3State();
+							QueueConfigWrite();
+						}
+						break;
+					}
 					if (drawingSubpage == Design::DrawingSubpage::Cursor)
 					{
 						namespace Cursor = Inkeys::Drawing::Draw3;
@@ -5451,53 +5472,10 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 						}
 
-						// 形状识别分组（交互和手势页，触摸与橡皮擦之间）：直线拉直、形状纠正、后台识别优先级。
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.ShapeRecognitionSection).c_str());
-						// 直线拉直：与形状纠正互相独立，同样随 Draw3 状态下发、下一次抬笔即按新开关处理。
-						bool lineStraightening = drawingOptions.LineStraightening.load();
-						const auto& lineStraighteningKeys = I18nKey.SettingsUI.Draw.General.LineStraightening;
-						if (Design::ToggleRow("##draw-line-straightening", IA(lineStraighteningKeys.N).c_str(),
-							IA(lineStraighteningKeys.E).c_str(), "\ue8d7", lineStraightening))
-						{
-							drawingOptions.LineStraightening = lineStraightening;
-							SyncDraw3State();
-							QueueConfigWrite();
-						}
-
-						// 形状纠正：写回配置后随 Draw3 状态下发，绘制线程下一次抬笔即按新开关处理。
-						bool shapeCorrection = drawingOptions.ShapeCorrection.load();
-						const auto& shapeCorrectionKeys = I18nKey.SettingsUI.Draw.General.ShapeCorrection;
-						if (Design::ToggleRow("##draw-shape-correction", IA(shapeCorrectionKeys.N).c_str(),
-							IA(shapeCorrectionKeys.E).c_str(), "\ue8d7", shapeCorrection))
-						{
-							drawingOptions.ShapeCorrection = shapeCorrection;
-							SyncDraw3State();
-							QueueConfigWrite();
-						}
-
-						// 停留纠正：与上面两项完全独立；随 Draw3 状态下发，下一次停留即按新开关处理。
-						bool dwellCorrection = drawingOptions.DwellCorrection.load();
-						const auto& dwellCorrectionKeys = I18nKey.SettingsUI.Draw.General.DwellCorrection;
-						if (Design::ToggleRow("##draw-dwell-correction", IA(dwellCorrectionKeys.N).c_str(),
-							IA(dwellCorrectionKeys.E).c_str(), "\ue8d7", dwellCorrection))
-						{
-							drawingOptions.DwellCorrection = dwellCorrection;
-							SyncDraw3State();
-							QueueConfigWrite();
-						}
-
-						// 后台识别优先级：“低”在书写与平移时暂停识别计算、识别线程低于普通优先级；随 Draw3 状态下发，从下一个识别任务起生效。
-						int recognitionPriority = drawingOptions.RecognitionPriority.load() == 1 ? 1 : 0;
-						const auto& recognitionPriorityKeys = I18nKey.SettingsUI.Draw.General.RecognitionPriority;
-						if (Design::ComboRow("##draw-recognition-priority", IA(recognitionPriorityKeys.N).c_str(),
-							IA(recognitionPriorityKeys.E).c_str(), "\ue9e0", recognitionPriority,
-							{ IA(recognitionPriorityKeys.Low) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
-								IA(recognitionPriorityKeys.Standard) }))
-						{
-							drawingOptions.RecognitionPriority = recognitionPriority;
-							SyncDraw3State();
-							QueueConfigWrite();
-						}
+						const auto& smart = I18nKey.SettingsUI.Draw.SmartDrawing;
+						if (Design::NavigationRow("##smart-drawing-entry", IA(smart.Name).c_str(), IA(smart.Entry).c_str(), "\ue8d7"))
+							Design::NavigateDrawingSubpage(navigationState, drawingSubpage, Design::DrawingSubpage::SmartDrawing);
 
 						Design::SectionHeader(IA(I18nKey.SettingsUI.Draw.Eraser.N).c_str());
 						const auto eraserTarget = Design::RenderDrawingEraserEntries(drawingSubpage);

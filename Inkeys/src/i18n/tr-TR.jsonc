@@ -821,6 +821,39 @@
       "N": "Çizim",
       "WhiteboardSection": "Beyaz tahta",
       "ShapeRecognitionSection": "Şekil tanıma",
+      "SmartDrawing":
+      {
+        "Name": "Akıllı çizim",
+        "Entry": "Çizgi, şekil ve bekletme düzeltmesi ile tanıma önceliğini ayarlayın.",
+        "LineHint": "Tek yönde çizin. Düz çizginin tanınmasını kolaylaştırmak için sona doğru yavaşlayıp kalemi kaldırmadan önce kısa bir an durun.",
+        "StraightTip": "Tek yönde çizin",
+        "DashTip": "Eşit aralıklı en az üç çizgi",
+        "ArrowTip": "Uca iki kanat ekleyin",
+        "AgainTitle": "Bir çizgi ekleyerek yeniden tanıtın",
+        "AgainHint": "Üç kenar düzeltilmiş olsa bile dördüncü kenarı eklediğinizde hepsi tek bir dikdörtgen olarak tanınabilir.",
+        "ThreeSides": "Üç kenar",
+        "FourthSide": "Dördüncü kenar",
+        "RectangleResult": "Dikdörtgen",
+        "OrderTitle": "İstediğiniz sırayla çizin",
+        "OrderHint": "Üst kenarın yarısını, sonra tek harekette sağ alt köşeyi çizin. Kalan kısımları birleştirerek dikdörtgeni tamamlayın.",
+        "HalfSide": "Yarım kenar",
+        "CornerStep": "Dik açı",
+        "CloseOutline": "Çevreyi kapatın",
+        "OverlapTitle": "Çizgiler serbestçe örtüşebilir",
+        "OverlapHint": "Çemberi birkaç hareketle çizerken istediğiniz kadar üzerinden geçin. Tüm yaylar tekrar çizilse bile tek bir çember tanınabilir.",
+        "FirstArc": "Yay çizin",
+        "TraceArc": "Üzerinden geçin",
+        "CircleResult": "Çember",
+        "Gallery": "Desteklenen şekiller",
+        "RightTriangle": "Dik üçgen",
+        "ConvexQuad": "Dışbükey dörtgen",
+        "Pentagon": "Düzgün beşgen",
+        "Hexagon": "Düzgün altıgen",
+        "HoldHint": "Bekletme bağımsız çalışır. Çizginin ucunu sürükleyin veya şeklin kontrol noktası yakınında durup noktayı sürükleyin.",
+        "KeepDown": "Kalemi kaldırmayın",
+        "OneSecond": "Yaklaşık 1 saniye bekleyin",
+        "AdjustEnd": "Ucu sürükleyin"
+      },
       "General":
       {
         "MultiTouch":
@@ -844,22 +877,22 @@
         "ShapeCorrection":
         {
           "N": "Şekil düzeltme",
-          "E": "Çizim sırasında elle çizilen şekilleri otomatik olarak düzeltir."
+          "E": "Kalem kalktığında tek veya çok hareketle çizilen kapalı çevreyi geometrik şekle dönüştürür."
         },
         "LineStraightening":
         {
           "N": "Çizgi düzeltme",
-          "E": "Kalem kaldırıldığında çizim amacına göre çizgileri düzeltir. Düz çizgileri, kesikli çizgileri ve okları destekler."
+          "E": "Kalemi kaldırınca çizgileri düzleştirir, kesikli çizgileri ve okları düzeltir."
         },
         "DwellCorrection":
         {
           "N": "Tutarak düzelt",
-          "E": "Çizerken kalemi yaklaşık 1 saniye sabit tutarak çizgiyi yerinde düzeltin veya şekli düzeltin; ardından ayarlamak için sürüklemeye devam edin."
+          "E": "Çizgiyi veya şekli düzeltmek için kalemi kaldırmadan yaklaşık 1 saniye sabit tutun."
         },
         "RecognitionPriority":
         {
           "N": "Arka plan tanıma önceliği",
-          "E": "Çizgi düzeltme ve şekil düzeltme için arka plan hesaplamasının önceliği.",
+          "E": "Çizgi ve şekil düzeltmesi için geçerlidir.",
           "Low": "Düşük",
           "Standard": "Standart"
         },
