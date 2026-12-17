@@ -4241,7 +4241,18 @@ namespace Inkeys::Drawing::Draw3
 			if (ulw.pending.active) damage.Add(ulw.pending.region.Bounds());
 			if (ulw.hasAccumulated) damage.Add(ulw.accumulatedDirty.Bounds());
 		}
-		if (changed) table.AddChangedBounds(damage, hidden);
+		if (changed)
+		{
+			const auto& editorHistory = p.rasterHistories[static_cast<size_t>(LayerKind::ShapeEditor)];
+			std::optional<RECT> shapeCarry = RECT{};
+			if (!editorHistory.empty())
+			{
+				const auto& history = editorHistory.front();
+				if (history.carryFull) shapeCarry.reset();
+				else shapeCarry = history.carry;
+			}
+			table.AddChangedBounds(damage, hidden, shapeCarry);
+		}
 		if (!damage.count) return SubmitResult::Unchanged; // 完全在屏外的候选等待下一次实际提交。
 		const bool flip = p.activeMode == TransparentPresentMode::OpaqueHwndFlip;
 		if (flip)

@@ -300,6 +300,39 @@ namespace Inkeys::UI::Bar
 		expect(!owner.geometryAttribute.Active(), "stable panel sleeps between carousel deadlines");
 		auto f = owner.geometryAttribute.PresentationSnapshot();
 		expect(f.visible && f.acceptsInput && f.items[GeometryStyleBegin].Width() == 0 && f.items[GeometryPatternBegin].Width() > 0, "line hides fill style and keeps stroke controls");
+		{
+			auto& panel = owner.geometryAttribute;
+			click(GeometryColorButton);
+			const auto capturePalette = [&] {
+				auto* dc = owner.specTarget.DeviceContext();
+				dc->BeginDraw();
+				dc->SetTransform(D2D1::IdentityMatrix());
+				dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+				panel.Draw(owner.spec, dc);
+				expect(SUCCEEDED(dc->EndDraw()), "shape palette draws for hover readback");
+				const auto r = panel.PresentationSnapshot().palette;
+				const D2D1_RECT_U crop{static_cast<UINT>(std::floor(r.left)), static_cast<UINT>(std::floor(r.top)),
+					static_cast<UINT>(std::ceil(r.right)), static_cast<UINT>(std::ceil(r.bottom))};
+				if (!panel.PresentationSnapshot().paletteVisible || crop.right <= crop.left || crop.bottom <= crop.top)
+					return std::vector<unsigned char>{};
+				return ReadPixels(dc, owner.specTarget.TargetBitmap(), &crop);
+			};
+			for (int item : {GeometrySwatchBegin, GeometryCustomColor})
+			{
+				ExMessage leave{};
+				leave.message = WM_MOUSEMOVE;
+				panel.Pointer(owner, leave, false, false);
+				tick(90);
+				const auto idle = capturePalette();
+				pointer(WM_MOUSEMOVE, item, false);
+				tick(5);
+				expect(!idle.empty() && capturePalette() != idle, "hover changes rendered shape palette pixels");
+				panel.Pointer(owner, leave, false, false);
+				tick(90);
+				expect(capturePalette() == idle, "shape palette pixels restore after pointer leaves");
+			}
+			click(GeometryColorButton);
+		}
 		const auto list = BarGeometryAttributeTestAccess::Categories(owner.geometryAttribute);
 		const auto grid = ResolveBarButtonListLayout(list, BarButtonListLayoutKind::GeometryGrid);
 		expect(list.size() == GeometryCategoryCount && grid.subColumns == 12 && grid.totalRows == 6 && !grid.showDivider, "shape-owned list uses its independent six-column policy");

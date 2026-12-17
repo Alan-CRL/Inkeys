@@ -1100,11 +1100,9 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 			b.button.pct.SetTar(selected ? ThemeMaterial::SelectedFillOpacity(input.dark ? 0.0 : 1.0) : 0.0,layoutDuration,std::nullopt,true,layoutCurve);
 			b.button.frameLightPct->SetTar(selected ? 1.0 : 0.0,layoutDuration,std::nullopt,true,layoutCurve);
 		}
-		Inkeys::UI::UI3::RetargetButtonInteractionVisual(buttonDark, b, wanted && pf.visible, available, selected, segment ? layoutDuration : ButtonHoverTransitionDuration,
+		Inkeys::UI::UI3::RetargetButtonInteractionVisual(buttonDark, b, wanted && pf.visible, available, selected && !paletteItem, segment ? layoutDuration : ButtonHoverTransitionDuration,
 			paletteItem ? std::optional<COLORREF>(GetThemeColor(ThemeColorEnum::TextPrimary)) : std::nullopt, paletteItem ? selected : true,
 			std::nullopt,segment ? std::optional<COLORREF>(GetThemeColor(selected ? ThemeColorEnum::Accent : ThemeColorEnum::SurfaceFrame)) : std::nullopt);
-		// 色块自身就是选中底，不叠加按钮底板与点光（同浮条调色层）；对勾随选中显隐。
-		if (paletteItem) { b.button.pct.SetDirect(0); b.button.frameLightPct->SetDirect(0); }
 		if (i < CategoryCount || segment)
 		{
 			const double contentOpacity = wanted ? (available ? 1.0 : disabledOpacity) : 0.0;
@@ -1142,7 +1140,8 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 				// 色块对勾 15 DIP 居中；“自定义”的对勾偏到右下，不遮住核心色。
 				b.icon.SetWH(15 * scale, 15 * scale); b.icon.w.SetDirect(b.icon.w.tar); b.icon.h.SetDirect(b.icon.h.tar);
 				if (i == CustomColor) { b.icon.x.SetDirect(7.5 * scale); b.icon.y.SetDirect(7.5 * scale); }
-				b.button.rw->SetDirect(4 * scale); b.button.rh->SetDirect(4 * scale);
+				const double radius = (i == CustomColor ? 15 : 4) * scale;
+				b.button.rw->SetDirect(radius); b.button.rh->SetDirect(radius);
 			}
 			b.name.x.SetDirect(labeledOption ? 12 * scale : 0); b.name.y.SetDirect(0);
 			b.name.w.SetDirect(textWidth * scale); b.name.h.SetDirect(buttonSide * scale);
@@ -1164,7 +1163,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		}
 		// 退出中的控件继续按同一帧时钟推进，不能以业务hidden强制落定共享透明度。
 		const ButtonAnimationContext buttonContext{dt, speed, context.animationEnabled, false,
-			(wanted || HasButtonOpacity(b)) && pf.visible, available && wanted && !selected};
+			(wanted || HasButtonOpacity(b)) && pf.visible, available && wanted && (!selected || paletteItem)};
 		const auto result = AdvanceButtonVisual(b, buttonContext); changed_ |= result.changed; active_ |= result.active;
 		if ((i >= StyleBegin && i < CloseButton) || i == ColorButton) attributesAcceptInput &= b.icon.pct.IsSame() && b.name.pct.IsSame();
 		else if (i >= CircleCenter && i < StyleBegin) parametersAcceptInput &= b.icon.pct.IsSame() && b.name.pct.IsSame();
@@ -1174,6 +1173,8 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		next.items[i] = drawn ? pf.pose.Apply(slots[i]) : EraserAttributeRect{};
 		Place(b.button, next.items[i]);
 		next.hits[i] = ResolveButtonHitSnapshot(b, UiInheritClass(b.button.inhX, b.button.inhY));
+		// 自定义色轮的圆形反馈仍沿用色块原有热区。
+		if (i == CustomColor) next.hits[i].radiusX = next.hits[i].radiusY = 4 * scale;
 		next.hits[i].visible = next.visible && drawn;
 		next.hits[i].enabled = i != lifted && next.hits[i].enabled && next.acceptsInput && available && wanted && (b.icon.pct.val > 0.01 || b.name.pct.val > 0.01);
 		if (i < CategoryCount)
@@ -1334,9 +1335,9 @@ void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceCon
 		ButtonDrawOptions options; options.primaryWeight = i < CategoryCount ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
 		if (static_cast<int>(i) == ColorButton || PaletteItem(static_cast<int>(i)))
 		{
-			// 颜色块与调色层色块自绘（尺寸、圆角、描边同浮条）；对勾在色块之上补画。
-			options.drawIcon = false;
-			options.content = [&, i](UIRendering& r, ID2D1DeviceContext* dc, ButtonClass& button, const ButtonVisualInheritance& inh)
+			// 调色层先画色面，再画共享按钮反馈，最后由按钮绘制选中对勾。
+			options.drawIcon = PaletteItem(static_cast<int>(i));
+			auto drawColor = [&, i](UIRendering& r, ID2D1DeviceContext* dc, ButtonClass& button, const ButtonVisualInheritance& inh)
 			{
 				const float z = static_cast<float>(frame_.zoom), scale = static_cast<float>(frame_.pose.scale);
 				const float cx = static_cast<float>((inh.button.x + button.button.w.val / 2) * z);
@@ -1362,9 +1363,10 @@ void GeometryAttributeVisuals::DrawVisuals(UIRendering& renderer, ID2D1DeviceCon
 					if (auto* frame = r.ContentSolidBrush(frameColor, .18f * content)) dc->DrawEllipse(core, frame, z);
 				}
 				else rounded(static_cast<float>(PaletteSwatchSide / 2) * scale * z, GetPresetColor(static_cast<BarThemePresetColorEnum>(static_cast<int>(i) - SwatchBegin)));
-				r.Svg(dc, button.icon, inh.icon);
 				return true;
 			};
+			if (options.drawIcon) options.underlay = drawColor;
+			else options.content = drawColor;
 		}
 		if (i >= ThicknessBegin && i < ThicknessBegin + ThicknessCount)
 		{

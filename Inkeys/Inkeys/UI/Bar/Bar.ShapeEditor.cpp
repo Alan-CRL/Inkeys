@@ -806,7 +806,11 @@ namespace Inkeys::UI::Bar
 					p->name.h.SetDirect(ButtonOneSideDip);
 					p->name.size.SetDirect(13);
 				}
-				if (id == Custom) { p->icon.x.SetDirect(7.5); p->icon.y.SetDirect(7.5); }
+				if (id == Custom)
+				{
+					p->button.rw->SetDirect(15); p->button.rh->SetDirect(15);
+					p->icon.x.SetDirect(7.5); p->icon.y.SetDirect(7.5);
+				}
 				if (id == Rotate)
 				{
 					p->button.rw->SetDirect(ButtonOneSideDip/2);
@@ -1610,7 +1614,7 @@ namespace Inkeys::UI::Bar
 					: id >= Sides && id<Swatch ? object.construction && object.construction->tool.sides == id-Sides+3 : false;
 				p.state->state = selected ? WidgetState::Selected : WidgetState::None;
 				const bool badge = (id >= Swatch && id<Tone) || id == Custom;
-				Inkeys::UI::UI3::RetargetButtonInteractionVisual(DesktopBarInstance().barStyle.darkStyle, p, wanted[id], true, selected, panel ? .12 : batchDuration,
+				Inkeys::UI::UI3::RetargetButtonInteractionVisual(DesktopBarInstance().barStyle.darkStyle, p, wanted[id], true, selected && !badge, panel ? .12 : batchDuration,
 					badge ? std::optional<COLORREF>(GetThemeColor(ThemeColorEnum::TextPrimary)) : std::nullopt, badge ? selected : !Resource(id).empty());
 				if (!panel && layoutChanged) { p.icon.pct.SetTar(p.icon.pct.tar, batchDuration, std::nullopt, true, batchCurve); p.name.pct.SetTar(p.name.pct.tar, batchDuration, std::nullopt, true, batchCurve); }
 				if (hoverPlan.Enters(id)) StartButtonHoverVisual(p);
@@ -1620,7 +1624,6 @@ namespace Inkeys::UI::Bar
 				else { x[id].SetDirect(targetX[id]); y[id].SetDirect(targetY[id]); }
 				if (!initialized || panel) { p.icon.pct.SetDirect(wanted[id] && (!badge || selected) ? 1 : 0); p.name.pct.SetDirect(wanted[id] ? 1 : 0); }
 				if (!initialized) { p.button.pct.SetDirect(p.button.pct.tar); p.button.frameLightPct->SetDirect(p.button.frameLightPct->tar); }
-				if (badge) { p.button.pct.SetDirect(0); p.button.frameLightPct->SetDirect(0); }
 				const auto result = AdvanceButtonVisual(p, {dt, speed, static_cast<bool>(UiAnimationEnabled), false, wanted[id] || HasOpacity(p), true});
 				active |= result.active; changed |= result.changed; p.hide = !wanted[id] && !HasOpacity(p);
 				const bool auxiliary = id >= Aux && id<Aux+3;
@@ -1629,6 +1632,8 @@ namespace Inkeys::UI::Bar
 				const double width = auxiliary ? auxiliaryWidths[id-Aux] : constraint ? constraintWidths[id == TrapezoidMode ? 3 : id-TriangleMode] : side;
 				PlaceShape(p.button, x[id].val-width/2, y[id].val-side/2, width, side);
 				next.buttons[id] = ResolveButtonHitSnapshot(p, {p.button.inhX, p.button.inhY});
+				// 自定义色轮的圆形反馈仍沿用色块原有热区。
+				if (id == Custom) next.buttons[id].radiusX = next.buttons[id].radiusY = ButtonCornerRadiusDip;
 				next.buttons[id].boundsDip = EditorRect(poses[panel].Apply(EditorRect(next.buttons[id].boundsDip)));
 				next.buttons[id].visible = next.visible && !p.hide.load();
 				const bool panelInput = panel == 1 ? openSides && !sidesMotion.Active() : panel == 2 ? openColor && !paletteMotion.Active() && !next.pickerLayer : panel == 3 ? openPicker && !colorPicker.Active() : !next.paletteLayer && !next.sidesLayer;
@@ -2189,7 +2194,7 @@ namespace Inkeys::UI::Bar
 			const bool badge = (id >= Swatch && id<Tone) || id == Custom;
 			if (id == Color || badge || (id >= Thickness && id<Sides))
 			{
-				options.content = [&, id, badge](UIRendering& r, ID2D1DeviceContext* dc, ButtonClass& button, const ButtonVisualInheritance& inh)
+				auto drawContent = [&, id](UIRendering& r, ID2D1DeviceContext* dc, ButtonClass& button, const ButtonVisualInheritance& inh)
 				{
 					const double z = scale;
 					const FLOAT cx = static_cast<FLOAT>((inh.button.x+button.button.w.val/2)*z), cy = static_cast<FLOAT>((inh.button.y+button.button.h.val/2)*z);
@@ -2228,12 +2233,14 @@ namespace Inkeys::UI::Bar
 							if (auto* frame = r.ContentSolidBrush(GetThemeColor(ThemeColorEnum::SwatchFrame), .18)) dc->DrawEllipse(core, frame, static_cast<FLOAT>(z));
 						}
 						else r.Shape(dc, surface, {surface.inhX, surface.inhY});
-						r.Svg(dc, button.icon, inh.icon);
 					}
 					return true;
 				};
+				// 色面在反馈之下，选中对勾由共享按钮绘制，始终在最上层。
+				if (badge) options.underlay = drawContent;
+				else options.content = drawContent;
 			}
-			if (id == Color || badge) options.drawIcon = false;
+			if (id == Color) options.drawIcon = false;
 			DrawButtonVisual(renderer, context, p, {p.button.inhX, p.button.inhY}, options);
 		}
 
@@ -5392,6 +5399,32 @@ namespace Inkeys::UI::Bar
 					scene.Pointer(WM_MOUSELEAVE, {}, false, scene.PresentedGeneration());
 					for (int f = 0; f < 25; ++f) frame("button-leave");
 				}
+				const auto position = [&](unsigned id)
+				{
+					const auto& shown = scene.impl_->presented;
+					const auto& r = shown.buttons[id].boundsDip;
+					return POINT{shown.bounds.left + static_cast<LONG>((r.left + r.right) / 2 * shown.scale),
+						shown.bounds.top + static_cast<LONG>((r.top + r.bottom) / 2 * shown.scale)};
+				};
+				const auto entry = position(Color);
+				scene.Pointer(WM_LBUTTONDOWN, entry, true, scene.PresentedGeneration());
+				scene.Pointer(WM_LBUTTONUP, entry, true, scene.PresentedGeneration());
+				for (int f = 0; f < 36; ++f) frame("palette-enter");
+				for (unsigned id : {unsigned(Swatch), unsigned(Custom)})
+				{
+					expect(scene.impl_->presented.buttons[id].enabled, "editor palette exposes a swatch");
+					const auto idle = ReadEditorPixels(accumulatedView, extent);
+					const unsigned beforeHover = partialFrames;
+					scene.Pointer(WM_MOUSEMOVE, position(id), false, scene.PresentedGeneration());
+					for (int f = 0; f < 5; ++f) frame("swatch-hover");
+					expect(!idle.empty() && ReadEditorPixels(accumulatedView, extent) != idle && partialFrames > beforeHover,
+						"editor swatch hover changes pixels through the local damage plan");
+					scene.Pointer(WM_MOUSELEAVE, {}, false, scene.PresentedGeneration());
+					for (int f = 0; f < 24; ++f) frame("swatch-leave");
+					expect(ReadEditorPixels(accumulatedView, extent) == idle, "editor swatch restores idle pixels");
+				}
+				scene.Pointer(WM_LBUTTONDOWN, {work.right-8, work.bottom-8}, true, scene.PresentedGeneration());
+				for (int f = 0; f < 36; ++f) frame("palette-exit");
 				// 点光：先在编辑器之外开启边缘光（总开关变化整块一次），再在外面移动（应 0 光栅），最后扫过工具栏。
 				SurfaceSharedLighting light;
 				light.edgeLightingEnabled = true;

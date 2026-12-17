@@ -294,7 +294,7 @@ namespace Inkeys::Drawing::Draw3::Layers
 			for (const auto& slot : layers) if (slot && slot->sleep.finalFramePending) return true;
 			return false;
 		}
-		void AddChangedBounds(ManualDamage& damage, bool hidden) const
+		void AddChangedBounds(ManualDamage& damage, bool hidden, std::optional<RECT> shapeCarry = RECT{}) const
 		{
 			for (size_t i = 0; i < layers.size(); ++i)
 			{
@@ -305,6 +305,30 @@ namespace Inkeys::Drawing::Draw3::Layers
 				for (size_t j = 0; j < (std::max)(old.size(), count); ++j)
 				{
 					if (!retry_ && j < old.size() && j < count && !TileChanged(slot->tiles[j], old[j], hidden)) continue;
+					// 编辑器只有一个块。坐标和显示条件稳定时，只合成上次上屏后变化的像素。
+					// 空 optional 表示已有未受理的整块光栅；备用纹理自身的历史损伤由光栅阶段维护。
+					if (i == static_cast<size_t>(LayerKind::ShapeEditor) && j == 0 && shapeCarry &&
+						!retry_ && !hidden && j < old.size() && j < count)
+					{
+						const auto& before = old[j];
+						const auto& next = slot->tiles[j];
+						if (next.redraw && next.partial && before.visible && next.visible &&
+							!before.debug.showCapacity && !next.debug.showCapacity &&
+							before.alignPixelQuads == next.alignPixelQuads &&
+							before.capacity.cx == next.capacity.cx && before.capacity.cy == next.capacity.cy &&
+							EqualRect(&before.bounds, &next.bounds))
+						{
+							RECT changed{};
+							UnionRect(&changed, &next.damage, &*shapeCarry);
+							const RECT extent{0, 0, next.bounds.right - next.bounds.left, next.bounds.bottom - next.bounds.top};
+							if (IntersectRect(&changed, &changed, &extent))
+							{
+								OffsetRect(&changed, next.bounds.left, next.bounds.top);
+								damage.Add(changed);
+								continue;
+							}
+						}
+					}
 					if (j < old.size() && old[j].visible) damage.Add(LayerDisplayBounds(old[j]));
 					if (j < count && slot->tiles[j].visible && !hidden) damage.Add(LayerDisplayBounds(slot->tiles[j]));
 				}
