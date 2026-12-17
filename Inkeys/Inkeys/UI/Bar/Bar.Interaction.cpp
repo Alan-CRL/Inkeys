@@ -1213,6 +1213,27 @@ namespace
 		return true;
 	}
 
+	bool HasAuxiliaryPanelsToClose(const BarUISetClass& owner)
+	{
+		// 读取交互目标；退场动画由已经请求的帧继续推进。
+		const auto& barState = owner.barState;
+		const auto& draw = barState.drawAttributeBar;
+		return barState.drawAttribute || barState.geometryAttribute
+			|| barState.eraserAttribute || barState.eraserSensitivityOpen || barState.recallAttribute
+			|| barState.moreExpanded || draw.penTypeMenuOpen || draw.penTypeExtensionPress
+			|| draw.penTypeFreeLinePress || draw.colorPickerOpen || draw.colorPickerPointerCapture
+			|| owner.colorPicker.colorPickerPointerPressed || draw.thicknessViewMode != ThicknessViewMode::Preview
+			|| draw.thicknessSliderHover || draw.thicknessSliderPinned || draw.thicknessSliderCapture
+			|| draw.thicknessSliderPressed || draw.thicknessSliderDragging || draw.thicknessPreviewDragging
+			|| draw.thicknessFineDialDragging || draw.thicknessFineDialPhysicsActive
+			|| draw.thicknessFineDialActivationPreviewActive || draw.thicknessFineDialActivationDwellActive
+			|| draw.thicknessSliderHoldHintActive || draw.thicknessSliderHoldLocked
+			|| draw.thicknessAnnotationHover || draw.thicknessAnnotationHoverGrace
+			|| draw.thicknessAnnotationPinned || draw.thicknessAnnotationClosePress
+			|| draw.thicknessOverflowHover || draw.thicknessOverflowHoverGrace
+			|| draw.thicknessOverflowPinned || draw.thicknessOverflowClosePress;
+	}
+
 	// 接受起笔后的唯一策略入口；通知锁存首笔构造资格，快照补充已发布的会话状态。
 	void ApplyAcceptedStrokeAutoCollapsePolicy(BarUISetClass& barOwner, const AcceptedStrokeBegin& notice, Inkeys::UI::Bar::BarBottomDockMode dockMode)
 	{
@@ -2589,6 +2610,71 @@ namespace Inkeys::UI::Bar
 		{
 			if (!value) { ++failures; std::fprintf(stderr, "[UI3Input] FAIL %s\n", name); }
 		};
+		{
+			Inkeys::Testing::WorkspaceSceneScope scene(WorkspaceScene::Desktop);
+			check(static_cast<bool>(scene), "drawing-refresh-workspace");
+			const auto window = reinterpret_cast<HWND>(0x100);
+			auto fixture = std::make_unique<BarUISetClass>(BarInstancePolicy::Desktop(), FrameTargetKind::ExternalContext);
+			auto& owner = *fixture;
+			const auto wake = [&] { return owner.frameSignals.wait.CurrentGeneration(); };
+			const auto down = [&] {
+				++owner.interaction->BarCanvasDrawingStartSerial;
+				owner.HandleCanvasDrawingActivity(window, true);
+			};
+			const auto initialWake = wake();
+			down();
+			down();
+			check(wake() == initialWake, "idle-desktop-strokes-do-not-request-a-frame");
+			owner.barState.drawAttribute = true;
+			down();
+			check(!owner.barState.drawAttribute && wake() == initialWake + 1, "desktop-stroke-closes-open-panel-and-requests-a-frame");
+			{
+				std::lock_guard lock(owner.borderCursorLightMutex);
+				owner.borderCursorInputAvailable = true;
+				owner.borderCursorRawInputRegistered = true;
+				owner.borderCursorLightReady = true;
+				owner.borderCursorLightNearVisibleRegion = true;
+			}
+			down();
+			check(!owner.borderCursorInputAvailable && wake() == initialWake + 2, "desktop-stroke-turns-off-third-light-and-requests-a-frame");
+			down();
+			check(wake() == initialWake + 2, "closed-third-light-does-not-wake-on-the-next-stroke");
+
+			check(scene.Set(WorkspaceScene::Whiteboard), "drawing-refresh-switches-to-whiteboard");
+			SetWhiteboardActive(true);
+			const auto revision = hostedBarInputsRevision.load();
+			down();
+			down();
+			check(hostedBarInputsRevision.load() == revision, "idle-parked-desktop-does-not-invalidate-whiteboard-inputs");
+			if (BeginInteractionWorker())
+			{
+				struct WorkerScope { ~WorkerScope() { EndInteractionWorker(); } } worker;
+				auto board = std::make_shared<BarUISetClass>(BarInstancePolicy::Whiteboard(), FrameTargetKind::ExternalContext);
+				InitializeUI(*board);
+				board->barState.drawAttribute = true;
+				unsigned wakes = 0;
+				const auto routed = BarUISetClass::RegisterRoutedInput(board, {74, 1}, [&] { ++wakes; }, true);
+				const auto pump = [] { (void)PumpInteractionWorker(nullptr, InteractionClock::now()); };
+				pump();
+				check(routed && routed->InitialSnapshotPublished(), "whiteboard-publishes-initial-panel-snapshot");
+				if (routed)
+				{
+					const auto opened = wakes;
+					routed->NotifyCanvasContactStarted();
+					pump();
+					check(!board->barState.drawAttribute && wakes == opened + 1, "whiteboard-stroke-closes-open-panel-and-wakes-host");
+					routed->NotifyCanvasContactStarted();
+					pump();
+					check(wakes == opened + 1, "idle-whiteboard-stroke-does-not-wake-host");
+					routed->Freeze();
+					pump();
+					check(routed->Unregister(), "retire-drawing-refresh-whiteboard-input");
+				}
+			}
+			else check(false, "drawing-refresh-starts-whiteboard-interaction-owner");
+			scene.Set(WorkspaceScene::Desktop);
+			SetWhiteboardActive(false);
+		}
 		{
 			struct Probe
 			{
@@ -9188,9 +9274,7 @@ namespace
 			// 另一指落笔时允许已捕获的控件手势完成，避免把画布接触变成滑块的取消。
 			const bool closePanels = canvasContactStarted && !trackingHold &&
 				!state.drawAttributeBar.thicknessSliderCapture && !state.drawAttributeBar.colorPickerPointerCapture &&
-				!owner_->colorPicker.colorPickerPointerPressed &&
-				(state.drawAttribute || state.geometryAttribute || state.eraserAttribute ||
-					state.recallAttribute || state.moreExpanded || state.drawAttributeBar.colorPickerOpen);
+				!owner_->colorPicker.colorPickerPointerPressed && HasAuxiliaryPanelsToClose(*owner_);
 			const auto revision = hostedBarInputsRevision.load(std::memory_order_acquire);
 			if (publishFrames_ && (inputChanged || closePanels || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
 			{
@@ -9556,11 +9640,13 @@ void BarUISetClass::HandleCanvasDrawingActivity(HWND hWnd, bool started)
 	if (startSerial == interaction->BarCanvasDrawingHandledStartSerial) return;
 	interaction->BarCanvasDrawingHandledStartSerial = startSerial;
 
-	// 落笔后 Redo 不可用：先清锁存，再收起浮窗，避免收起路径又收成 2×1。
-	ClearRecallForDrawing();
-	// UI3 落笔时固定收起次级面板；主栏本身保持用户当前的展开状态。
-	CollapseAuxiliaryPanels(true);
-	UpdateRendering(false);
+	const bool panelsNeedClosing = HasAuxiliaryPanelsToClose(*this);
+	// 先抑制撤回浮窗，再清理次级面板和捕获。
+	const bool recallChanged = ClearRecallForDrawing();
+	if (panelsNeedClosing)
+		CollapseAuxiliaryPanels(true);
+	if (panelsNeedClosing || recallChanged)
+		UpdateRendering(false);
 
 	// 即使光标仍在 Bar/PageControl 内也先休眠，并等待真实离开后再允许激活。
 	SuspendBorderCursorTracking(hWnd, true);
@@ -9590,6 +9676,8 @@ void BarUISetClass::SuspendBorderCursorTracking(HWND hWnd, bool waitForMouseLeav
 			|| borderCursorLightNearVisibleRegion;
 		borderCursorTrackingState = BarBorderCursorTrackingStateEnum::Dormant;
 		borderCursorGraceDeadlineTick = 0;
+		// 邻近状态也随休眠清掉，后续落笔不会再为同一个已熄灭光源请求刷新。
+		borderCursorLightNearVisibleRegion = false;
 		borderCursorActivationBlockedUntilLeave = blockActivationUntilLeave;
 	}
 	SetBorderCursorRawInputEnabled(hWnd, false);

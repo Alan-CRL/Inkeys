@@ -2066,17 +2066,22 @@ void BarUISetClass::NoteRecallPopupDismissed()
 	UpdateRendering(false);
 }
 
-void BarUISetClass::ClearRecallForDrawing()
+bool BarUISetClass::ClearRecallForDrawing()
 {
+	bool changed = false;
 	{
 		std::scoped_lock lock(recallChromeMutex);
+		const auto oldAvailability = recallChrome.availability;
 		RefreshRecallAvailabilityLocked(*this);
-		// 落笔只关掉浮窗。3 秒按住还在时，大按钮保持到计时结束。
+		// 落笔只关掉浮窗。3 秒保护期继续，大按钮保持到计时结束。
+		changed = oldAvailability.canUndo != recallChrome.availability.canUndo
+			|| oldAvailability.canRedo != recallChrome.availability.canRedo
+			|| Inkeys::UI::Bar::ResolveRecallChrome(recallChrome,
+				IsCompactSelectionBar(*this), IsCompactSizeBar(*this)).popupOpen;
 		recallChrome = Inkeys::UI::Bar::ApplyRecallChromeEvent(
 			recallChrome, Inkeys::UI::Bar::RecallChromeEvent::SuppressPopup);
 	}
-	recallAttribute.ResetPointerFeedback();
-	UpdateRendering(false);
+	return recallAttribute.ResetPointerFeedback() || changed;
 }
 
 void BarUISetClass::SettleRecallChromeForWorkspace()

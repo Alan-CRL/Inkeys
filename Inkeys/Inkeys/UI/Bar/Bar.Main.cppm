@@ -1474,7 +1474,7 @@ public:
 	void NoteRecallPopupRedo();
 	bool ActivateRecallPopupCommand();
 	void NoteRecallPopupDismissed();
-	void ClearRecallForDrawing();
+	bool ClearRecallForDrawing();
 	void SettleRecallChromeForWorkspace();
 	bool AdvanceRecallChromeIdle(double dtSeconds);
 	Inkeys::UI::Bar::RecallChromeView RecallChromeView();
