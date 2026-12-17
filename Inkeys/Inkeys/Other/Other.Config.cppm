@@ -417,18 +417,14 @@ inline ConfigSequence<BarFixedButtonLayoutEntry> MakeDefaultFixedButtonsA1()
 
 export namespace Inkeys::ConfigDetail
 {
-	[[nodiscard]] constexpr bool HasReadyTouchDevice(int digitizerStatus) noexcept
-	{
-		return (digitizerStatus & NID_READY)
-			&& (digitizerStatus & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH));
-	}
-
-	[[nodiscard]] constexpr bool ResolveDefaultLargeScreenDevice(int digitizerStatus,
+	[[nodiscard]] constexpr bool ResolveDefaultLargeScreenDevice(bool primaryHasTouch,
 		bool physicalSizeAvailable, int widthCm, int heightCm) noexcept
 	{
-		// 沿用设备缺省判定：可用触控且尺寸未知或面积达到 1200cm² 时视为大屏。
-		return HasReadyTouchDevice(digitizerStatus) && (!physicalSizeAvailable
-			|| static_cast<long long>(widthCm) * heightCm >= 1200);
+		// 将 35 英寸 16:9 对角线换算为面积；尺寸未知时仍要求主屏有触摸映射。
+		constexpr double diagonalCm = 35.0 * 2.54;
+		constexpr double referenceAreaCm2 = diagonalCm * diagonalCm * 16 * 9 / (16 * 16 + 9 * 9);
+		return primaryHasTouch && (!physicalSizeAvailable
+			|| static_cast<double>(widthCm) * heightCm > referenceAreaCm2);
 	}
 
 	// 启动时冻结硬件缺省；schema 只读缓存，不能触发硬件枚举或读取用户 PaintDevice。

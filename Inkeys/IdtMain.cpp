@@ -3385,18 +3385,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	}
 	const bool startupPreviewSmokeRequested =
 		!startupPreviewSmokePath.empty();
-	// Mini 和正式配置共用同一次设备缺省；触控设备提前复用正式显示枚举，避免猜测物理尺寸。
+	// Mini 和正式配置共用同一次设备缺省；主屏有触摸映射时提前复用正式显示枚举。
 	const bool startupDpiAwarenessReady = EnsureProcessDpiAwareness();
-	const int startupDigitizerStatus = GetSystemMetrics(SM_DIGITIZER);
-	const bool displayInitializedBeforeMini = startupDpiAwarenessReady
-		&& Inkeys::ConfigDetail::HasReadyTouchDevice(startupDigitizerStatus);
+	const HMONITOR startupTouchMonitor = Inkeys::Display::QueryPrimaryTouchMonitor();
+	const bool displayInitializedBeforeMini = startupDpiAwarenessReady && startupTouchMonitor;
 	const bool earlyDisplayInitializeSucceeded = !displayInitializedBeforeMini
 		|| Inkeys::Display::Initialize();
 	const bool defaultLargeScreenDevice = [&]
 	{
 		const auto snapshot = displayInitializedBeforeMini ? Inkeys::Display::GetSnapshot() : nullptr;
 		const auto* monitor = snapshot ? snapshot->Primary() : nullptr;
-		return Inkeys::ConfigDetail::ResolveDefaultLargeScreenDevice(startupDigitizerStatus,
+		// 两次查询之间若主屏已切换，不能拿旧主屏的触摸映射配新主屏的面积。
+		const bool primaryHasTouch = startupTouchMonitor
+			&& (!monitor || monitor->handle == startupTouchMonitor);
+		return Inkeys::ConfigDetail::ResolveDefaultLargeScreenDevice(primaryHasTouch,
 			monitor && monitor->physicalSize.available,
 			monitor ? monitor->physicalSize.widthCm : 0,
 			monitor ? monitor->physicalSize.heightCm : 0);

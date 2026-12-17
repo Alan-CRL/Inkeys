@@ -1187,27 +1187,25 @@ int RunConfigMetadataTests()
 	using Inkeys::ConfigDetail::ResolveDefaultLargeScreenDevice;
 	struct DeviceDefaultCase final
 	{
-		int digitizerStatus;
+		bool primaryHasTouch;
 		bool sizeAvailable;
 		int widthCm;
 		int heightCm;
 		bool largeScreen;
 	};
 	const DeviceDefaultCase deviceCases[] = {
-		{ 0, false, 0, 0, false },
-		{ NID_READY, false, 0, 0, false },
-		{ NID_INTEGRATED_TOUCH, true, 100, 100, false },
-		{ NID_READY | NID_INTEGRATED_PEN, false, 0, 0, false },
-		{ NID_READY | NID_INTEGRATED_TOUCH, false, 0, 0, true },
-		{ NID_READY | NID_EXTERNAL_TOUCH, false, 0, 0, true },
-		{ NID_READY | NID_INTEGRATED_TOUCH, true, 20, 59, false },
-		{ NID_READY | NID_INTEGRATED_TOUCH, true, 20, 60, true },
-		{ NID_READY | NID_EXTERNAL_TOUCH, true, 20, 61, true },
+		{ false, false, 0, 0, false },
+		{ false, true, 100, 60, false },
+		{ true, false, 0, 0, true },
+		{ true, true, 47, 30, false },
+		{ true, true, 77, 43, false },
+		{ true, true, 77, 44, true },
+		{ true, true, 44, 77, true },
 	};
 	for (const auto& test : deviceCases)
-		check(ResolveDefaultLargeScreenDevice(test.digitizerStatus, test.sizeAvailable,
+		check(ResolveDefaultLargeScreenDevice(test.primaryHasTouch, test.sizeAvailable,
 			test.widthCm, test.heightCm) == test.largeScreen,
-			"production startup classifier retains touch readiness, unknown size and inclusive area threshold");
+			"startup classifier requires primary touch and applies the 35-inch area threshold when known");
 	for (const bool defaultLargeScreen : { false, true })
 	{
 		// 大屏设备默认任务栏基础量 1，其余设备默认关闭 0（用户 2026-12-09 恢复按设备区分）。

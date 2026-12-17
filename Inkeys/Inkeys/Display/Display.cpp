@@ -15,6 +15,7 @@
 #include <memory>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -1445,6 +1446,34 @@ namespace Inkeys::Display
 		const bool hasInformation = monitor && GetMonitorInfoW(monitor, &information);
 		// 与后续 Display 枚举共用动态 Shcore/GDI 回退，保留 Win7 加载边界。
 		return QueryMonitorDpi(monitor, hasInformation ? information.szDevice : nullptr).first;
+	}
+
+	HMONITOR QueryPrimaryTouchMonitor() noexcept
+	{
+		const HMONITOR primary = MonitorFromPoint(POINT{}, MONITOR_DEFAULTTOPRIMARY);
+		if (!primary) return nullptr;
+
+		// 动态加载以兼容 Win7；整机触摸状态无法确认主屏的映射。
+		const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+		if (!user32) return nullptr;
+		const auto getPointerDevices = reinterpret_cast<decltype(&GetPointerDevices)>(
+			GetProcAddress(user32, "GetPointerDevices"));
+		UINT32 count = 0;
+		if (!getPointerDevices || !getPointerDevices(&count, nullptr) || count == 0)
+			return nullptr;
+
+		const UINT32 capacity = count;
+		const std::unique_ptr<POINTER_DEVICE_INFO[]> devices(
+			new (std::nothrow) POINTER_DEVICE_INFO[capacity]);
+		if (!devices || !getPointerDevices(&count, devices.get()) || count > capacity)
+			return nullptr;
+		for (UINT32 index = 0; index < count; ++index)
+		{
+			const auto& device = devices[index];
+			if (device.pointerDeviceType == POINTER_DEVICE_TYPE_TOUCH && device.monitor == primary)
+				return primary;
+		}
+		return nullptr;
 	}
 
 	bool Initialize()
