@@ -1645,9 +1645,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "自訂主欄佈局",
+      "SuperTop": "超級置頂",
+      "Device": "書寫裝置",
+      "Performance": "繪圖效能",
+      "Position": "主欄位置",
+      "Collapse": "自動收起主欄",
+      "Cache": "畫布快取",
+      "Animation": "動畫速度",
+      "Section": "相關設定",
+      "EditBar": "調整主欄按鈕",
+      "EditHelp": "拖動主欄上的按鈕即可調整次序。將可移除的按鈕拖到刪除區，放手即可刪除。"
+    },
     "Component":
     {
-      "N": "元件",
+      "N": "元件和預設集",
       "SoftwareSection": "軟件",
       "SystemSection": "系統",
       "KeyboardSection": "模擬鍵盤",

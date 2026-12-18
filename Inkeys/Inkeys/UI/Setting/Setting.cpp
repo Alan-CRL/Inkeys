@@ -124,9 +124,17 @@ namespace
 	// 控件与索引从同一声明读取稳定标识和原始标题键。
 	namespace SettingRows
 	{
-		struct Row { const char* id; const char* title; const char* description; };
+		struct Row
+		{
+			const char* id;
+			const char* title;
+			const char* description;
+			Design::NavigationDestination destination;
+			Design::DrawingSubpage drawing;
+		};
 #define SEARCH_NAMED(name, id, page, section, detail, title, description, options, parent) \
-		constexpr Row name{ id, title, description };
+		constexpr Row name{ id, title, description, { Design::PageId::page, Design::Section::section }, Design::DrawingSubpage::detail };
+#include "Setting.Search.Pages.def"
 #include "Setting.Search.def"
 #undef SEARCH_NAMED
 		static_assert(std::string_view(SettingRows::ComponentClassislandClassswap.id) == Inkeys::BarComponentId::ClassislandClassswap);
@@ -141,6 +149,39 @@ namespace
 		static_assert(std::string_view(SettingRows::ComponentTaskmgr.id) == Inkeys::BarComponentId::Taskmgr);
 		static_assert(std::string_view(SettingRows::ComponentExplorer.id) == Inkeys::BarComponentId::Explorer);
 		static_assert(std::string_view(SettingRows::ComponentUserDivider.id) == Inkeys::BarButtonId::UserDivider);
+
+		SettingSearch::Target RelatedTarget(Design::RelatedSetting related)
+		{
+			using Link = Design::RelatedSetting;
+			using Target = SettingSearch::Target;
+			// 复用真实编辑行的声明，关联入口本身不进入搜索索引。
+			auto row = [](const Row& item) {
+				return Target{ Target::Kind::Row, item.destination, item.drawing, item.id };
+			};
+			switch (related)
+			{
+			case Link::Layout: return { Target::Kind::Page, { Design::PageId::Components } };
+			case Link::SuperTop:
+			{
+				Target target{ Target::Kind::Page, SuperTop.destination };
+				target.builtin = Target::Builtin::SuperTop;
+				return target;
+			}
+			case Link::Device: return row(PaintDevice);
+			case Link::Performance: return row(CanvasFrameRate);
+			case Link::Position: return row(StartupPlacement);
+			case Link::Collapse:
+			{
+				static constexpr std::array group{ CollapseDrawing.id, CollapseErasing.id, CollapseDragging.id, CollapseOutsideClick.id };
+				auto target = row(CollapseDrawing);
+				target.group = group;
+				return target;
+			}
+			case Link::Cache: return row(CacheTier);
+			case Link::Animation: return row(AnimationRate);
+			default: return {};
+			}
+		}
 	}
 }
 
@@ -3706,6 +3747,29 @@ SettingSessionCoroutine RunSettingSession()
 					tabThirdParty // 第三方插件的详情子页，具体是哪个插件见 settingThirdPartyPlugin
 				};
 
+				auto applyTarget = [&](const SettingSearch::Target& target)
+				{
+					navigationState.DismissOverlay();
+					navigateTo(target.destination);
+					if (target.destination.page == Design::PageId::Draw)
+					{
+						eraserShapeReturn = Design::DrawingSubpage::Overview;
+						Design::NavigateDrawingSubpage(navigationState, drawingSubpage, target.drawing);
+					}
+					if (target.destination.page == Design::PageId::Plugins)
+					{
+						settingThirdPartyPlugin = target.plugin;
+						using Builtin = SettingSearch::Target::Builtin;
+						switch (target.builtin)
+						{
+						case Builtin::Ppt: settingPlugInTab = tabPlug2; break;
+						case Builtin::SuperTop: settingPlugInTab = tabSuperTop; break;
+						case Builtin::Ddb: settingPlugInTab = tabPlugDDB; break;
+						default: settingPlugInTab = target.plugin.empty() ? tabPlug1 : tabThirdParty; break;
+						}
+					}
+					if (target.componentGroup >= 0) componentLibraryTab = target.componentGroup;
+				};
 				// 子页路由键：绘制页叠加详情层（高位为子页，低 4 位为详情）；插件沿用自己的标签页；其余页取导航子页。
 				const auto currentSubpage = [&]() {
 					return settingTab == settingTabEnum::tab4 ? settingPlugInTab
@@ -3829,29 +3893,7 @@ SettingSessionCoroutine RunSettingSession()
 							search.conditions.startupPreview = Experimental.Inkeys3.StartupPreviewPreferenceState.ConfiguredEnabled();
 							Design::BindTextFonts(ImFontDesignMain, ImFontDesignStrong);
 							if (search.Draw(focus) && search.pending.kind != SettingSearch::Target::Kind::Sidebar)
-							{
-								navigationState.DismissOverlay();
-								const auto& target = search.pending;
-								navigateTo(target.destination);
-								if (target.destination.page == Design::PageId::Draw)
-								{
-									eraserShapeReturn = Design::DrawingSubpage::Overview;
-									Design::NavigateDrawingSubpage(navigationState, drawingSubpage, target.drawing);
-								}
-								if (target.destination.page == Design::PageId::Plugins)
-								{
-									settingThirdPartyPlugin = target.plugin;
-									using Builtin = SettingSearch::Target::Builtin;
-									switch (target.builtin)
-									{
-									case Builtin::Ppt: settingPlugInTab = tabPlug2; break;
-									case Builtin::SuperTop: settingPlugInTab = tabSuperTop; break;
-									case Builtin::Ddb: settingPlugInTab = tabPlugDDB; break;
-									default: settingPlugInTab = target.plugin.empty() ? tabPlug1 : tabThirdParty; break;
-									}
-								}
-								if (target.componentGroup >= 0) componentLibraryTab = target.componentGroup;
-							}
+								applyTarget(search.pending);
 							Design::BindTextFonts(ImFontMain, ImFontStrong);
 						}
 
@@ -4045,6 +4087,8 @@ SettingSessionCoroutine RunSettingSession()
 					else
 					{
 						searchRow = { target.row.c_str(), contentWindow, search.reveal };
+						searchRow.group = target.group;
+						searchRow.highlightUntil = search.highlightUntil;
 						Design::SetRowLocator(&searchRow);
 					}
 				}
@@ -4064,6 +4108,7 @@ SettingSessionCoroutine RunSettingSession()
 				if ((contentPage != settingTabEnum::tab3 || drawingSubpage != Design::DrawingSubpage::Cursor) &&
 					cursorOpacitySavePending.exchange(false))
 					QueueConfigWrite();
+				auto related = Design::RelatedSetting::None;
 				static const auto inputOsVersion = GetWindowsVersion();
 				switch (contentPage)
 				{
@@ -4575,6 +4620,7 @@ SettingSessionCoroutine RunSettingSession()
 					draft.logRetention = logRetentionDraft;
 					draft.logMaxSize = logMaxSizeDraft;
 					const auto events = Inkeys::UI::Setting::Design::RenderGeneral(draft, destination);
+					related = events.related;
 					// 放映场景：主栏进入放映的行为由 RenderGeneral 渲染，PPT 演示助手的控件设置沿用原写回与通知。
 					if (destination.section == Design::Section::WindowPresentationScene)
 					{
@@ -5664,6 +5710,14 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 						}
 					}
+					Design::SectionHeader(IA(I18nKey.SettingsUI.Related.Section).c_str());
+					if (effectsPage)
+					{
+						if (Design::NavigationRow("##related-performance", IA(I18nKey.SettingsUI.Related.Performance).c_str(), nullptr, "\ued9b"))
+							related = Design::RelatedSetting::Performance;
+					}
+					else if (Design::NavigationRow("##related-device", IA(I18nKey.SettingsUI.Related.Device).c_str(), nullptr, "\uec8d"))
+						related = Design::RelatedSetting::Device;
 					break;
 				}
 
@@ -6567,6 +6621,9 @@ SettingSessionCoroutine RunSettingSession()
 						SyncDraw3State();
 						QueueConfigWrite();
 					}
+					Design::SectionHeader(IA(I18nKey.SettingsUI.Related.Section).c_str());
+					if (Design::NavigationRow("##related-cache", IA(I18nKey.SettingsUI.Related.Cache).c_str(), nullptr, "\uf4f8"))
+						related = Design::RelatedSetting::Cache;
 					break;
 				}
 				case settingTabEnum::tabExperimental:
@@ -6574,13 +6631,13 @@ SettingSessionCoroutine RunSettingSession()
 					Design::PageHeader(IA(I18nKey.SettingsUI.Experimental.N).c_str());
 					Design::SectionHeader("Inkeys3");
 
-					// 仅迁移入口：沿用动画开关、实时预览与松手/离页保存，不改配置键。
+					// 仅在实际拖动或键盘调整后取整，直达本页不应改写既有精度。
 					bool animationRateActive = false;
-					if (Experimental.Inkeys3.AnimationEnable)
-					{
+					if (Experimental.Inkeys3.AnimationEnable &&
 						Design::SliderRow(SettingRows::AnimationRate.id, IA(SettingRows::AnimationRate.title).c_str(),
 							IA(SettingRows::AnimationRate.description).c_str(), "\ue9e0", Experimental.Inkeys3.AnimationSpeedRate,
-							0.1F, 5.0F, animationRateActive, "%.1fx");
+							0.1F, 5.0F, animationRateActive, "%.1fx"))
+					{
 						auto& rate = Experimental.Inkeys3.AnimationSpeedRate;
 						rate = round(rate * 10.0F) / 10.0F;
 						if (fabs(rate - static_cast<float>(Inkeys::config.Experimental.Inkeys3.UI3.Animation.SpeedRate.load())) > 0.0001F)
@@ -6883,6 +6940,15 @@ SettingSessionCoroutine RunSettingSession()
 					search.reveal = false;
 					search.highlightUntil = ImGui::GetTime() + 1.5;
 				}
+				// 等本帧业务写回与旧定位结束再切换，避免旧页消费新请求或保留旧行的字符串指针。
+				if (related != Design::RelatedSetting::None && !holdingPage)
+				{
+					auto target = SettingRows::RelatedTarget(related);
+					applyTarget(target);
+					// 纯页面沿用该页记忆的滚动位置，只有搜索页面结果会要求回到顶部。
+					if (target.kind == SettingSearch::Target::Kind::Page) search.ClearTarget();
+					else search.SetTarget(std::move(target));
+				}
 				// 只淡出当前实际旧页内容，正文底色保持稳定；轨道透明度已在Begin中组合一次。
 				if (holdingPage) Design::ApplyContentAlpha(ImGui::GetCurrentWindow(), pageTransition.Opacity());
 				ImGui::EndChild();
@@ -6946,6 +7012,7 @@ SettingSessionCoroutine RunSettingSession()
 				Inkeys::UI::Setting::Design::BindTextFonts(ImFontMain, ImFontStrong);
 				if (navigationAction.kind == Design::NavigationActionKind::Navigate)
 				{
+					search.ClearTarget();
 					navigateTo(navigationAction.destination);
 					if (settingTab == settingTabEnum::tab4) settingPlugInTab = settingPlugInTabEnum::tabPlug1;
 					if (settingTab == settingTabEnum::tab3)

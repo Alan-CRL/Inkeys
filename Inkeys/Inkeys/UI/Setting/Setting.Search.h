@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <future>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,7 @@ namespace Inkeys::UI::Setting::Search
 		std::string plugin;
 		enum class Builtin { None, Ppt, SuperTop, Ddb } builtin = Builtin::None;
 		int componentGroup = -1;
+		std::span<const char* const> group{}; // 仅引用静态声明的整组行 ID。
 	};
 
 	struct Entry
@@ -72,6 +74,7 @@ namespace Inkeys::UI::Setting::Search
 		bool Refresh();
 		void ReadEraserConditions();
 		bool PreparePluginNavigation(const Target& target);
+		void SetTarget(Target target);
 		void ClearTarget();
 	};
 }

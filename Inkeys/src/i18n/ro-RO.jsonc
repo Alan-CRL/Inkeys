@@ -1645,9 +1645,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Personalizați aspectul barei principale",
+      "SuperTop": "SuperTop",
+      "Device": "Dispozitiv de scriere",
+      "Performance": "Performanță la desenare",
+      "Position": "Poziția barei principale",
+      "Collapse": "Restrângerea automată a barei principale",
+      "Cache": "Memoria cache a pânzei",
+      "Animation": "Viteza animațiilor",
+      "Section": "Setări asociate",
+      "EditBar": "Editați bara principală",
+      "EditHelp": "Glisați butoanele de pe bara principală pentru a le reordona. Dacă un buton poate fi șters, glisați-l în zona de ștergere și eliberați-l acolo."
+    },
     "Component":
     {
-      "N": "Componente",
+      "N": "Componente și presetări",
       "SoftwareSection": "Aplicații",
       "SystemSection": "Sistem",
       "KeyboardSection": "Simulare tastatură",

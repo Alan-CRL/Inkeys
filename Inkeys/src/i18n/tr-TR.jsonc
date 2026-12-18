@@ -1645,9 +1645,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Ana çubuk düzenini özelleştir",
+      "SuperTop": "SuperTop",
+      "Device": "Yazma aygıtı",
+      "Performance": "Çizim performansı",
+      "Position": "Ana çubuğun konumu",
+      "Collapse": "Ana çubuğu otomatik daralt",
+      "Cache": "Tuval önbelleği",
+      "Animation": "Animasyon hızı",
+      "Section": "İlgili ayarlar",
+      "EditBar": "Ana çubuğu düzenle",
+      "EditHelp": "Sıralarını değiştirmek için ana çubuktaki düğmeleri sürükleyin. Kaldırılabilen bir düğmeyi silmek için silme alanına sürükleyip bırakın."
+    },
     "Component":
     {
-      "N": "Bileşenler",
+      "N": "Bileşenler ve ön ayarlar",
       "SoftwareSection": "Uygulamalar",
       "SystemSection": "Sistem",
       "KeyboardSection": "Klavye benzetimi",

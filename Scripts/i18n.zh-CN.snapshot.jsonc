@@ -1645,9 +1645,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "自定义主栏布局",
+      "SuperTop": "超级置顶",
+      "Device": "书写设备",
+      "Performance": "绘制性能",
+      "Position": "主栏位置",
+      "Collapse": "主栏自动收起",
+      "Cache": "画布缓存",
+      "Animation": "动画速度",
+      "Section": "相关设置",
+      "EditBar": "交互调整主栏",
+      "EditHelp": "拖动主栏上的按钮可以调整顺序。把可移除的按钮拖到删除区，松开即可删除。"
+    },
     "Component":
     {
-      "N": "组件",
+      "N": "组件和预设",
       "SoftwareSection": "软件",
       "SystemSection": "系统",
       "KeyboardSection": "键盘模拟",

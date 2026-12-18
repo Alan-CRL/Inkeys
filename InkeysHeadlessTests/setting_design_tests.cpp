@@ -4776,6 +4776,27 @@ namespace
 		};
 		ImGuiWindow* host = nullptr;
 		int modeChanges = 0, entryAnimationChanges = 0, multipleInstanceChanges = 0, startupEffectChanges = 0; std::array<int, 6> shortcutChanges{};
+		// 小视口下整组放不下，仅在最后一个目标提交时对齐第一项。
+		auto checkGroupAnchor = [&](ImGuiWindow* window)
+		{
+			Design::RowLocator group;
+			static constexpr const char* ids[]{ "first", "last" };
+			group.group = ids;
+			group.id = ids[0];
+			group.scroll = window;
+			group.reveal = true;
+			const float end = window->InnerRect.GetHeight() + 100.0F;
+			Design::SetRowLocator(&group);
+			Design::LocateRow("first", { 10, 40 }, { 120, 90 });
+			Design::LocateRow("unrelated", { 10, 100 }, { 120, 150 });
+			checks.Expect(!group.found && group.matched == 1 && window->ScrollTarget.y == FLT_MAX,
+				"group navigation waits for all requested rows and skips unrelated rows");
+			Design::LocateRow("last", { 10, end }, { 120, end + 50 });
+			Design::SetRowLocator(nullptr);
+			checks.Expect(group.found && group.matched == 2 && Near(window->ScrollTargetCenterRatio.y, 0.0F)
+				&& Near(window->ScrollTarget.y, 40.0F), "oversized related group scrolls to its first row");
+			window->ScrollTarget.y = FLT_MAX;
+		};
 		checks.Expect(!draft.allowMultipleInstances, "multiple-instance preference is disabled in the initial general draft");
 		auto draw = [&](Design::NavigationDestination destination, ImVec2 mouse, bool down)
 		{
@@ -4785,14 +4806,31 @@ namespace
 				| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
 			host = ImGui::GetCurrentWindow();
 			ImFluent::PushFont(ImFluentTextStyle_Body); ImGui::PushID(static_cast<int>(destination.section));
+			if (!host->WasActive) checkGroupAnchor(host);
 			Design::RowLocator locator;
 			if (destination.section == Design::Section::AppearanceStyle) locator.id = "bar-background-opacity";
 			if (destination.section == Design::Section::Basic) locator.id = "crash-recover-ink";
 			if (destination == keysPage) locator.id = "5/##启用固定快捷键";
+			// 用实际窗口行为页检查组定位，确保前面的置顶行不会被选中。
+			static constexpr const char* collapseIds[]{ "绘制自动收起", "擦除自动收起", "拖动自动收起", "栏外点击自动收起" };
+			if (destination.section == Design::Section::WindowBehavior)
+			{
+				locator.id = collapseIds[0];
+				locator.group = collapseIds;
+				locator.scroll = host;
+				locator.reveal = true;
+			}
 			if (locator.id) Design::SetRowLocator(&locator);
 			Frame frame; frame.events = Design::RenderGeneral(draft, destination);
 			Design::SetRowLocator(nullptr);
 			if (locator.id) checks.Expect(locator.found, "search locates rows on the actual settings page without an edit");
+			if (!locator.group.empty())
+			{
+				checks.Expect(locator.matched == 4 && locator.bottom > locator.top + 120 * scale
+					&& Near(host->ScrollTargetCenterRatio.y, 0.5F),
+					"auto-collapse navigation centers the four real controls together");
+				host->ScrollTarget.y = FLT_MAX;
+			}
 			frame.lastItem = { ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
 				ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y };
 			frame.height = ImGui::GetCursorPosY();

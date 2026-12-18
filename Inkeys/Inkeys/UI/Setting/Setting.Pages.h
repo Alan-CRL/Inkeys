@@ -419,8 +419,11 @@ namespace Inkeys::UI::Setting::Design
 		bool crashRecoverInk = true;
 	};
 
+	enum class RelatedSetting { None, Layout, SuperTop, Device, Performance, Position, Collapse, Cache, Animation };
+
 	struct GeneralEvents
 	{
+		RelatedSetting related = RelatedSetting::None;
 		bool startupChanged = false;
 		bool createShortcut = false;
 		bool desktopNamePresetChanged = false, desktopNameCommitted = false;

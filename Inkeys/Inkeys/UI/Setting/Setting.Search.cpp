@@ -409,6 +409,13 @@ namespace Inkeys::UI::Setting::Search
 		language = revision;
 	}
 
+	void State::SetTarget(Target target)
+	{
+		pending = std::move(target);
+		reveal = pending.kind == Target::Kind::Row && !pending.row.empty();
+		highlightUntil = ImGui::GetTime() + 1.5;
+	}
+
 	void State::ClearTarget()
 	{
 		pending = {};
@@ -424,16 +431,14 @@ namespace Inkeys::UI::Setting::Search
 		if (picked < 0 || static_cast<size_t>(picked) >= visible.size() || language != I18n::revision()) return false;
 		const auto& entry = entries[visible[picked]];
 		if (!entry.target.plugin.empty() && !PreparePluginNavigation(entry.target)) return false;
-		ClearTarget();
-		pending = entry.target;
-		highlightUntil = ImGui::GetTime() + 1.5;
+		auto target = entry.target;
 		if (const auto* parent = Parent(entry, conditions))
 		{
-			pending.destination = parent->destination;
-			pending.drawing = parent->drawing;
-			pending.row = parent->id;
+			target.destination = parent->destination;
+			target.drawing = parent->drawing;
+			target.row = parent->id;
 		}
-		reveal = pending.kind == Target::Kind::Row && !pending.row.empty();
+		SetTarget(std::move(target));
 		return true;
 	}
 }

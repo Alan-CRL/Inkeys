@@ -1645,9 +1645,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Customize the main bar layout",
+      "SuperTop": "SuperTop",
+      "Device": "Writing device",
+      "Performance": "Drawing performance",
+      "Position": "Main bar position",
+      "Collapse": "Auto-collapse the main bar",
+      "Cache": "Canvas cache",
+      "Animation": "Animation speed",
+      "Section": "Related settings",
+      "EditBar": "Edit the main bar",
+      "EditHelp": "Drag buttons on the main bar to reorder them. To delete a removable button, drag it to the delete area and let go."
+    },
     "Component":
     {
-      "N": "Components",
+      "N": "Components and presets",
       "SoftwareSection": "Applications",
       "SystemSection": "System",
       "KeyboardSection": "Keyboard simulation",

@@ -1852,6 +1852,9 @@ namespace Inkeys::UI::Setting::Design
 		events.animationChanged = ToggleRow(SearchRows::Animation.id, SearchRows::Animation.Title().c_str(),
 			SearchRows::Animation.Description().c_str(), "\uf605", draft.animation);
 		if (events.animationChanged) ConfigureRowAnimations(0.0F, draft.animation, draft.animationRate);
+		// 实验室的动画速度仅在启用动画时可见，入口与目标共用这一前提。
+		if (draft.animation && NavigationRow("##related-animation", IA(I18nKey.SettingsUI.Related.Animation).c_str(), nullptr, "\ue9e0"))
+			events.related = RelatedSetting::Animation;
 		// 效果选择是加载动画卡片的内联下半区：关闭时随条件动画收起并保留偏好，选择仍由现有配置队列保存。
 		const std::string startupEffectLabel = SearchRows::StartupEffect.Title();
 		const std::vector<std::string> startupEffects{ IA(I18nKey.SettingsUI.Regular.StartUp.StartupEffect.Shimmer),
@@ -1911,7 +1914,15 @@ namespace Inkeys::UI::Setting::Design
 			"\uecd9", draft.iconOrder, layoutOptions[0]);
 		events.expansionDirectionChanged = ComboRow(SearchRows::ExpansionDirection.id, layoutTitles[1].c_str(), nullptr,
 			"\uecd9", draft.expansionDirection, layoutOptions[1]);
+		if (NavigationRow("##related-layout", IA(I18nKey.SettingsUI.Related.Layout).c_str(), nullptr, "\uf56b"))
+			events.related = RelatedSetting::Layout;
 		RenderAppearanceOpacity(draft, events);
+
+		SectionHeader(IA(I18nKey.SettingsUI.Related.Section).c_str());
+		if (NavigationRow("##related-position", IA(I18nKey.SettingsUI.Related.Position).c_str(), nullptr, "\uf4f8"))
+			events.related = RelatedSetting::Position;
+		if (NavigationRow("##related-collapse", IA(I18nKey.SettingsUI.Related.Collapse).c_str(), nullptr, "\uf2a3"))
+			events.related = RelatedSetting::Collapse;
 	}
 
 	static void RenderWindowDesktopScene(GeneralDraft& draft, GeneralEvents& events)
@@ -2016,6 +2027,8 @@ namespace Inkeys::UI::Setting::Design
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_1s), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_3s),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_5s), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_10s),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_30s) });
+		if (NavigationRow("##related-super-top", IA(I18nKey.SettingsUI.Related.SuperTop).c_str(), nullptr, "\uf601"))
+			events.related = RelatedSetting::SuperTop;
 
 		SectionHeader(IA(I18nKey.SettingsUI.Regular.AutoCollapse.N).c_str());
 		constexpr std::array collapseRows{ SearchRows::CollapseDrawing, SearchRows::CollapseErasing,

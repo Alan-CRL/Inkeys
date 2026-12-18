@@ -1160,17 +1160,28 @@ namespace Inkeys::UI::Setting::Design
 	void LocateRow(const char* id, const ImVec2& topLeft, const ImVec2& bottomRight)
 	{
 		auto* locator = activeLocator;
-		if (!locator || locator->found || !id || std::strcmp(locator->id, id) != 0) return;
-		auto* owner = locator->scroll;
-		if (locator->reveal && owner)
-		{
-			// 正文内部的自适应高度子窗口只排版，滚动目标属于外层正文或组件库。
-			const float center = (topLeft.y + bottomRight.y) * 0.5F;
-			ImGui::SetScrollFromPosY(owner, center - owner->Pos.y, 0.5F);
-		}
-		ImGui::GetWindowDrawList()->AddRect(topLeft, bottomRight, ImGui::GetColorU32(GetPalette().accent),
+		if (!locator || locator->found || !id) return;
+		const bool grouped = !locator->group.empty();
+		const char* expected = grouped ? locator->group[locator->matched] : locator->id;
+		if (!expected || std::strcmp(expected, id) != 0) return;
+
+		// 每行在自己的入场动效范围内绘制，搜索与关联入口共用高亮时钟。
+		const float alpha = rowAnimationsEnabled && !locator->reveal && locator->highlightUntil > 0.0
+			? MotionEase(static_cast<float>(locator->highlightUntil - ImGui::GetTime()) / 0.2F) : 1.0F;
+		ImGui::GetWindowDrawList()->AddRect(topLeft, bottomRight, ImGui::GetColorU32(GetPalette().accent, alpha),
 			Pixels(4.0F), 0, Pixels(2.0F));
+
+		if (locator->matched++ == 0) locator->top = topLeft.y;
+		locator->bottom = bottomRight.y;
+		if (grouped && locator->matched < locator->group.size()) return;
 		locator->found = true;
+		auto* owner = locator->scroll;
+		if (!locator->reveal || !owner) return;
+		// 自适应子窗口只排版。最后一行提交后一次定位，避免贴底补偿在下一帧覆盖目标。
+		if (owner == pageMotionOwner && activePageMotion) activePageMotion->pinnedBottom = false;
+		const bool alignTop = grouped && locator->bottom - locator->top > owner->InnerRect.GetHeight();
+		const float anchor = alignTop ? locator->top : (locator->top + locator->bottom) * 0.5F;
+		ImGui::SetScrollFromPosY(owner, anchor - owner->Pos.y, alignTop ? 0.0F : 0.5F);
 	}
 
 	void SettingRow(const char* id, const char* title, const char* description,

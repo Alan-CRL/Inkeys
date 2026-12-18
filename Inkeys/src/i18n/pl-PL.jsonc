@@ -1645,9 +1645,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Dostosuj układ głównego paska",
+      "SuperTop": "SuperTop",
+      "Device": "Urządzenie do pisania",
+      "Performance": "Wydajność rysowania",
+      "Position": "Położenie głównego paska",
+      "Collapse": "Automatyczne zwijanie głównego paska",
+      "Cache": "Pamięć podręczna płótna",
+      "Animation": "Szybkość animacji",
+      "Section": "Powiązane ustawienia",
+      "EditBar": "Edytuj główny pasek",
+      "EditHelp": "Przeciągaj przyciski na głównym pasku, aby zmienić ich kolejność. Jeśli przycisk można usunąć, przeciągnij go do obszaru usuwania i tam upuść."
+    },
     "Component":
     {
-      "N": "Komponenty",
+      "N": "Komponenty i presety",
       "SoftwareSection": "Aplikacje",
       "SystemSection": "System",
       "KeyboardSection": "Symulacja klawiatury",

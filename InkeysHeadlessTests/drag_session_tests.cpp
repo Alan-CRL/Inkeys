@@ -192,5 +192,38 @@ int RunDragSessionTests()
 	const auto narrow = TrashBounds({0, 0, 90, 150}, 130, 170, 36);
 	check(narrow.left == 0 && narrow.right == 90 && narrow.top == 130 && narrow.bottom == 150,
 		"trash fits narrow preview");
+
+	EditHelpState help;
+	help.Update(true, false, false, false);
+	check(help.Open(), "hover opens edit help");
+	help.Update(false, true, false, false);
+	check(help.Open(), "hover can move to the flyout");
+	help.Update(false, false, false, false);
+	check(!help.Open(), "leaving both dismisses hover help");
+	help.Update(true, false, false, false);
+	help.Update(true, false, true, false);
+	help.Update(false, false, false, false);
+	check(help.Open(), "click pins an already visible tip");
+	help.Update(false, false, false, true);
+	check(!help.Open(), "outside press dismisses pinned help");
+	help.Update(false, false, true, false);
+	help.Update(false, false, false, false);
+	check(help.Open(), "touch tap without hover stays open after pointer leaves");
+	help.Update(false, true, false, true);
+	check(!help.Open(), "close button dismisses pinned help");
+	help.Update(true, false, false, false);
+	help.Dismiss(true);
+	help.Update(true, false, false, false);
+	check(!help.Open(), "escape over anchor suppresses immediate reopen");
+	help.Update(false, false, false, false);
+	help.Update(true, false, false, false);
+	check(help.Open(), "hover rearmed on reentry");
+	help.Dismiss(true);
+	help.Update(true, false, true, false);
+	check(help.Open(), "explicit press can reopen help before pointer leaves");
+	help = {};
+	help.Update(false, true, false, false);
+	check(!help.Open(), "drag or page reset discards pinned help");
+
 	return failures;
 }

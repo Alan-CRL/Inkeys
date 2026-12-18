@@ -1645,9 +1645,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Personalizar o layout da barra principal",
+      "SuperTop": "SuperTop",
+      "Device": "Dispositivo de escrita",
+      "Performance": "Desempenho do desenho",
+      "Position": "Posição da barra principal",
+      "Collapse": "Recolher a barra principal automaticamente",
+      "Cache": "Cache da tela",
+      "Animation": "Velocidade das animações",
+      "Section": "Configurações relacionadas",
+      "EditBar": "Editar barra principal",
+      "EditHelp": "Arraste os botões na barra principal para mudar a ordem. Para excluir um botão removível, arraste-o até a área de exclusão e solte-o."
+    },
     "Component":
     {
-      "N": "Componentes",
+      "N": "Componentes e presets",
       "SoftwareSection": "Aplicativos",
       "SystemSection": "Sistema",
       "KeyboardSection": "Simulação de teclado",

@@ -7,6 +7,7 @@
 #include "imfluent/imfluent.h"
 #include <functional>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,11 @@ namespace Inkeys::UI::Setting::Design
 		ImGuiWindow* scroll = nullptr;
 		bool reveal = false;
 		bool found = false;
+		// 按布局顺序提供整组 ID，单行仍用 id。范围和计数只在本帧有效。
+		std::span<const char* const> group{};
+		size_t matched = 0;
+		float top = 0.0F, bottom = 0.0F;
+		double highlightUntil = 0.0;
 	};
 	void SetRowLocator(RowLocator* locator);
 	void LocateRow(const char* id, const ImVec2& topLeft, const ImVec2& bottomRight);
