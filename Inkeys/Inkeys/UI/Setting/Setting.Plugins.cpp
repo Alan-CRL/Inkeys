@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "Setting.Controls.h"
+#include "Setting.Search.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
 #include <windows.h>
@@ -275,7 +276,7 @@ namespace Inkeys::UI::Setting::Plugins
 				cache.view = store.View(pluginId, I18n::locale().codeUtf8);
 				cache.rowIds.clear();
 				for (std::size_t index = 0; index < cache.view.items.size(); ++index)
-					cache.rowIds.push_back("##third-party-setting-" + pluginId + "-" + std::to_string(index));
+					cache.rowIds.push_back("##third-party-setting-" + pluginId + "-" + cache.view.items[index].id);
 			}
 			const Inkeys::Plugin::SettingsView& view = cache.view;
 			// 页签名已经说明这是插件的设置，不再画分节标题。插件没有声明设置项时给一行说明。
@@ -502,7 +503,9 @@ namespace Inkeys::UI::Setting::Plugins
 			const float available = ImGui::GetContentRegionAvail().x;
 			const float width = Design::Pixels(Design::ButtonWidth(label.c_str()));
 			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (std::max)(0.0F, (available - width) * 0.5F));
-			if (Design::AccentButton((label + "###third-party-enable").c_str()) && Host::SetModuleEnabled(true))
+			const bool enable = Design::AccentButton((label + "###third-party-enable").c_str());
+			Design::LocateRow("##third-party-service", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+			if (enable && Host::SetModuleEnabled(true))
 			{
 				queueWrite();
 				restartNeeded = true;
@@ -791,5 +794,75 @@ namespace Inkeys::UI::Setting::Plugins
 	void CancelPackageAction(const std::string& pluginId)
 	{
 		Host::CancelPackageOperation(pluginId);
+	}
+}
+
+namespace Inkeys::UI::Setting::Search
+{
+	namespace PluginHost = Inkeys::Plugin::Host;
+
+	bool Index::PluginsChanged() const
+	{
+		return pluginView != PluginHost::Snapshot()
+			|| settingsRevision != Inkeys::Plugin::GlobalSettingsStore().Revision();
+	}
+
+	void Index::BuildPluginEntries()
+	{
+		using Inkeys::Plugin::GlobalSettingsStore;
+		using Inkeys::Plugin::SettingType;
+		const auto view = PluginHost::Snapshot();
+		pluginView = view;
+		auto& store = GlobalSettingsStore();
+		settingsRevision = store.Revision();
+		if (!view) return;
+		const auto path = IA(I18nKey.SettingsUI.PlugIn.N);
+		for (const auto& item : view->items)
+		{
+			const bool builtin = !item.developer && (item.builtin || item.bundled);
+			if (!builtin && !(view->moduleEnabled && view->scanned && !item.builtin && (!item.bundled || item.developer))) continue;
+			const auto key = Plugins::DetailKey(item);
+			// 同 ID 的开发加载条目与普通条目沿用详情页的优先级。
+			if (Plugins::Find(*view, key) != &item) continue;
+			Entry plugin;
+			plugin.glyph = "\uf133";
+			plugin.target.destination = { Design::PageId::Plugins };
+			plugin.target.plugin = key;
+			const auto name = Plugins::DisplayName(item);
+			Text text;
+			text.title = name;
+			text.landing = true;
+			text.path = path;
+			entries.push_back(plugin);
+			texts.push_back(std::move(text));
+			if (!item.installed || item.builtinIdTaken) continue;
+			const auto local = store.View(item.id, I18n::locale().codeUtf8);
+			if (!local.declared || !local.Valid()) continue;
+			const auto english = store.View(item.id, "en-US");
+			for (const auto& field : local.items)
+			{
+				if (field.id.empty() || field.type == SettingType::Section || field.type == SettingType::Note) continue;
+				Text row;
+				row.title = field.title;
+				row.path = path + " › " + name;
+				if (!field.description.empty()) row.descriptions.push_back(field.description);
+				row.options = field.optionLabels;
+				for (const auto& translation : english.items)
+					if (translation.id == field.id) { row.english = translation.title; break; }
+				plugin.target.row = "##third-party-setting-" + item.id + "-" + field.id;
+				entries.push_back(plugin);
+				texts.push_back(std::move(row));
+			}
+		}
+	}
+
+	bool State::PreparePluginNavigation(const Target& target)
+	{
+		const auto view = PluginHost::Snapshot();
+		if (!view || view != pluginView || !Plugins::Find(*view, target.plugin)) return false;
+		if (!target.row.empty() && settingsRevision != Inkeys::Plugin::GlobalSettingsStore().Revision()) return false;
+		// 同一详情页的属性页签可能仍然处于选中状态。
+		Plugins::detailTab.selected = 0;
+		return true;
 	}
 }

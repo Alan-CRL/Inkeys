@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Opzioni Inkeys",
+    "Search":
+    {
+      "Hint": "Cerca impostazioni",
+      "Empty": "Nessuna impostazione corrispondente",
+      "Requires": "Prima attiva «{0}»"
+    },
     "Design":
     {
       "NavigationTitle": "Impostazioni",
@@ -1691,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Personalizza il layout della barra principale",
+      "SuperTop": "SuperTop",
+      "Device": "Dispositivo di scrittura",
+      "Performance": "Prestazioni di disegno",
+      "Position": "Posizione della barra principale",
+      "Collapse": "Comprimi automaticamente la barra principale",
+      "Cache": "Cache della tela",
+      "Animation": "Velocità delle animazioni",
+      "Section": "Impostazioni correlate",
+      "EditBar": "Modifica la barra principale",
+      "EditHelp": "Trascina i pulsanti sulla barra principale per riordinarli. Per eliminare un pulsante rimovibile, trascinalo nell’area di eliminazione e rilascialo."
+    },
     "Component":
     {
-      "N": "Componenti",
+      "N": "Componenti e preset",
       "SoftwareSection": "Applicazioni",
       "SystemSection": "Sistema",
       "KeyboardSection": "Simulazione tastiera",

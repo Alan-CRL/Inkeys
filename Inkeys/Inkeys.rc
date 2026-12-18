@@ -210,6 +210,9 @@ END
 // JSON
 //
 
+IDR_SETTING_SEARCH_ALIASES JSON                 "src\\setting\\SearchAliases.jsonc"
+IDR_SETTING_SEARCH_SYNONYMS JSON                "src\\setting\\SearchSynonyms.jsonc"
+
 IDR_ZH_CN               JSON                    "src\\i18n\\zh-CN.jsonc"
 
 IDR_EN_US               JSON                    "src\\i18n\\en-US.jsonc"

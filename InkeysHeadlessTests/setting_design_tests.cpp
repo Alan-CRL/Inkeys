@@ -1214,13 +1214,21 @@ namespace
 				ImGui::SetNextWindowSize({ width * scale, 900 * scale });
 				ImGui::Begin("##version-overview-test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
 				const auto origin = ImGui::GetCursorScreenPos();
+				RowLocator locator{ fixture.automated ? "##version-build-details" : "##version-download" };
+				SetRowLocator(&locator);
 				const auto action = RenderVersionOverview(fixture);
+				SetRowLocator(nullptr);
+				checks.Expect(locator.found, "search locates the last available version link");
 				const float next = ImGui::GetCursorScreenPos().y;
 				height = next - origin.y;
 				const auto item = ImGui::GetItemRectMin();
 				link = { item.x + 3 * scale, item.y + 5 * scale };
 				checks.Expect(ImGui::GetItemRectMax().y < next, "version links stay inside the overview");
+				locator = { "##update-actions" };
+				SetRowLocator(&locator);
 				RenderVersionDownload("Downloading", "Check", downloaded, total);
+				SetRowLocator(nullptr);
+				checks.Expect(locator.found, "download progress keeps the update search target");
 				progressHeight = ImGui::GetCursorScreenPos().y - next;
 				ImGui::End();
 				ImGui::Render();
@@ -1394,6 +1402,7 @@ namespace
 				if (!condition) std::cerr << "[HomeFeedback] scale=" << scale << " width=" << width << " dark=" << dark << '\n';
 				checks.Expect(condition, name);
 			};
+			Design::RowLocator searchLocator;
 			auto frame = [&](ImVec2 mouse, bool down) {
 				io.DisplaySize = { (width + 32) * scale, 2600 * scale }; io.DeltaTime = 1.0F / 60;
 				io.AddMousePosEvent(mouse.x, mouse.y); io.AddMouseButtonEvent(0, down);
@@ -1402,8 +1411,10 @@ namespace
 				ImGui::Begin("##home-feedback-fixture", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
 				page = ImGui::GetCurrentWindow();
 				std::pair<HomeAction, FeedbackAction> action{ HomeAction::None, FeedbackAction::None };
+				if (searchLocator.id) Design::SetRowLocator(&searchLocator);
 				if (feedbackPage) action.second = Design::RenderFeedback(qr, 1.25F, github);
 				else action.first = Design::RenderHome({ 0, 1, "REMOVED_VERSION_LINK", 0, qr, 1.25F });
+				Design::SetRowLocator(nullptr);
 				common = author = nullptr;
 				for (auto* candidate : GImGui->Windows) if (candidate->Active)
 				{
@@ -1449,6 +1460,21 @@ namespace
 				}
 				return action;
 			};
+			// 从搜索选中链接只定位，不能打开网页、发邮件或触发复制。
+			if (!dark && width == 360.0F && scale == 1.0F)
+			{
+				for (const char* id : { "##home-star", "##home-repositories", "##home-license", "##home-terms",
+					"##home-website", "##home-bilibili", "##feedback-issues", "##feedback-questionnaire",
+					"##feedback-qr", "##feedback-community", "##feedback-contact", "##feedback-author-qq" })
+				{
+					feedbackPage = std::string_view(id).starts_with("##feedback");
+					searchLocator = { id };
+					const auto actions = frame(outside, false);
+					expect(searchLocator.found && actions.first == HomeAction::None && actions.second == FeedbackAction::None, id);
+				}
+				feedbackPage = false;
+				searchLocator = {};
+			}
 			// 用真实导航登记获得 item 矩形，再点击；不复制主页各区块的高度/坐标公式。
 			auto focusRect = [&](ImGuiWindow* window, ImGuiID id) {
 				if (!window) { expect(false, "actual Home content child exists"); return ImRect{}; }
@@ -1984,6 +2010,256 @@ namespace
 			}
 		}
 		io.DisplaySize = previousSize; io.DeltaTime = previousDelta; io.ConfigMemoryCompactTimer = previousTimer;
+	}
+
+	void CheckAutoSuggestBox(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale)
+	{
+		Design::BindTextFonts(regular, strong);
+		ImFluent::SetIconFont(icons);
+		Design::ApplyPalette(false);
+		auto& io = ImGui::GetIO();
+		const auto size = io.DisplaySize;
+		const auto flags = io.ConfigFlags;
+		const bool trickle = io.ConfigInputTrickleEventQueue;
+		io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+		io.ConfigInputTrickleEventQueue = false;
+		io.DisplaySize = { 720 * scale, 390 * scale };
+		struct Sample
+		{
+			std::string observed;
+			std::string longText = "栏A目##" + std::string(100, 'W') + "测试";
+			// 标题跳过 A 和 ##，末段跨过省略位置。副标题只命中“栏A”。
+			const int ranges[6]{ 0, 3, 4, 7, 9, static_cast<int>(longText.size()) };
+			bool highlight = false;
+			const char* targetKey = "plugin.first";
+			int count = 2;
+		} sample;
+		const auto collect = [](const char* term, void* data, ImVector<ImFluentSuggestion>& rows) {
+			auto& source = *static_cast<Sample*>(data);
+			source.observed = term;
+			if (source.observed == "none") return;
+			for (int i = 0; i < source.count; ++i)
+				rows.push_back({ source.longText.c_str(), i ? "Plugin B" : source.longText.c_str(), ImFluentIcon_Search, source.targetKey });
+			if (source.highlight && !rows.empty())
+			{
+				rows[0].TitleHighlights = source.ranges;
+				rows[0].TitleHighlightCount = 3;
+				rows[0].SubtitleHighlightBytes = 4;
+			}
+		};
+		struct Frame
+		{
+			int selected = -1;
+			bool active = false, all = false, escaped = false;
+			ImRect field;
+			ImGuiWindow* popup = nullptr;
+		};
+		std::string query;
+		float x = 240, width = 150;
+		bool legacy = false, inspectEllipsis = false;
+		char original[32]{};
+		const char* choices[]{ "Alpha", "Beta" };
+		const ImVec2 outside{ -100, -100 };
+		auto draw = [&](ImVec2 mouse = ImVec2(-100, -100), bool down = false, bool focus = false) {
+			io.AddMousePosEvent(mouse.x, mouse.y);
+			io.AddMouseButtonEvent(0, down);
+			ImGui::NewFrame();
+			ImGui::SetNextWindowPos({ 0, 0 });
+			ImGui::SetNextWindowSize(io.DisplaySize);
+			ImGui::Begin("##autosuggest-probe", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+			ImFluent::PushFont(ImFluentTextStyle_Body);
+			ImGui::SetCursorScreenPos({ x * scale, 4 * scale });
+			ImGui::SetNextItemWidth(width * scale);
+			Frame frame;
+			if (legacy)
+				ImFluent::AutoSuggestBox("##legacy", original, sizeof(original), choices, 2, &frame.selected);
+			else
+				frame.selected = ImFluent::SearchBox("##search", query, "Search", "No match", focus, collect, &sample);
+			frame.field = { ImGui::GetItemRectMin(), ImGui::GetItemRectMax() };
+			frame.active = ImGui::IsItemActive();
+			if (auto* state = ImGui::GetInputTextState(ImGui::GetItemID()); state && frame.active)
+				frame.all = state->HasSelection() && std::abs(state->GetSelectionEnd() - state->GetSelectionStart()) == state->TextLen;
+			frame.escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+			for (const auto& popup : GImGui->OpenPopupStack)
+				if (popup.Window && popup.Window->Active) frame.popup = popup.Window;
+			if (inspectEllipsis && frame.popup)
+			{
+				// 核对两行真实省略号的字形顶点，避免只测到裁剪矩形。
+				for (const auto role : { ImFluentTextStyle_Body, ImFluentTextStyle_Caption })
+				{
+					ImFluent::PushFont(role);
+					const auto* glyph = ImGui::GetFontBaked()->FindGlyphNoFallback(ImGui::GetFont()->EllipsisChar);
+					const auto bounds = glyph ? GlyphDrawBounds(frame.popup->DrawList, 0, *glyph) : LayoutRect{};
+					checks.Expect(glyph && bounds.Width() > 0 && bounds.left > frame.popup->Rect().GetCenter().x,
+						"long suggestion title and path each draw a trailing ellipsis");
+
+					// 按各自字号的图集坐标检查第一行候选，避免把选中底色或第二个同名标题算作命中。
+					const bool title = role == ImFluentTextStyle_Body;
+					const auto normal = ImFluent::GetColorU32(title ? ImFluentCol_TextPrimary : ImFluentCol_TextSecondary);
+					const auto accent = ImFluent::GetColorU32(ImFluentCol_AccentTextPrimary);
+					const auto hasColor = [&](ImWchar point, bool hit) {
+						const auto* shape = ImGui::GetFontBaked()->FindGlyphNoFallback(point);
+						if (!shape) return false;
+						const auto expected = sample.highlight && hit ? accent : normal;
+						int vertices = 0;
+						for (const auto& vertex : frame.popup->DrawList->VtxBuffer)
+						{
+							if (vertex.pos.y >= frame.popup->Rect().GetCenter().y
+								|| vertex.uv.x < shape->U0 || vertex.uv.x > shape->U1
+								|| vertex.uv.y < shape->V0 || vertex.uv.y > shape->V1) continue;
+							if (vertex.col != expected) return false;
+							++vertices;
+						}
+						return vertices >= 4;
+					};
+					checks.Expect(normal != accent && hasColor(L'栏', true) && hasColor('A', !title)
+						&& hasColor(L'目', title) && hasColor('#', false) && hasColor('W', title)
+						&& hasColor(ImGui::GetFont()->EllipsisChar, false),
+						"UTF-8 suggestion colors cover only the requested title spans and caption prefix, excluding ellipses");
+					ImFluent::PopFont();
+				}
+			}
+			ImFluent::PopFont();
+			ImGui::End();
+			ImGui::Render();
+			return frame;
+		};
+		auto click = [&](ImVec2 point) {
+			draw(point);
+			draw(point, true);
+			return draw(point);
+		};
+		auto press = [&](ImGuiKey key) {
+			io.AddKeyEvent(key, true);
+			const auto result = draw();
+			io.AddKeyEvent(key, false);
+			draw();
+			return result;
+		};
+		draw();
+		const auto initial = draw(outside, false, true);
+		checks.Expect(initial.active && !initial.popup && sample.observed.empty(), "empty search focuses without results");
+		io.AddInputCharactersUTF8(" 　");
+		checks.Expect(!draw().popup && sample.observed.empty(), "blank search skips collection");
+		checks.Expect(draw(outside, false, true).all, "focus request selects the entire active UTF-8 query");
+		io.AddInputCharactersUTF8("透明度");
+		auto frame = draw();
+		checks.Expect(frame.popup && sample.observed == "透明度" && query == sample.observed,
+			"search collects the post-edit value in the input frame");
+		inspectEllipsis = true;
+		frame = draw();
+		sample.highlight = true;
+		for (bool dark : { true, false })
+		{
+			Design::ApplyPalette(dark);
+			frame = draw();
+			checks.Expect(frame.popup && frame.active, "theme changes preserve the highlighted search popup");
+		}
+		sample.highlight = false;
+		inspectEllipsis = false;
+		checks.Expect(frame.popup && Near(frame.field.GetHeight(), 32 * scale, 1) && Near(frame.field.GetWidth(), width * scale, 1)
+			&& Near(initial.field.Min.x, frame.field.Min.x) && Near(initial.field.Max.x, frame.field.Max.x)
+			&& frame.popup->Size.x >= 360 * scale && Near(frame.popup->Rect().GetCenter().x, frame.field.GetCenter().x, 1)
+			&& frame.popup->Pos.y > frame.field.Max.y, "wide independent popup leaves the title field unchanged");
+		CheckDrawData(checks);
+		press(ImGuiKey_DownArrow);
+		frame = press(ImGuiKey_Enter);
+		checks.Expect(frame.selected == 1 && !frame.popup && !frame.active && query == "透明度",
+			"keyboard picks second identical title without rewriting the search");
+		frame = click(initial.field.GetCenter());
+		checks.Expect(frame.popup && frame.active, "click reopens previous search");
+		if (frame.popup)
+		{
+			const auto bounds = frame.popup->Rect();
+			frame = click({ bounds.GetCenter().x, bounds.Min.y + 0.25F * bounds.GetHeight() });
+			checks.Expect(frame.selected == 0 && !frame.popup && !frame.active && query == "透明度",
+				"mouse press and release picks the first matching index and preserves user input");
+		}
+		checks.Expect(draw(outside, false, true).all, "focus request selects the entire inactive query");
+		frame = draw();
+		if (frame.popup)
+		{
+			const auto bounds = frame.popup->Rect();
+			const ImVec2 first{ bounds.GetCenter().x, bounds.Min.y + 0.25F * bounds.GetHeight() };
+			draw(first);
+			draw(first, true);
+			sample.longText = "Updated";
+			checks.Expect(draw(first).selected == -1, "a refreshed row cannot inherit a pending mouse click");
+			draw();
+			draw(outside, false, true);
+			sample.targetKey = "plugin.replacement";
+			checks.Expect(press(ImGuiKey_Enter).selected == -1, "identical labels with a replacement target cannot inherit Enter");
+			draw(outside, false, true);
+			draw(first);
+			draw(first, true);
+			sample.targetKey = "plugin.same-label";
+			checks.Expect(draw(first).selected == -1, "identical labels with a replacement target cannot inherit a click");
+			draw();
+			draw(outside, false, true);
+			sample.longText = "Replaced";
+			checks.Expect(press(ImGuiKey_Enter).selected == -1, "a refreshed row cannot inherit keyboard confirmation");
+			draw(outside, false, true);
+		}
+		io.AddInputCharactersUTF8("none");
+		frame = draw();
+		checks.Expect(frame.popup && query == "none" && press(ImGuiKey_Enter).selected == -1,
+			"no-match panel cannot commit");
+		frame = press(ImGuiKey_Escape);
+		checks.Expect(!frame.active && !frame.popup && !frame.escaped && query == "none",
+			"Escape is consumed and preserves search text");
+		frame = click({ initial.field.Max.x - 15 * scale, initial.field.GetCenter().y });
+		checks.Expect(frame.active && !frame.popup && query.empty(), "clear from inactive field keeps text focus");
+		io.AddInputCharactersUTF8("A");
+		draw();
+		io.AddInputCharactersUTF8("字");
+		frame = press(ImGuiKey_Enter);
+		checks.Expect(frame.active && frame.popup && frame.selected == -1 && query == "A字",
+			"same-frame composition text and Enter only refresh results");
+		Design::ApplyPalette(true);
+		sample.count = 24;
+		x = 8;
+		frame = draw();
+		checks.Expect(frame.popup && Near(frame.popup->Pos.x, 0, 1), "left-edge popup slides into the viewport");
+		x = 560;
+		frame = draw();
+		checks.Expect(frame.popup && frame.popup->Rect().Max.x <= io.DisplaySize.x && frame.popup->ScrollbarY,
+			"right-edge search stays inside with a vertical scrollbar");
+		press(ImGuiKey_UpArrow);
+		frame = draw();
+		checks.Expect(frame.popup && frame.popup->Scroll.y > 0 && press(ImGuiKey_KeypadEnter).selected == 23,
+			"wrapped keyboard selection scrolls to the last result");
+		x = 16;
+		width = 410;
+		frame = draw(outside, false, true);
+		checks.Expect(frame.popup && Near(frame.popup->Size.x, frame.field.GetWidth(), 1), "large input sets the minimum result width");
+		frame = draw();
+		if (frame.popup && frame.popup->ScrollbarY)
+		{
+			click(ImGui::GetWindowScrollbarRect(frame.popup, ImGuiAxis_Y).GetCenter());
+			frame = draw();
+			checks.Expect(frame.popup && frame.active && frame.selected == -1, "scrollbar release restores search focus");
+		}
+		frame = click({ 650 * scale, 150 * scale });
+		checks.Expect(!frame.active && !frame.popup && query == "A字", "click elsewhere closes results without losing text");
+		io.DisplaySize.x = 300 * scale;
+		width = 150;
+		frame = draw(outside, false, true);
+		checks.Expect(frame.popup && frame.popup->Pos.x >= 0 && frame.popup->Rect().Max.x <= io.DisplaySize.x,
+			"viewport narrower than minimum popup width constrains both edges");
+		press(ImGuiKey_Escape);
+		io.DisplaySize.x = 720 * scale;
+		legacy = true;
+		frame = draw();
+		click(frame.field.GetCenter());
+		frame = draw();
+		checks.Expect(frame.popup && Near(frame.popup->Size.x, width * scale, 1), "legacy autosuggest opens at input width with empty filter");
+		press(ImGuiKey_DownArrow);
+		frame = press(ImGuiKey_Enter);
+		checks.Expect(frame.selected == 1 && std::strcmp(original, "Beta") == 0, "legacy autosuggest commits the item into the buffer");
+		Design::ApplyPalette(false);
+		io.DisplaySize = size;
+		io.ConfigFlags = flags;
+		io.ConfigInputTrickleEventQueue = trickle;
 	}
 
 	void CheckComboBoxInteraction(Checks& checks, ImFont* regular, float scale, BackdropMode backdrop)
@@ -3712,7 +3988,7 @@ namespace
 			ConfigureHomeMotion(motion,false,1,1.0F/60,true,1,true,true,true);
 			ImGui::SetNextWindowPos({0,0}); ImGui::SetNextWindowSize(io.DisplaySize);
 			ImGui::Begin("##eraser-first-frame",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
-			ConfigureHomeEntryViewport(motion,{0,32*scale,960*scale,700*scale},{0,32*scale,960*scale,700*scale});
+			ConfigureHomeEntryViewport(motion,{0,Inkeys::UI::Setting::TitleBarHeightDip*scale,960*scale,700*scale},{0,Inkeys::UI::Setting::TitleBarHeightDip*scale,960*scale,700*scale});
 			ConfigureRowAnimations(0,false,1);
 			(void)RenderSpeedEraser(draft);
 			const auto pose=ResolveHomeEntryPose(motion);
@@ -3754,14 +4030,18 @@ namespace
 			SmartDrawingDraft draft{ true, true, true, 1 };
 			SmartDrawingDemo demo;
 			io.DisplaySize = { (dark ? 368 : 920) * scale, 2400 * scale };
-			auto draw = [&](float delta, bool clipped = false) {
+			auto draw = [&](float delta, bool clipped = false, const char* target = nullptr) {
 				io.AddMousePosEvent(-100, -100); io.AddMouseButtonEvent(0, false);
 				ImGui::NewFrame(); BeginDragScrolling(navigation); ConfigureRowAnimations(0, false, 1);
 				ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize); ImGui::SetNextWindowScroll({ 0, 0 });
 				ImGui::Begin("##smart-drawing-layout", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
 				ImFluent::PushFont(ImFluentTextStyle_Body);
 				if (clipped) ImGui::PushClipRect({ 0, 0 }, { 1, 1 }, true);
+				RowLocator locator{ target };
+				if (target) SetRowLocator(&locator);
 				const auto changes = RenderSmartDrawing(draft, demo, delta);
+				SetRowLocator(nullptr);
+				if (target) checks.Expect(locator.found, target);
 				const float height = ImGui::GetCursorPosY();
 				if (clipped) ImGui::PopClipRect();
 				checks.Expect(!changes.back && !changes.line && !changes.shape && !changes.dwell && !changes.priority
@@ -3769,7 +4049,8 @@ namespace
 				ImFluent::PopFont(); ImGui::End(); ApplyDragScrolling(navigation); ImGui::Render();
 				return height;
 			};
-			draw(0);
+			for (const char* id : { "##draw-line-straightening", "##draw-shape-correction", "##draw-dwell-correction", "##draw-recognition-priority" })
+				draw(0, false, id);
 			const float full = draw(7.75F);
 			checks.Expect(demo.scene == 0 && Near(demo.elapsed, 7.75F), "first scene stays visible for eight seconds");
 			draw(1, true);
@@ -4644,6 +4925,27 @@ namespace
 		};
 		ImGuiWindow* host = nullptr;
 		int modeChanges = 0, entryAnimationChanges = 0, multipleInstanceChanges = 0, startupEffectChanges = 0; std::array<int, 6> shortcutChanges{};
+		// 小视口下整组放不下，仅在最后一个目标提交时对齐第一项。
+		auto checkGroupAnchor = [&](ImGuiWindow* window)
+		{
+			Design::RowLocator group;
+			static constexpr const char* ids[]{ "first", "last" };
+			group.group = ids;
+			group.id = ids[0];
+			group.scroll = window;
+			group.reveal = true;
+			const float end = window->InnerRect.GetHeight() + 100.0F;
+			Design::SetRowLocator(&group);
+			Design::LocateRow("first", { 10, 40 }, { 120, 90 });
+			Design::LocateRow("unrelated", { 10, 100 }, { 120, 150 });
+			checks.Expect(!group.found && group.matched == 1 && window->ScrollTarget.y == FLT_MAX,
+				"group navigation waits for all requested rows and skips unrelated rows");
+			Design::LocateRow("last", { 10, end }, { 120, end + 50 });
+			Design::SetRowLocator(nullptr);
+			checks.Expect(group.found && group.matched == 2 && Near(window->ScrollTargetCenterRatio.y, 0.0F)
+				&& Near(window->ScrollTarget.y, 40.0F), "oversized related group scrolls to its first row");
+			window->ScrollTarget.y = FLT_MAX;
+		};
 		checks.Expect(!draft.allowMultipleInstances, "multiple-instance preference is disabled in the initial general draft");
 		auto draw = [&](Design::NavigationDestination destination, ImVec2 mouse, bool down)
 		{
@@ -4653,7 +4955,31 @@ namespace
 				| ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
 			host = ImGui::GetCurrentWindow();
 			ImFluent::PushFont(ImFluentTextStyle_Body); ImGui::PushID(static_cast<int>(destination.section));
+			if (!host->WasActive) checkGroupAnchor(host);
+			Design::RowLocator locator;
+			if (destination.section == Design::Section::AppearanceStyle) locator.id = "bar-background-opacity";
+			if (destination.section == Design::Section::Basic) locator.id = "crash-recover-ink";
+			if (destination == keysPage) locator.id = "5/##启用固定快捷键";
+			// 用实际窗口行为页检查组定位，确保前面的置顶行不会被选中。
+			static constexpr const char* collapseIds[]{ "绘制自动收起", "擦除自动收起", "拖动自动收起", "栏外点击自动收起" };
+			if (destination.section == Design::Section::WindowBehavior)
+			{
+				locator.id = collapseIds[0];
+				locator.group = collapseIds;
+				locator.scroll = host;
+				locator.reveal = true;
+			}
+			if (locator.id) Design::SetRowLocator(&locator);
 			Frame frame; frame.events = Design::RenderGeneral(draft, destination);
+			Design::SetRowLocator(nullptr);
+			if (locator.id) checks.Expect(locator.found, "search locates rows on the actual settings page without an edit");
+			if (!locator.group.empty())
+			{
+				checks.Expect(locator.matched == 4 && locator.bottom > locator.top + 120 * scale
+					&& Near(host->ScrollTargetCenterRatio.y, 0.5F),
+					"auto-collapse navigation centers the four real controls together");
+				host->ScrollTarget.y = FLT_MAX;
+			}
 			frame.lastItem = { ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
 				ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y };
 			frame.height = ImGui::GetCursorPosY();
@@ -5270,8 +5596,7 @@ namespace
 		using namespace Design;
 		std::array<int, 32> seen{};
 		bool unique = true, labels = true, glyphs = true;
-		for (const auto& entry : NavigationMiddleEntries)
-		{
+		ForEachNavigationPage([&](const NavigationEntry& entry) {
 			unique &= ++seen[static_cast<size_t>(entry.page)] == 1;
 			labels &= entry.labelKey && *entry.labelKey; glyphs &= entry.glyph && *entry.glyph;
 			for (const auto& child : entry.children)
@@ -5279,7 +5604,9 @@ namespace
 				labels &= child.labelKey && *child.labelKey; glyphs &= child.glyph && *child.glyph;
 				unique &= PageForSection(child.section) == entry.page;
 			}
-		}
+		});
+		for (auto page : { PageId::Home, PageId::Language, PageId::Support, PageId::Feedback, PageId::Debug })
+			checks.Expect(seen[static_cast<size_t>(page)] == 1, "search includes the fixed and caption page entries");
 		checks.Expect(unique && labels && glyphs, "navigation table has unique pages, children owned by one page, and a label plus glyph for every item");
 		checks.Expect(NavigationMiddleItemCount == 11 && NavigationGroupCount == 5,
 			"navigation exposes eleven middle roots of which general, appearance, drawing, window and logs own child pages");
@@ -7628,16 +7955,15 @@ namespace
 			"collapsed startup effect row leaves no live control");
 		io.ConfigFlags = navFlags;
 		HomeMotionState home; home.entry = HomeMotionState::Entry::Pending;
-		checks.Expect(!HomeEntryChromeVisible(home), "opening preparation suppresses optional titlebar actions");
+		checks.Expect(HomeEntryBlocksTitle(home), "opening preparation blocks title actions");
 		home.entry = HomeMotionState::Entry::Playing;
 		for (bool fadeOnly : { false, true })
 		{
 			home.fadeOnly = fadeOnly;
-			const float boundary = fadeOnly ? HomeEntryTiming::WritingEnd + HomeEntryTiming::Dock : HomeEntryTiming::SettleStart;
-			home.entryElapsed = boundary - .001F; checks.Expect(!HomeEntryChromeVisible(home), "optional chrome remains hidden until mask fade finishes");
-			home.entryElapsed = boundary; checks.Expect(HomeEntryChromeVisible(home), "optional chrome becomes available exactly at mask fade completion");
+			home.entryElapsed = home.EntryTotal() - .001F;
+			checks.Expect(HomeEntryBlocksTitle(home), "title actions stay inert through the final settling frame");
 		}
-		FinishHomeEntry(home); checks.Expect(HomeEntryChromeVisible(home), "opening cancellation or completion restores optional chrome");
+		FinishHomeEntry(home); checks.Expect(!HomeEntryBlocksTitle(home), "completion restores title actions");
 		std::cout << "[PageConditionalMotion] scale=" << scale << " frames=" << frames << " actions=" << actions << '\n';
 	}
 
@@ -7900,7 +8226,7 @@ namespace
 					{
 						Design::ConfigureHomeMotion(gateMotion,true,1,0,true,1);
 						const auto clip=f.outer->ClipRect;
-						Design::ConfigureHomeEntryViewport(gateMotion,{0,32*scale,size.x*scale,size.y*scale},
+						Design::ConfigureHomeEntryViewport(gateMotion,{0,Inkeys::UI::Setting::TitleBarHeightDip*scale,size.x*scale,size.y*scale},
 							{clip.Min.x,clip.Min.y,clip.Max.x,clip.Max.y});
 					}
 					f.action=Design::RenderHome({0,1,"3.0.0-dev.3981",0,0,1},probeEntry ? &gateMotion : nullptr); actionCount += f.action!=HomeAction::None;
@@ -8290,7 +8616,7 @@ namespace
 				Inkeys::UI::Setting::ShouldPlaySettingEntryAnimation(entryMode,serial));
 			const bool entryBlocked=Design::CancelHomeEntryOnInput(motion);
 			const auto actualClip=ImGui::GetCurrentWindow()->ClipRect;
-			Design::ConfigureHomeEntryViewport(motion,{0,32*scale,io.DisplaySize.x,io.DisplaySize.y},
+			Design::ConfigureHomeEntryViewport(motion,{0,Inkeys::UI::Setting::TitleBarHeightDip*scale,io.DisplaySize.x,io.DisplaySize.y},
 				{actualClip.Min.x,actualClip.Min.y,actualClip.Max.x,actualClip.Max.y});
 			ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1); ImGui::BeginDisabled(entryBlocked);
 			checks.Expect(Design::RenderHome({0,1,"test",0,0,1},&motion)==Design::HomeAction::None,
@@ -9602,6 +9928,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 		}
 		if (popupOnly)
 		{
+			CheckAutoSuggestBox(checks, fonts[0], fonts[1], fonts.back(), scale);
 			CheckBelowComboPopup(checks, fonts[0], fonts[1], fonts.back(), scale);
 			for (auto backdrop : { BackdropMode::Solid, BackdropMode::Acrylic })
 				CheckComboBoxInteraction(checks, fonts[0], scale, backdrop);
@@ -9729,6 +10056,7 @@ int RunSettingDesignTests(bool copyOnly, bool eraserOnly, bool attentionOnly, bo
 		ImGui::End();
 		ImGui::Render();
 		CheckDrawData(checks);
+		CheckAutoSuggestBox(checks, fonts[0], fonts[1], fonts.back(), scale);
 		for (auto backdrop : { BackdropMode::Solid, BackdropMode::Acrylic })
 			CheckComboBoxInteraction(checks, fonts[0], scale, backdrop);
 		CheckDisabledComboRowItem(checks, scale);

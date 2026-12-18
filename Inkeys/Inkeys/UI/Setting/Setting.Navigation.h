@@ -73,6 +73,15 @@ namespace Inkeys::UI::Setting::Design
 	static_assert(GeneralChildren.size() <= NavigationMaxChildren && AppearanceChildren.size() <= NavigationMaxChildren
 		&& DrawChildren.size() <= NavigationMaxChildren && WindowChildren.size() <= NavigationMaxChildren && LogsConfigChildren.size() <= NavigationMaxChildren);
 
+	// 搜索与导航共用原始标题键和字形。标题栏及底部的独立页面不属于中段分组。
+	inline constexpr std::array NavigationTopEntries{
+		NavigationEntry{ PageId::Home, I18nKey.SettingsUI.Home.N, "\uf480", {} },
+		NavigationEntry{ PageId::Language, I18nKey.SettingsUI.Language.N, "\uf833", {} },
+	};
+	inline constexpr NavigationEntry NavigationSupport{ PageId::Support, I18nKey.SettingsUI.Sponsor.N, "\uf537", {} };
+	inline constexpr NavigationEntry NavigationFeedback{ PageId::Feedback, I18nKey.SettingsUI.Feedback.N, "\uf5d2", {} };
+	inline constexpr NavigationEntry NavigationDebug{ PageId::Debug, I18nKey.SettingsUI.DebugSoftware.N, "\ue206", {} };
+
 	// 侧栏中部顺序即用户看到的顺序；新增页面或子页只改这里。
 	inline constexpr std::array NavigationMiddleEntries{
 		NavigationEntry{ PageId::General, I18nKey.SettingsUI.Regular.N, "\uf6a9", GeneralChildren },
@@ -96,6 +105,17 @@ namespace Inkeys::UI::Setting::Design
 		return count;
 	}
 	inline constexpr size_t NavigationGroupCount = CountNavigationGroups();
+
+	// 固定入口与分组的可见顺序独立，详情路由仍由各页维护。
+	template<class Visit>
+	constexpr void ForEachNavigationPage(Visit visit)
+	{
+		for (const auto& entry : NavigationTopEntries) visit(entry);
+		for (const auto& entry : NavigationMiddleEntries) visit(entry);
+		visit(NavigationSupport);
+		visit(NavigationFeedback);
+		visit(NavigationDebug);
+	}
 
 	// 页面在中部列表中的下标；不在中部（主页、语言等）返回 -1。
 	[[nodiscard]] constexpr int NavigationEntryIndex(PageId page) noexcept

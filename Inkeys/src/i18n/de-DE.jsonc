@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Inkeys-Optionen",
+    "Search":
+    {
+      "Hint": "Einstellungen suchen",
+      "Empty": "Keine passenden Einstellungen gefunden",
+      "Requires": "Zuerst „{0}“ aktivieren"
+    },
     "Design":
     {
       "NavigationTitle": "Einstellungen",
@@ -1691,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Layout der Hauptleiste anpassen",
+      "SuperTop": "SuperTop",
+      "Device": "Schreibgerät",
+      "Performance": "Zeichenleistung",
+      "Position": "Position der Hauptleiste",
+      "Collapse": "Hauptleiste automatisch einklappen",
+      "Cache": "Leinwand-Cache",
+      "Animation": "Animationsgeschwindigkeit",
+      "Section": "Verwandte Einstellungen",
+      "EditBar": "Hauptleiste bearbeiten",
+      "EditHelp": "Ziehen Sie die Schaltflächen auf der Hauptleiste, um sie neu anzuordnen. Ziehen Sie eine entfernbare Schaltfläche in den Löschbereich und lassen Sie sie dort los, um sie zu entfernen."
+    },
     "Component":
     {
-      "N": "Komponenten",
+      "N": "Komponenten und Presets",
       "SoftwareSection": "Anwendungen",
       "SystemSection": "System",
       "KeyboardSection": "Tastatursimulation",

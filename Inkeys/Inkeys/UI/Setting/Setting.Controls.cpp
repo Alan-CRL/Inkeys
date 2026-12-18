@@ -1147,6 +1147,43 @@ namespace Inkeys::UI::Setting::Design
 		pendingTitleChip.tone = tone;
 	}
 
+	namespace
+	{
+		thread_local RowLocator* activeLocator = nullptr;
+	}
+
+	void SetRowLocator(RowLocator* locator)
+	{
+		activeLocator = locator;
+	}
+
+	void LocateRow(const char* id, const ImVec2& topLeft, const ImVec2& bottomRight)
+	{
+		auto* locator = activeLocator;
+		if (!locator || locator->found || !id) return;
+		const bool grouped = !locator->group.empty();
+		const char* expected = grouped ? locator->group[locator->matched] : locator->id;
+		if (!expected || std::strcmp(expected, id) != 0) return;
+
+		// 每行在自己的入场动效范围内绘制，搜索与关联入口共用高亮时钟。
+		const float alpha = rowAnimationsEnabled && !locator->reveal && locator->highlightUntil > 0.0
+			? MotionEase(static_cast<float>(locator->highlightUntil - ImGui::GetTime()) / 0.2F) : 1.0F;
+		ImGui::GetWindowDrawList()->AddRect(topLeft, bottomRight, ImGui::GetColorU32(GetPalette().accent, alpha),
+			Pixels(4.0F), 0, Pixels(2.0F));
+
+		if (locator->matched++ == 0) locator->top = topLeft.y;
+		locator->bottom = bottomRight.y;
+		if (grouped && locator->matched < locator->group.size()) return;
+		locator->found = true;
+		auto* owner = locator->scroll;
+		if (!locator->reveal || !owner) return;
+		// 自适应子窗口只排版。最后一行提交后一次定位，避免贴底补偿在下一帧覆盖目标。
+		if (owner == pageMotionOwner && activePageMotion) activePageMotion->pinnedBottom = false;
+		const bool alignTop = grouped && locator->bottom - locator->top > owner->InnerRect.GetHeight();
+		const float anchor = alignTop ? locator->top : (locator->top + locator->bottom) * 0.5F;
+		ImGui::SetScrollFromPosY(owner, anchor - owner->Pos.y, alignTop ? 0.0F : 0.5F);
+	}
+
 	void SettingRow(const char* id, const char* title, const char* description,
 		const char* glyph, float actionWidthDip, float actionHeightDip,
 		const std::function<void(const LayoutRect&)>& action, ImU32 fill, ImU32 border, ImTextureID iconTexture, ImU32 iconTint, bool keepDescriptionInline, const char* note, bool showNoteIcon, const InlineRowContent* inlineContent,
@@ -1237,6 +1274,7 @@ namespace Inkeys::UI::Setting::Design
 		const ImVec2 bottom(origin.x + width, rowBottom);
 		if (grouped) DrawGroupedCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F), groupFirst, groupLast);
 		else DrawCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F));
+		LocateRow(id, origin, bottom);
 		if (titleChip.text.empty())
 			TextAt(title, { origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) },
 				Pixels(row.title.Width()));

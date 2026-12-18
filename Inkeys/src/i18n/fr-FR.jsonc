@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Options Inkeys",
+    "Search":
+    {
+      "Hint": "Rechercher un paramètre",
+      "Empty": "Aucun paramètre correspondant",
+      "Requires": "Activez d’abord « {0} »"
+    },
     "Design":
     {
       "NavigationTitle": "Paramètres",
@@ -1691,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Personnaliser la disposition de la barre principale",
+      "SuperTop": "SuperTop",
+      "Device": "Périphérique d’écriture",
+      "Performance": "Performances de dessin",
+      "Position": "Position de la barre principale",
+      "Collapse": "Repli automatique de la barre principale",
+      "Cache": "Cache du canevas",
+      "Animation": "Vitesse des animations",
+      "Section": "Paramètres associés",
+      "EditBar": "Modifier la barre principale",
+      "EditHelp": "Faites glisser les boutons de la barre principale pour les réorganiser. Pour retirer un bouton amovible, faites-le glisser dans la zone de suppression et relâchez-le."
+    },
     "Component":
     {
-      "N": "Composants",
+      "N": "Composants et préréglages",
       "SoftwareSection": "Applications",
       "SystemSection": "Système",
       "KeyboardSection": "Simulation du clavier",

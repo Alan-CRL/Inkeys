@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Inkeys 選項",
+    "Search":
+    {
+      "Hint": "搜尋設定",
+      "Empty": "找不到相符的設定",
+      "Requires": "請先啟用「{0}」"
+    },
     "Design":
     {
       "NavigationTitle": "設定",
@@ -1691,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "自訂主欄配置",
+      "SuperTop": "超級置頂",
+      "Device": "書寫裝置",
+      "Performance": "繪圖效能",
+      "Position": "主欄位置",
+      "Collapse": "自動收起主欄",
+      "Cache": "畫布快取",
+      "Animation": "動畫速度",
+      "Section": "相關設定",
+      "EditBar": "調整主欄按鈕",
+      "EditHelp": "拖曳主欄上的按鈕即可調整順序。將可移除的按鈕拖曳到刪除區，放開即可刪除。"
+    },
     "Component":
     {
-      "N": "元件",
+      "N": "元件與預設集",
       "SoftwareSection": "軟體",
       "SystemSection": "系統",
       "KeyboardSection": "鍵盤模擬",

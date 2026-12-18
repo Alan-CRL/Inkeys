@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Inkeysのオプション",
+    "Search":
+    {
+      "Hint": "設定を検索",
+      "Empty": "一致する設定が見つかりません",
+      "Requires": "先に「{0}」を有効にしてください"
+    },
     "Design":
     {
       "NavigationTitle": "設定",
@@ -1691,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "メインバーの配置をカスタマイズ",
+      "SuperTop": "SuperTop",
+      "Device": "筆記デバイス",
+      "Performance": "描画パフォーマンス",
+      "Position": "メインバーの位置",
+      "Collapse": "メインバーの自動折りたたみ",
+      "Cache": "キャンバスキャッシュ",
+      "Animation": "アニメーション速度",
+      "Section": "関連設定",
+      "EditBar": "メインバーを編集",
+      "EditHelp": "メインバーのボタンをドラッグすると、順番を入れ替えられます。削除できるボタンは、削除エリアまでドラッグして離すと削除されます。"
+    },
     "Component":
     {
-      "N": "コンポーネント",
+      "N": "コンポーネントとプリセット",
       "SoftwareSection": "アプリ",
       "SystemSection": "システム",
       "KeyboardSection": "キー操作",

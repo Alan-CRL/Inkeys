@@ -68,6 +68,7 @@ int RunBarLogoProfileExport(const char* outputPath);
 int RunBarThemePaletteExport(const char* outputPath);
 int RunUi3HarnessDisabledTests();
 int RunSettingSessionStateTests();
+int RunSettingSearchTests();
 int RunSettingEraserDemoTests();
 int RunSettingDesignTests(bool copyOnly = false, bool eraserOnly = false, bool attentionOnly = false, bool generalOnly = false, bool fontPagesOnly = false);
 int RunPptUiTests();
@@ -1970,6 +1971,7 @@ int main(int argc, char** argv)
 	failureCount += RunBarLogoTests();
 	failureCount += RunUi3HarnessDisabledTests();
 	failureCount += RunSettingSessionStateTests();
+	failureCount += RunSettingSearchTests();
 	failureCount += RunSettingDesignTests();
 	failureCount += RunSettingEraserDemoTests();
 	failureCount += RunPptUiTests();

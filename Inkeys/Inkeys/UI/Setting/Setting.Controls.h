@@ -7,8 +7,11 @@
 #include "imfluent/imfluent.h"
 #include <functional>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <vector>
+
+struct ImGuiWindow;
 
 namespace Inkeys::UI::Setting::Design
 {
@@ -64,6 +67,22 @@ namespace Inkeys::UI::Setting::Design
 	float ButtonWidth(const char* label);
 	// 由现有会话在帧边界提供时钟和软件动画偏好，不新增计时器或持久化状态。
 	void ConfigureRowAnimations(float delta, bool enabled, float rate);
+
+	// 只在目标页实际绘制的这一帧收集布局，避免跨帧保存 ImGui 窗口指针。
+	struct RowLocator
+	{
+		const char* id = nullptr;
+		ImGuiWindow* scroll = nullptr;
+		bool reveal = false;
+		bool found = false;
+		// 按布局顺序提供整组 ID，单行仍用 id。范围和计数只在本帧有效。
+		std::span<const char* const> group{};
+		size_t matched = 0;
+		float top = 0.0F, bottom = 0.0F;
+		double highlightUntil = 0.0;
+	};
+	void SetRowLocator(RowLocator* locator);
+	void LocateRow(const char* id, const ImVec2& topLeft, const ImVec2& bottomRight);
 	struct InlineRowContent
 	{
 		std::function<float(float)> height; // 可用宽度和返回高度均为物理像素。

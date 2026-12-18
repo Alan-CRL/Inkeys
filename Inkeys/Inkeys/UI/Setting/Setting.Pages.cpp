@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 #include <system_error>
 
 import Inkeys.Conv.Text;
@@ -26,9 +27,62 @@ import Inkeys.UI.StartupPlacement;
 
 namespace Inkeys::UI::Setting::Design
 {
-
 	namespace
 	{
+		// 页面只读声明中的控件与文案，索引和导航由搜索模块独立展开。
+		namespace SearchRows
+		{
+			struct Row
+			{
+				const char* id;
+				const char* title;
+				std::string_view descriptions;
+
+				std::string Title() const { return IA(title); }
+				std::string Description() const
+				{
+					// 多段说明的第一项是行正文，其余为附注或按条件选用的文案。
+					return IA(std::string(descriptions.substr(0, descriptions.find('|'))));
+				}
+
+				// 重复行用「PushID 索引/局部 ID」定位，控件仍沿用原来的 ImGui ID 栈。
+				const char* LocalId() const
+				{
+					const char* slash = std::strchr(id, '/');
+					return slash ? slash + 1 : id;
+				}
+
+				// 同一局部 ID 下的多行按完整标识定位，沿用标准行实际提交后的游标和行距。
+				void LocateScoped(const ImVec2& origin) const
+				{
+					LocateRow(id, origin, { origin.x + ImGui::GetContentRegionAvail().x,
+						ImGui::GetCursorScreenPos().y - Pixels(RowGap) });
+				}
+			};
+
+			void LocateCard(const Row& row)
+			{
+				// EndCard 后父窗口的最后一个 item 就是该卡片，离屏时也保留布局。
+				LocateRow(row.id, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+			}
+
+			InlineRowContent LocatedCombo(const char* id, const char* label, int& value,
+				const std::vector<std::string>& items, bool& changed, const char* visibilityId = nullptr, bool visible = true)
+			{
+				auto content = InlineCombo(id, label, value, items, changed, visibilityId, visible);
+				content.render = [id, render = std::move(content.render)](const LayoutRect& bounds) {
+					render(bounds);
+					LocateRow(id, { bounds.left, bounds.top }, { bounds.right, bounds.bottom });
+				};
+				return content;
+			}
+
+#define SEARCH_NAMED(name, id, page, section, detail, title, description, options, parent) \
+			constexpr Row name{ id, title, description };
+#include "Setting.Search.Pages.def"
+#undef SEARCH_NAMED
+		}
+
 		struct InlineSpan { std::string text; HomeAction action = HomeAction::None; };
 		struct InlineFragment { std::string text; float x, y, width; size_t span, line; HomeAction action; };
 		struct InlineLayout { std::vector<InlineFragment> fragments; float height = 0; };
@@ -71,18 +125,22 @@ namespace Inkeys::UI::Setting::Design
 
 		void DrawInline(const char* id, const InlineLayout& layout, ImVec2 origin,
 			ImFluentTextStyle role, ImU32 color, HomeAction& action, float fontSize = 0, float lineDip = 0,
-			const HomeMotionState* /*motion*/ = nullptr)
+			HomeAction locate = HomeAction::None)
 		{
 			// 先测完整句子的换行；链接只登记各行中的真实片段，不把前后说明变成链接。
 			ImGui::PushID(id);
 			const float lineHeight = Pixels(lineDip ? lineDip : role == ImFluentTextStyle_Caption ? CaptionText.lineHeight : BodyText.lineHeight);
 			ImFluent::PushFont(role, fontSize);
+			ImRect linkBounds(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
 			for (const auto& fragment : layout.fragments)
 			{
 				const ImVec2 pos(origin.x + fragment.x, origin.y + fragment.y);
 				ImU32 ink = color;
 				if (fragment.action != HomeAction::None)
 				{
+					// 直接合并目标链接换行后的排版范围，片段被视口裁剪时也能定位。
+					if (fragment.action == locate)
+						linkBounds.Add(ImRect(pos, { pos.x + fragment.width, pos.y + lineHeight }));
 					ImGui::PushID(static_cast<int>(fragment.span)); ImGui::PushID(static_cast<int>(fragment.line));
 					ImGui::SetCursorScreenPos(pos);
 					if (ImGui::InvisibleButton("##inline-link", {fragment.width, lineHeight}, ImGuiButtonFlags_EnableNav)) action = fragment.action;
@@ -101,6 +159,7 @@ namespace Inkeys::UI::Setting::Design
 			}
 			ImFluent::PopFont();
 			ImGui::PopID();
+			if (!linkBounds.IsInverted()) LocateRow(id, linkBounds.Min, linkBounds.Max);
 		}
 
 		void CenteredCopy(const char* text, ImVec2 origin, float width, ImFluentTextStyle role,
@@ -496,14 +555,43 @@ namespace Inkeys::UI::Setting::Design
 		draw->PopClipRect();
 	}
 
-	bool CancelHomeEntryOnInput(HomeMotionState& state)
+	bool CancelHomeEntryOnInput(HomeMotionState& state, const TitleBarGeometry* title, const ShellGeometry* shell)
 	{
-		if (!state.EntryActive() && state.entry!=HomeMotionState::Entry::Pending) return false;
+		if (!HomeEntryBlocksTitle(state)) return false;
 		const auto& io=ImGui::GetIO();
-		bool cancel=ImGui::IsAnyMouseDown() || io.MouseWheel!=0 || io.MouseWheelH!=0 || io.InputQueueCharacters.Size>0;
-		// Show 前已按住的导航键也要收束，不能等重复事件在覆盖层下改变焦点。
-		for (int key=ImGuiKey_NamedKey_BEGIN;key<ImGuiKey_NamedKey_END;++key)
-			cancel|=ImGui::IsKeyDown(static_cast<ImGuiKey>(key));
+		// 按下位置决定整次手势的归属，按住后移出标题栏或底部按钮也不打断开屏。
+		const auto protectedPoint = [&](ImVec2 point) {
+			const auto origin = ImGui::GetMainViewport()->Pos;
+			point.x -= origin.x; point.y -= origin.y;
+			if (title && title->HitsClientControl(point.x, point.y)) return true;
+			if (!shell) return false;
+			const auto& pane = shell->pane;
+			const auto sections = ResolveNavigationPaneGeometry(pane.Width(), pane.Height(), ImFluent::GetStyle().NavItemHeight);
+			// pane 与 footer 是两层 child，原点按 ImGui 的窗口规则分别取整。
+			point.x -= ImTrunc(Pixels(pane.left));
+			point.y -= ImTrunc(Pixels(pane.top)) + ImTrunc(Pixels(sections.footer.top));
+			for (int index : { 2, 3 })
+			{
+				const auto& row = sections.footerItems[index];
+				const float top = Pixels(row.top - sections.footer.top);
+				if (point.x >= Pixels(row.left) && point.x < ImTrunc(Pixels(pane.Width())) - Pixels(row.left)
+					&& point.y >= top && point.y < top + Pixels(row.Height())) return true;
+			}
+			return false;
+		};
+		bool cancel = false;
+		// Win32 还可能把 Ctrl+F 单独作为 WM_CHAR 的 ACK 控制字符送到下一帧。
+		for (const auto character : io.InputQueueCharacters)
+			cancel |= character != 0x06;
+		for (int button=0; button<ImGuiMouseButton_COUNT; ++button)
+			if (io.MouseDown[button] && !protectedPoint(io.MouseClickedPos[button])) cancel=true;
+		if ((io.MouseWheel!=0 || io.MouseWheelH!=0) && !protectedPoint(io.MousePos)) cancel=true;
+		// 鼠标也会映射为命名键，不能重复处理。Ctrl+F 在开屏期间既不聚焦也不跳过动画。
+		if (io.KeyCtrl && ImGui::IsKeyDown(ImGuiKey_F))
+			ImGui::SetKeyOwner(ImGuiKey_F, ImGuiKeyOwner_Any, ImGuiInputFlags_LockUntilRelease);
+		for (int key=ImGuiKey_NamedKey_BEGIN; key<ImGuiKey_MouseLeft; ++key)
+			if (key!=ImGuiKey_LeftCtrl && key!=ImGuiKey_RightCtrl)
+				cancel|=ImGui::IsKeyDown(static_cast<ImGuiKey>(key));
 		if (cancel) FinishHomeEntry(state);
 		// 返回本帧屏障：即使取消也不能把同一个按下穿透为链接/导航点击。
 		return cancel;
@@ -666,9 +754,10 @@ namespace Inkeys::UI::Setting::Design
 		}
 
 		const float ruleY = y;
-		struct Destination { std::string label; VersionAction action; ImVec2 pos{}; float width = 0, height = 0; };
-		Destination links[] = { { IA(keys.Changes), VersionAction::Changes }, { IA(keys.Download), VersionAction::Download },
-			{ IA(keys.Details), VersionAction::BuildDetails } };
+		struct Destination { const SearchRows::Row& row; VersionAction action; std::string label = row.Title(); ImVec2 pos{}; float width = 0, height = 0; };
+		Destination links[] = { { SearchRows::VersionChanges, VersionAction::Changes },
+			{ SearchRows::VersionDownload, VersionAction::Download },
+			{ SearchRows::VersionBuildDetails, VersionAction::BuildDetails } };
 		const int count = content.automated ? 3 : 2;
 		float x = 0, rowHeight = 0;
 		y += Pixels(12);
@@ -718,6 +807,7 @@ namespace Inkeys::UI::Setting::Design
 			ImGui::PushID(i);
 			ImGui::SetCursorScreenPos(link.pos);
 			if (ImGui::InvisibleButton("##open", { link.width, link.height }, ImGuiButtonFlags_EnableNav)) action = link.action;
+			LocateRow(link.row.id, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 			AllowContentDrag();
 			const bool hovered = ImGui::IsItemHovered();
 			if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -768,7 +858,8 @@ namespace Inkeys::UI::Setting::Design
 			};
 		}
 		bool clicked = false;
-		SettingRow("##update-download", status, nullptr, "\uf190", ButtonWidth(check), ControlHeight,
+		// 下载进度与普通检查按钮共用搜索目标，状态变化后仍可定位。
+		SettingRow(SearchRows::UpdateActions.id, status, nullptr, "\uf190", ButtonWidth(check), ControlHeight,
 			[&](const LayoutRect& bounds) { clicked = Button(check, { bounds.Width(), bounds.Height() }); },
 			Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, known ? &progress : nullptr);
 		return clicked;
@@ -1079,7 +1170,7 @@ namespace Inkeys::UI::Setting::Design
 		changes.back = IconButton("##smart-drawing-back", "\uf15b");
 		PageHeader(IA(I18nKey.SettingsUI.Draw.SmartDrawing.Name).c_str());
 		PageContentStart();
-		const auto toggle = [&](const char* id, const auto& labels, const char* icon, bool& enabled, GuideKind kind) {
+		const auto toggle = [&](const SearchRows::Row& row, const char* icon, bool& enabled, GuideKind kind) {
 			InlineRowContent guide;
 			guide.visibilityId = "##drawing-guide";
 			guide.visible = enabled;
@@ -1087,28 +1178,28 @@ namespace Inkeys::UI::Setting::Design
 			guide.render = [&](const LayoutRect& area) {
 				DrawingGuide(kind, area.Width(), &area, demo, enabled ? delta : 0);
 			};
-			return ToggleRow(id, IA(labels.N).c_str(), IA(labels.E).c_str(), icon, enabled, nullptr, &guide);
+			return ToggleRow(row.id, row.Title().c_str(), row.Description().c_str(), icon, enabled, nullptr, &guide);
 		};
-		changes.line = toggle("##draw-line-straightening", keys.LineStraightening, "\ue8d7", draft.line, GuideKind::Lines);
-		changes.shape = toggle("##draw-shape-correction", keys.ShapeCorrection, "\ue91b", draft.shape, GuideKind::Shapes);
-		changes.dwell = toggle("##draw-dwell-correction", keys.DwellCorrection, "\ue823", draft.dwell, GuideKind::Hold);
+		changes.line = toggle(SearchRows::DrawLineStraightening, "\ue8d7", draft.line, GuideKind::Lines);
+		changes.shape = toggle(SearchRows::DrawShapeCorrection, "\ue91b", draft.shape, GuideKind::Shapes);
+		changes.dwell = toggle(SearchRows::DrawDwellCorrection, "\ue823", draft.dwell, GuideKind::Hold);
 		const auto& priority = keys.RecognitionPriority;
-		changes.priority = ComboRow("##draw-recognition-priority", IA(priority.N).c_str(), IA(priority.E).c_str(),
+		const auto& row = SearchRows::DrawRecognitionPriority;
+		changes.priority = ComboRow(row.id, row.Title().c_str(), row.Description().c_str(),
 			"\ue9e0", draft.priority, { IA(priority.Low) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix), IA(priority.Standard) });
 		return changes;
 	}
 
 	DrawingSubpage RenderDrawingEraserEntries(DrawingSubpage current)
 	{
-		const auto& eraser = I18nKey.SettingsUI.Draw.Eraser;
-		if (NavigationRow("##speed-eraser-entry", IA(eraser.Kind.Speed).c_str(),
-			IA(eraser.SpeedEraser.EntryDescription).c_str(), "\ueb15"))
+		if (NavigationRow(SearchRows::SpeedEraserEntry.id, SearchRows::SpeedEraserEntry.Title().c_str(),
+			SearchRows::SpeedEraserEntry.Description().c_str(), "\ueb15"))
 			current = DrawingSubpage::SpeedEraser;
-		if (NavigationRow("##palm-eraser-entry", IA(eraser.PalmEraser.N).c_str(),
-			IA(eraser.PalmEraser.EntryDescription).c_str(), "\uec8d"))
+		if (NavigationRow(SearchRows::PalmEraserEntry.id, SearchRows::PalmEraserEntry.Title().c_str(),
+			SearchRows::PalmEraserEntry.Description().c_str(), "\uec8d"))
 			current = DrawingSubpage::PalmEraser;
-		if (NavigationRow("##eraser-shape-entry", IA(eraser.ShapeEntry.N).c_str(),
-			IA(eraser.ShapeEntry.E).c_str(), "\ue5e4"))
+		if (NavigationRow(SearchRows::EraserShapeEntry.id, SearchRows::EraserShapeEntry.Title().c_str(),
+			SearchRows::EraserShapeEntry.Description().c_str(), "\ue5e4"))
 			current = DrawingSubpage::EraserShape;
 		return current;
 	}
@@ -1274,11 +1365,11 @@ namespace Inkeys::UI::Setting::Design
 			return style == CursorStyle::HighlightPen ? 1 : style == CursorStyle::Dot ? 2
 				: style == CursorStyle::HighlightDot ? 3 : 0;
 		};
-		const auto row = [&](const char* id, const char* title, const char* description, const char* glyph,
+		const auto row = [&](const SearchRows::Row& setting, const char* glyph,
 			CursorDevice device, int& index)
 		{
 			index = std::clamp(index, 0, Cursor::CursorStyleItemCount(device) - 1);
-			return ComboPreviewRow(id, title, description, glyph, index, itemsFor(device),
+			return ComboPreviewRow(setting.id, setting.Title().c_str(), setting.Description().c_str(), glyph, index, itemsFor(device),
 				[&](const LayoutRect& area) {
 					const auto style = Cursor::CursorStyleFromItemIndex(device, index);
 					DrawCursorPreview(area, style, draft.opacity[opacityIndex(style)]);
@@ -1286,24 +1377,20 @@ namespace Inkeys::UI::Setting::Design
 		};
 
 		SectionHeader(IA(cursor.Devices).c_str());
-		events.mouse = row("##cursor-mouse", IA(cursor.Mouse.N).c_str(), IA(cursor.Mouse.E).c_str(), "\ue443",
-			CursorDevice::Mouse, draft.mouse);
-		events.touch = row("##cursor-touch", IA(cursor.Touch.N).c_str(), IA(cursor.Touch.E).c_str(), "\uec8d",
-			CursorDevice::Touch, draft.touch);
-		events.screenPen = row("##cursor-screen-pen", IA(cursor.ScreenPen.N).c_str(), IA(cursor.ScreenPen.E).c_str(), "\ue8d7",
-			CursorDevice::ScreenPen, draft.screenPen);
-		events.tablet = row("##cursor-tablet", IA(cursor.Tablet.N).c_str(), IA(cursor.Tablet.E).c_str(), "\uf3dd",
-			CursorDevice::Tablet, draft.tablet);
+		events.mouse = row(SearchRows::CursorMouse, "\ue443", CursorDevice::Mouse, draft.mouse);
+		events.touch = row(SearchRows::CursorTouch, "\uec8d", CursorDevice::Touch, draft.touch);
+		events.screenPen = row(SearchRows::CursorScreenPen, "\ue8d7", CursorDevice::ScreenPen, draft.screenPen);
+		events.tablet = row(SearchRows::CursorTablet, "\uf3dd", CursorDevice::Tablet, draft.tablet);
 
 		// 橡皮光标为独立分类，位于“按设备设置”与“数位板识别”之间；形状、纹样与明暗在橡皮形状专页设置。
 		SectionHeader(IA(cursor.Eraser.N).c_str());
-		events.eraserShapeEntry = NavigationRow("##eraser-shape-entry", IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.N).c_str(),
-			IA(I18nKey.SettingsUI.Draw.Eraser.ShapeEntry.E).c_str(), "\ue5e4");
+		events.eraserShapeEntry = NavigationRow(SearchRows::CursorShapeEntry.id, SearchRows::CursorShapeEntry.Title().c_str(),
+			SearchRows::CursorShapeEntry.Description().c_str(), "\ue5e4");
 
 		SectionHeader(IA(cursor.PenDevices).c_str());
 		ImFluent::BeginDisabled(!draft.injectedAvailable);
-		events.injectedMouse = ToggleRow("##cursor-injected-mouse", IA(cursor.InjectedMouse.N).c_str(),
-			IA(cursor.InjectedMouse.E).c_str(), "\uf4a3", draft.injectedMouse,
+		events.injectedMouse = ToggleRow(SearchRows::CursorInjectedMouse.id, SearchRows::CursorInjectedMouse.Title().c_str(),
+			SearchRows::CursorInjectedMouse.Description().c_str(), "\uf4a3", draft.injectedMouse,
 			draft.injectedAvailable ? nullptr : IA(cursor.InjectedMouse.Unavailable).c_str());
 		ImFluent::EndDisabled();
 
@@ -1311,15 +1398,13 @@ namespace Inkeys::UI::Setting::Design
 		const float opacityActionWidth = (ImGui::GetContentRegionAvail().x >= Pixels(740.0F) ? 240.0F : 196.0F)
 			+ SliderResetExtraWidthDip;
 		const std::string resetLabel = IA(I18nKey.SettingsUI.Regular.Appearance.ResetDefault);
-		const char* opacityIds[4]{ "##cursor-pen-opacity", "##cursor-highlight-pen-opacity",
-			"##cursor-dot-opacity", "##cursor-highlight-dot-opacity" };
-		const char* opacityTitles[4]{ cursor.PenOpacity, cursor.HighlightPenFillOpacity,
-			cursor.DotOpacity, cursor.HighlightDotFillOpacity };
+		constexpr std::array opacityRows{ SearchRows::CursorPenOpacity, SearchRows::CursorHighlightPenFillOpacity,
+			SearchRows::CursorDotOpacity, SearchRows::CursorHighlightDotFillOpacity };
 		constexpr CursorStyle opacityStyles[4]{ CursorStyle::Pen, CursorStyle::HighlightPen,
 			CursorStyle::Dot, CursorStyle::HighlightDot };
 		for (int index = 0; index < 4; ++index)
 		{
-			SettingRow(opacityIds[index], IA(opacityTitles[index]).c_str(), nullptr, index < 2 ? "\uf3dd" : "\uec8d",
+			SettingRow(opacityRows[index].id, opacityRows[index].Title().c_str(), nullptr, index < 2 ? "\uf3dd" : "\uec8d",
 				opacityActionWidth, ControlHeight, [&](const LayoutRect& bounds) {
 					events.opacityChanged[index] = SliderResetAction(bounds, draft.opacity[index], 0.25F, 1.0F,
 						events.opacityActive[index], events.opacityReset[index], resetLabel.c_str());
@@ -1336,7 +1421,8 @@ namespace Inkeys::UI::Setting::Design
 		SectionHeader(IA(cursor.FineControl).c_str());
 		const auto& hide = cursor.DotHideOnContact;
 		draft.dotHideOnContact = static_cast<int>(Cursor::RestoreDotCursorHideMode(draft.dotHideOnContact));
-		events.dotHideOnContact = ComboRow("##cursor-dot-hide", IA(hide.N).c_str(), IA(hide.E).c_str(), "\ue5f2",
+		events.dotHideOnContact = ComboRow(SearchRows::CursorDotHide.id, SearchRows::CursorDotHide.Title().c_str(),
+			SearchRows::CursorDotHide.Description().c_str(), "\ue5f2",
 			draft.dotHideOnContact, { IA(hide.Off), IA(hide.ScreenPen), IA(hide.Tablet), IA(hide.Both) });
 		return events;
 	}
@@ -1372,7 +1458,8 @@ namespace Inkeys::UI::Setting::Design
 			const std::vector<std::string> themes{ IA(eraser.Light), IA(eraser.Dark) };
 			const float comboWidth = (std::max)(160.0F, (std::max)(ControlTextWidth(themes[0].c_str()),
 				ControlTextWidth(themes[1].c_str())) / Pixels(1) + 48.0F);
-			SettingRow("##eraser-cursor", IA(eraser.Appearance).c_str(), IA(eraser.E).c_str(), nullptr,
+			SettingRow(SearchRows::EraserCursor.id, SearchRows::EraserCursor.Title().c_str(),
+				SearchRows::EraserCursor.Description().c_str(), nullptr,
 				comboWidth, ControlHeight, [&](const LayoutRect&) {
 					events.eraserTheme = ComboBox("##select", &draft.eraserTheme, themes);
 				}, Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &inlineContent);
@@ -1398,13 +1485,13 @@ namespace Inkeys::UI::Setting::Design
 				IA(palm.SizeWarningDescription).c_str(), ImFluentInfoSeverity_Warning);
 		}
 		SectionHeader(IA(I18nKey.SettingsUI.Draw.Eraser.SpeedEraser.BasicSettings).c_str());
-		events.enabledChanged = ToggleRow("##palm-eraser-enabled", IA(palm.Enabled).c_str(),
+		events.enabledChanged = ToggleRow(SearchRows::PalmEnabled.id, SearchRows::PalmEnabled.Title().c_str(),
 			nullptr, "\uec8d", draft.enabled);
 		constexpr std::array<int, 4> windows{ 100, 150, 250, 500 };
 		const auto found = std::find(windows.begin(), windows.end(), draft.recognitionWindowMs);
 		int windowIndex = found == windows.end() ? 1 : static_cast<int>(found - windows.begin());
-		events.recognitionWindowChanged = ComboRow("##palm-eraser-window", IA(palm.RecognitionWindow).c_str(),
-			IA(palm.RecognitionWindowDescription).c_str(), "\uf2dd", windowIndex,
+		events.recognitionWindowChanged = ComboRow(SearchRows::PalmWindow.id, SearchRows::PalmWindow.Title().c_str(),
+			SearchRows::PalmWindow.Description().c_str(), "\uf2dd", windowIndex,
 			{ "100ms", "150ms" + IA(I18nKey.SettingsUI.Design.RecommendedSuffix), "250ms", "500ms" });
 		if (events.recognitionWindowChanged) draft.recognitionWindowMs = windows[windowIndex];
 
@@ -1434,7 +1521,8 @@ namespace Inkeys::UI::Setting::Design
 		const auto measure = MeasureRow(width / Pixels(1), actionWidth, ControlHeight);
 		const bool resetBelow = measure.actionWidth < numberWidth + 12.0F + 24.0F + ControlSpacing + resetWidth;
 		// 滑块和重置属于同一条目；极窄时只在条目内部换行，不增加独立重置卡片。
-		SettingRow("##palm-eraser-threshold", IA(palm.Threshold).c_str(), IA(palm.ThresholdDescription).c_str(),
+		SettingRow(SearchRows::PalmThreshold.id, SearchRows::PalmThreshold.Title().c_str(),
+			SearchRows::PalmThreshold.Description().c_str(),
 			"\uec8d", actionWidth, resetBelow ? ControlHeight * 2 + ControlSpacing : ControlHeight,
 			[&](const LayoutRect& bounds) {
 				char percentage[24]; ImFormatString(percentage, IM_ARRAYSIZE(percentage), "%d%%", draft.thresholdPercent);
@@ -1456,9 +1544,9 @@ namespace Inkeys::UI::Setting::Design
 
 		const double area = draft.referenceAreaPixels * draft.thresholdPercent / 100.0;
 		const bool available = std::isfinite(area) && area > 0;
-		const auto previewTitle = IA(palm.PreviewTitle);
-		const auto previewDescription = IA(!available ? palm.PreviewUnavailable
-			: draft.previewEstimated ? palm.PreviewEstimated : palm.PreviewDescription);
+		const auto previewTitle = SearchRows::PalmPreview.Title();
+		const auto previewDescription = !available ? IA(palm.PreviewUnavailable)
+			: draft.previewEstimated ? IA(palm.PreviewEstimated) : SearchRows::PalmPreview.Description();
 		const float titleHeight = TextHeight(previewTitle.c_str(), innerWidth, ImFluentTextStyle_BodyStrong);
 		const float descriptionHeight = TextHeight(previewDescription.c_str(), innerWidth, ImFluentTextStyle_Caption);
 		const float headingHeight = titleHeight + Pixels(8) + descriptionHeight;
@@ -1502,7 +1590,7 @@ namespace Inkeys::UI::Setting::Design
 		const float previewCardHeight = std::ceil((std::max)(minimumCardHeight, contentHeight + padding * 2));
 		ImGui::SetNextWindowSizeConstraints({ 0, previewCardHeight }, { FLT_MAX, previewCardHeight });
 		ImGui::SetNextWindowContentSize({ 0, contentHeight });
-		if (BeginCard("##palm-eraser-preview", { width, previewCardHeight }))
+		if (BeginCard(SearchRows::PalmPreview.id, { width, previewCardHeight }))
 		{
 			const auto origin = ImGui::GetCursorScreenPos();
 			const float dividerY = origin.y + rowHeight + dividerSpacing;
@@ -1650,10 +1738,11 @@ namespace Inkeys::UI::Setting::Design
 			ImGui::SetCursorScreenPos(origin); ImGui::Dummy({ innerWidth, contentHeight });
 		}
 		EndCard();
+		SearchRows::LocateCard(SearchRows::PalmPreview);
 		SectionHeader(IA(I18nKey.SettingsUI.Draw.Eraser.SpeedEraser.FineControl).c_str());
 		// 适用工具归入精细控制，位于边擦边写上方。
 		const auto& pen = I18nKey.UI.Bar.DrawAttributes;
-		CheckboxGroup("##palm-eraser-tools", IA(palm.EnabledTools).c_str(), "\ue8d7", {
+		CheckboxGroup(SearchRows::PalmTools.id, SearchRows::PalmTools.Title().c_str(), "\ue8d7", {
 			{ IA(pen.SoftPenLabel), &draft.tools[0], &events.toolsChanged[0] },
 			{ IA(pen.HardPenLabel), &draft.tools[1], &events.toolsChanged[1] },
 			{ IA(pen.HighlighterLabel), &draft.tools[2], &events.toolsChanged[2] },
@@ -1661,17 +1750,18 @@ namespace Inkeys::UI::Setting::Design
 			{ IA(I18nKey.UI.Centre.Eraser), &draft.tools[4], &events.toolsChanged[4] },
 			{ IA(I18nKey.UI.Bar.MainButtons.GeometryLabel), &draft.tools[5], &events.toolsChanged[5] },
 			{ IA(pen.BrushLabel), &draft.tools[6], &events.toolsChanged[6] } });
+		SearchRows::LocateCard(SearchRows::PalmTools);
 		std::string parallelNote;
 		// 多指总开关或激光笔子项关闭时统一提示；不依赖手掌总开关，也不替用户修改其他偏好。
 		if (draft.parallelWriting && (!draft.multiTouchEnabled || !draft.laserMultiTouchEnabled))
 			parallelNote = IA(palm.ParallelWritingMultiTouchNote);
-		events.parallelWritingChanged = ToggleRow("##palm-eraser-parallel", IA(palm.ParallelWriting).c_str(),
-			IA(palm.ParallelWritingDescription).c_str(), "\uec8d", draft.parallelWriting, parallelNote.c_str());
+		events.parallelWritingChanged = ToggleRow(SearchRows::PalmParallel.id, SearchRows::PalmParallel.Title().c_str(),
+			SearchRows::PalmParallel.Description().c_str(), "\uec8d", draft.parallelWriting, parallelNote.c_str());
 		SectionHeader(IA(palm.SizeSection).c_str());
 		draft.sizeMode = draft.sizeMode >= 0 && draft.sizeMode <= 2 ? draft.sizeMode : 0;
 		const char* sizeNotes[]{ palm.SizeModeDynamicNote, palm.SizeModeFollowDefaultNote, palm.SizeModeFixedNote };
-		events.sizeModeChanged = ComboRow("##palm-eraser-size-mode", IA(palm.SizeMode).c_str(),
-			IA(palm.SizeModeDescription).c_str(), "\uec8d", draft.sizeMode,
+		events.sizeModeChanged = ComboRow(SearchRows::PalmSizeMode.id, SearchRows::PalmSizeMode.Title().c_str(),
+			SearchRows::PalmSizeMode.Description().c_str(), "\uec8d", draft.sizeMode,
 			{ IA(palm.SizeModeDynamic) + IA(I18nKey.SettingsUI.Design.RecommendedSuffix),
 				IA(palm.SizeModeFollowDefault), IA(palm.SizeModeFixed) }, IA(sizeNotes[draft.sizeMode]).c_str());
 		if (ConditionalBlock block{ "##palm-eraser-dynamic-size", draft.sizeMode == 0 }; block)
@@ -1692,13 +1782,14 @@ namespace Inkeys::UI::Setting::Design
 			// 每种形状分别记住方法；跟随默认时只编辑当前生效形状的那一项。
 			int& method = draft.sizeMethods[shape];
 			method = method >= 0 && method <= 3 ? method : 0;
-			events.sizeMethodsChanged[shape] = ComboRow("##palm-eraser-size-method", IA(palm.SizeMethod).c_str(),
-				IA(palm.SizeMethodDescription).c_str(), "\uec8d", method, methods, shapeNote.c_str());
+			events.sizeMethodsChanged[shape] = ComboRow(SearchRows::PalmSizeMethod.id, SearchRows::PalmSizeMethod.Title().c_str(),
+				SearchRows::PalmSizeMethod.Description().c_str(), "\uec8d", method, methods, shapeNote.c_str());
 			const float multiplierWidth = (ImGui::GetContentRegionAvail().x >= Pixels(740.0F) ? 240.0F : 196.0F)
 				+ SliderResetExtraWidthDip;
 			const auto resetLabel = IA(I18nKey.SettingsUI.Regular.Appearance.ResetDefault);
 			float multiplier = static_cast<float>(draft.sizeMultiplierPercent);
-			SettingRow("##palm-eraser-size-multiplier", IA(palm.SizeMultiplier).c_str(), IA(palm.SizeMultiplierDescription).c_str(),
+			SettingRow(SearchRows::PalmSizeMultiplier.id, SearchRows::PalmSizeMultiplier.Title().c_str(),
+				SearchRows::PalmSizeMultiplier.Description().c_str(),
 				"\uec8d", multiplierWidth, ControlHeight, [&](const LayoutRect& bounds) {
 					events.sizeMultiplierChanged = SliderResetAction(bounds, multiplier, 25.0F, 300.0F,
 						events.sizeMultiplierActive, events.sizeMultiplierReset, resetLabel.c_str(), "%.0f%%"); });
@@ -1730,7 +1821,7 @@ namespace Inkeys::UI::Setting::Design
 					if (preview) preview(area, { static_cast<Cursor::EraserShape>(index == 0 ? defaultShape : index - 1),
 						pattern, theme }); } });
 			const auto inlineContent = InlinePreviewSelector("##palm-eraser-shape-options", std::move(groups));
-			SettingRow("##palm-eraser-shape", IA(palm.Shape).c_str(), IA(palm.ShapeDescription).c_str(), nullptr,
+			SettingRow(SearchRows::PalmShape.id, SearchRows::PalmShape.Title().c_str(), SearchRows::PalmShape.Description().c_str(), nullptr,
 				0, 0, [](const LayoutRect&) {}, Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &inlineContent);
 			if (events.shapeChanged) draft.shape = selected - 1;
 		}
@@ -1748,8 +1839,8 @@ namespace Inkeys::UI::Setting::Design
 			{ IA(text.Pen), &options.pen, &events.devicesChanged[3] },
 			{ IA(text.PenTail), &options.penTail, &events.devicesChanged[4] } },
 			"##canvas-pan-devices-visibility", options.enabled);
-		events.enabledChanged = ToggleRow("##canvas-pan-inertia", IA(text.N).c_str(),
-			IA(text.E).c_str(), "\uec8d", options.enabled, nullptr, &devices);
+		events.enabledChanged = ToggleRow(SearchRows::PanInertia.id, SearchRows::PanInertia.Title().c_str(),
+			SearchRows::PanInertia.Description().c_str(), "\uec8d", options.enabled, nullptr, &devices);
 		return events;
 	}
 
@@ -1849,21 +1940,30 @@ namespace Inkeys::UI::Setting::Design
 		}
 
 		SectionHeader(IA(speed.BasicSettings).c_str());
-		events.automaticChanged = ToggleRow("##eraser-automatic", IA(eraser.Automatic).c_str(),
+		events.automaticChanged = ToggleRow(SearchRows::EraserAutomatic.id, SearchRows::EraserAutomatic.Title().c_str(),
 			nullptr, "\ueb15", draft.automaticEnabled);
 		const auto& sensitivity = I18nKey.UI.Bar.EraserAttributes;
-		events.sensitivityChanged = ComboRow("##eraser-sensitivity", IA(sensitivity.SensitivityLabel).c_str(),
+		events.sensitivityChanged = ComboRow(SearchRows::EraserSensitivity.id, SearchRows::EraserSensitivity.Title().c_str(),
 			nullptr, "\uf587", draft.sensitivity,
 			{ IA(sensitivity.LowLabel), IA(sensitivity.MediumLabel), IA(sensitivity.HighLabel) });
+		constexpr std::array responseRows{ SearchRows::PenTipResponse, SearchRows::PenTailResponse };
 		const std::array<std::string, 5> entries{
 			IA(eraser.Input.MouseLeft), IA(eraser.Input.MouseRight), IA(eraser.Input.Touch),
-			IA(eraser.Input.PenTip), IA(eraser.Input.PenTail) };
-		CheckboxGroup("##eraser-devices", IA(speed.EnabledDevices).c_str(), "\uf4c3", {
+			responseRows[0].Title(), responseRows[1].Title() };
+		CheckboxGroup(SearchRows::EraserDevices.id, SearchRows::EraserDevices.Title().c_str(), "\uf4c3", {
 			{ entries[0], &draft.enabled[0], &events.enabledChanged[0] },
 			{ entries[1], &draft.enabled[1], &events.enabledChanged[1] },
 			{ entries[2], &draft.enabled[2], &events.enabledChanged[2] },
 			{ entries[3], &draft.enabled[3], &events.enabledChanged[3] },
 			{ entries[4], &draft.enabled[4], &events.enabledChanged[4] } });
+		SearchRows::LocateCard(SearchRows::EraserDevices);
+		// 总开关已开、对应设备仍未勾选时，精细选项的实际前置项是设备卡。
+		if (draft.automaticEnabled)
+		{
+			if (!draft.enabled[2]) SearchRows::LocateCard(SearchRows::EraserTouchArea);
+			if (!draft.enabled[3]) SearchRows::LocateCard(responseRows[0]);
+			if (!draft.enabled[4]) SearchRows::LocateCard(responseRows[1]);
+		}
 
 		// 显示条件只跟随本帧开关与设备选择，隐藏时保留原有精细偏好。
 		if (ConditionalBlock block{"##eraser-fine-visibility",
@@ -1881,16 +1981,18 @@ namespace Inkeys::UI::Setting::Design
 				if (ConditionalBlock responseBlock{"##eraser-response-visibility", draft.enabled[entry]}; responseBlock)
 				{
 					int response = std::clamp(draft.penResponses[pen], first, 2) - first;
-					events.penResponseChanged[pen] = ComboRow("##eraser-response", entries[entry].c_str(),
-						IA(eraser.ResponseFor).c_str(), "\ue8d7", response, availableResponses);
+					const auto origin = ImGui::GetCursorScreenPos();
+					events.penResponseChanged[pen] = ComboRow(responseRows[pen].LocalId(), entries[entry].c_str(),
+						responseRows[pen].Description().c_str(), "\ue8d7", response, availableResponses);
+					responseRows[pen].LocateScoped(origin);
 					// Win7 隐藏 Auto 项后仍返回稳定枚举，只在用户真正选择时更新草稿。
 					if (events.penResponseChanged[pen]) draft.penResponses[pen] = response + first;
 				}
 				ImGui::PopID();
 			}
 			if (ConditionalBlock touchBlock{"##eraser-touch-visibility", draft.enabled[2]}; touchBlock)
-				events.touchAreaChanged = ToggleRow("##eraser-touch-area", IA(eraser.TouchArea.N).c_str(),
-					IA(eraser.TouchArea.E).c_str(), "\uec8d", draft.touchArea, IA(eraser.TouchArea.Note).c_str());
+				events.touchAreaChanged = ToggleRow(SearchRows::EraserTouchArea.id, SearchRows::EraserTouchArea.Title().c_str(),
+					SearchRows::EraserTouchArea.Description().c_str(), "\uec8d", draft.touchArea, IA(eraser.TouchArea.Note).c_str());
 		}
 		return events;
 	}
@@ -2069,15 +2171,15 @@ namespace Inkeys::UI::Setting::Design
 		PageHeader(IA(I18nKey.SettingsUI.Feedback.N).c_str(), IA(I18nKey.SettingsUI.Feedback.Description).c_str());
 		PageContentStart();
 		FeedbackAction action = FeedbackAction::None;
-		if (NavigationRow("##feedback-issues", IA(I18nKey.SettingsUI.Feedback.Issues.N).c_str(),
-			IA(I18nKey.SettingsUI.Feedback.Issues.E).c_str(), "\ue1d5", githubTexture, TextPrimary))
+		if (NavigationRow(SearchRows::FeedbackIssues.id, SearchRows::FeedbackIssues.Title().c_str(),
+			SearchRows::FeedbackIssues.Description().c_str(), "\ue1d5", githubTexture, TextPrimary))
 			action = FeedbackAction::Issues;
-		if (NavigationRow("##feedback-questionnaire", IA(I18nKey.SettingsUI.Feedback.Questionnaire.N).c_str(),
-			IA(I18nKey.SettingsUI.Feedback.Questionnaire.E).c_str(), "\uf3dd"))
+		if (NavigationRow(SearchRows::FeedbackQuestionnaire.id, SearchRows::FeedbackQuestionnaire.Title().c_str(),
+			SearchRows::FeedbackQuestionnaire.Description().c_str(), "\uf3dd"))
 			action = FeedbackAction::Questionnaire;
 		const float qrHeight = 96.0F * (std::isfinite(qrAspect) && qrAspect > 0.0F ? qrAspect : 1.0F);
-		SettingRow("##feedback-qr", IA(I18nKey.SettingsUI.Feedback.Qr.N).c_str(),
-			IA(I18nKey.SettingsUI.Feedback.Qr.E).c_str(), nullptr, 96.0F, qrHeight,
+		SettingRow(SearchRows::FeedbackQr.id, SearchRows::FeedbackQr.Title().c_str(),
+			SearchRows::FeedbackQr.Description().c_str(), nullptr, 96.0F, qrHeight,
 			[&](const LayoutRect& bounds)
 			{
 				// 白色透明 mask 复用同一纹理，主题只改变 tint；三边间距由公共行 padding 保证。
@@ -2085,18 +2187,18 @@ namespace Inkeys::UI::Setting::Design
 					{ bounds.left, bounds.top }, { bounds.right, bounds.bottom }, { 0, 0 }, { 1, 1 }, TextPrimary);
 			}, Card, Stroke, 0, IM_COL32_WHITE, true);
 		SectionHeader(IA(I18nKey.SettingsUI.Feedback.ContactSection).c_str());
-		std::string community = IA(I18nKey.SettingsUI.Home.Group);
+		std::string community = SearchRows::FeedbackCommunity.Title();
 		if (I18n::isIdentifying(L"zh-CN")) community += " " + IA(I18nKey.SettingsUI.Home.GroupE);
-		if (NavigationRow("##feedback-community", community.c_str(),
-			IA(I18nKey.SettingsUI.Feedback.CommunityDescription).c_str(), "\uf5a8"))
+		if (NavigationRow(SearchRows::FeedbackCommunity.id, community.c_str(),
+			SearchRows::FeedbackCommunity.Description().c_str(), "\uf5a8"))
 			action = FeedbackAction::Community;
 		const std::string emailDescription = "alan-crl@foxmail.com\n"
-			+ IA(I18nKey.SettingsUI.Feedback.ContactDescription);
-		if (NavigationRow("##feedback-contact", IA(I18nKey.SettingsUI.Design.Contact).c_str(),
+			+ SearchRows::FeedbackContact.Description();
+		if (NavigationRow(SearchRows::FeedbackContact.id, SearchRows::FeedbackContact.Title().c_str(),
 			emailDescription.c_str(), "\uf506"))
 			action = FeedbackAction::Contact;
-		const std::string author = "AlanCRL · " + IA(I18nKey.SettingsUI.Feedback.AuthorQQ);
-		SettingRow("##feedback-author-qq", author.c_str(), nullptr, "\uf5bd", TextWidth("2685549821") / Pixels(1.0F) + 16.0F,
+		const std::string author = "AlanCRL · " + SearchRows::FeedbackAuthorQQ.Title();
+		SettingRow(SearchRows::FeedbackAuthorQQ.id, author.c_str(), nullptr, "\uf5bd", TextWidth("2685549821") / Pixels(1.0F) + 16.0F,
 			BodyText.size + ImFluent::GetStyle().SpacingXSmall * 2.0F,
 			[](const LayoutRect&) { CopyHyperlink("##feedback-author-qq-copy", "2685549821", "2685549821"); });
 		return action;
@@ -2132,7 +2234,8 @@ namespace Inkeys::UI::Setting::Design
 			}
 			ImFluent::EndDisabled(); ImGui::PopID();
 		};
-		SettingRow("##ppt-idle-fade", IA(keys.IdleFade).c_str(), IA(keys.IdleFadeE).c_str(), "\ue5f2",
+		SettingRow(SearchRows::PptIdleFade.id, SearchRows::PptIdleFade.Title().c_str(),
+			SearchRows::PptIdleFade.Description().c_str(), "\ue5f2",
 			(std::min)(320.0F, comboWidth), ControlHeight,
 			[&](const LayoutRect&) { events.timeout = ComboBox("##select", &draft.timeoutIndex, items); },
 			Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &scopes);
@@ -2168,13 +2271,13 @@ namespace Inkeys::UI::Setting::Design
 			IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.Combined),
 			IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.Separate) };
 		const std::string modeDescription = modeNames[0] + ": "
-			+ IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.CombinedDescription) + "\n"
+			+ SearchRows::SelectMode.Description() + "\n"
 			+ modeNames[1] + ": " + IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.SeparateDescription) + "\n"
 			+ IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.ClickThrough) + ": "
 			+ IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.ClickThroughDescription);
-		Notice("##operation-mode-notice", IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.N).c_str(),
+		Notice("##operation-mode-notice", SearchRows::SelectMode.Title().c_str(),
 			modeDescription.c_str());
-		events.selectModeChanged = ComboRow("##选择与穿透", IA(I18nKey.SettingsUI.Regular.SelectAndClickThrough.N).c_str(),
+		events.selectModeChanged = ComboRow(SearchRows::SelectMode.id, SearchRows::SelectMode.Title().c_str(),
 			nullptr, "\ue443", draft.selectMode, modeNames);
 
 		SectionHeader(IA(I18nKey.SettingsUI.Draw.Effect.N).c_str());
@@ -2182,27 +2285,27 @@ namespace Inkeys::UI::Setting::Design
 			const std::vector<std::string> devices{
 				IA(I18nKey.SettingsUI.Draw.Effect.Device.Touch),
 				IA(I18nKey.SettingsUI.Draw.Effect.Device.MousePen) };
-			const std::string deviceDescription = devices[0] + ": " + IA(I18nKey.SettingsUI.Draw.Effect.Device.TouchE)
+			const std::string deviceDescription = devices[0] + ": " + SearchRows::PaintDevice.Description()
 				+ "\n" + devices[1] + ": " + IA(I18nKey.SettingsUI.Draw.Effect.Device.MousePenE);
-			events.paintDeviceChanged = ComboRow("##draw-device", IA(I18nKey.SettingsUI.Draw.Effect.Device.N).c_str(),
+			events.paintDeviceChanged = ComboRow(SearchRows::PaintDevice.id, SearchRows::PaintDevice.Title().c_str(),
 				deviceDescription.c_str(), "\uf4c3", draft.paintDevice, devices);
 		}
 
 		SectionHeader(IA(I18nKey.SettingsUI.Regular.StartUp.N).c_str());
-		events.startupChanged = ToggleRow("startup", IA(I18nKey.SettingsUI.Regular.StartUp.AutoStart).c_str(),
-			IA(I18nKey.SettingsUI.Regular.StartUp.AutoStartE).c_str(), "\uf60e", draft.startup);
-		events.allowMultipleInstancesChanged = ToggleRow("allow-multiple-instances",
-			IA(I18nKey.SettingsUI.Regular.Tentative.AllowMultipleInstances.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Tentative.AllowMultipleInstances.E).c_str(), "\uf359", draft.allowMultipleInstances);
+		events.startupChanged = ToggleRow(SearchRows::Startup.id, SearchRows::Startup.Title().c_str(),
+			SearchRows::Startup.Description().c_str(), "\uf60e", draft.startup);
+		events.allowMultipleInstancesChanged = ToggleRow(SearchRows::MultipleInstances.id,
+			SearchRows::MultipleInstances.Title().c_str(),
+			SearchRows::MultipleInstances.Description().c_str(), "\uf359", draft.allowMultipleInstances);
 
 		SectionHeader(IA(I18nKey.SettingsUI.Design.SafetyRecoverySection).c_str());
-		events.safetyModeChanged = ComboRow("teaching-safety", IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.E).c_str(), "\ue78f", draft.safetyMode,
+		events.safetyModeChanged = ComboRow(SearchRows::SafetyMode.id, SearchRows::SafetyMode.Title().c_str(),
+			SearchRows::SafetyMode.Description().c_str(), "\ue78f", draft.safetyMode,
 			{ IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.Mode1), IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.Mode2),
 			IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.Mode3) },
 			IA(I18nKey.SettingsUI.Regular.Tentative.SafeMode.Note).c_str());
-		events.crashRecoverInkChanged = ToggleRow("crash-recover-ink", IA(I18nKey.SettingsUI.Regular.Tentative.RecoverInk.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Tentative.RecoverInk.E).c_str(), "\uf13f", draft.crashRecoverInk);
+		events.crashRecoverInkChanged = ToggleRow(SearchRows::RecoverInk.id, SearchRows::RecoverInk.Title().c_str(),
+			SearchRows::RecoverInk.Description().c_str(), "\uf13f", draft.crashRecoverInk);
 	}
 
 	// 外观·主题：主题与光源；透明度位于外观·样式底部，动画相关条目位于外观·动画子页。
@@ -2213,18 +2316,18 @@ namespace Inkeys::UI::Setting::Design
 
 		SectionHeader(IA(I18nKey.SettingsUI.Design.ThemeSection).c_str());
 		// 主栏主题只影响 UI3 Bar；设置窗口配色单独选择，与标题栏切换按钮共用同一偏好。
-		events.themeModeChanged = ComboRow("##主栏主题", IA(I18nKey.SettingsUI.Regular.Appearance.Theme.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.Theme.E).c_str(), "\uf2f5", draft.themeMode, themeOptions);
-		events.settingThemeModeChanged = ComboRow("##设置主题", IA(I18nKey.SettingsUI.Regular.Appearance.SettingTheme.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.SettingTheme.E).c_str(), "\uf592", draft.settingThemeMode, themeOptions);
+		events.themeModeChanged = ComboRow(SearchRows::BarTheme.id, SearchRows::BarTheme.Title().c_str(),
+			SearchRows::BarTheme.Description().c_str(), "\uf2f5", draft.themeMode, themeOptions);
+		events.settingThemeModeChanged = ComboRow(SearchRows::SettingTheme.id, SearchRows::SettingTheme.Title().c_str(),
+			SearchRows::SettingTheme.Description().c_str(), "\uf592", draft.settingThemeMode, themeOptions);
 
 		SectionHeader(IA(I18nKey.SettingsUI.Design.LightingSection).c_str());
-		events.edgeLightingChanged = ToggleRow("edge-lighting", IA(I18nKey.SettingsUI.Regular.Appearance.EdgeLighting).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.EdgeLightingE).c_str(), "\uf8a1", draft.edgeLighting);
+		events.edgeLightingChanged = ToggleRow(SearchRows::EdgeLighting.id, SearchRows::EdgeLighting.Title().c_str(),
+			SearchRows::EdgeLighting.Description().c_str(), "\uf8a1", draft.edgeLighting);
 		if (ConditionalBlock block{"##edge-lighting-visibility", draft.edgeLighting}; block)
-			events.dynamicEdgeLightingChanged = ToggleRow("dynamic-edge-lighting",
-				IA(I18nKey.SettingsUI.Regular.Appearance.DynamicEdgeLighting).c_str(),
-				IA(I18nKey.SettingsUI.Regular.Appearance.DynamicEdgeLightingE).c_str(), "\uf8a1", draft.dynamicEdgeLighting);
+			events.dynamicEdgeLightingChanged = ToggleRow(SearchRows::DynamicEdgeLighting.id,
+				SearchRows::DynamicEdgeLighting.Title().c_str(),
+				SearchRows::DynamicEdgeLighting.Description().c_str(), "\uf8a1", draft.dynamicEdgeLighting);
 	}
 
 	// 外观·样式底部的透明度块：主栏常驻透明度与设置窗口背景动态模糊。
@@ -2235,21 +2338,21 @@ namespace Inkeys::UI::Setting::Design
 		const std::string resetLabel = IA(I18nKey.SettingsUI.Regular.Appearance.ResetDefault);
 		SectionHeader(IA(I18nKey.SettingsUI.Design.OpacitySection).c_str());
 		// 只作用于常驻的主栏、主按钮与分页；弹出面板保持原透明度以保证可读。
-		SettingRow("bar-background-opacity", IA(I18nKey.SettingsUI.Regular.Appearance.BackgroundOpacity.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.BackgroundOpacity.E).c_str(), "\uf2f7", resetSliderWidth, 32.0F,
+		SettingRow(SearchRows::BackgroundOpacity.id, SearchRows::BackgroundOpacity.Title().c_str(),
+			SearchRows::BackgroundOpacity.Description().c_str(), "\uf2f7", resetSliderWidth, 32.0F,
 			[&](const LayoutRect& bounds) { events.backgroundOpacityChanged = SliderResetAction(bounds, draft.backgroundOpacity,
 				0.30F, 1.00F, events.backgroundOpacityActive, events.backgroundOpacityReset, resetLabel.c_str()); });
 		if (events.backgroundOpacityReset) draft.backgroundOpacity = draft.backgroundOpacityDefault;
 		bool contentOpacityReset = false;
-		SettingRow("bar-content-opacity", IA(I18nKey.SettingsUI.Regular.Appearance.ContentOpacity.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.ContentOpacity.E).c_str(), "\uf462", resetSliderWidth, 32.0F,
+		SettingRow(SearchRows::ContentOpacity.id, SearchRows::ContentOpacity.Title().c_str(),
+			SearchRows::ContentOpacity.Description().c_str(), "\uf462", resetSliderWidth, 32.0F,
 			[&](const LayoutRect& bounds) { events.contentOpacityChanged = SliderResetAction(bounds, draft.contentOpacity,
 				0.30F, 1.00F, events.contentOpacityActive, contentOpacityReset, resetLabel.c_str()); });
 		if (contentOpacityReset) { draft.contentOpacity = 1.0F; events.contentOpacityChanged = true; }
 		// 关闭后设置窗口改用不透明底色；不支持 accent 模糊的系统上档位无效果。
-		events.settingBackdropBlurChanged = ComboRow("##setting-backdrop-blur",
-			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.E).c_str(), "\uf592", draft.settingBackdropBlur,
+		events.settingBackdropBlurChanged = ComboRow(SearchRows::BackdropBlur.id,
+			SearchRows::BackdropBlur.Title().c_str(),
+			SearchRows::BackdropBlur.Description().c_str(), "\uf592", draft.settingBackdropBlur,
 			{ IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.Off),
 			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.Standard),
 			IA(I18nKey.SettingsUI.Regular.Appearance.SettingBackdropBlur.High) });
@@ -2258,23 +2361,26 @@ namespace Inkeys::UI::Setting::Design
 	static void RenderAppearanceAnimation(GeneralDraft& draft, GeneralEvents& events)
 	{
 		SectionHeader(IA(I18nKey.SettingsUI.Design.AnimationSection).c_str());
-		events.animationChanged = ToggleRow("animation", IA(I18nKey.SettingsUI.Regular.Appearance.AnimationEnable).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.AnimationEnableE).c_str(), "\uf605", draft.animation);
+		events.animationChanged = ToggleRow(SearchRows::Animation.id, SearchRows::Animation.Title().c_str(),
+			SearchRows::Animation.Description().c_str(), "\uf605", draft.animation);
 		if (events.animationChanged) ConfigureRowAnimations(0.0F, draft.animation, draft.animationRate);
+		// 实验室的动画速度仅在启用动画时可见，入口与目标共用这一前提。
+		if (draft.animation && NavigationRow("##related-animation", IA(I18nKey.SettingsUI.Related.Animation).c_str(), nullptr, "\ue9e0"))
+			events.related = RelatedSetting::Animation;
 		// 效果选择是加载动画卡片的内联下半区：关闭时随条件动画收起并保留偏好，选择仍由现有配置队列保存。
-		const std::string startupEffectLabel = IA(I18nKey.SettingsUI.Regular.StartUp.StartupEffect.N);
+		const std::string startupEffectLabel = SearchRows::StartupEffect.Title();
 		const std::vector<std::string> startupEffects{ IA(I18nKey.SettingsUI.Regular.StartUp.StartupEffect.Shimmer),
 			IA(I18nKey.SettingsUI.Regular.StartUp.StartupEffect.Aurora),
 			IA(I18nKey.SettingsUI.Regular.StartUp.StartupEffect.PixelAssembly) };
-		const auto startupEffect = InlineCombo("startup-effect", startupEffectLabel.c_str(), draft.startupEffect,
+		const auto startupEffect = SearchRows::LocatedCombo(SearchRows::StartupEffect.id, startupEffectLabel.c_str(), draft.startupEffect,
 			startupEffects, events.startupEffectChanged, "##startup-effect-visibility", draft.startupPreview);
-		events.startupPreviewChanged = ToggleRow("startup-preview",
-			IA(I18nKey.SettingsUI.Regular.StartUp.LoadingAnimation).c_str(),
-			IA(I18nKey.SettingsUI.Regular.StartUp.LoadingAnimationE).c_str(), "\uf605", draft.startupPreview,
+		events.startupPreviewChanged = ToggleRow(SearchRows::StartupPreview.id,
+			SearchRows::StartupPreview.Title().c_str(),
+			SearchRows::StartupPreview.Description().c_str(), "\uf605", draft.startupPreview,
 			IA(I18nKey.SettingsUI.Design.NextStartupRequired).c_str(), &startupEffect);
-		events.settingEntryAnimationChanged = ComboRow("setting-entry-animation",
-			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.E).c_str(), "\uf605", draft.settingEntryAnimation,
+		events.settingEntryAnimationChanged = ComboRow(SearchRows::EntryAnimation.id,
+			SearchRows::EntryAnimation.Title().c_str(),
+			SearchRows::EntryAnimation.Description().c_str(), "\uf605", draft.settingEntryAnimation,
 			{ IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.Off),
 			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.First),
 			IA(I18nKey.SettingsUI.Regular.StartUp.SettingEntryAnimation.Always) });
@@ -2290,25 +2396,25 @@ namespace Inkeys::UI::Setting::Design
 		// 界面尺寸是缩放分区的首项，影响主栏与翻页控件；选项顺序与配置值一致：0=大尺寸，1=小尺寸。
 		const std::vector<std::string> sizeOptions{ IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.Large),
 			IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.Small) };
-		events.sizeModeChanged = ComboRow("##界面尺寸", IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.UiSize.E).c_str(), "\uf58f", draft.sizeMode, sizeOptions);
-		events.taskbarScaleBaseChanged = ComboRow("##以任务栏高度作为缩放基础量",
-			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.E).c_str(), "\ue05c", draft.taskbarScaleBase,
+		events.sizeModeChanged = ComboRow(SearchRows::UiSize.id, SearchRows::UiSize.Title().c_str(),
+			SearchRows::UiSize.Description().c_str(), "\uf58f", draft.sizeMode, sizeOptions);
+		events.taskbarScaleBaseChanged = ComboRow(SearchRows::TaskbarScaleBase.id,
+			SearchRows::TaskbarScaleBase.Title().c_str(),
+			SearchRows::TaskbarScaleBase.Description().c_str(), "\ue05c", draft.taskbarScaleBase,
 			{ IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.Off),
 			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.Base),
 			IA(I18nKey.SettingsUI.Regular.Appearance.TaskbarScaleBase.Actual) });
 		bool barZoomReset = false;
-		SettingRow("bar-zoom", IA(I18nKey.SettingsUI.Regular.Appearance.BarZoom.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Appearance.BarZoom.E).c_str(), "\uf58f", resetSliderWidth, 32.0F,
+		SettingRow(SearchRows::BarZoom.id, SearchRows::BarZoom.Title().c_str(),
+			SearchRows::BarZoom.Description().c_str(), "\uf58f", resetSliderWidth, 32.0F,
 			[&](const LayoutRect& bounds) { events.barZoomChanged = SliderResetAction(bounds, draft.barZoom, 0.50F, 2.00F,
 				events.barZoomActive, barZoomReset, resetLabel.c_str()); });
 		if (barZoomReset) { draft.barZoom = 1.0F; events.barZoomChanged = true; }
 
 		SectionHeader(IA(I18nKey.SettingsUI.Design.IconArrangementSection).c_str());
 		const std::vector<std::string> layoutTitles{
-			IA(I18nKey.SettingsUI.Regular.ToolbarIconOrder.N),
-			IA(I18nKey.SettingsUI.Regular.ToolbarExpansionDirection.N) };
+			SearchRows::IconOrder.Title(),
+			SearchRows::ExpansionDirection.Title() };
 		const std::vector<std::vector<std::string>> layoutOptions{
 			{ IA(I18nKey.SettingsUI.Regular.ToolbarIconOrder.FollowMainButton),
 			IA(I18nKey.SettingsUI.Regular.ToolbarIconOrder.FollowMainButtonReverse),
@@ -2316,11 +2422,19 @@ namespace Inkeys::UI::Setting::Design
 			IA(I18nKey.SettingsUI.Regular.ToolbarIconOrder.RightToLeft) },
 			{ IA(I18nKey.SettingsUI.Regular.ToolbarExpansionDirection.Centerline),
 			IA(I18nKey.SettingsUI.Regular.ToolbarExpansionDirection.WhenSpaceInsufficient) } };
-		events.iconOrderChanged = ComboRow("主栏图标顺序", layoutTitles[0].c_str(), nullptr,
+		events.iconOrderChanged = ComboRow(SearchRows::IconOrder.id, layoutTitles[0].c_str(), nullptr,
 			"\uecd9", draft.iconOrder, layoutOptions[0]);
-		events.expansionDirectionChanged = ComboRow("主栏展开方向调整", layoutTitles[1].c_str(), nullptr,
+		events.expansionDirectionChanged = ComboRow(SearchRows::ExpansionDirection.id, layoutTitles[1].c_str(), nullptr,
 			"\uecd9", draft.expansionDirection, layoutOptions[1]);
+		if (NavigationRow("##related-layout", IA(I18nKey.SettingsUI.Related.Layout).c_str(), nullptr, "\uf56b"))
+			events.related = RelatedSetting::Layout;
 		RenderAppearanceOpacity(draft, events);
+
+		SectionHeader(IA(I18nKey.SettingsUI.Related.Section).c_str());
+		if (NavigationRow("##related-position", IA(I18nKey.SettingsUI.Related.Position).c_str(), nullptr, "\uf4f8"))
+			events.related = RelatedSetting::Position;
+		if (NavigationRow("##related-collapse", IA(I18nKey.SettingsUI.Related.Collapse).c_str(), nullptr, "\uf2a3"))
+			events.related = RelatedSetting::Collapse;
 	}
 
 	static void RenderWindowDesktopScene(GeneralDraft& draft, GeneralEvents& events)
@@ -2336,15 +2450,15 @@ namespace Inkeys::UI::Setting::Design
 			? std::vector<std::string>{ IA(position.FloatBottomLeft), IA(position.FloatBottomRight), IA(position.FloatBottomCenter) }
 			: std::vector<std::string>{ IA(position.ExpandRight), IA(position.ExpandLeft) };
 		bool typeChanged = false, positionChanged = false;
-		const std::string positionLabel = IA(position.PositionLabel);
-		const std::string startupTitle = IA(I18nKey.SettingsUI.Preset.StartupPlacement.N);
-		const std::string startupDescription = IA(position.StartupE);
+		const std::string positionLabel = SearchRows::StartupPosition.Title();
+		const std::string startupTitle = SearchRows::StartupPlacement.Title();
+		const std::string startupDescription = SearchRows::StartupPlacement.Description();
 		const std::string startupNote = IA(I18nKey.SettingsUI.Design.NextStartupRequired);
 		float typeWidth = 160.0F;
 		for (const auto& item : typeItems) typeWidth = (std::max)(typeWidth, ControlTextWidth(item.c_str()) / Pixels(1.0F) + 48.0F);
-		const InlineRowContent positionContent = InlineCombo("startup-position", positionLabel.c_str(),
+		const InlineRowContent positionContent = SearchRows::LocatedCombo(SearchRows::StartupPosition.id, positionLabel.c_str(),
 			placementPosition, positionItems, positionChanged);
-		SettingRow("##启动后位置", startupTitle.c_str(), startupDescription.c_str(), "\uf4f8",
+		SettingRow(SearchRows::StartupPlacement.id, startupTitle.c_str(), startupDescription.c_str(), "\uf4f8",
 			(std::min)(320.0F, typeWidth), ControlHeight,
 			[&](const LayoutRect&) { typeChanged = ComboBox("##select", &placementType, typeItems); },
 			Card, Stroke, 0, IM_COL32_WHITE, false, startupNote.c_str(), true, &positionContent);
@@ -2368,7 +2482,7 @@ namespace Inkeys::UI::Setting::Design
 			const std::array<std::string, 4> labels{ IA(position.StateBottom), IA(position.StateBottomFolded),
 				IA(position.StateFloating), IA(position.StateFloatingFolded) };
 			const std::vector<std::string> directions{ IA(position.DirectionKeep), IA(position.ExpandRight), IA(position.ExpandLeft) };
-			const std::string directionLabel = IA(position.MainButtonDirection);
+			const std::string directionLabel = SearchRows::PptDirection.Title();
 			float widest = 0;
 			for (const auto& label : labels) widest = (std::max)(widest, ControlTextWidth(label.c_str()) + Pixels(32));
 			const auto columnsFor = [&](float width) { return width >= (std::max)(Pixels(440), widest * 2 + Pixels(16)) ? 2 : 1; };
@@ -2396,7 +2510,7 @@ namespace Inkeys::UI::Setting::Design
 					ImGui::PopID();
 				}
 				const float top = bounds.top + rows * Pixels(ControlHeight + ControlSpacing);
-				const auto combo = InlineCombo("##direction", directionLabel.c_str(), direction, directions, directionChanged);
+				const auto combo = SearchRows::LocatedCombo(SearchRows::PptDirection.id, directionLabel.c_str(), direction, directions, directionChanged);
 				combo.render({ bounds.left, top, bounds.right, top + Pixels(ControlHeight) });
 				ImGui::PopID();
 			};
@@ -2404,8 +2518,8 @@ namespace Inkeys::UI::Setting::Design
 				Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &content);
 		};
 		SectionHeader(IA(position.PptSection).c_str());
-		const std::string pptTitle = IA(position.PptAutoDock), pptDescription = IA(position.PptAutoDockE);
-		workspaceRow("##ppt-auto-dock", pptTitle.c_str(), pptDescription.c_str(), "\ue5f2",
+		const std::string pptTitle = SearchRows::PptAutoDock.Title(), pptDescription = SearchRows::PptAutoDock.Description();
+		workspaceRow(SearchRows::PptAutoDock.id, pptTitle.c_str(), pptDescription.c_str(), "\ue5f2",
 			draft.pptDockMask, draft.pptDockDirection, events.pptDockMaskChanged, events.pptDockDirectionChanged);
 	}
 
@@ -2413,28 +2527,28 @@ namespace Inkeys::UI::Setting::Design
 	{
 		// 窗口行为在最前：右键关闭、桌面画布非全屏与置顶间隔；自动收起随后。
 		SectionHeader(IA(I18nKey.SettingsUI.Design.WindowBehaviorSection).c_str());
-		events.rightClickCloseChanged = ToggleRow("right-click-close", IA(I18nKey.SettingsUI.Regular.Behavior.RightClickClose).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Behavior.RightClickCloseE).c_str(), "\ueefb", draft.rightClickClose);
-		events.desktopCanvasNonFullscreenChanged = ToggleRow("desktop-canvas-non-fullscreen",
-			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreen).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Behavior.DesktopCanvasNonFullscreenE).c_str(), "\uf15f",
+		events.rightClickCloseChanged = ToggleRow(SearchRows::RightClickClose.id, SearchRows::RightClickClose.Title().c_str(),
+			SearchRows::RightClickClose.Description().c_str(), "\ueefb", draft.rightClickClose);
+		events.desktopCanvasNonFullscreenChanged = ToggleRow(SearchRows::DesktopCanvas.id,
+			SearchRows::DesktopCanvas.Title().c_str(),
+			SearchRows::DesktopCanvas.Description().c_str(), "\uf15f",
 			draft.desktopCanvasNonFullscreen);
-		events.topIntervalChanged = ComboRow("top-interval", IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.N).c_str(),
-			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.E).c_str(), "\ued88", draft.topInterval,
+		events.topIntervalChanged = ComboRow(SearchRows::TopInterval.id, SearchRows::TopInterval.Title().c_str(),
+			SearchRows::TopInterval.Description().c_str(), "\ued88", draft.topInterval,
 			{ IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_100ms), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_500ms),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_1s), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_3s),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_5s), IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_10s),
 			IA(I18nKey.SettingsUI.Regular.Behavior.TopWindow.K_30s) });
+		if (NavigationRow("##related-super-top", IA(I18nKey.SettingsUI.Related.SuperTop).c_str(), nullptr, "\uf601"))
+			events.related = RelatedSetting::SuperTop;
 
 		SectionHeader(IA(I18nKey.SettingsUI.Regular.AutoCollapse.N).c_str());
-		const std::string collapseTitles[]{ IA(I18nKey.SettingsUI.Regular.AutoCollapse.Drawing),
-			IA(I18nKey.SettingsUI.Regular.AutoCollapse.Erasing), IA(I18nKey.SettingsUI.Regular.AutoCollapse.Dragging),
-			IA(I18nKey.SettingsUI.Regular.AutoCollapse.OutsideClick) };
+		constexpr std::array collapseRows{ SearchRows::CollapseDrawing, SearchRows::CollapseErasing,
+			SearchRows::CollapseDragging, SearchRows::CollapseOutsideClick };
 		const std::vector<std::string> collapseOptions{ IA(I18nKey.SettingsUI.Regular.AutoCollapse.Off),
 			IA(I18nKey.SettingsUI.Regular.AutoCollapse.NonBottom), IA(I18nKey.SettingsUI.Regular.AutoCollapse.Always) };
-		const char* collapseIds[]{ "绘制自动收起", "擦除自动收起", "拖动自动收起", "栏外点击自动收起" };
 		for (int item = 0; item < 4; ++item)
-			events.autoCollapseChanged[item] = ComboRow(collapseIds[item], collapseTitles[item].c_str(),
+			events.autoCollapseChanged[item] = ComboRow(collapseRows[item].id, collapseRows[item].Title().c_str(),
 				nullptr, "\uf2a3", draft.autoCollapse[item], collapseOptions);
 	}
 
@@ -2442,15 +2556,16 @@ namespace Inkeys::UI::Setting::Design
 	{
 		const auto& keys = I18nKey.SettingsUI.StatusIndicator;
 		Notice("##status-indicator-notice", IA(keys.N).c_str(), IA(keys.E).c_str());
-		events.statusIndicatorChanged = ToggleRow("status-indicator", IA(keys.Enable.N).c_str(),
-			IA(keys.Enable.E).c_str(), "\uf114", draft.statusIndicator);
+		events.statusIndicatorChanged = ToggleRow(SearchRows::StatusIndicator.id, SearchRows::StatusIndicator.Title().c_str(),
+			SearchRows::StatusIndicator.Description().c_str(), "\uf114", draft.statusIndicator);
 		// 显示条件只跟随本帧总开关；隐藏时保留各类勾选值。
 		if (ConditionalBlock block{ "##status-indicator-types-visibility", draft.statusIndicator }; block)
 		{
-			CheckboxGroup("##status-indicator-types", IA(keys.Types).c_str(), "\uf378", {
+			CheckboxGroup(SearchRows::IndicatorTypes.id, SearchRows::IndicatorTypes.Title().c_str(), "\uf378", {
 				{ IA(keys.TypeSlideshow), &draft.statusIndicatorTypes[0], &events.statusIndicatorTypesChanged[0] },
 				{ IA(keys.TypeSuperTop), &draft.statusIndicatorTypes[1], &events.statusIndicatorTypesChanged[1] },
 				{ IA(keys.TypeNewVersion), &draft.statusIndicatorTypes[2], &events.statusIndicatorTypesChanged[2] } });
+			SearchRows::LocateCard(SearchRows::IndicatorTypes);
 		}
 	}
 
@@ -2464,22 +2579,20 @@ namespace Inkeys::UI::Setting::Design
 				block.RetainText("description", draft.shortcutHookStatus.c_str()),
 				draft.shortcutStatusWarning ? ImFluentInfoSeverity_Warning : ImFluentInfoSeverity_Informational);
 		}
-		const char* combinations[]{ "Ctrl + Alt + X", "Ctrl + Z", "Ctrl + Y", "Ctrl + Shift + Z", "Ctrl + Delete", "Ctrl + Q" };
-		const std::string names[]{ IA(I18nKey.SettingsUI.HotKey.ToggleAnnotationN), IA(I18nKey.SettingsUI.HotKey.UndoN),
-			IA(I18nKey.SettingsUI.HotKey.RedoYN), IA(I18nKey.SettingsUI.HotKey.RedoShiftZN),
-			IA(I18nKey.SettingsUI.HotKey.ClearN), IA(I18nKey.SettingsUI.HotKey.FreezeN) };
-		const std::string descriptions[]{ IA(I18nKey.SettingsUI.HotKey.ToggleAnnotationE), IA(I18nKey.SettingsUI.HotKey.UndoE),
-			IA(I18nKey.SettingsUI.HotKey.RedoYE), IA(I18nKey.SettingsUI.HotKey.RedoShiftZE),
-			IA(I18nKey.SettingsUI.HotKey.ClearE), IA(I18nKey.SettingsUI.HotKey.FreezeE) };
+		constexpr std::array shortcutRows{ SearchRows::ShortcutToggleAnnotation, SearchRows::ShortcutUndo,
+			SearchRows::ShortcutRedoY, SearchRows::ShortcutRedoShiftZ, SearchRows::ShortcutClear, SearchRows::ShortcutFreeze };
 		for (int item = 0; item < 6; ++item)
 		{
 			if (item == 0) SectionHeader(IA(I18nKey.SettingsUI.Design.ShortcutGlobalSection).c_str());
 			else if (item == 1) SectionHeader(IA(I18nKey.SettingsUI.Design.ShortcutEditingSection).c_str());
 			else if (item == 5) SectionHeader(IA(I18nKey.SettingsUI.Design.ShortcutAuxiliarySection).c_str());
 			ImGui::PushID(item);
-			const std::string shortcutTitle = names[item] + "  (" + combinations[item] + ")";
-			events.shortcutsChanged[item] = ToggleRow("##启用固定快捷键", shortcutTitle.c_str(), descriptions[item].c_str(),
-				"\uf4b8", draft.shortcuts[item], item == 5 ? IA(I18nKey.SettingsUI.HotKey.FreezeNote).c_str() : nullptr);
+			const std::string shortcutTitle = shortcutRows[item].Title() + "  (" + FixedShortcutLabels[item] + ")";
+			const auto origin = ImGui::GetCursorScreenPos();
+			events.shortcutsChanged[item] = ToggleRow(shortcutRows[item].LocalId(), shortcutTitle.c_str(),
+				shortcutRows[item].Description().c_str(), "\uf4b8", draft.shortcuts[item],
+				item == 5 ? IA(I18nKey.SettingsUI.HotKey.FreezeNote).c_str() : nullptr);
+			shortcutRows[item].LocateScoped(origin);
 			ImGui::PopID();
 		}
 	}
@@ -2489,8 +2602,13 @@ namespace Inkeys::UI::Setting::Design
 		using namespace Business::DesktopShortcut;
 		const auto& keys = I18nKey.SettingsUI.DesktopShortcut;
 		// 两类使用相同控件/动画，只以稳定 ID 与独立草稿区分。
+		struct ShortcutRows
+		{
+			const char* nameId;
+			SearchRows::Row create, correct, autoCreate;
+		};
 		auto renderCategory = [&](DesktopShortcutDraft& shortcut, const DesktopShortcutDraft& other,
-			const char* title, const char* prefix, bool& nameCommitted, bool& presetChanged,
+			const char* title, const ShortcutRows& rows, bool& nameCommitted, bool& presetChanged,
 			bool& createRequested, bool& correctChanged, bool& createChanged)
 		{
 			const auto valid = [&] { return IsDesktopShortcutDraftValid(shortcut, other); };
@@ -2498,7 +2616,6 @@ namespace Inkeys::UI::Setting::Design
 			const int custom = CustomPreset(shortcut.names.kind);
 			SectionHeader(IA(title).c_str());
 			const std::string create = IA(I18nKey.Operate.Create), invalidName = error();
-			const std::string nameId = std::string("##") + prefix + "-name";
 			InlineRowContent inlineName;
 			inlineName.height = [&](float width) {
 				return Pixels(ControlHeight) + (valid() ? 0.0F : Pixels(8) + (std::max)(Pixels(20),
@@ -2507,7 +2624,7 @@ namespace Inkeys::UI::Setting::Design
 			inlineName.render = [&](const LayoutRect& bounds) {
 				ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, { 0, 0 });
 				// 透明 child 只承载控件和输入；外框与分隔线由上方 SettingRow 统一绘制。
-				if (ImGui::BeginChild(nameId.c_str(), { bounds.Width(), bounds.Height() },
+				if (ImGui::BeginChild(rows.nameId, { bounds.Width(), bounds.Height() },
 					ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
 				{
 					const auto origin = ImGui::GetCursorScreenPos();
@@ -2545,24 +2662,24 @@ namespace Inkeys::UI::Setting::Design
 				}
 				ImGui::EndChild(); ImGui::PopStyleVar();
 			};
-			SettingRow((std::string(prefix) + "-create").c_str(), IA(I18nKey.SettingsUI.Regular.StartUp.Link.N).c_str(),
-				IA(I18nKey.SettingsUI.Regular.StartUp.Link.E).c_str(), "\uf4e4", ButtonWidth(create.c_str()), ControlHeight,
+			SettingRow(rows.create.id, rows.create.Title().c_str(),
+				rows.create.Description().c_str(), "\uf4e4", ButtonWidth(create.c_str()), ControlHeight,
 				[&](const LayoutRect& bounds) {
 					ImGui::PushID("create"); ImFluent::BeginDisabled(!valid());
 					createRequested = Button((create + "###button").c_str(), { bounds.Width(), bounds.Height() });
 					ImFluent::EndDisabled(); ImGui::PopID();
 				}, Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &inlineName);
-			correctChanged = ToggleRow((std::string(prefix) + "-correct").c_str(),
-				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Capability.FixLnk).c_str(),
-				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Capability.FixLnkE).c_str(), "\uf4e4", shortcut.correct);
-			createChanged = ToggleRow((std::string(prefix) + "-auto-create").c_str(),
-				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Expansion.CreateLnk).c_str(),
-				IA(I18nKey.SettingsUI.PlugIn.LnkHelper.Expansion.CreateLnkE).c_str(), "\uf4e4", shortcut.create);
+			correctChanged = ToggleRow(rows.correct.id, rows.correct.Title().c_str(),
+				rows.correct.Description().c_str(), "\uf4e4", shortcut.correct);
+			createChanged = ToggleRow(rows.autoCreate.id, rows.autoCreate.Title().c_str(),
+				rows.autoCreate.Description().c_str(), "\uf4e4", shortcut.create);
 			if (!valid()) { createRequested = false; nameCommitted = false; }
 		};
-		renderCategory(draft.desktopShortcut, draft.whiteboardShortcut, keys.ApplicationSection, "desktop-shortcut",
+		renderCategory(draft.desktopShortcut, draft.whiteboardShortcut, keys.ApplicationSection,
+			{ "##desktop-shortcut-name", SearchRows::DesktopCreate, SearchRows::DesktopCorrect, SearchRows::DesktopAutoCreate },
 			events.desktopNameCommitted, events.desktopNamePresetChanged, events.createShortcut, events.desktopCorrectChanged, events.desktopCreateChanged);
-		renderCategory(draft.whiteboardShortcut, draft.desktopShortcut, keys.WhiteboardSection, "whiteboard-shortcut",
+		renderCategory(draft.whiteboardShortcut, draft.desktopShortcut, keys.WhiteboardSection,
+			{ "##whiteboard-shortcut-name", SearchRows::WhiteboardCreate, SearchRows::WhiteboardCorrect, SearchRows::WhiteboardAutoCreate },
 			events.whiteboardNameCommitted, events.whiteboardNamePresetChanged, events.createWhiteboardShortcut, events.whiteboardCorrectChanged, events.whiteboardCreateChanged);
 	}
 
@@ -2659,19 +2776,23 @@ namespace Inkeys::UI::Setting::Design
 	{
 		const auto& keys = I18nKey.SettingsUI.Logs;
 		SectionHeader(IA(keys.OutputSection).c_str());
-		events.logThresholdChanged = ComboRow("log-threshold", IA(keys.Level.N).c_str(), IA(keys.Level.E).c_str(), "\ue9e0",
+		events.logThresholdChanged = ComboRow(SearchRows::LogThreshold.id, SearchRows::LogThreshold.Title().c_str(),
+			SearchRows::LogThreshold.Description().c_str(), "\ue9e0",
 			draft.logThreshold, { IA(keys.Level.Debug), IA(keys.Level.Info), IA(keys.Level.Warn), IA(keys.Level.Error), IA(keys.Level.Off) });
-		events.openLogFolder = ButtonRow("log-folder", IA(keys.Folder.N).c_str(), IA(keys.Folder.E).c_str(), "\uf42e",
+		events.openLogFolder = ButtonRow(SearchRows::LogFolder.id, SearchRows::LogFolder.Title().c_str(),
+			SearchRows::LogFolder.Description().c_str(), "\uf42e",
 			IA(keys.Folder.Button).c_str());
 
 		SectionHeader(IA(keys.CleanSection).c_str());
 		// 0 = 永不清理 / 无限制；选项顺序与 presets 一一对应，末项为“自定义”。
-		events.logRetentionChanged = LogLimitRow("log-retention", IA(keys.Retention.N).c_str(), IA(keys.Retention.E).c_str(), "\uf47e",
+		events.logRetentionChanged = LogLimitRow(SearchRows::LogRetention.id, SearchRows::LogRetention.Title().c_str(),
+			SearchRows::LogRetention.Description().c_str(), "\uf47e",
 			draft.logRetention, { 1, 3, 7, 14, 30, 0 },
 			{ IA(keys.Retention.K_1d), IA(keys.Retention.K_3d), IA(keys.Retention.K_7d), IA(keys.Retention.K_14d),
 			IA(keys.Retention.K_30d), IA(keys.Retention.Never), IA(keys.Custom) },
 			IA(keys.Retention.CustomLabel).c_str(), 3650);
-		events.logMaxSizeChanged = LogLimitRow("log-max-size", IA(keys.MaxSize.N).c_str(), IA(keys.MaxSize.E).c_str(), "\uf34c",
+		events.logMaxSizeChanged = LogLimitRow(SearchRows::LogMaxSize.id, SearchRows::LogMaxSize.Title().c_str(),
+			SearchRows::LogMaxSize.Description().c_str(), "\uf34c",
 			draft.logMaxSize, { 50, 100, 200, 500, 1024, 0 },
 			{ "50 MB", "100 MB", "200 MB", "500 MB", "1024 MB", IA(keys.MaxSize.Unlimited), IA(keys.Custom) },
 			IA(keys.MaxSize.CustomLabel).c_str(), 102400);
@@ -2718,6 +2839,7 @@ namespace Inkeys::UI::Setting::Design
 				value = next;
 			}
 		}
+		LocateRow(id, { bounds.left, bounds.top }, { bounds.right, bounds.bottom });
 		ImGui::PopID();
 		return changed;
 	}
@@ -2729,7 +2851,7 @@ namespace Inkeys::UI::Setting::Design
 		SectionHeader(IA(keys.CacheSection).c_str());
 		const std::vector<std::string> tiers{ IA(keys.Tier.Auto), IA(keys.Tier.Low), IA(keys.Tier.Medium),
 			IA(keys.Tier.High), IA(keys.Tier.Custom) };
-		const std::string unit = IA(keys.Unit), undoTitle = IA(keys.Undo), compositionTitle = IA(keys.Composition);
+		const std::string unit = IA(keys.Unit), undoTitle = SearchRows::CacheUndo.Title(), compositionTitle = SearchRows::CacheComposition.Title();
 		float comboWidth = 160.0F;
 		for (const auto& item : tiers)
 			comboWidth = (std::max)(comboWidth, ControlTextWidth(item.c_str()) / Pixels(1.0F) + 48.0F);
@@ -2742,14 +2864,15 @@ namespace Inkeys::UI::Setting::Design
 			// 档位下拉先于内联区渲染，本帧切到“自定义”即可编辑。
 			const bool editable = draft.tier == static_cast<int>(Inkeys::CanvasCacheTier::Custom);
 			const float step = Pixels(ControlHeight + ControlSpacing);
-			changed |= CanvasCacheSizeLine("canvas-cache-undo", undoTitle.c_str(), unit.c_str(), draft.customUndoMB,
+			changed |= CanvasCacheSizeLine(SearchRows::CacheUndo.id, undoTitle.c_str(), unit.c_str(), draft.customUndoMB,
 				draft.displayUndoMB, Limits::UndoMinMB, Limits::UndoMaxMB, editable,
 				{ bounds.left, bounds.top, bounds.right, bounds.top + Pixels(ControlHeight) });
-			changed |= CanvasCacheSizeLine("canvas-cache-composition", compositionTitle.c_str(), unit.c_str(), draft.customCompositionMB,
+			changed |= CanvasCacheSizeLine(SearchRows::CacheComposition.id, compositionTitle.c_str(), unit.c_str(), draft.customCompositionMB,
 				draft.displayCompositionMB, Limits::CompositionMinMB, Limits::CompositionMaxMB, editable,
 				{ bounds.left, bounds.top + step, bounds.right, bounds.top + step + Pixels(ControlHeight) });
 		};
-		SettingRow("canvas-cache-tier", IA(keys.Tier.N).c_str(), IA(keys.E).c_str(), "\ue6e3", (std::min)(320.0F, comboWidth), ControlHeight,
+		SettingRow(SearchRows::CacheTier.id, SearchRows::CacheTier.Title().c_str(),
+			SearchRows::CacheTier.Description().c_str(), "\ue6e3", (std::min)(320.0F, comboWidth), ControlHeight,
 			[&](const LayoutRect&) { changed |= ComboBox("##select", &draft.tier, tiers); },
 			Card, Stroke, 0, IM_COL32_WHITE, false, nullptr, true, &sizes);
 		return changed;
@@ -2885,11 +3008,11 @@ namespace Inkeys::UI::Setting::Design
 		const std::string openTitle=IA(I18nKey.SettingsUI.Design.HomeOpenSourceTitle);
 		const auto openCopy=MeasureInline({{openTitle}},copyWidth,ImFluentTextStyle_BodyStrong,true,16,22);
 		const auto repositories=MeasureInline({{IA(I18nKey.SettingsUI.Design.HomeRepositoryPrefix)},
-			{IA(I18nKey.SettingsUI.Design.HomeGitHubName),HomeAction::GitHub},
+			{SearchRows::HomeGitHub.Title(),HomeAction::GitHub},
 			{IA(I18nKey.SettingsUI.Design.HomeRepositoryJoin)},
-			{IA(I18nKey.SettingsUI.Design.HomeGitCodeName),HomeAction::GitCode},
+			{SearchRows::HomeGitCode.Title(),HomeAction::GitCode},
 			{IA(I18nKey.SettingsUI.Design.HomeRepositorySuffix)}},copyWidth,ImFluentTextStyle_Caption,true);
-		const std::string star=IA(I18nKey.SettingsUI.Design.HomeStarAction), sponsor=IA(I18nKey.SettingsUI.Design.HomeSponsorAction);
+		const std::string star=SearchRows::HomeGitHub.Description(), sponsor=IA(I18nKey.SettingsUI.Design.HomeSponsorAction);
 		const float buttonWidth=(std::min)(copyWidth,(std::max)(Pixels(156),
 			(std::max)(ControlTextWidth(star.c_str()),ControlTextWidth(sponsor.c_str()))+Pixels(56)));
 		const bool buttonsInline=buttonWidth*2+Pixels(12)<=copyWidth;
@@ -2911,19 +3034,22 @@ namespace Inkeys::UI::Setting::Design
 		}
 		DrawHomeBrand(draw,{heroOrigin.x+(width-brandWidth)*.5F,heroOrigin.y+top},brandWidth,motion);
 		float y=heroOrigin.y+top+brandHeight+Pixels(32);
-		DrawInline("##home-slogan-first",first,{heroOrigin.x+inset,y},ImFluentTextStyle_Body,palette.heroDescription,action,0,0,motion);
+		DrawInline("##home-slogan-first",first,{heroOrigin.x+inset,y},ImFluentTextStyle_Body,palette.heroDescription,action);
 		y+=first.height;
-		DrawInline("##home-slogan-second",second,{heroOrigin.x+inset,y},ImFluentTextStyle_Body,palette.heroDescription,action,0,0,motion);
+		DrawInline("##home-slogan-second",second,{heroOrigin.x+inset,y},ImFluentTextStyle_Body,palette.heroDescription,action);
 		y+=second.height+Pixels(24);
 		const float lineWidth=(std::min)(copyWidth,Pixels(640));
 		draw->AddLine({heroOrigin.x+(width-lineWidth)*.5F,y},{heroOrigin.x+(width+lineWidth)*.5F,y},palette.heroStroke,Pixels(1));
 		y+=Pixels(21);
-		DrawInline("##home-open-title",openCopy,{heroOrigin.x+inset,y},ImFluentTextStyle_BodyStrong,TextPrimary,action,16,22,motion);
+		DrawInline("##home-open-title",openCopy,{heroOrigin.x+inset,y},ImFluentTextStyle_BodyStrong,TextPrimary,action,16,22);
 		y+=openCopy.height+Pixels(8);
-		DrawInline("##home-repositories",repositories,{heroOrigin.x+inset,y},ImFluentTextStyle_Caption,TextSecondary,action,0,0,motion);
+		DrawInline(SearchRows::HomeGitCode.id, repositories, {heroOrigin.x+inset,y},
+			ImFluentTextStyle_Caption, TextSecondary, action, 0, 0, HomeAction::GitCode);
 		y+=repositories.height+Pixels(16);
 		const float bx=heroOrigin.x+(width-buttonWidth-(buttonsInline ? buttonWidth+Pixels(12) : 0))*.5F;
-		if (HomeIconButton("##home-star",star.c_str(),"\uf70f",{bx,y},buttonWidth,false,motion)) action=HomeAction::GitHub;
+		// 仓库链接、Star 和页脚 GitHub 指向同一地址，统一定位到 Star 按钮。
+		if (HomeIconButton(SearchRows::HomeGitHub.id,star.c_str(),"\uf70f",{bx,y},buttonWidth,false,motion)) action=HomeAction::GitHub;
+		LocateRow(SearchRows::HomeGitHub.id, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 		if (HomeIconButton("##home-sponsor",sponsor.c_str(),"\uf479",
 			{buttonsInline ? bx+buttonWidth+Pixels(12) : bx,y+Pixels(buttonsInline ? 0.0F : 44.0F)},buttonWidth,true,motion)) action=HomeAction::Support;
 
@@ -2933,7 +3059,7 @@ namespace Inkeys::UI::Setting::Design
 		const std::string redistribution = IA(I18nKey.SettingsUI.Design.HomeRedistribution);
 		const float copyrightHeight = TextHeight(copyrightText.c_str(),copyWidth);
 		const auto license = MeasureInline({{IA(I18nKey.SettingsUI.Design.HomeLicensePrefix)},
-			{IA(I18nKey.SettingsUI.Design.HomeLicenseName),HomeAction::License},
+			{SearchRows::HomeLicense.Title(),HomeAction::License},
 			{IA(I18nKey.SettingsUI.Design.HomeLicenseSuffix)}},copyWidth,ImFluentTextStyle_Caption,true);
 		const float redistributionHeight = TextHeight(redistribution.c_str(),copyWidth,ImFluentTextStyle_Caption);
 		const float copyrightBlockHeight = copyrightHeight+Pixels(4)+license.height+Pixels(2)+redistributionHeight;
@@ -2944,7 +3070,8 @@ namespace Inkeys::UI::Setting::Design
 		y=copyrightOrigin.y;
 		CenteredCopy(copyrightText.c_str(),{copyrightOrigin.x+inset,y},copyWidth,ImFluentTextStyle_Body,TextPrimary,action);
 		y+=copyrightHeight+Pixels(4);
-		DrawInline("##home-license",license,{copyrightOrigin.x+inset,y},ImFluentTextStyle_Caption,TextSecondary,action);
+		DrawInline(SearchRows::HomeLicense.id, license, {copyrightOrigin.x+inset,y},
+			ImFluentTextStyle_Caption, TextSecondary, action, 0, 0, HomeAction::License);
 		y+=license.height+Pixels(2);
 		CenteredCopy(redistribution.c_str(),{copyrightOrigin.x+inset,y},copyWidth,ImFluentTextStyle_Caption,TextSecondary,action);
 		ImGui::SetCursorScreenPos({copyrightAfter.x,copyrightAfter.y+Pixels(24)});
@@ -3080,16 +3207,19 @@ namespace Inkeys::UI::Setting::Design
 
 		PageBlockScope footerMotion("##home-footer-motion");
 		ImFluent::BeginWrapPanel(Pixels(16.0F), Pixels(8.0F));
-		const std::array footer{
-			std::pair{ IA(I18nKey.SettingsUI.Design.TermsOfUse), HomeAction::TermsOfUse },
-			std::pair{ IA(I18nKey.SettingsUI.Design.Website), HomeAction::Website },
-			std::pair{ std::string("GitHub"), HomeAction::GitHub },
-			std::pair{ IA(I18nKey.SettingsUI.Home.BilibiliChannel), HomeAction::Bilibili }
+		constexpr std::array footer{
+			std::pair{ SearchRows::HomeTerms, HomeAction::TermsOfUse },
+			std::pair{ SearchRows::HomeWebsite, HomeAction::Website },
+			std::pair{ SearchRows::HomeGitHub, HomeAction::GitHub },
+			std::pair{ SearchRows::HomeBilibili, HomeAction::Bilibili }
 		};
-		for (const auto& link : footer)
+		for (const auto& [row, kind] : footer)
 		{
-			ImFluent::WrapPanelNextItem(ControlTextWidth(link.first.c_str()) + Pixels(16.0F));
-			Link(link.first.c_str(), link.first.c_str(), link.second, action);
+			const auto label = row.Title();
+			ImFluent::WrapPanelNextItem(ControlTextWidth(label.c_str()) + Pixels(16.0F));
+			Link(row.id, label.c_str(), kind, action);
+			if (kind != HomeAction::GitHub)
+				LocateRow(row.id, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 		}
 		ImFluent::EndWrapPanel();
 		footerMotion.Finish();

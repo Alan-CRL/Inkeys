@@ -91,13 +91,13 @@ namespace Inkeys::UI::Setting::Design
 	bool RenderDebugButton(const LayoutRect& bounds, bool selected, NavigationState& state, float foregroundAlpha)
 	{
 		return RenderCaptionRouteButton(bounds, selected, state, foregroundAlpha,
-			"##setting-debug", "\ue206", nullptr);
+			"##setting-debug", NavigationDebug.glyph, nullptr);
 	}
 
 	bool RenderFeedbackButton(const LayoutRect& bounds, bool selected, NavigationState& state, float foregroundAlpha)
 	{
 		return RenderCaptionRouteButton(bounds, selected, state, foregroundAlpha,
-			"##setting-feedback", "\uf5d2", nullptr);
+			"##setting-feedback", NavigationFeedback.glyph, nullptr);
 	}
 
 	void UpdateNavigationOpenWidth(NavigationState& state, ImFont* regular, ImFont* strong)
@@ -129,9 +129,12 @@ namespace Inkeys::UI::Setting::Design
 	}
 
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
-		NavigationState& state, NavigationDestination selected, bool translucentBackdrop, bool detailPage)
+		NavigationState& state, NavigationDestination selected, bool translucentBackdrop, bool detailPage,
+		const HomeMotionState* entry)
 	{
 		selected = NormalizeDestination(selected);
+		const bool opening = entry && entry->EntryActive();
+		const bool actionsOnly = opening && entry->preparation.skipBackground;
 		const auto& pane = geometry.pane;
 		const float scale = Pixels(1.0F);
 		const bool expanded = pane.Width() > CompactPaneWidth + 0.01F;
@@ -176,11 +179,6 @@ namespace Inkeys::UI::Setting::Design
 		state.navigationScrollWindowId = state.flyoutWindowId = 0;
 		if (state.mouseReleaseBarrier && !ImGui::IsMouseDown(ImGuiMouseButton_Left)
 			&& !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) state.mouseReleaseBarrier = false;
-		struct Entry { PageId page; const char* key; const char* glyph; };
-		const std::array topEntries{
-			Entry{ PageId::Home, I18nKey.SettingsUI.Home.N, "\uf480" },
-			Entry{ PageId::Language, I18nKey.SettingsUI.Language.N, "\uf833" }
-		};
 		auto navigate = [&](NavigationDestination destination, bool dismissOverlay = true) {
 			destination = NormalizeDestination(destination);
 			// 详情沿用上一级路由排布，但再次点该项仍需导航回上一级。
@@ -245,7 +243,7 @@ namespace Inkeys::UI::Setting::Design
 
 		// 顶部固定区与底部固定区先测量，中段承担全部树形列表滚动。
 		ImGui::SetCursorPos({ 0.0F, 0.0F });
-		if (ImGui::BeginChild("##settings-nav-top", { 0.0F, Pixels(sections.top.Height()) }, childFlags, fixedFlags))
+		if (!actionsOnly && ImGui::BeginChild("##settings-nav-top", { 0.0F, Pixels(sections.top.Height()) }, childFlags, fixedFlags))
 		{
 			setPosition(sections.menu);
 			const ImVec2 menuOrigin = ImGui::GetCursorScreenPos();
@@ -266,15 +264,15 @@ namespace Inkeys::UI::Setting::Design
 				TextAt(IA(I18nKey.SettingsUI.Design.NavigationTitle).c_str(),
 					{ menuOrigin.x + Pixels(44.0F), menuOrigin.y + Pixels(8.0F) },
 					Pixels(pane.Width() - 56.0F), ImFluentTextStyle_BodyStrong);
-			for (size_t index = 0; index < topEntries.size(); ++index)
+			for (size_t index = 0; index < NavigationTopEntries.size(); ++index)
 			{
-				setPosition(sections.topItems[index]); renderEntry(topEntries[index].page, topEntries[index].key, topEntries[index].glyph);
+				setPosition(sections.topItems[index]); renderEntry(NavigationTopEntries[index].page, NavigationTopEntries[index].labelKey, NavigationTopEntries[index].glyph);
 			}
 			divider(sections.separators[0]);
 		}
-		ImGui::EndChild();
+		if (!actionsOnly) ImGui::EndChild();
 
-		if (sections.middle.Height() > 0.0F)
+		if (!actionsOnly && sections.middle.Height() > 0.0F)
 		{
 			setPosition(sections.middle);
 			if (BeginScrollChild("##settings-nav-list", { 0.0F, Pixels(sections.middle.Height()) },
@@ -482,35 +480,56 @@ namespace Inkeys::UI::Setting::Design
 		if (ImGui::BeginChild("##settings-nav-footer", { 0.0F, Pixels(sections.footer.Height()) }, childFlags, fixedFlags))
 		{
 			const float footerTop = sections.footer.top;
-			divider(sections.separators[1], footerTop);
-			setPosition(sections.footerItems[0], footerTop);
-			if (navItem("##community", IA(I18nKey.SettingsUI.Community.N).c_str(), false, "\uf5a8", !expanded))
-				result.kind = NavigationActionKind::Community;
-			state.footerBounds[0] = ItemBounds();
-			setPosition(sections.footerItems[1], footerTop);
-			ImGui::PushID(static_cast<int>(PageId::Support));
-			const bool sponsorSelected = selected.page == PageId::Support;
-			const ImU32 sponsorBlue = ImFluent::GetColorU32(ImFluentCol_AccentFillDefault);
-			ImFluent::PushStyleColor(ImFluentCol_TextPrimary, sponsorBlue);
-			const bool sponsorPressed = navItem("##page", IA(I18nKey.SettingsUI.Sponsor.N).c_str(), sponsorSelected, nullptr, !expanded);
-			ImFluent::PopStyleColor();
-			state.footerBounds[1] = ItemBounds();
-			// 保留普通导航背景，赞助图标与文字共用选中条的亮蓝主题色。
-			const auto& sponsorBounds = state.footerBounds[1];
-			ImFluent::DrawIcon("\uf537", { sponsorBounds.left + Pixels(8.0F), sponsorBounds.top },
-				{ sponsorBounds.left + Pixels(32.0F), sponsorBounds.bottom }, NavigationGlyphSize, sponsorBlue);
-			if (sponsorPressed) navigate({ PageId::Support });
-			markSelected(sponsorSelected); ImGui::PopID();
-			divider(sections.separators[2], footerTop);
+			if (!actionsOnly)
+			{
+				divider(sections.separators[1], footerTop);
+				setPosition(sections.footerItems[0], footerTop);
+				if (navItem("##community", IA(I18nKey.SettingsUI.Community.N).c_str(), false, "\uf5a8", !expanded))
+					result.kind = NavigationActionKind::Community;
+				state.footerBounds[0] = ItemBounds();
+				LocateRow("##community", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+				setPosition(sections.footerItems[1], footerTop);
+				ImGui::PushID(static_cast<int>(PageId::Support));
+				const bool sponsorSelected = selected.page == PageId::Support;
+				const ImU32 sponsorBlue = ImFluent::GetColorU32(ImFluentCol_AccentFillDefault);
+				ImFluent::PushStyleColor(ImFluentCol_TextPrimary, sponsorBlue);
+				const bool sponsorPressed = navItem("##page", IA(NavigationSupport.labelKey).c_str(), sponsorSelected, nullptr, !expanded);
+				ImFluent::PopStyleColor();
+				state.footerBounds[1] = ItemBounds();
+				// 保留普通导航背景，赞助图标与文字共用选中条的亮蓝主题色。
+				const auto& sponsorBounds = state.footerBounds[1];
+				ImFluent::DrawIcon(NavigationSupport.glyph, { sponsorBounds.left + Pixels(8.0F), sponsorBounds.top },
+					{ sponsorBounds.left + Pixels(32.0F), sponsorBounds.bottom }, NavigationGlyphSize, sponsorBlue);
+				if (sponsorPressed) navigate({ PageId::Support });
+				markSelected(sponsorSelected); ImGui::PopID();
+				divider(sections.separators[2], footerTop);
+			}
+
+			// 两个按钮始终属于同一 footer。开屏时只把绘制送到遮罩上层，避免悬停色写进背景快照。
+			auto* footer = ImGui::GetCurrentWindow();
+			auto* background = footer->DrawList;
+			if (opening)
+			{
+				footer->DrawList = ImGui::GetForegroundDrawList();
+				footer->DrawList->PushClipRect(footer->ClipRect.Min, footer->ClipRect.Max, true);
+			}
 			setPosition(sections.footerItems[2], footerTop);
 			if (navItem("##restart", IA(I18nKey.SettingsUI.RestartSoftware.N).c_str(), false, "\uf13d", !expanded))
 				result.kind = NavigationActionKind::Restart;
 			state.footerBounds[2] = ItemBounds();
+			LocateRow("##restart", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 			setPosition(sections.footerItems[3], footerTop);
 			ImFluent::PushStyleColor(ImFluentCol_TextPrimary, GetPalette().criticalText);
 			if (navItem("##exit", IA(I18nKey.SettingsUI.ExitSoftware.N).c_str(), false, "\uf369", !expanded))
 				result.kind = NavigationActionKind::Exit;
-			state.footerBounds[3] = ItemBounds(); ImFluent::PopStyleColor();
+			state.footerBounds[3] = ItemBounds();
+			LocateRow("##exit", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+			ImFluent::PopStyleColor();
+			if (opening)
+			{
+				footer->DrawList->PopClipRect();
+				footer->DrawList = background;
+			}
 		}
 		ImGui::EndChild();
 		ImGui::PopStyleVar(); ImGui::EndChild();

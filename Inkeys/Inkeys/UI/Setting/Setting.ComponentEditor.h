@@ -29,7 +29,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 {
 	// 预览块固定在页面底部：bottom 为块底的屏幕坐标；须在组件列表之后调用，预览与越界面板绘制在列表之上。
 	void Draw(ImGuiWindow* scrollWindow, void (*queueWrite)(), float pageOpacity, bool inputBlocked, float bottom);
-	// 组件列表提交前、在列表与预览共同的页面窗口内调用：指针落在浮于列表之上的主栏本体、面板或 More 上时，
+	// 组件列表提交前、在列表与预览共同的页面窗口内调用：指针落在浮于列表之上的主栏本体、帮助、面板或 More 上时，
 	// 本帧悬停归该页面窗口（预览按它判定悬停），列表控件不悬停也不受理按下。
 	void ClaimOverlayHover();
 	// 设置帧首、拖动滚动（含惯性接住）之前调用：上一帧画过组件页时，按同一规则提前认领，
@@ -377,6 +377,24 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			color = IM_COL32(rgb, rgb, rgb, alpha);
 		}
 	}
+
+	// 触摸抬起后指针会移出窗口，只有点击固定的说明可以跨越这次移出。
+	struct EditHelpState
+	{
+		enum class Mode { Closed, Hover, Pinned, WaitForLeave };
+		Mode mode = Mode::Closed;
+
+		bool Open() const { return mode == Mode::Hover || mode == Mode::Pinned; }
+		void Dismiss(bool anchor) { mode = anchor ? Mode::WaitForLeave : Mode::Closed; }
+		void Update(bool anchor, bool flyout, bool activate, bool dismiss)
+		{
+			if (dismiss) Dismiss(anchor);
+			else if (activate) mode = Mode::Pinned;
+			else if (mode == Mode::WaitForLeave && !anchor) mode = Mode::Closed;
+			else if (mode == Mode::Closed && anchor) mode = Mode::Hover;
+			else if (mode == Mode::Hover && !anchor && !flyout) mode = Mode::Closed;
+		}
+	};
 
 	inline D2D1_RECT_F TrashBounds(D2D1_RECT_F preview, float bodyBottom, float width, float height)
 	{

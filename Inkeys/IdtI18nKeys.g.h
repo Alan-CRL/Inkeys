@@ -311,6 +311,12 @@ inline constexpr struct I18nKeyRoot
     struct Node__SettingsUI
     {
         const char* N = "SettingsUI/N";
+        struct Node__SettingsUI__Search
+        {
+            const char* Hint = "SettingsUI/Search/Hint";
+            const char* Empty = "SettingsUI/Search/Empty";
+            const char* Requires = "SettingsUI/Search/Requires";
+        } Search{};
         struct Node__SettingsUI__Design
         {
             const char* NavigationTitle = "SettingsUI/Design/NavigationTitle";
@@ -1694,6 +1700,20 @@ inline constexpr struct I18nKeyRoot
                 } Expansion{};
             } LnkHelper{};
         } PlugIn{};
+        struct Node__SettingsUI__Related
+        {
+            const char* Layout = "SettingsUI/Related/Layout";
+            const char* SuperTop = "SettingsUI/Related/SuperTop";
+            const char* Device = "SettingsUI/Related/Device";
+            const char* Performance = "SettingsUI/Related/Performance";
+            const char* Position = "SettingsUI/Related/Position";
+            const char* Collapse = "SettingsUI/Related/Collapse";
+            const char* Cache = "SettingsUI/Related/Cache";
+            const char* Animation = "SettingsUI/Related/Animation";
+            const char* Section = "SettingsUI/Related/Section";
+            const char* EditBar = "SettingsUI/Related/EditBar";
+            const char* EditHelp = "SettingsUI/Related/EditHelp";
+        } Related{};
         struct Node__SettingsUI__Component
         {
             const char* N = "SettingsUI/Component/N";

@@ -88,6 +88,70 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			}
 		};
 
+		struct EditHelp
+		{
+			EditHelpState state;
+			ImRect anchor, flyout, close;
+			bool anchorHot = false, closeHot = false;
+
+			bool Contains(ImVec2 mouse) const { return anchor.Contains(mouse) || flyout.Contains(mouse); }
+
+			// 在页面窗口处理上一次实际画出的命中框。预览子窗口不接收输入，列表已在帧首让出悬停。
+			void Input(bool hovered, const ImRect& clip)
+			{
+				const auto& io = ImGui::GetIO();
+				const bool overAnchor = hovered && anchor.Contains(io.MousePos);
+				const bool inside = hovered && flyout.Contains(io.MousePos);
+				const auto button = [](const char* name, const ImRect& rect, bool& hot) {
+					const auto id = ImGui::GetID(name);
+					bool held = false;
+					hot = false;
+					return rect.GetHeight() > 0 && ImGui::ItemAdd(rect, id, nullptr, ImGuiItemFlags_NoNav)
+						&& ImGui::ButtonBehavior(rect, id, &hot, &held, ImGuiButtonFlags_PressedOnClick | ImGuiButtonFlags_NoNavFocus);
+				};
+				ImGui::PushClipRect(clip.Min, clip.Max, false);
+				const bool activate = button("##component-edit-help", anchor, anchorHot);
+				const bool dismiss = button("##component-edit-close", close, closeHot)
+					|| ((io.MouseClicked[0] || io.MouseClicked[1]) && !overAnchor && !inside);
+				ImGui::PopClipRect();
+				if (anchorHot || closeHot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+				state.Update(anchorHot && io.MouseSource != ImGuiMouseSource_TouchScreen, inside, activate, dismiss);
+			}
+
+			void Draw(ImDrawList* list, const ImRect& capsule, const ImRect& clip)
+			{
+				anchor = capsule;
+				anchor.ClipWith(clip);
+				flyout = close = {};
+				if (!state.Open()) return;
+
+				// 说明紧贴胶囊上沿，鼠标可以连续移到关闭按钮。文字和关闭按钮各自保留一列。
+				const auto text = IA(I18nKey.SettingsUI.Related.EditHelp);
+				const float padding = Design::Pixels(12), side = Design::Pixels(32), inset = Design::Pixels(4);
+				const float width = (std::min)(Design::Pixels(380), clip.GetWidth());
+				const float textWidth = width - padding * 2 - side - inset;
+				// 极小裁剪区无法呈现完整关闭按钮时，解除固定，避免保留不可见的浮窗。
+				if (textWidth <= 0 || anchor.Min.y - clip.Min.y < side + 2 * inset)
+				{
+					state.Dismiss(true);
+					return;
+				}
+				const float height = (std::max)(side + 2 * inset, Design::TextHeight(text.c_str(), textWidth) + 2 * padding);
+				const float x = std::clamp(anchor.GetCenter().x - width / 2, clip.Min.x, (std::max)(clip.Min.x, clip.Max.x - width));
+				const float y = (std::max)(clip.Min.y, anchor.Min.y - height);
+				flyout = {x, y, x + width, anchor.Min.y};
+				close = {flyout.Max.x - inset - side, y + inset, flyout.Max.x - inset, y + inset + side};
+				const auto& colors = Design::PaletteForTheme(Design::IsDarkMode());
+				list->AddRectFilled(flyout.Min, flyout.Max, colors.cardSecondary, Design::Pixels(8));
+				list->AddRect(flyout.Min, flyout.Max, colors.stroke, Design::Pixels(8));
+				list->PushClipRect(flyout.Min, flyout.Max, true);
+				Design::TextAt(text.c_str(), {x + padding, y + padding}, textWidth, ImFluentTextStyle_Body, colors.textPrimary);
+				if (closeHot) list->AddRectFilled(close.Min, close.Max, colors.subtleHover, Design::Pixels(4));
+				ImFluent::DrawIcon(list, "\uf369", close.Min, close.Max, 16.f, colors.textPrimary);
+				list->PopClipRect();
+			}
+		};
+
 		struct Editor
 		{
 			BarContentInstance instance;
@@ -114,6 +178,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 			// 组件列表与预览共同的页面窗口（上一帧记录）：帧首认领悬停时本帧尚未进入该窗口。
 			ImGuiWindow* page = nullptr;
 			std::optional<ImVec2> cursorStart, cursorEnd;
+			EditHelp help;
 			float trashAmount = 0;
 			bool trashEnabled = false, trashHot = false;
 			bool discardPending = false, previewReady = false;
@@ -146,7 +211,11 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				input.Cancel(instance);
 				panelAtPress.reset();
 				ClearCapture();
-				if (!fadeTrash) trashAmount = 0;
+				if (!fadeTrash)
+				{
+					help = {};
+					trashAmount = 0;
+				}
 			}
 			void ClearCapture()
 			{
@@ -448,7 +517,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		const D2D1_POINT_2F local{mouse.x - offset.x, mouse.y - offset.y};
 		const bool onBody = e.body && local.x >= e.body->left && local.x < e.body->right
 			&& local.y >= e.body->top && local.y < e.body->bottom;
-		if (!onBody && e.instance.HitTest(local, true).kind == PreviewHitKind::Empty) return;
+		if (!onBody && !e.help.Contains(mouse) && e.instance.HitTest(local, true).kind == PreviewHitKind::Empty) return;
 		// 本帧悬停归页面窗口：列表控件不再悬停与受理按下，预览按页面窗口悬停接收输入。
 		g.HoveredWindow = page;
 		g.HoveredWindowUnderMovingWindow = page;
@@ -559,7 +628,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		const PreviewPointerLocation pressLocation{local,
 			panelOpen ? PanelArea(e.visible) : LocalRect({origin, {origin.x + width, origin.y + e.visible.extent.height}}, offset),
 			LocalRect(hostClip, offset)};
-		const bool over = windowHovered && pressLocation.ClippedIn() && pressLocation.InsidePreview();
+		const bool helpHit = windowHovered && e.help.Contains(mouse);
+		const bool over = windowHovered && !helpHit && pressLocation.ClippedIn() && pressLocation.InsidePreview();
 		const bool free = ImGui::GetActiveID() == 0 || ImGui::GetActiveID() == e.capture;
 		if (over && free) in.pointer = local;
 		if (e.lastMouse.x != mouse.x || e.lastMouse.y != mouse.y) ++e.pointerSerial;
@@ -574,8 +644,15 @@ namespace Inkeys::UI::Setting::ComponentEditor
 							   (e.input.drag.Phase() != DragPhase::Idle && ImGui::GetActiveID() != e.capture) || sourceChanged || captureLost || pointerCancelled;
 		if (cancelled)
 		{
+			const bool waitForLeave = windowHovered && e.help.anchor.Contains(mouse);
 			e.Cancel();
+			e.help.state.Dismiss(waitForLeave);
 			e.fixedUntil = 0;
+		}
+		else if (e.input.drag.Phase() == DragPhase::Idle)
+		{
+			e.help.Input(windowHovered, hostClip);
+			if (e.help.state.Open()) e.fixedUntil = 0;
 		}
 		const auto presentedHit = e.instance.HitTest(local, true);
 		const double now = ImGui::GetTime();
@@ -584,7 +661,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		const auto* viewport = ImGui::GetMainViewport();
 		const ImRect settingsRect(viewport->Pos, {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y});
 		const bool hadPress = e.input.drag.Phase() != DragPhase::Idle;
-		if (e.input.DismissPanelOnPress(e.instance, inputBlocked, io.MouseClicked[0], io.MouseClicked[1],
+		if (e.input.DismissPanelOnPress(e.instance, inputBlocked || helpHit, io.MouseClicked[0], io.MouseClicked[1],
 			windowHovered, pressLocation, settingsRect.Contains(mouse)))
 		{
 			if (hadPress && e.input.drag.Phase() == DragPhase::Idle)
@@ -693,11 +770,12 @@ namespace Inkeys::UI::Setting::ComponentEditor
 
 		const auto& bounds = e.visible.bounds;
 		bool trash = false;
-		if (!panelDragging && (dragging || e.trashAmount > 0))
+		if (dragging) e.help = {};
+		if (!panelDragging)
 		{
-			const std::string trashLabel = IA(keys.TrashLabel);
+			const auto label = IA(dragging ? keys.TrashLabel : I18nKey.SettingsUI.Related.EditBar);
 			const float padding = Design::Pixels(16), glyph = Design::Pixels(16), gap = Design::Pixels(8);
-			const float labelWidth = Design::TextWidth(trashLabel.c_str());
+			const float labelWidth = Design::TextWidth(label.c_str());
 			const auto r = TrashBounds(bounds, e.instance.Geometry().body.bottom,
 				padding * 2 + glyph + gap + labelWidth, Design::Pixels(36));
 			const ImRect capsule({offset.x + r.left, offset.y + r.top}, {offset.x + r.right, offset.y + r.bottom});
@@ -708,30 +786,38 @@ namespace Inkeys::UI::Setting::ComponentEditor
 				e.trashEnabled = !from || Remove(*published, *from, catalog).has_value();
 				e.trashHot = trash && e.trashEnabled;
 			}
-			const auto fade = [&](ImU32 c) {
-				return (c & ~IM_COL32_A_MASK) | (ImU32((c >> IM_COL32_A_SHIFT) * e.trashAmount) << IM_COL32_A_SHIFT);
+			// 常驻底板只绘制一份文字，删除状态的颜色沿用拖动进度淡入淡出。
+			const auto fade = [&](ImU32 idle, ImU32 active) {
+				return ImGui::ColorConvertFloat4ToU32(ImLerp(ImGui::ColorConvertU32ToFloat4(idle),
+					ImGui::ColorConvertU32ToFloat4(active), e.trashAmount));
 			};
 			if (capsule.GetHeight() > 0)
 			{
-				// 与设置标题栏危险按钮使用相同的主题填充和反色前景。
-				const auto ink = fade(e.trashHot ? ImGui::ColorConvertFloat4ToU32(ImFluent::GetStyle().Colors[ImFluentCol_TextOnAccentPrimary])
-					: e.trashEnabled ? palette.textPrimary : palette.textDisabled);
-				const auto fill = fade(e.trashHot ? ImGui::ColorConvertFloat4ToU32(ImFluent::GetStyle().Colors[ImFluentCol_SystemFillCritical]) : palette.card);
+				const auto& colors = Design::PaletteForTheme(Design::IsDarkMode());
+				const auto ink = fade(colors.textPrimary,
+					e.trashHot ? ImGui::ColorConvertFloat4ToU32(ImFluent::GetStyle().Colors[ImFluentCol_TextOnAccentPrimary])
+					: e.trashEnabled ? colors.textPrimary : colors.textDisabled);
+				const auto fill = fade(colors.cardSecondary,
+					e.trashHot ? ImGui::ColorConvertFloat4ToU32(ImFluent::GetStyle().Colors[ImFluentCol_SystemFillCritical]) : colors.card);
 				const float rounding = capsule.GetHeight() / 2;
 				list->AddRectFilled(capsule.Min, capsule.Max, fill, rounding);
-				if (!e.trashHot) list->AddRect(capsule.Min, capsule.Max, fade(palette.stroke), rounding);
+				if (e.help.anchorHot) list->AddRectFilled(capsule.Min, capsule.Max, colors.rowHover, rounding);
+				list->AddRect(capsule.Min, capsule.Max, fade(colors.stroke, e.trashHot ? 0 : colors.stroke), rounding);
 				const float centerY = capsule.GetCenter().y;
 				const float glyphLeft = capsule.Min.x + padding;
 				const float textLeft = glyphLeft + glyph + gap;
 				list->PushClipRect(capsule.Min, capsule.Max, true);
-				ImFluent::DrawIcon(list, "\uf34c", {glyphLeft, centerY - glyph / 2},
+				ImFluent::DrawIcon(list, dragging ? "\uf34c" : "\uf63d", {glyphLeft, centerY - glyph / 2},
 					{glyphLeft + glyph, centerY + glyph / 2}, 16.0F, ink);
 				const float textWidth = (std::min)(labelWidth + 1, capsule.Max.x - padding - textLeft);
 				if (textWidth > 0)
-					Design::TextAt(trashLabel.c_str(), {textLeft, centerY - Design::TextHeight(trashLabel.c_str(), labelWidth + 1) / 2},
+					Design::TextAt(label.c_str(), {textLeft, centerY - Design::TextHeight(label.c_str(), labelWidth + 1) / 2},
 						textWidth, ImFluentTextStyle_Body, ink);
 				list->PopClipRect();
+				if (!dragging) e.help.Draw(list, capsule, ImGui::GetCurrentWindow()->ClipRect);
+				else if (release) e.help.anchor = capsule;
 			}
+			else e.help = {};
 		}
 		if (dragging)
 		{
@@ -859,7 +945,9 @@ namespace Inkeys::UI::Setting::ComponentEditor
 						else if (drop.gap) e.instance.Place(*next, *drop.gap, sourceRevision);
 					}
 				}
+				// 松手后指针可能仍停在原删除区，等移出胶囊后才恢复悬停提示。
 				e.Cancel(true);
+				e.help.state.Dismiss(e.help.anchor.Contains(mouse));
 				e.model = buttons.ReadBarLayout();
 				if (e.model) e.instance.SetLayout(*e.model, ++e.revision);
 			}

@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Opsi Inkeys",
+    "Search":
+    {
+      "Hint": "Cari setelan",
+      "Empty": "Tidak ada setelan yang cocok",
+      "Requires": "Aktifkan “{0}” terlebih dahulu"
+    },
     "Design":
     {
       "NavigationTitle": "Setelan",
@@ -1691,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Sesuaikan tata letak bilah utama",
+      "SuperTop": "SuperTop",
+      "Device": "Perangkat tulis",
+      "Performance": "Kinerja menggambar",
+      "Position": "Posisi bilah utama",
+      "Collapse": "Ciutkan bilah utama secara otomatis",
+      "Cache": "Cache kanvas",
+      "Animation": "Kecepatan animasi",
+      "Section": "Pengaturan terkait",
+      "EditBar": "Edit bilah utama",
+      "EditHelp": "Seret tombol di bilah utama untuk mengubah urutannya. Untuk menghapus tombol yang bisa dilepas, seret tombol ke area hapus lalu lepaskan."
+    },
     "Component":
     {
-      "N": "Komponen",
+      "N": "Komponen dan prasetel",
       "SoftwareSection": "Aplikasi",
       "SystemSection": "Sistem",
       "KeyboardSection": "Simulasi papan ketik",

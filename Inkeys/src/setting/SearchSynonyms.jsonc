@@ -1,0 +1,209 @@
+{
+  "en-US": [
+    ["ink", "handwriting", "pen strokes", "strokes", "digital ink"],
+    ["clear", "erase"],
+    ["keyboard shortcut", "hotkey", "key combination", "keyboard shortcuts", "hotkeys", "key combinations", "keys and shortcuts"],
+    ["GPU", "graphics card", "graphics processor", "video card"],
+    ["auto start on login", "autostart", "start with Windows", "launch at startup", "run at sign-in"],
+    ["opacity", "transparency"],
+    ["full screen", "fullscreen"],
+    ["frame rate", "FPS", "framerate"]
+  ],
+  "zh-CN": [
+    ["墨迹", "笔迹"],
+    ["清除", "清空", "擦除"],
+    ["快捷键", "热键", "键盘快捷键", "组合键"],
+    ["GPU", "显卡", "图形处理器"],
+    ["开机自动启动", "开机自启", "开机启动", "自启", "自启动", "随系统启动", "登录时启动"],
+    ["透明度", "不透明度"],
+    ["全屏", "全屏幕", "全屏模式"],
+    ["帧率", "FPS", "每秒帧数"],
+    ["主栏", "工具栏", "悬浮栏"],
+    ["橡皮", "橡皮擦"]
+  ],
+  "zh-TW": [
+    ["墨跡", "筆跡"],
+    ["清空", "清除", "擦除"],
+    ["快速鍵", "快捷鍵", "熱鍵", "鍵盤快速鍵"],
+    ["GPU", "顯示卡", "顯卡", "圖形處理器"],
+    ["開機自動啟動", "開機啟動", "開機自啟", "登入時啟動", "隨 Windows 啟動"],
+    ["透明度", "不透明度"],
+    ["全螢幕", "全屏", "全螢幕模式"],
+    ["影格率", "FPS", "幀率", "每秒影格數"],
+    ["主欄", "工具列", "浮動工具列"],
+    ["橡皮擦", "橡皮"]
+  ],
+  "zh-HK": [
+    ["墨跡", "筆跡"],
+    ["清空", "清除", "擦除"],
+    ["快速鍵", "快捷鍵", "熱鍵", "鍵盤快捷鍵"],
+    ["GPU", "顯示卡", "顯卡", "圖像處理器"],
+    ["開機自動啟動", "開機自啟", "開機啟動", "登入時啟動", "隨 Windows 啟動"],
+    ["透明度", "不透明度"],
+    ["全螢幕", "全屏", "全熒幕", "全螢幕模式"],
+    ["幀率", "FPS", "每秒幀數"],
+    ["主欄", "工具列", "浮動工具列"],
+    ["擦膠", "橡皮擦"]
+  ],
+  "ja-JP": [
+    ["筆跡", "インク", "手書き入力"],
+    ["消去", "クリア", "消す"],
+    ["ショートカットキー", "キーボードショートカット", "ホットキー"],
+    ["GPU", "グラフィックボード", "グラボ", "グラフィックスプロセッサ"],
+    ["自動起動", "サインイン時に自動起動", "ログイン時に起動", "スタートアップ"],
+    ["不透明度", "透明度"],
+    ["全画面", "フルスクリーン", "全画面表示"],
+    ["フレームレート", "FPS", "毎秒フレーム数"]
+  ],
+  "ko-KR": [
+    ["필기", "잉크", "필기 획"],
+    ["지우기", "지우다", "모두 지우기"],
+    ["단축키", "바로 가기 키", "핫키", "키보드 단축키"],
+    ["GPU", "그래픽 카드", "그래픽 처리 장치"],
+    ["자동 시작", "자동 실행", "로그인 시 자동 시작", "윈도우 시작 시 실행"],
+    ["불투명도", "투명도"],
+    ["전체 화면", "전체화면", "풀스크린"],
+    ["프레임 속도", "FPS", "초당 프레임 수"]
+  ],
+  "fr-FR": [
+    ["encre", "tracé manuscrit", "trait de stylet", "encre numérique", "trait"],
+    ["effacer", "gommer"],
+    ["raccourci clavier", "combinaison de touches", "touche de raccourci", "raccourcis clavier", "combinaisons de touches"],
+    ["GPU", "carte graphique", "processeur graphique"],
+    ["démarrage automatique", "lancement automatique", "démarrer à l’ouverture de session", "lancer au démarrage"],
+    ["opacité", "transparence"],
+    ["plein écran", "mode plein écran", "affichage plein écran"],
+    ["fréquence d’images", "FPS", "images par seconde", "IPS"]
+  ],
+  "de-DE": [
+    ["Tinte", "Freihand", "Stiftstriche", "Strich"],
+    ["leeren", "löschen", "wegradieren"],
+    ["Tastenkürzel", "Tastenkombination", "Hotkey", "Schnelltaste"],
+    ["GPU", "Grafikkarte", "Grafikprozessor"],
+    ["bei Anmeldung starten", "Autostart", "automatisch starten", "mit Windows starten"],
+    ["Deckkraft", "Transparenz"],
+    ["Vollbild", "Vollbildmodus", "ganzer Bildschirm"],
+    ["Bildrate", "FPS", "Bilder pro Sekunde", "Framerate"]
+  ],
+  "es-ES": [
+    ["tinta", "trazo", "escritura a mano"],
+    ["limpiar", "borrar"],
+    ["atajo de teclado", "método abreviado de teclado", "combinación de teclas", "atajos de teclado", "métodos abreviados de teclado"],
+    ["GPU", "tarjeta gráfica", "procesador gráfico"],
+    ["iniciar al abrir sesión", "inicio automático", "arranque automático", "iniciar con Windows"],
+    ["opacidad", "transparencia"],
+    ["pantalla completa", "modo de pantalla completa", "a toda pantalla"],
+    ["frecuencia de fotogramas", "FPS", "fotogramas por segundo"]
+  ],
+  "pt-BR": [
+    ["tinta", "traços", "escrita à mão"],
+    ["limpar", "apagar"],
+    ["atalho de teclado", "tecla de atalho", "combinação de teclas", "atalhos de teclado", "teclas de atalho"],
+    ["GPU", "placa de vídeo", "placa gráfica", "processador gráfico"],
+    ["iniciar ao entrar no Windows", "inicialização automática", "iniciar com o Windows", "iniciar automaticamente"],
+    ["opacidade", "transparência"],
+    ["tela cheia", "tela inteira", "modo de tela cheia"],
+    ["taxa de quadros", "FPS", "quadros por segundo"]
+  ],
+  "ru-RU": [
+    ["чернила", "штрихи", "штриха", "рукописные заметки"],
+    ["очистить", "стереть"],
+    ["сочетание клавиш", "горячая клавиша", "комбинация клавиш", "сочетания клавиш", "горячие клавиши", "комбинации клавиш"],
+    ["GPU", "видеокарта", "графический процессор", "графический адаптер"],
+    ["запускать при входе в систему", "автозапуск", "автозагрузка", "запускать вместе с Windows"],
+    ["непрозрачность", "прозрачность"],
+    ["полноэкранный", "полный экран", "на весь экран", "полноэкранный режим", "полноэкранное"],
+    ["частота кадров", "FPS", "кадров в секунду"]
+  ],
+  "id-ID": [
+    ["tinta", "goresan pena", "tulisan tangan"],
+    ["bersihkan", "hapus"],
+    ["pintasan keyboard", "pintasan papan ketik", "tombol pintas", "kombinasi tombol"],
+    ["GPU", "kartu grafis", "prosesor grafis", "kartu VGA"],
+    ["mulai otomatis saat masuk", "mulai otomatis", "jalankan saat masuk", "jalankan saat Windows dimulai"],
+    ["opasitas", "transparansi"],
+    ["layar penuh", "mode layar penuh", "fullscreen"],
+    ["laju bingkai", "FPS", "bingkai per detik", "frame rate"]
+  ],
+  "vi-VN": [
+    ["nét mực", "nét bút", "chữ viết tay"],
+    ["xóa", "tẩy", "xoá"],
+    ["phím tắt", "tổ hợp phím", "phím nóng"],
+    ["GPU", "card đồ họa", "card màn hình", "bộ xử lý đồ họa"],
+    ["tự chạy khi đăng nhập", "tự khởi động", "khởi động cùng Windows", "tự động chạy khi đăng nhập"],
+    ["độ mờ đục", "độ trong suốt"],
+    ["toàn màn hình", "chế độ toàn màn hình", "đầy màn hình"],
+    ["tốc độ khung hình", "FPS", "số khung hình mỗi giây"]
+  ],
+  "tr-TR": [
+    ["mürekkep", "kalem izi", "el yazısı"],
+    ["temizle", "sil"],
+    ["klavye kısayolu", "kısayol tuşu", "tuş kombinasyonu", "klavye kısayolları", "kısayol tuşları"],
+    ["GPU", "ekran kartı", "grafik kartı", "grafik işlemcisi"],
+    ["oturum açıldığında başlat", "otomatik başlat", "otomatik başlatma", "Windows ile başlat"],
+    ["opaklık", "opaklığı", "saydamlık", "şeffaflık"],
+    ["tam ekran", "tam ekran modu", "tam ekran görünümü"],
+    ["kare hızı", "FPS", "saniyedeki kare sayısı"]
+  ],
+  "it-IT": [
+    ["inchiostro", "tratto", "scrittura a mano"],
+    ["svuota", "cancella", "pulisci"],
+    ["scorciatoia da tastiera", "tasto di scelta rapida", "combinazione di tasti", "scorciatoie da tastiera", "tasti di scelta rapida"],
+    ["GPU", "scheda video", "scheda grafica", "processore grafico"],
+    ["avvia automaticamente all'accesso", "avvio automatico", "avvia con Windows", "avvia all'accesso"],
+    ["opacità", "trasparenza"],
+    ["schermo intero", "a tutto schermo", "modalità a schermo intero"],
+    ["frequenza dei fotogrammi", "FPS", "fotogrammi al secondo", "frame rate"]
+  ],
+  "pl-PL": [
+    ["atrament", "ślad pióra", "śladu", "pismo odręczne"],
+    ["wyczyść", "zmaż", "wymaż"],
+    ["skrót klawiaturowy", "kombinacja klawiszy", "klawisz skrótu", "skróty klawiaturowe", "kombinacje klawiszy", "klawisze skrótu"],
+    ["GPU", "karta graficzna", "procesor graficzny"],
+    ["uruchamiaj przy logowaniu", "autostart", "automatyczne uruchamianie", "uruchamiaj z systemem Windows"],
+    ["nieprzezroczystość", "przezroczystość", "krycie"],
+    ["pełny ekran", "tryb pełnoekranowy", "pełnoekranowy", "pełnoekranowego"],
+    ["liczba klatek", "FPS", "klatki na sekundę"]
+  ],
+  "uk-UA": [
+    ["чорнило", "штрихи", "штрихів", "рукописні нотатки"],
+    ["очистити", "стерти"],
+    ["сполучення клавіш", "гарячі клавіші", "комбінації клавіш", "клавіатурні скорочення"],
+    ["GPU", "відеокарта", "графічний процесор", "відеоадаптер"],
+    ["автозапуск під час входу", "автозапуск", "автозавантаження", "запускати разом із Windows"],
+    ["непрозорість", "прозорість"],
+    ["повноекранний", "повний екран", "на весь екран", "повноекранний режим", "повноекранне"],
+    ["частота кадрів", "FPS", "кадрів за секунду"]
+  ],
+  "es-MX": [
+    ["tinta", "trazo", "escritura a mano"],
+    ["limpiar", "borrar"],
+    ["atajo de teclado", "método abreviado de teclado", "combinación de teclas", "atajos de teclado", "métodos abreviados de teclado"],
+    ["GPU", "tarjeta de video", "tarjeta gráfica", "procesador gráfico"],
+    ["iniciar al abrir sesión", "inicio automático", "iniciar con Windows", "iniciar al encender la computadora"],
+    ["opacidad", "transparencia"],
+    ["pantalla completa", "modo de pantalla completa", "a toda pantalla"],
+    ["frecuencia de cuadros", "FPS", "cuadros por segundo", "fotogramas por segundo"]
+  ],
+  "ro-RO": [
+    ["cerneală", "cerneala", "cernelii", "scris de mână"],
+    ["golire", "ștergere"],
+    ["golește", "șterge", "curăță"],
+    ["comandă rapidă de la tastatură", "combinație de taste", "scurtătură de tastatură", "comenzi rapide", "combinații de taste", "scurtături de la tastatură"],
+    ["GPU", "placă video", "placă grafică", "procesor grafic"],
+    ["pornire automată la conectare", "pornire automată", "lansare automată", "pornește odată cu Windows"],
+    ["opacitate", "opacitatea", "transparență"],
+    ["ecran complet", "pe tot ecranul", "mod ecran complet"],
+    ["rata de cadre", "FPS", "cadre pe secundă"]
+  ],
+  "en-GB": [
+    ["ink", "handwriting", "pen strokes", "strokes", "digital ink"],
+    ["clear", "erase"],
+    ["keyboard shortcut", "hotkey", "key combination", "keyboard shortcuts", "hotkeys", "key combinations", "keys and shortcuts"],
+    ["GPU", "graphics card", "graphics processor", "video card"],
+    ["auto start on login", "autostart", "start with Windows", "launch at startup", "run at sign-in"],
+    ["opacity", "transparency"],
+    ["full screen", "fullscreen"],
+    ["frame rate", "FPS", "framerate"]
+  ]
+}

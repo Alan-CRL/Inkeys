@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Opciones de Inkeys",
+    "Search":
+    {
+      "Hint": "Buscar ajustes",
+      "Empty": "No se encontraron ajustes que coincidan",
+      "Requires": "Primero activa “{0}”"
+    },
     "Design":
     {
       "NavigationTitle": "Ajustes",
@@ -1691,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Personalizar el diseño de la barra principal",
+      "SuperTop": "SuperTop",
+      "Device": "Dispositivo de escritura",
+      "Performance": "Rendimiento del dibujo",
+      "Position": "Posición de la barra principal",
+      "Collapse": "Plegar automáticamente la barra principal",
+      "Cache": "Caché del lienzo",
+      "Animation": "Velocidad de animación",
+      "Section": "Configuración relacionada",
+      "EditBar": "Editar la barra principal",
+      "EditHelp": "Arrastra los botones de la barra principal para cambiar su orden. Si un botón se puede quitar, arrástralo a la zona de eliminación y suéltalo allí para quitarlo."
+    },
     "Component":
     {
-      "N": "Componentes",
+      "N": "Componentes y preajustes",
       "SoftwareSection": "Aplicaciones",
       "SystemSection": "Sistema",
       "KeyboardSection": "Simulación de teclado",

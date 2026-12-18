@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Tùy chọn Inkeys",
+    "Search":
+    {
+      "Hint": "Tìm thiết lập",
+      "Empty": "Không tìm thấy thiết lập phù hợp",
+      "Requires": "Hãy bật “{0}” trước"
+    },
     "Design":
     {
       "NavigationTitle": "Thiết lập",
@@ -1691,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Tùy chỉnh bố cục thanh chính",
+      "SuperTop": "SuperTop",
+      "Device": "Thiết bị viết",
+      "Performance": "Hiệu năng vẽ",
+      "Position": "Vị trí thanh chính",
+      "Collapse": "Tự động thu gọn thanh chính",
+      "Cache": "Bộ nhớ đệm của khung vẽ",
+      "Animation": "Tốc độ hiệu ứng",
+      "Section": "Cài đặt liên quan",
+      "EditBar": "Chỉnh sửa thanh chính",
+      "EditHelp": "Kéo các nút trên thanh chính để đổi thứ tự. Nếu có thể xóa một nút, hãy kéo nút đó vào vùng xóa rồi thả ra."
+    },
     "Component":
     {
-      "N": "Thành phần",
+      "N": "Thành phần và cài đặt sẵn",
       "SoftwareSection": "Ứng dụng",
       "SystemSection": "Hệ thống",
       "KeyboardSection": "Mô phỏng bàn phím",
