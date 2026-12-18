@@ -284,6 +284,22 @@ int RunRecallAttributeTests()
 			expect(halfColumns == 2u, "the held redo group never adds a second main-bar column");
 		};
 		checkHeldRedoColumn("redo-only 2x2 starts in one main-bar column");
+		for (bool clicked : {false, true})
+		{
+			auto draw = clicked ? ApplyRecallChromeCommandResult(state, true, state.availability, true) : state;
+			draw = ApplyRecallChromeEvent(draw, RecallChromeEvent::SuppressPopup);
+			draw = ApplyRecallChromeEvent(draw, RecallChromeEvent::Availability, {false, true});
+			expect(ResolveRecallChrome(draw).redoExpanded && !ResolveRecallChrome(draw).popupOpen,
+				"contact alone cannot invent an undo step");
+			draw = ApplyRecallChromeEvent(draw, RecallChromeEvent::Availability, {true, false});
+			const auto view = ResolveRecallChrome(draw);
+			expect(view.undoExpanded && view.undoEnabled && !view.mainRedoVisible && !draw.settlePending,
+				"a new stroke replaces redo immediately with enabled undo, even during protection");
+			draw = ApplyRecallChromeCommandResult(draw, false, draw.availability, true);
+			draw = ApplyRecallChromeEvent(draw, RecallChromeEvent::Availability, {false, true});
+			expect(draw.settlePending && ResolveRecallChrome(draw).popupOpen,
+				"the next undo starts a fresh protected interaction");
+		}
 		state = ApplyRecallChromeCommandResult(state, true, state.availability, true);
 		checkHeldRedoColumn("clicking 2x2 redo keeps its main-bar visible set and sizes");
 		expect(ResolveRecallChrome(state).popupOpen && !ResolveRecallChrome(state).popupShowsRedo,

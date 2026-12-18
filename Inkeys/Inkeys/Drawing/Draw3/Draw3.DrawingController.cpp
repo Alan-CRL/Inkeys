@@ -36333,6 +36333,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 				auto& layer = presentation_.SceneTarget().upperLayers.Ensure(LayerKind::Controls);
 				const auto& prior = presentation_.CommittedLayerTiles(LayerKind::Controls);
+				// 退出白板时只冻结输入，保留已呈现的控件，随原窗口一起消失。
+				if (controlsFrozen && environmentInProgress()) return;
 				if (controlsFrozen || IsIconic(presentation_.Target().primary))
 				{
 					presentation_.CancelPreparedLayerWork(LayerKind::Controls);
@@ -36434,10 +36436,11 @@ namespace Inkeys::Drawing::Draw3
 						controlsHost->AcceptedLayerRevision() == prior.revision)
 					{
 						controlsHoverSequence = hoverSample.sequence;
-						// 接触中（按着拖动）的样本不跟随也不恢复点光，抬起后才按恢复规则判断。
-						controlsHost->UpdateMouseLighting(hoverSample.valid && !hoverSample.inContact ?
-							std::optional<POINT>{POINT{static_cast<LONG>(hoverSample.x), static_cast<LONG>(hoverSample.y)}} :
-							std::nullopt);
+						// 鼠标按下保留主栏追光；画布落笔仍由 CanvasContactStarted 单独熄灯。
+						if (!hoverSample.inContact || !hoverSample.valid)
+							controlsHost->UpdateMouseLighting(hoverSample.valid ?
+								std::optional<POINT>{POINT{static_cast<LONG>(hoverSample.x), static_cast<LONG>(hoverSample.y)}} :
+								std::nullopt);
 						auto& target = presentation_.SceneTarget();
 						if (!hoverSample.inContact)
 						{

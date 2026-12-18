@@ -42,6 +42,7 @@ export namespace Inkeys::UI::Bar
 	{
 		RecallChromeHold hold = RecallChromeHold::None;
 		bool popupSuppressed = false;
+		bool drawingStarted = false;
 		RecallHistoryAvailability availability{};
 		// 几何独立锁存，实时可用性只改变颜色和动作门禁。
 		RecallChromeLayout layout = RecallChromeLayout::Undo;
@@ -85,6 +86,7 @@ export namespace Inkeys::UI::Bar
 					? RecallChromeLayout::Redo : RecallChromeLayout::Undo;
 			}
 			state.popupSuppressed = false;
+			state.drawingStarted = false;
 			state.settlePending = true;
 			++state.idleResetSerial;
 			break;
@@ -97,13 +99,22 @@ export namespace Inkeys::UI::Bar
 			break;
 		case RecallChromeEvent::Dismiss:
 		case RecallChromeEvent::ReturnToDesktop:
+			if (event == RecallChromeEvent::ReturnToDesktop) state.drawingStarted = false;
+			state.popupSuppressed = true;
+			break;
 		case RecallChromeEvent::SuppressPopup:
-			// 关闭面板不清保护期，尺寸/身份仍等最后一次点击后的 3 秒。
+			// 落笔只关闭浮窗，等新内容真正取代重做历史再解除连点保护。
+			state.drawingStarted = true;
 			state.popupSuppressed = true;
 			break;
 		case RecallChromeEvent::Availability:
 			state.availability = availability;
 			state.pendingLayout = RecallChromeRestingLayout(availability);
+			if (state.drawingStarted && availability.canUndo && !availability.canRedo)
+			{
+				state.drawingStarted = false;
+				return ApplyRecallChromeEvent(state, RecallChromeEvent::IdleElapsed);
+			}
 			state.settlePending = state.hold != RecallChromeHold::None
 				|| state.layout != state.pendingLayout;
 			break;

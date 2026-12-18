@@ -1181,6 +1181,7 @@ export namespace Inkeys::UI::Bar
 		virtual void Freeze() = 0;
 		virtual void RequestDrawPanel(bool open) = 0;
 		virtual void NotifyCanvasContactStarted() noexcept = 0;
+		virtual void NotifyHistoryChanged() noexcept = 0;
 		virtual bool InitialSnapshotPublished() const = 0;
 		virtual bool AwaitCancels(std::chrono::milliseconds timeout) = 0;
 		// T5 可以逐轮查询。只有 worker 确认 Cancel 且旧业务排空才完成注销。

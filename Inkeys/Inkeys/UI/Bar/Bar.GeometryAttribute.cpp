@@ -249,7 +249,7 @@ void GeometryAttributeVisuals::Initialize()
 		b.button.framePct.emplace(0); b.button.frameLightPct.emplace(0);
 		b.button.frameRendering = UiFrameRenderingEnum::PointLight; b.button.framePrimaryLightEnabled = false;
 		b.button.frameLightColor = UiFrameLightColorEnum::Frame;
-		b.button.frameCursorLightIntensityScale = ButtonCursorLightIntensity;
+		b.button.frameCursorLightIntensityScale = PaletteItem(static_cast<int>(i)) ? 0.50 : ButtonCursorLightIntensity;
 		b.name.Initialization(0, 0, 70, 25, ItemLabel(i), ButtonTwoTwoLabelFontSizeDip, GetThemeColor(ThemeColorEnum::TextPrimary));
 		b.name.enable.Initialization(true); b.name.pct.SetDirect(1);
 		b.icon.Initialization(0, 0, GetThemeColor(ThemeColorEnum::TextPrimary), GetThemeColor(ThemeColorEnum::TextPrimary));
@@ -1175,6 +1175,12 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		// 退出中的控件继续按同一帧时钟推进，不能以业务hidden强制落定共享透明度。
 		const ButtonAnimationContext buttonContext{dt, speed, context.animationEnabled, false,
 			(wanted || HasButtonOpacity(b)) && pf.visible, available && wanted && (!selected || paletteItem)};
+		// 色块沿用绘制属性的鼠标追光，亮度随色面显隐，独立于悬停底板和选中对勾。
+		if (paletteItem)
+		{
+			b.button.frame->SetDirect(GetThemeColor(ThemeColorEnum::SwatchFrame));
+			b.button.frameLightPct->SetDirect(b.name.pct.tar);
+		}
 		const auto result = AdvanceButtonVisual(b, buttonContext); changed_ |= result.changed; active_ |= result.active;
 		if ((i >= StyleBegin && i < CloseButton) || i == ColorButton) attributesAcceptInput &= b.icon.pct.IsSame() && b.name.pct.IsSame();
 		else if (i >= CircleCenter && i < StyleBegin) parametersAcceptInput &= b.icon.pct.IsSame() && b.name.pct.IsSame();

@@ -9313,7 +9313,20 @@ namespace
 				!state.drawAttributeBar.thicknessSliderCapture && !state.drawAttributeBar.colorPickerPointerCapture &&
 				!owner_->colorPicker.colorPickerPointerPressed && HasAuxiliaryPanelsToClose(*owner_);
 			const auto revision = hostedBarInputsRevision.load(std::memory_order_acquire);
-			if (publishFrames_ && (inputChanged || closePanels || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
+			// 白板没有独立窗口计时器，交互线程到期后按最新历史状态收起并发布。
+			const bool drawingChanged = canvasContactStarted && owner_->ClearRecallForDrawing();
+			bool historyChanged = false;
+			if (publishFrames_ && (historyChanged_.exchange(false) || firstFrame_))
+			{
+				const auto scene = owner_->ReadSceneFacts();
+				if (scene.revision)
+				{
+					owner_->NoteRecallHistoryAvailability(scene.facts.canUndo, scene.facts.canRedo);
+					historyChanged = true;
+				}
+			}
+			const bool recallSettled = publishFrames_ && owner_->AdvanceRecallChromeIdle(0.0);
+			if (publishFrames_ && (historyChanged || drawingChanged || recallSettled || inputChanged || closePanels || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
 			{
 				if (revision != sharedRevision_)
 				{
@@ -9330,11 +9343,7 @@ namespace
 				}
 				const int panel = panelRequest_.exchange(-1);
 				if (panel >= 0) owner_->barState.drawAttribute = panel != 0;
-				if (closePanels)
-				{
-					owner_->ClearRecallForDrawing();
-					owner_->CollapseAuxiliaryPanels(true);
-				}
+				if (closePanels) owner_->CollapseAuxiliaryPanels(true);
 				owner_->PublishExternalRenderSnapshot();
 				firstFrame_.store(false, std::memory_order_release);
 				mailbox_->wakeHost();
@@ -9351,7 +9360,14 @@ namespace
 				owner_->PublishExternalRenderSnapshot();
 				mailbox_->wakeHost();
 			}
-			return (std::min)(context_.deadline, tickDeadline);
+			auto deadline = (std::min)(context_.deadline, tickDeadline);
+			if (publishFrames_)
+			{
+				std::scoped_lock lock(owner_->recallChromeMutex);
+				if (owner_->recallChromeIdleArmed && owner_->recallChrome.settlePending)
+					deadline = (std::min)(deadline, owner_->recallChromeIdleDeadline);
+			}
+			return deadline;
 		}
 	private:
 		std::shared_ptr<BarUISetClass> owner_;
@@ -9369,6 +9385,11 @@ namespace
 		bool InitialSnapshotPublished() const override { return !firstFrame_.load(std::memory_order_acquire); }
 		std::uint64_t sharedRevision_ = 0;
 		std::atomic_bool canvasContactStarted_{false};
+		std::atomic_bool historyChanged_{false};
+		void NotifyHistoryChanged() noexcept override
+		{
+			if (publishFrames_ && !historyChanged_.exchange(true)) WakeInteractionWorker();
+		}
 		void NotifyCanvasContactStarted() noexcept override
 		{
 			if (publishFrames_ && !canvasContactStarted_.exchange(true)) WakeInteractionWorker();

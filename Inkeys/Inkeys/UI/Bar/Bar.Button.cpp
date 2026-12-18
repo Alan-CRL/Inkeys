@@ -2109,14 +2109,16 @@ bool BarUISetClass::ClearRecallForDrawing()
 	{
 		std::scoped_lock lock(recallChromeMutex);
 		const auto oldAvailability = recallChrome.availability;
-		RefreshRecallAvailabilityLocked(*this);
-		// 落笔只关掉浮窗。3 秒保护期继续，大按钮保持到计时结束。
-		changed = oldAvailability.canUndo != recallChrome.availability.canUndo
-			|| oldAvailability.canRedo != recallChrome.availability.canRedo
-			|| Inkeys::UI::Bar::ResolveRecallChrome(recallChrome,
-				IsCompactSelectionBar(*this), IsCompactSizeBar(*this)).popupOpen;
+		const auto before = recallChrome;
 		recallChrome = Inkeys::UI::Bar::ApplyRecallChromeEvent(
 			recallChrome, Inkeys::UI::Bar::RecallChromeEvent::SuppressPopup);
+		// 短笔画可能在交互线程处理起笔前就已提交。
+		RefreshRecallAvailabilityLocked(*this);
+		changed = oldAvailability.canUndo != recallChrome.availability.canUndo
+			|| oldAvailability.canRedo != recallChrome.availability.canRedo
+			|| before.layout != recallChrome.layout || before.hold != recallChrome.hold
+			|| Inkeys::UI::Bar::ResolveRecallChrome(before,
+				IsCompactSelectionBar(*this), IsCompactSizeBar(*this)).popupOpen;
 	}
 	return recallAttribute.ResetPointerFeedback() || changed;
 }

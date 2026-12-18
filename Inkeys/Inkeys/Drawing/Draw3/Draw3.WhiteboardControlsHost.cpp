@@ -91,6 +91,7 @@ namespace Inkeys::Drawing::Draw3
 		int current = 0, total = 0, pattern = 0;
 		bool switching = false, unsaved = false, frozen = true, dirty = true, staged = false;
 		bool settleAnimations = false;
+		bool canUndo = false, canRedo = false;
 		bool showRight = false, acceptedRight = false, debug = false;
 		SIZE committedBody{};
 		int acceptedMenu = 0, acceptedPage = 0;
@@ -501,6 +502,17 @@ namespace Inkeys::Drawing::Draw3
 		{
 			s.input = BarUISetClass::RegisterRoutedInput(s.owner, {reinterpret_cast<std::uintptr_t>(this),1}, s.wake, true);
 			if (!s.input) s.ObserveRouteFault(s.readinessLog, true, "instance-not-ready");
+		}
+		// 渲染图只投影历史，计时和布局锁存由交互线程统一维护。
+		if (!s.frozen && s.input && !s.retiringInput)
+		{
+			const auto scene = s.owner->ReadSceneFacts();
+			if (scene.revision && (s.canUndo != scene.facts.canUndo || s.canRedo != scene.facts.canRedo))
+			{
+				s.canUndo = scene.facts.canUndo;
+				s.canRedo = scene.facts.canRedo;
+				s.input->NotifyHistoryChanged();
+			}
 		}
 		if (!s.frozen && s.readinessLog.Failed() && s.InputReady())
 			s.ObserveRouteFault(s.readinessLog, false, "instance-not-ready");
