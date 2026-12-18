@@ -59,6 +59,14 @@ namespace Inkeys::UI::Setting
 		LayoutRect close;
 		float height = 0.0F;
 		bool versionVisible = false;
+
+		[[nodiscard]] bool HitsClientControl(float x, float y, bool optionalChromeVisible) const noexcept
+		{
+			// 开屏只隐藏右侧业务按钮，搜索框从首帧起就接收客户区输入。
+			return search.Contains(x, y) || (optionalChromeVisible
+				&& (themeToggle.Contains(x, y) || feedback.Contains(x, y) || debug.Contains(x, y)
+					|| (versionVisible && version.Contains(x, y))));
+		}
 	};
 
 	// HWND 外框和客户区共用物理像素几何；系统边框不乘设置界面的用户倍率。

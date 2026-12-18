@@ -319,11 +319,19 @@ namespace
 		return true;
 	}
 
+	struct EntrySearchProbe
+	{
+		Inkeys::UI::Setting::TitleBarGeometry bar=Inkeys::UI::Setting::ResolveTitleBarGeometry(Width,1,46,56,80);
+		std::string query;
+		bool pressed=false, active=false;
+	};
+
 	struct EntryLayoutProbe
 	{
 		ImVec2 viewport{static_cast<float>(Width),static_cast<float>(Height)};
 		const char* root="##home-warp-production-root";
 		bool animated=true, settle=true, blockInput=false;
+		EntrySearchProbe* search=nullptr;
 	};
 
 	std::array<float,8> LayoutDiagnostics(ImGuiWindow* window)
@@ -342,7 +350,8 @@ namespace
 		auto& io = ImGui::GetIO(); io.DisplaySize = layout ? layout->viewport : ImVec2(static_cast<float>(Width), static_cast<float>(Height));
 		io.DisplayFramebufferScale = { 1, 1 }; io.DeltaTime = 1.0F / 60.0F;
 		io.AddMouseSourceEvent(ImGuiMouseSource_Mouse); io.AddMousePosEvent(mouse.x, mouse.y);
-		io.AddMouseButtonEvent(0, false);
+		auto* search=layout ? layout->search : nullptr;
+		io.AddMouseButtonEvent(0, search && search->pressed);
 		ImGui_ImplDX11_NewFrame(); ImGui::NewFrame(); Design::ConfigureRowAnimations(layout ? io.DeltaTime : 0, layout && layout->animated, rate);
 		if (motion) Design::ConfigureHomeMotion(*motion, true, serial, delta, enabled, rate);
 		const bool entryBlocked=(motion && Design::CancelHomeEntryOnInput(*motion)) || (layout && layout->blockInput);
@@ -359,6 +368,17 @@ namespace
 		const auto shell=Design::ResolveShellGeometry(io.DisplaySize.x/Design::Pixels(1),io.DisplaySize.y/Design::Pixels(1),navigation);
 		ImGui::GetWindowDrawList()->AddRectFilled({0,0},{static_cast<float>(Width),Design::Pixels(Inkeys::UI::Setting::TitleBarHeightDip)},Design::AppBase);
 		auto* rootDraw=ImGui::GetWindowDrawList();
+		ImDrawList* titleDraw=nullptr;
+		if (search && ImFluent::BeginTitleBar(nullptr,search->bar.height))
+		{
+			titleDraw=ImGui::GetWindowDrawList();
+			const auto& field=search->bar.search;
+			ImGui::SetCursorScreenPos({field.left,field.top});
+			ImGui::SetNextItemWidth(field.Width());
+			ImFluent::SearchBox("##settings-search",search->query,"Search","No match",false,nullptr,nullptr);
+			search->active=ImGui::IsItemActive();
+			ImFluent::EndTitleBar();
+		}
 		bool skipped=false;
 		if (optimized && motion)
 		{
@@ -404,7 +424,7 @@ namespace
 		}
 		if (motion) Design::RenderHomeEntryOverlay(*motion);
 		ImGui::End(); ImGui::Render();
-		if (optimized && motion) Design::FilterHomeEntryDrawData(*motion,ImGui::GetDrawData(),rootDraw,nullptr,ImGui::GetForegroundDrawList());
+		if (optimized && motion) Design::FilterHomeEntryDrawData(*motion,ImGui::GetDrawData(),rootDraw,titleDraw,ImGui::GetForegroundDrawList());
 		if (clearOmitted)
 		{
 			auto* data=ImGui::GetDrawData(); auto* background=ImGui::GetBackgroundDrawList();
@@ -1323,6 +1343,43 @@ namespace
 		std::cout<<"[HomeWARP] cache-materials=6 phases-per-material=3 comparison=exact-RGBA\n";
 	}
 
+	void CheckEntrySearch(Checks& checks, Offscreen& renderer)
+	{
+		Design::HomeMotionState state;
+		EntrySearchProbe search;
+		EntryLayoutProbe layout; layout.root="##entry-search"; layout.search=&search;
+		const auto& field=search.bar.search;
+		const ImVec2 mouse{field.left+field.Width()*.5F,field.top+field.Height()*.5F};
+		auto frame=[&]() { return Frame(&state,mouse,0,true,43,true,1,false,false,OverlaySubset::All,false,&layout); };
+
+		// 同时检查首帧和省略正文的书写帧，避免开屏过滤 DrawList 时丢掉输入框。
+		FrameInfo info;
+		for (int i=0;i<8 && !info.skipped;++i)
+		{
+			if (state.preparation.ready) state.entryElapsed=Design::HomeEntryTiming::Wait+Design::HomeEntryTiming::Writing*.5F;
+			info=frame();
+			Pixels pixels;
+			if (!SubmitPrepared(checks,renderer,state,&pixels)) return;
+			bool ink=false;
+			for (int y=static_cast<int>(field.top)+4;y<field.bottom-4;++y)
+				for (int x=static_cast<int>(field.left)+8;x<field.right-8;++x)
+					ink|=pixels[y*Width+x]!=pixels[y*Width+static_cast<int>(mouse.x)];
+			checks.Expect(ink && state.EntryActive() && !Design::HomeEntryChromeVisible(state),
+				"search text or icon is visible above the opening mask while optional actions are hidden");
+		}
+		checks.Expect(info.skipped,"search stays visible when the covered page is skipped");
+		search.pressed=true; info=frame(); SubmitPrepared(checks,renderer,state);
+		checks.Expect(!state.EntryActive() && info.inputBlocked && !info.skipped && search.active
+			&& info.action==Design::HomeAction::None,"first click focuses search and blocks the underlying page on entry cancellation");
+		search.pressed=false; frame(); SubmitPrepared(checks,renderer,state);
+		auto& io=ImGui::GetIO();
+		io.AddInputCharactersUTF8("abc"); frame(); SubmitPrepared(checks,renderer,state);
+		checks.Expect(search.active && search.query=="abc" && !GImGui->OpenPopupStack.empty(),
+			"search accepts text and opens suggestions immediately after entry cancellation");
+		io.AddKeyEvent(ImGuiKey_Escape,true); frame(); SubmitPrepared(checks,renderer,state);
+		io.AddKeyEvent(ImGuiKey_Escape,false); frame(); SubmitPrepared(checks,renderer,state);
+	}
+
 	void CheckPreparedKeyboard(Checks& checks, Offscreen& renderer)
 	{
 		Design::HomeMotionState state; FrameInfo info;
@@ -2157,6 +2214,7 @@ int RunSettingHomeWarpProbe(ImFont* regular, ImFont* strong, ImFont* icons)
 		CheckClearAndCopyCandidates(checks,renderer);
 		CheckOverlayDecomposition(checks,renderer);
 	}
+	CheckEntrySearch(checks,renderer);
 	CheckPreparedKeyboard(checks,renderer);
 	CheckLiveControls(checks,renderer);
 	Design::ApplyPalette(false);

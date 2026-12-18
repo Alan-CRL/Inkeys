@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <compare>
 #include <cstddef>
@@ -168,6 +169,62 @@ namespace Inkeys::UI::Setting::Search
 			return best;
 		}
 
+		struct Coverage
+		{
+			std::size_t count = 0, longest = 0;
+			Score best;
+			auto operator<=>(const Coverage&) const = default;
+		};
+
+		static Coverage Partial(const Row& row, std::u32string_view query)
+		{
+			// 限制粘贴长文本时的拆分成本，完整匹配与跳字匹配始终可用。
+			constexpr std::size_t limit = 64;
+			if (query.size() < 4 || query.size() > limit) return {};
+			// 每个位置保存到这里为止的最佳覆盖。“白板”可来自分组，“快捷方式”可来自标题。
+			// 只合并互不重叠的片段，重复别名或同一片段在多个字段出现不会多次计分。
+			std::array<Coverage, limit + 1> prefix{};
+			for (std::size_t i = 0; i < query.size(); ++i)
+			{
+				prefix[i + 1] = (std::max)(prefix[i + 1], prefix[i]);
+				const auto rest = query.substr(i);
+				if (rest.size() < 2) break;
+				const auto first = rest.front();
+				const bool eastAsian = (first >= 0x3040 && first <= 0x30FF) || (first >= 0x3400 && first <= 0x9FFF)
+					|| (first >= 0xAC00 && first <= 0xD7A3) || (first >= 0x20000 && first <= 0x323AF);
+				// 拉丁字母等不按两字符切分，避免把短缩写和普通词尾当作线索。
+				const std::size_t minimum = eastAsian ? 2 : 4;
+				if (rest.size() < minimum) continue;
+				for (const auto& field : row)
+				{
+					// 说明和通用选项只参加原有整词检索，长句里的零散片段容易产生噪声。
+					if (field.source == Source::Description || field.source == Source::CommonOption) continue;
+					const std::u32string_view value = field.value;
+					const auto start = rest.substr(0, minimum);
+					for (auto at = value.find(start); at != value.npos; at = value.find(start, at + 1))
+					{
+						const auto end = (std::min)(rest.size(), value.size() - at);
+						for (auto len = minimum; len <= end; ++len)
+						{
+							if (len > minimum && rest[len - 1] != value[at + len - 1]) break;
+							if (!eastAsian && ((at && value[at - 1] != U' ')
+								|| (at + len < value.size() && value[at + len] != U' '))) continue;
+							const int quality = len == value.size() ? 4 : at == 0 ? 3 : 2;
+							const Score score{ false, quality, static_cast<std::int64_t>(field.source),
+								0, -static_cast<std::int64_t>(at) };
+							const Coverage candidate{ prefix[i].count + len, (std::max)(prefix[i].longest, len),
+								(std::max)(prefix[i].best, score) };
+							prefix[i + len] = (std::max)(prefix[i + len], candidate);
+						}
+					}
+				}
+			}
+			const auto& result = prefix[query.size()];
+			// 不完整的结果至少需要一个有辨识度的连续片段，两个孤立的双字词不能凑数。
+			if (result.count < query.size() && (result.longest < 3 || result.count * 2 < query.size())) return {};
+			return result;
+		}
+
 	public:
 		void Build(const std::vector<Text>& texts)
 		{
@@ -255,7 +312,7 @@ namespace Inkeys::UI::Setting::Search
 			}
 
 			// 优先完整短语。否则每个不同的词都必须命中同一目标，各词独立取最佳字段。
-			struct Hit { std::size_t index; Score score; };
+			struct Hit { std::size_t index; Score score; Coverage partial; };
 			std::vector<Hit> hits;
 			for (std::size_t i = 0; i < rows.size(); ++i)
 			{
@@ -277,10 +334,27 @@ namespace Inkeys::UI::Setting::Search
 						score.position += match.position;
 					}
 				}
-				if (score.quality) hits.push_back({ i, score });
+				if (score.quality) hits.push_back({ i, score, {} });
+			}
+
+			// 有整词命中时保留全覆盖的拆分项和完整标题片段，避免插件同名项遮掉对应页面。
+			if (words.size() == 1 && words.front().allowGaps && words.front().word.size() >= 4)
+			{
+				const auto word = words.front().word;
+				const auto whole = hits.size();
+				std::size_t next = 0;
+				for (std::size_t i = 0; i < rows.size(); ++i)
+				{
+					if (next < whole && hits[next].index == i) { ++next; continue; }
+					const auto partial = Partial(rows[i], word);
+					const bool title = partial.best.quality == 4 && partial.best.priority == static_cast<std::int64_t>(Source::Title);
+					if (partial.count && (!whole || partial.count == word.size() || title))
+						hits.push_back({ i, {}, partial });
+				}
 			}
 			std::stable_sort(hits.begin(), hits.end(), [](const Hit& left, const Hit& right) {
-				return left.score > right.score;
+				if (left.score != right.score) return left.score > right.score;
+				return left.partial > right.partial;
 			});
 			results.reserve(hits.size());
 			for (const auto& hit : hits) results.push_back(hit.index);

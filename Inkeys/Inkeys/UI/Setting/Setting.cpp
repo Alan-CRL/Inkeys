@@ -963,9 +963,7 @@ namespace
 		if (geometry.close.Contains(x, y)) return HTCLOSE;
 		if (geometry.maximize.Contains(x, y)) return HTMAXBUTTON;
 		if (geometry.minimize.Contains(x, y)) return HTMINBUTTON;
-		if (settingOptionalChromeVisible.load(memory_order_acquire)
-			&& (geometry.search.Contains(x, y) || geometry.themeToggle.Contains(x, y) || geometry.feedback.Contains(x, y) || geometry.debug.Contains(x, y)
-				|| (geometry.versionVisible && geometry.version.Contains(x, y))))
+		if (geometry.HitsClientControl(x, y, settingOptionalChromeVisible.load(memory_order_acquire)))
 			return HTCLIENT;
 		if (geometry.icon.Contains(x, y)) return HTSYSMENU;
 
@@ -3822,49 +3820,50 @@ SettingSessionCoroutine RunSettingSession()
 								titleColor, titleText.c_str(), nullptr, 0.0F, &titleClip);
 						ImFluent::PopFont();
 
-						// 只隐藏业务入口；原生 caption 按钮始终可用，取消帧仍禁止点穿。
+						// 搜索框始终画在标题栏遮罩之上，取消开屏的首次点击或 Ctrl+F 也能直接聚焦。
+						if (titleBarGeometry.search.Width() > 0.0F)
+						{
+							const auto bounds = ToImRect(titleBarGeometry.search, origin);
+							ImGui::SetCursorScreenPos(bounds.Min);
+							ImGui::SetNextItemWidth(bounds.GetWidth());
+							const bool focus = active && !ImGui::GetTopMostPopupModal()
+								&& ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F, ImGuiInputFlags_RouteGlobal);
+							search.conditions.edgeLighting = Experimental.Inkeys3.EdgeLightingEnable;
+							search.conditions.animation = Experimental.Inkeys3.AnimationEnable;
+							search.conditions.debug = Experimental.Inkeys3.DebugMode;
+							search.conditions.statusIndicator = Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator.Enable;
+							search.conditions.startupPreview = Experimental.Inkeys3.StartupPreviewPreferenceState.ConfiguredEnabled();
+							Design::BindTextFonts(ImFontDesignMain, ImFontDesignStrong);
+							if (search.Draw(focus) && search.pending.kind != SettingSearch::Target::Kind::Sidebar)
+							{
+								navigationState.DismissOverlay();
+								const auto& target = search.pending;
+								navigateTo(target.destination);
+								if (target.destination.page == Design::PageId::Draw)
+								{
+									eraserShapeReturn = Design::DrawingSubpage::Overview;
+									Design::NavigateDrawingSubpage(navigationState, drawingSubpage, target.drawing);
+								}
+								if (target.destination.page == Design::PageId::Plugins)
+								{
+									settingThirdPartyPlugin = target.plugin;
+									using Builtin = SettingSearch::Target::Builtin;
+									switch (target.builtin)
+									{
+									case Builtin::Ppt: settingPlugInTab = tabPlug2; break;
+									case Builtin::SuperTop: settingPlugInTab = tabSuperTop; break;
+									case Builtin::Ddb: settingPlugInTab = tabPlugDDB; break;
+									default: settingPlugInTab = target.plugin.empty() ? tabPlug1 : tabThirdParty; break;
+									}
+								}
+								if (target.componentGroup >= 0) componentLibraryTab = target.componentGroup;
+							}
+							Design::BindTextFonts(ImFontMain, ImFontStrong);
+						}
+
+						// 取消帧仍阻止按下穿透到刚显露的按钮。
 						if (optionalChromeVisible)
 						{
-							if (titleBarGeometry.search.Width() > 0.0F)
-							{
-								const auto bounds = ToImRect(titleBarGeometry.search, origin);
-								ImGui::SetCursorScreenPos(bounds.Min);
-								ImGui::SetNextItemWidth(bounds.GetWidth());
-								const bool focus = active && !ImGui::GetTopMostPopupModal()
-									&& ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F, ImGuiInputFlags_RouteGlobal);
-								search.conditions.edgeLighting = Experimental.Inkeys3.EdgeLightingEnable;
-								search.conditions.animation = Experimental.Inkeys3.AnimationEnable;
-								search.conditions.debug = Experimental.Inkeys3.DebugMode;
-								search.conditions.statusIndicator = Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator.Enable;
-								search.conditions.startupPreview = Experimental.Inkeys3.StartupPreviewPreferenceState.ConfiguredEnabled();
-								Design::BindTextFonts(ImFontDesignMain, ImFontDesignStrong);
-								if (search.Draw(focus) && search.pending.kind != SettingSearch::Target::Kind::Sidebar)
-								{
-									navigationState.DismissOverlay();
-									const auto& target = search.pending;
-									navigateTo(target.destination);
-									if (target.destination.page == Design::PageId::Draw)
-									{
-										eraserShapeReturn = Design::DrawingSubpage::Overview;
-										Design::NavigateDrawingSubpage(navigationState, drawingSubpage, target.drawing);
-									}
-									if (target.destination.page == Design::PageId::Plugins)
-									{
-										settingThirdPartyPlugin = target.plugin;
-										using Builtin = SettingSearch::Target::Builtin;
-										switch (target.builtin)
-										{
-										case Builtin::Ppt: settingPlugInTab = tabPlug2; break;
-										case Builtin::SuperTop: settingPlugInTab = tabSuperTop; break;
-										case Builtin::Ddb: settingPlugInTab = tabPlugDDB; break;
-										default: settingPlugInTab = target.plugin.empty() ? tabPlug1 : tabThirdParty; break;
-										}
-									}
-									if (target.componentGroup >= 0) componentLibraryTab = target.componentGroup;
-								}
-								Design::BindTextFonts(ImFontMain, ImFontStrong);
-							}
-
 							if (titleBarGeometry.versionVisible)
 							{
 								const ImRect versionBounds = ToImRect(titleBarGeometry.version, origin);

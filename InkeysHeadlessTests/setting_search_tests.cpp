@@ -39,7 +39,7 @@ int RunSettingSearchTests()
 	check("opacity", { 1, 0 }, "normalized query reuse");
 	check("opcty", { 1, 0 }, "English subsequence without aliases");
 	check("opacity 背景", { 0 }, "words from English and local titles");
-	check("主栏透明度", {}, "missing alias");
+	check("主栏透明度", { 0, 1 }, "shared suffix before adding an exact alias");
 
 	items[0].aliases = { "", "　 ", "主栏透明度", "DPI" };
 	items[0].englishAliases = { "Toolbar alpha" };
@@ -55,6 +55,24 @@ int RunSettingSearchTests()
 	check("\xF0\x9F", {}, "incomplete UTF-8 input");
 	check("栏目内容", { 1 }, "malformed alias does not hide a valid title");
 
+	matcher.Build({
+		{ "快捷方式", "通用" },
+		{ "创建桌面快捷方式", "通用 › 快捷方式 › 应用程序" },
+		{ "创建桌面快捷方式", "通用 › 快捷方式 › 白板", {}, { "白板" }, {}, { "白板", "白板" } },
+		{ "白板渲染模式" },
+		{ "调试", {}, {}, { "打开快捷方式" } }
+	});
+	check("白板快捷方式", { 2, 0, 1 }, "group plus title before complete and contained suffix");
+	check("快捷方式白板", { 2, 0, 1 }, "split order can differ from navigation order");
+	check("白板 快捷方式", { 2 }, "explicit terms still constrain the same result");
+	check("快捷方式", { 0, 1, 2, 4 }, "direct matches retain priority");
+	check("更多快捷方式设置", { 0, 1, 2 }, "recognize a middle fragment");
+	check("快捷无关字符集", {}, "reject sparse partial matches");
+	matcher.Build({ { "白板快捷方式" }, { "快捷方式", "白板" }, { "快捷方式" } });
+	check("白板快捷方式", { 0, 1, 2 }, "same-name plugin before split match and shortcut page");
+	matcher.Build({ { "shortcut" }, { "shortcuts" }, { "shortcut", "whiteboard" }, { "Keyboard settings" } });
+	check("whiteboardshortcut", { 2 }, "split joined words at complete field tokens");
+	check("keyb", { 3 }, "prefix without splitting");
 	matcher.Build({
 		{ "a...b..c" }, { "xxa.bc" }, { "a.bc" }, { "a..bc...a.bc" },
 		{ "!abc" }, { "abc!" }, { "abc" }, { "abc" }, { "acb" }
