@@ -1174,3 +1174,29 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 216: 设置页多语言搜索与结果定位
+<!-- trellis-session: v=2 fp=5ca965955af9726f -->
+
+**Date**: 2026-12-18
+**Task**: 设置页多语言搜索与结果定位
+**Branch**: `feature/search`
+
+### Summary
+
+完成设置标题栏搜索、开屏交互、后台预建索引、插件与页面定位、分词排序、组合键匹配、20 种语言的别名和通用同义词、结果高亮。Debug ARM64 构建、全量无窗口测试和 4480 个本地化标题回查通过。用户反馈已实机测试，基本没有问题。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `047b680c` | feat(settings): 支持多语言模糊搜索、联想词和设置项定位 |
+| `daeac8f2` | feat(settings): 支持复合查询拆分排序并在开屏首帧显示搜索栏 |
+| `a457139e` | feat(settings): 限定调试页搜索范围并调整开屏时标题栏与页脚交互 |
+| `f7bfb332` | feat(settings): 优化多语言搜索分词、组合键匹配和结果排序 |
+| `4f0ff94c` | feat(settings): 支持 20 种语言的搜索同义词和结果高亮 |
+
+### Status
+
+[OK] **Completed**
