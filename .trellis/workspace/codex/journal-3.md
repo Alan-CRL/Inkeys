@@ -1200,3 +1200,25 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 217: 设置关联跳转与组件和预设交互引导
+<!-- trellis-session: v=2 fp=4f04079899feb06a -->
+
+**Date**: 2026-12-18
+**Task**: 设置关联跳转与组件和预设交互引导
+**Branch**: `feature/search`
+
+### Summary
+
+完成八个设置关联入口、单行与成组定位高亮、主栏编辑提示和20种语言适配。复审后修复极小浮窗与长译名问题，Debug ARM64 构建、全量无窗口测试和语言及搜索检查通过。未执行 GUI 操作。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `42b3a67e` | feat(settings): 增加关联设置跳转、多项定位高亮和主栏编辑提示 |
+
+### Status
+
+[OK] **Completed**

@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 216
+- **Total Sessions**: 217
 - **Last Active**: 2026-12-18
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1202 | Active |
+| `journal-3.md` | ~1224 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 217 | 2026-12-18 | 设置关联跳转与组件和预设交互引导 | `42b3a67e` | `feature/search` |
 | 216 | 2026-12-18 | 设置页多语言搜索与结果定位 | `047b680c`, `daeac8f2`, `a457139e`, `f7bfb332`, `4f0ff94c` | `feature/search` |
 | 213 | 2026-12-17 | 合并 refactoring/draw2 到 refactoring/draw | `26e8e74b9` | `refactoring/draw` |
 | 212 | 2026-12-17 | 形状调色板交互与编辑层脏区更新 | `0020e5c56`, `4ce7946a7` | `refactoring/draw2` |
