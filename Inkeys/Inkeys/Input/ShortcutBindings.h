@@ -134,10 +134,12 @@ namespace Inkeys::Input::Bindings
 	Held CurrentHold(std::uint8_t device) noexcept;
 	void PenButton(std::uint32_t key, bool down) noexcept;
 	void PenAvailable(bool available) noexcept;
+	void NotifyShortcutCompletion() noexcept;
 	bool AltVisible() noexcept;
 	void Navigate(unsigned digit);
 	void Execute(Action, const std::string& target);
 	void RefreshComponents();
+	void RefreshActiveBar();
 
 	namespace Detail
 	{

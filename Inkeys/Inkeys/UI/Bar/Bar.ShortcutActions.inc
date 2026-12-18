@@ -33,20 +33,6 @@ namespace Inkeys::Input::Bindings
 				entry.button && entry.button->clickFunc;
 		}
 
-		std::shared_ptr<BarUISetClass> ShortcutWhiteboard()
-		{
-			std::lock_guard lock(hostedRegistrationMutex);
-			for (auto it = hostedRegistrations.rbegin(); it != hostedRegistrations.rend(); ++it)
-			{
-				const auto registration = it->lock();
-				if (!registration) continue;
-				// 主栏由注册对象持有，离开注册锁后仍须保留其生命周期。
-				if (auto* owner = registration->NavigationOwner())
-					return std::shared_ptr<BarUISetClass>(registration, owner);
-			}
-			return {};
-		}
-
 		void ExecuteComponent(const std::string& id, bool whiteboard)
 		{
 			if (id.empty() || Plugin::GlobalPolicyCenter().DeniedBarButtons()->contains(id)) return;
@@ -119,6 +105,21 @@ namespace Inkeys::Input::Bindings
 			default: return ChangeStateModeToPen();
 			}
 		}
+	}
+
+	extern "C++" void RefreshActiveBar()
+	{
+		if (::WhiteboardActive())
+		{
+			if (const auto board = ShortcutWhiteboard())
+			{
+				board->CollapseAuxiliaryPanels(true);
+				board->UpdateRendering();
+			}
+			return;
+		}
+		DesktopBarInstance().CollapseAuxiliaryPanels(true);
+		DesktopBarInstance().UpdateRendering();
 	}
 
 	extern "C++" void RefreshComponents()

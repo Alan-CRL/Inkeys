@@ -24934,9 +24934,10 @@ namespace Inkeys::Drawing::Draw3
 			shortcutContext.scope.workspace = activeWorkspace;
 			shortcutContext.scope.pageIndex = currentPageIndex_;
 			shortcutContext.scope.presentation = target;
-			shortcutContext.available = page && page->FindCanvas(kDefaultDeviceKey) &&
-				currentPageIndex_ < pageRuntimeStates.size() &&
-				!(activeWorkspace == Bridge::Workspace::Whiteboard && whiteboardLoadPending());
+			shortcutContext.controllerBlocked = (!page ? 1u : !page->FindCanvas(kDefaultDeviceKey) ? 2u : 0u)
+				| (currentPageIndex_ >= pageRuntimeStates.size() ? 4u : 0u)
+				| (activeWorkspace == Bridge::Workspace::Whiteboard && whiteboardLoadPending() ? 8u : 0u);
+			shortcutContext.available = !shortcutContext.controllerBlocked;
 			shortcutContext.hasContent = currentPageIndex_ < pageRuntimeStates.size() &&
 				pageRuntimeStates[currentPageIndex_].history.LastVisibleItem().has_value();
 			if (observer_.shortcutContextChanged)

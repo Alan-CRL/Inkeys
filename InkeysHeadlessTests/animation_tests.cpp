@@ -1805,6 +1805,7 @@ int main(int argc, char** argv)
 	bool settingAttentionOnly = false;
 	bool settingGeneralOnly = false;
 	bool desktopShortcutOnly = false;
+	bool keyboardShortcutsOnly = false;
 	bool pluginOnly = false;
 	bool settingFontPagesOnly = false;
 	bool settingEraserOnly = false;
@@ -1836,6 +1837,7 @@ int main(int argc, char** argv)
 		settingAttentionOnly |= argument == "--setting-attention-only";
 		settingGeneralOnly |= argument == "--setting-general-only";
 		desktopShortcutOnly |= argument == "--desktop-shortcut-only";
+		keyboardShortcutsOnly |= argument == "--keyboard-shortcuts-only";
 		pluginOnly |= argument == "--plugin-only";
 		settingFontPagesOnly |= argument == "--setting-font-pages-only";
 		settingEraserOnly |= argument == "--setting-eraser-only";
@@ -1921,6 +1923,7 @@ int main(int argc, char** argv)
 		return settings + speed + attributes + palm == 0 ? 0 : 1;
 	}
 	if (settingFontPagesOnly) return RunSettingDesignTests(false,false,false,false,true)==0 ? 0 : 1;
+	if (keyboardShortcutsOnly) return RunKeyboardShortcutInputTests() + RunDraw3BridgeTests() == 0 ? 0 : 1;
 	// 快捷方式专项只运行配置和实际设置控件，避免引入其他功能的可视化输出。
 	if (desktopShortcutOnly) return RunDesktopShortcutConfigTests() + RunSettingDesignTests(false,false,false,true) == 0 ? 0 : 1;
 	// 插件专项只跑清单、目录表与故障守卫的纯逻辑用例。

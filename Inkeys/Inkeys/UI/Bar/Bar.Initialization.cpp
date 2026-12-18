@@ -238,7 +238,7 @@ namespace Inkeys::UI::Bar
 
 		namespace Keyboard = Inkeys::Input::KeyboardShortcuts;
 		Inkeys::Input::Bindings::Configure(Inkeys::Input::Bindings::ReadConfig());
-		const auto keyboardStatus = Keyboard::Start();
+		const auto keyboardStatus = Keyboard::Start(&Inkeys::UI::UI3::WakeInteractionWorker);
 		if ((!keyboardStatus.hookInstalled ||
 			((keyboardStatus.enabledMask & Keyboard::Flag(Keyboard::Command::ToggleAnnotation)) &&
 				!keyboardStatus.hotkeyRegistered)))

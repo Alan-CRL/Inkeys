@@ -1,0 +1,28 @@
+{
+  "id": "shortcuts-and-buttons",
+  "name": "shortcuts-and-buttons",
+  "title": "快捷键与按键",
+  "description": "规划设置页与绑定持久化、画布快捷键及多设备按键、Alt 分层导航和分类预设行动。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-12-18",
+  "completedAt": null,
+  "branch": "feature/hotkeys",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-18-shortcut-routing-repair"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

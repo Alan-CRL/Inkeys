@@ -16,8 +16,10 @@
 namespace
 {
 	namespace Shortcuts = Inkeys::Input::KeyboardShortcuts;
-	std::mutex operationMutex, wakeMutex;
-	HANDLE wakeEvent = nullptr;
+	std::mutex operationMutex;
+	// 整个模块复用一个自动复位事件。先结束服务线程再析构，笔回调与停机并发也无需锁住句柄。
+	std::unique_ptr<void, decltype(&CloseHandle)> serviceEvent(nullptr, &CloseHandle);
+	std::atomic<HANDLE> wakeEvent = nullptr;
 	HHOOK hookHandle = nullptr;
 	std::atomic_bool running = false, hookInstalled = false, hotkeyRegistered = false;
 	std::atomic_uint32_t hookError = 0, hotkeyError = 0;
@@ -30,6 +32,9 @@ namespace
 	HHOOK mouseHook = nullptr;
 	std::atomic_bool mouseInstalled = false, penAvailable = false;
 	std::atomic_uint64_t captureEnded = 0;
+	std::atomic_uint64_t callbacks = 0, injectedCount = 0, hotkeys = 0, acceptedHotkeys = 0, retiredCount = 0;
+	std::atomic_uint32_t lastCallback = 0;
+	std::atomic_bool notifyRequested = false;
 	std::array<DWORD, 256> injectedDown{};
 
 	bool AfterBoundary(DWORD time, ULONGLONG boundary) noexcept
@@ -68,17 +73,20 @@ namespace
 		return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetForegroundWindow()));
 	}
 
+	void WakeService() noexcept
+	{
+		if (const auto event = wakeEvent.load()) (void)SetEvent(event);
+	}
+
 	bool HandleEvent(const T::KeyEvent& event) noexcept
 	{
 		const ReadSettings snapshot;
-		return bridge.HandleKey(event, Foreground(), GetTickCount(), Shortcuts::AllEnabled,
+		const auto now = GetTickCount();
+		const bool alt = bridge.AltVisible(now);
+		const bool consumed = bridge.HandleKey(event, Foreground(), now, Shortcuts::AllEnabled,
 			snapshot.value->version, lifecycle.load(), &snapshot.value->table);
-	}
-
-	void WakeService() noexcept
-	{
-		std::scoped_lock lock(wakeMutex);
-		if (wakeEvent) (void)SetEvent(wakeEvent);
+		if ((consumed || alt != bridge.AltVisible(now)) && !notifyRequested.exchange(true)) WakeService();
+		return consumed;
 	}
 
 	LRESULT CALLBACK KeyboardProc(int code, WPARAM message, LPARAM lParam)
@@ -96,6 +104,9 @@ namespace
 		event.down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
 		event.injected = (source.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
 		event.extended = (source.flags & LLKHF_EXTENDED) != 0;
+		++callbacks;
+		lastCallback.store(event.time);
+		if (event.injected) ++injectedCount;
 		// WM_HOTKEY 自身没有注入标志，拒绝与已观察到的模拟按下同键同时间的消息。
 		if (event.down && event.virtualKey < injectedDown.size())
 			injectedDown[event.virtualKey] = event.injected ? event.time : event.time - 1;
@@ -133,6 +144,18 @@ namespace
 	int SystemId(const B::Trigger& trigger) noexcept
 	{
 		return static_cast<int>((trigger.modifiers << 8) | trigger.key);
+	}
+
+	const T::Entry* RegisteredMessage(const MSG& message, const Registrations& registered,
+		std::uint64_t applied, ULONGLONG acceptAfter) noexcept
+	{
+		const auto it = registered.find(static_cast<int>(message.wParam));
+		if (it == registered.end() || !it->second.active || applied != enabledState.load() >> 8 ||
+			!AfterBoundary(message.time, acceptAfter) || !AfterBoundary(message.time, captureEnded.load())) return nullptr;
+		const auto& entry = it->second.entry;
+		if (HIWORD(message.lParam) != entry.trigger.key || injectedDown[entry.trigger.key] == message.time ||
+			(LOWORD(message.lParam) & 15u) != entry.trigger.modifiers) return nullptr;
+		return &entry;
 	}
 
 	void ConfigureGlobalHotkeys(Registrations& registered, std::uint64_t& version, ULONGLONG& acceptAfter)
@@ -232,11 +255,12 @@ namespace
 		return true;
 	}
 
-	void Run(std::stop_token stop, std::promise<void> startup)
+	void Run(std::stop_token stop, std::promise<void> startup, void (*notify)() noexcept)
 	{
 		MSG message{};
 		(void)PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
-		HANDLE localWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		if (!serviceEvent) serviceEvent.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+		HANDLE localWake = serviceEvent.get();
 		if (!localWake)
 		{
 			const auto error = GetLastError();
@@ -245,13 +269,11 @@ namespace
 			startup.set_value();
 			return;
 		}
-		{
-			std::scoped_lock lock(wakeMutex);
-			wakeEvent = localWake;
-		}
+		wakeEvent.store(localWake);
 		std::stop_callback onStop(stop, [] { WakeService(); });
 		// 未取得可信启动快照前，未知按压整次 Forward；不从失败零值猜测 Up。
 		bridge.ResetProducer();
+		notifyRequested.store(false);
 		injectedDown.fill(GetTickCount());
 		running.store(true, std::memory_order_release);
 		hookHandle = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardProc, GetModuleHandleW(nullptr), 0);
@@ -270,6 +292,7 @@ namespace
 		bool quit = false;
 		while (!stop.stop_requested() && !quit)
 		{
+			if (notifyRequested.exchange(false) && notify) notify();
 			ConfigureGlobalHotkeys(registered, appliedConfiguration, acceptAfter);
 			const auto now = GetTickCount();
 			if (!baselineCaptured && !bridge.Synchronized() && now - lastBootstrapAttempt >= 500)
@@ -285,16 +308,13 @@ namespace
 				if (message.message == WM_QUIT) { quit = true; break; }
 				if (message.message == WM_HOTKEY)
 				{
-					const auto it = registered.find(static_cast<int>(message.wParam));
-					if (it != registered.end() && it->second.active && appliedConfiguration == enabledState.load() >> 8 &&
-						AfterBoundary(message.time, acceptAfter) &&
-						AfterBoundary(message.time, captureEnded.load()))
+					++hotkeys;
+					if (const auto* entry = RegisteredMessage(message, registered, appliedConfiguration, acceptAfter))
 					{
-						const auto& entry = it->second.entry;
-						if (HIWORD(message.lParam) == entry.trigger.key && injectedDown[entry.trigger.key] != message.time &&
-							(LOWORD(message.lParam) & 15u) == entry.trigger.modifiers)
-							bridge.HandleHotkey(Foreground(), GetTickCount(), Shortcuts::AllEnabled,
-								appliedConfiguration, lifecycle.load(), &entry);
+						++acceptedHotkeys;
+						bridge.HandleHotkey(Foreground(), GetTickCount(), Shortcuts::AllEnabled,
+							appliedConfiguration, lifecycle.load(), entry);
+						notifyRequested.store(true);
 					}
 					continue;
 				}
@@ -313,11 +333,7 @@ namespace
 		if (hookHandle) (void)UnhookWindowsHookEx(hookHandle);
 		hookHandle = nullptr;
 		hookInstalled.store(false, std::memory_order_release);
-		{
-			std::scoped_lock lock(wakeMutex);
-			wakeEvent = nullptr;
-		}
-		CloseHandle(localWake);
+		wakeEvent.store(nullptr);
 	}
 
 	void StopLocked() noexcept
@@ -333,7 +349,7 @@ namespace
 
 namespace Inkeys::Input::KeyboardShortcuts
 {
-	Status Start()
+	Status Start(void (*notify)() noexcept)
 	{
 		std::scoped_lock lock(operationMutex);
 		StopLocked();
@@ -343,7 +359,7 @@ namespace Inkeys::Input::KeyboardShortcuts
 		auto completed = startup.get_future();
 		try
 		{
-			serviceThread = std::jthread(Run, std::move(startup));
+			serviceThread = std::jthread(Run, std::move(startup), notify);
 			completed.get();
 		}
 		catch (...)
@@ -381,6 +397,12 @@ namespace Inkeys::Input::KeyboardShortcuts
 		status.enabledMask = static_cast<std::uint32_t>(enabled & AllEnabled);
 		status.configGeneration = enabled >> 8;
 		status.lifecycleGeneration = lifecycle.load(std::memory_order_acquire);
+		status.callbacks = callbacks.load();
+		status.lastCallback = lastCallback.load();
+		status.injected = injectedCount.load();
+		status.hotkeys = hotkeys.load();
+		status.acceptedHotkeys = acceptedHotkeys.load();
+		status.retired = retiredCount.load();
 		bridge.ReadCounters(status);
 		return status;
 	}
@@ -392,10 +414,47 @@ namespace Inkeys::Input::KeyboardShortcuts
 		{
 			if (running.load(std::memory_order_acquire) && intent.serviceGeneration == currentService &&
 				intent.configGeneration == enabledState.load() >> 8 && !bridge.Capturing()) return true;
+			++retiredCount;
 		}
 		return false;
 	}
 	GestureState GetGestureState() noexcept { return bridge.GetGestureState(); }
+
+	bool RunInputProbe(bool (*exercise)(bool (*send)(unsigned, bool), void*), void* context)
+	{
+		std::scoped_lock lock(operationMutex);
+		if (serviceThread.joinable() || running.load()) return false;
+		// 无窗口自检在正式服务启动前使用同一模块状态，不注册系统热键或安装钩子。
+		// 复用消息循环的校验，覆盖已注销、旧配置和同一时刻的迟到消息。
+		const T::Entry global{ { B::Source::Keyboard, 'X', 3 }, 1, B::Action::ToggleAnnotation, true };
+		const int id = SystemId(global.trigger);
+		Registrations records{ { id, Registration{ global, true } } };
+		const auto version = enabledState.load() >> 8;
+		const auto now = GetTickCount64();
+		MSG sample{ nullptr, WM_HOTKEY, static_cast<WPARAM>(id), MAKELPARAM(3, 'X'), static_cast<DWORD>(now) };
+		if (!RegisteredMessage(sample, records, version, now - 1) ||
+			RegisteredMessage(sample, records, version + 1, now - 1) ||
+			RegisteredMessage(sample, records, version, now)) return false;
+		records.at(id).active = false;
+		if (RegisteredMessage(sample, records, version, now - 1)) return false;
+		bridge.ResetProducer();
+		bridge.SeedInitialState({});
+		++lifecycle;
+		running.store(true);
+		struct Finish
+		{
+			~Finish() { running.store(false); ++lifecycle; bridge.ResetProducer(); }
+		} finish;
+		return exercise([](unsigned key, bool down)
+		{
+			T::KeyEvent event;
+			event.virtualKey = key;
+			event.down = down;
+			const ReadSettings snapshot;
+			return bridge.HandleKey(event, 1, GetTickCount(), AllEnabled, snapshot.value->version,
+				lifecycle.load(), &snapshot.value->table);
+		}, context);
+	}
 }
 
 namespace Inkeys::Input::Bindings
@@ -470,6 +529,11 @@ namespace Inkeys::Input::Bindings
 		const ReadSettings snapshot;
 		bridge.HandlePen(key, down, Foreground(), GetTickCount(), snapshot.value->version,
 			lifecycle.load(), snapshot.value->table);
+		if (down && !notifyRequested.exchange(true)) WakeService();
+	}
+	void NotifyShortcutCompletion() noexcept
+	{
+		if (running.load() && !notifyRequested.exchange(true)) WakeService();
 	}
 	void PenAvailable(bool available) noexcept
 	{

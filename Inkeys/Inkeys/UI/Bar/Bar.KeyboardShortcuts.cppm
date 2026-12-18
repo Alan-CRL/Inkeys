@@ -5,6 +5,9 @@
 #endif
 #include "../../../IdtMain.h"
 #include "../../../IdtState.h"
+#include "../../../IdtI18n.h"
+#include "../../../IdtI18nKeys.g.h"
+#include <type_traits>
 #include "../../Drawing/Draw3/Draw3.Product.h"
 #include "../../Drawing/Draw3/Draw3.Shortcut.h"
 #include "../../Input/KeyboardShortcuts.h"
@@ -37,6 +40,19 @@ using namespace Inkeys::UI::UI3;
 	struct BarShortcutBackend
 	{
 		static auto Capture() { return ShortcutCanvas::CaptureProductShortcutContext(); }
+		static auto Now() { return GetTickCount64(); }
+		static void Report(bool uncertain)
+		{
+			using namespace Inkeys::UI::Bar;
+			StatusIndicatorSpec spec;
+			spec.key = 0x4b42000000000001ULL;
+			spec.kind = StatusIndicatorKind::Shortcut;
+			spec.lifetime = StatusIndicatorLifetime::Notification;
+			spec.accentArgb = 0xffffb749u;
+			spec.text = IW(I18nKey.SettingsUI.HotKey.N) + std::wstring(L" · ") +
+				(uncertain ? IW(I18nKey.UI.Bar.Components.UnknownLabel) : IW(I18nKey.SettingsUI.HotKey.KeyUnavailable));
+			PublishStatusIndicator(spec);
+		}
 		static auto Publish(ShortcutCanvas::Bridge::CommandType type,
 			const ShortcutCanvas::Shortcuts::Scope& scope, std::uint64_t lease = 0)
 		{ return ShortcutCanvas::PublishProductShortcutCommand(type, scope, lease); }
@@ -51,8 +67,7 @@ using namespace Inkeys::UI::UI3;
 		static auto Foreground() { return reinterpret_cast<std::uint64_t>(GetForegroundWindow()); }
 		static void UpdateUi()
 		{
-			DesktopBarInstance().CollapseAuxiliaryPanels(true);
-			DesktopBarInstance().UpdateRendering();
+			ShortcutBindings::RefreshActiveBar();
 		}
 	};
 
@@ -67,15 +82,25 @@ using namespace Inkeys::UI::UI3;
 			Keyboard::Intent intent{};
 			std::uint64_t request = 0, lease = 0, freezeRevision = 0;
 			bool select = false, toggle = false;
+			std::uint64_t deadline = 0;
 		} pending;
 		std::deque<Keyboard::Intent> queue;
 		Context context{};
 		std::uint64_t scene = 1, generation = 1, ownRevision = 0;
-		std::uint64_t chainSourceRevision = 0;
+		std::uint64_t chainSourceRevision = 0, handoffDeadline = 0;
 		std::uint64_t foreground = 0, configGeneration = 0, lifecycle = 0;
 		bool textInput = false, modal = false, initialized = false;
 		std::uint64_t queueDropped = 0, reportedInputDrops = 0, reportedOwnerDrops = 0;
-		std::uint32_t lastDropReportTick = 0;
+		std::uint32_t lastDropReportTick = 0, lastHeartbeat = 0, maxHeartbeatGap = 0;
+		std::uint64_t rejected = 0, lastNotice = 0, timedOut = 0, discarded = 0;
+		static constexpr std::uint64_t RequestTimeout = 2000;
+		void Report(bool uncertain = false)
+		{
+			const auto now = Backend::Now();
+			if (lastNotice && now - lastNotice < 3000) return;
+			lastNotice = now;
+			Backend::Report(uncertain);
+		}
 
 		static bool Success(const Completion& completion) noexcept
 		{
@@ -88,11 +113,23 @@ using namespace Inkeys::UI::UI3;
 			if (pending.lease) Backend::Release(pending.lease);
 			pending = {};
 		}
+		void Timeout()
+		{
+			++timedOut;
+			CancelPending();
+			// 清空失败后不能补切选择，保留不依赖这次回执的工具和导航，由 Dispatch 再核对身份。
+			std::erase_if(queue, [](const Keyboard::Intent& item)
+			{
+				return Keyboard::History(item.command) || item.command == Command::ToggleAnnotation;
+			});
+			handoffDeadline = chainSourceRevision = 0;
+			Report(true);
+		}
 		void Retire()
 		{
 			CancelPending();
 			queue.clear();
-			chainSourceRevision = 0;
+			handoffDeadline = chainSourceRevision = 0;
 		}
 		bool Current(const Keyboard::Intent& intent, bool allowToggleChain = false,
 			bool requireAvailable = true) const
@@ -123,6 +160,7 @@ using namespace Inkeys::UI::UI3;
 			pending = {};
 			pending.intent = intent;
 			pending.request = request;
+			pending.deadline = Backend::Now() + RequestTimeout;
 			pending.lease = lease;
 			pending.freezeRevision = Inkeys::UI::Freeze::Snapshot().revision;
 			pending.select = true;
@@ -133,11 +171,18 @@ using namespace Inkeys::UI::UI3;
 		{
 			if (!pending.request) return;
 			Completion completion;
-			if (!Backend::Take(pending.request, completion)) return;
+			if (!Backend::Take(pending.request, completion))
+			{
+				if (Backend::Now() < pending.deadline) return;
+				// 先收同号回执，超时只退休，不重发可能已执行的清空或撤销。
+				Timeout();
+				return;
+			}
 			const auto completed = pending;
 			pending = {};
 			const bool valid = Success(completion) && Current(completed.intent) &&
 				completion.resultContext.scope == context.scope;
+			if (!Success(completion)) Report();
 			bool selected = false;
 			if (valid && completed.select)
 				selected = Select(completed.intent.modeRevision, completed.freezeRevision);
@@ -166,13 +211,15 @@ using namespace Inkeys::UI::UI3;
 			}
 			pending.request = Backend::Publish(
 				ShortcutCanvas::Bridge::CommandType::Clear, context.scope, pending.lease);
-			if (!pending.request) { CancelPending(); return false; }
+			if (!pending.request) { CancelPending(); Report(); return false; }
+			pending.deadline = Backend::Now() + RequestTimeout;
 			return true;
 		}
 		void Dispatch(Keyboard::Intent intent)
 		{
 			const bool toggle = intent.command == Command::ToggleAnnotation;
-			if (!Current(intent, toggle) || textInput) return;
+			if (!Current(intent, toggle, false) || (textInput && !(toggle && intent.global))) return;
+			if (Keyboard::History(intent.command) && !context.available) { Report(); return; }
 			const auto mode = GetStateModeVersionedSnapshot();
 			if (toggle)
 			{
@@ -235,6 +282,8 @@ using namespace Inkeys::UI::UI3;
 				? ShortcutCanvas::Bridge::CommandType::Undo : ShortcutCanvas::Bridge::CommandType::Redo;
 			pending.intent = intent;
 			pending.request = Backend::Publish(command, context.scope);
+			if (pending.request) pending.deadline = Backend::Now() + RequestTimeout;
+			else { pending = {}; Report(); }
 		}
 
 		void RefreshCanvas()
@@ -258,7 +307,16 @@ using namespace Inkeys::UI::UI3;
 				if (pending.request || queue.empty()) break;
 				RefreshCanvas();
 				// Selection 的 Host 交接尚未完成时保留后继 X，等同一作用域重新开放。
-				if (!context.available || queue.empty()) break;
+				if (queue.empty()) break;
+				if (!context.available && chainSourceRevision && queue.front().command == Command::ToggleAnnotation)
+				{
+					// 清空的回执已到，仍须等绘制线程接管选择模式。超时后不再补做相依的往返。
+					if (!handoffDeadline) handoffDeadline = Backend::Now() + RequestTimeout;
+					if (Backend::Now() < handoffDeadline) break;
+					Timeout();
+					break;
+				}
+				handoffDeadline = 0;
 				intent = queue.front();
 				queue.pop_front();
 				Dispatch(intent);
@@ -267,10 +325,10 @@ using namespace Inkeys::UI::UI3;
 		}
 
 	public:
-		// 嵌套等待只收包。切工具/关闭面板必须在 Run 顶层、旧手势退栈之后执行。
+		// 共享线程每轮续租。只有队列中确有新动作时才需要控件让出执行点。
 		bool Poll(bool dispatch)
 		{
-			if (dispatch)
+			if constexpr (std::is_same_v<Backend, BarShortcutBackend>)
 			{
 				static DWORD lastCatalog = 0;
 				const auto now = GetTickCount();
@@ -311,17 +369,41 @@ using namespace Inkeys::UI::UI3;
 			lifecycle = status.lifecycleGeneration;
 			ownRevision = mode.revision;
 			initialized = true;
+			const auto now = GetTickCount();
+			if (lastHeartbeat) maxHeartbeatGap = (std::max)(maxHeartbeatGap, static_cast<std::uint32_t>(now - lastHeartbeat));
+			lastHeartbeat = now;
 			Keyboard::PublishRoute({ lifecycle, mode.revision, scene, generation, foreground,
-				GetTickCount(), !IsComputerInteractionMode(mode.state.StateModeSelect), textInput,
+				now, !IsComputerInteractionMode(mode.state.StateModeSelect), textInput,
 				modal, context.available && !offSignal });
 			Keyboard::Intent intent;
 			for (unsigned i = 0; i < 16 && Keyboard::TryPop(intent); ++i)
 				if (Current(intent, intent.command == Command::ToggleAnnotation, false))
 				{
 					if (queue.size() < 128) queue.push_back(intent);
-					else ++queueDropped;
+					else { ++queueDropped; if (Keyboard::History(intent.command)) Report(); }
 				}
-			const auto now = GetTickCount();
+				else ++discarded;
+			if (status.historyRejected != rejected)
+			{
+				rejected = status.historyRejected;
+				Report();
+			}
+			if constexpr (std::is_same_v<Backend, BarShortcutBackend>)
+			{
+				// 仅在调试环境显式请求时采样；不记录键值或窗口内容。
+				static const bool trace = GetEnvironmentVariableW(L"INKEYS_SHORTCUT_TRACE", nullptr, 0) != 0;
+				static DWORD lastTrace = 0;
+				if (trace && now - lastTrace >= 1000)
+				{
+					lastTrace = now;
+					Inkeys::Log::TryFormat(Inkeys::Log::Level::Info, Inkeys::Log::Module::Input,
+						"Shortcut hook={} last={} injected={} global={} accepted={} syncPending={} consumed={} paused={} submitted={} dropped={} retired={} unknown={} untrusted={} stale={} unavailable={} discard={} timeout={} late={} maxGap={} host={} canvas={}",
+						status.callbacks, status.lastCallback, status.injected, status.hotkeys, status.acceptedHotkeys, status.synchronizationPending,
+						status.consumed, status.paused, status.submitted, status.dropped, status.retired,
+						status.unknown, status.untrusted, status.stale, status.unavailable, discarded, timedOut,
+						context.lateCompletions, maxHeartbeatGap, context.blocked, context.controllerBlocked);
+				}
+			}
 			if ((status.dropped != reportedInputDrops || queueDropped != reportedOwnerDrops) &&
 				now - lastDropReportTick >= 1000)
 			{
@@ -332,9 +414,20 @@ using namespace Inkeys::UI::UI3;
 				reportedOwnerDrops = queueDropped;
 				lastDropReportTick = now;
 			}
-			if (!dispatch) return !queue.empty() || pending.request != 0;
-			Drain();
-			return !queue.empty() || pending.request != 0;
+			if (dispatch) Drain();
+			else if (pending.request && Backend::Now() >= pending.deadline)
+			{
+				// 仍在控件手势中时，只能退休超时请求，不能在这里切换模式或发起下一步。
+				Timeout();
+			}
+			return !pending.request && !queue.empty() && (!handoffDeadline || context.available);
+		}
+		unsigned WaitMilliseconds() const
+		{
+			const auto deadline = pending.request ? pending.deadline : handoffDeadline;
+			if (!deadline) return 100;
+			const auto now = Backend::Now();
+			return now >= deadline ? 0u : static_cast<unsigned>((std::min)(deadline - now, std::uint64_t{100}));
 		}
 		void Stop() { Retire(); initialized = false; }
 		static int ProductionTest() noexcept;
@@ -348,6 +441,9 @@ using namespace Inkeys::UI::UI3;
 		inline static std::uint64_t request = 0;
 		inline static unsigned clears = 0, undos = 0, redos = 0;
 		inline static bool pauseOnRelease = false;
+		inline static std::uint64_t clock = 100;
+		static auto Now() { return clock; }
+		static void Report(bool) {}
 		inline static std::uint64_t foreground = 1;
 		static void Reset()
 		{
@@ -485,6 +581,21 @@ using namespace Inkeys::UI::UI3;
 				require(IsLaserToolActive() && owner.queue.empty() && Backend::clears == 1,
 					"dependent-x-resumes-after-selection-handoff");
 			}
+			{
+				BarKeyboardShortcutOwner owner;
+				seed(owner);
+				const auto first = input(owner, Command::ToggleAnnotation, 1);
+				owner.queue.push_back(first);
+				owner.Drain();
+				owner.queue.push_back(first);
+				Backend::pauseOnRelease = true;
+				Backend::Finish(Result::Applied);
+				owner.Drain();
+				Backend::clock += RequestTimeout;
+				owner.Drain();
+				require(owner.timedOut == 1 && owner.queue.empty() && !owner.chainSourceRevision &&
+					!Backend::state.Lease(), "selection-handoff-cannot-stall-later-input");
+			}
 			for (const auto command : { Command::Clear, Command::ClearOnly })
 			{
 				BarKeyboardShortcutOwner owner;
@@ -597,6 +708,44 @@ using namespace Inkeys::UI::UI3;
 				Backend::Finish(Result::Applied);
 				owner.Drain();
 				require(IsLaserToolActive() && !Backend::state.Lease(), "late-clear-does-not-select-new-page");
+			}
+			{
+				BarKeyboardShortcutOwner owner;
+				seed(owner);
+				require(Keyboard::RunInputProbe([](bool (*send)(unsigned, bool), void* ptr)
+				{
+					auto& worker = *static_cast<BarKeyboardShortcutOwner*>(ptr);
+					worker.Poll(true);
+					(void)send(0xa2, true);
+					if (!send('Z', true) || !send('Z', false)) return false;
+					(void)send(0xa2, false);
+					if (!worker.Poll(false)) return false;
+					worker.Poll(true);
+					if (!worker.pending.request || Backend::undos != 1 || worker.Poll(false)) return false;
+					(void)send(0xa2, true);
+					if (!send('E', true) || !send('E', false)) return false;
+					(void)send(0xa2, false);
+					Backend::clock += RequestTimeout;
+					if (!worker.Poll(false) || worker.queue.size() != 1 ||
+						worker.queue.front().action != ShortcutBindings::Action::Eraser) return false;
+					worker.queue.clear();
+					if (worker.pending.request || worker.timedOut != 1) return false;
+					Backend::Finish(Result::Applied);
+					(void)send(0xa2, true);
+					(void)send('Z', true);
+					worker.Poll(true);
+					if (Backend::undos != 2 || !send('Z', false)) return false;
+					Backend::clock += RequestTimeout;
+					Backend::Finish(Result::Applied);
+					worker.Poll(true);
+					if (worker.pending.request || worker.timedOut != 1 || !worker.queue.empty()) return false;
+					const auto retired = Keyboard::GetStatus().retired;
+					if (!send('Z', true) || !send('Z', false)) return false;
+					ShortcutBindings::BeginCapture();
+					worker.Poll(true);
+					ShortcutBindings::EndCapture();
+					return Keyboard::GetStatus().retired == retired + 1 && Backend::undos == 2;
+				}, &owner), "module-to-owner-undo-timeout-recovery");
 			}
 			std::fputs("[ShortcutBusinessProduction] PASS: owner roundtrip, clear and empty-page selection, leases, cancellation\n", stderr);
 			return 0;

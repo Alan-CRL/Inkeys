@@ -1,0 +1,5 @@
+{"file":".trellis/spec/native-desktop/keyboard-shortcuts.md","reason":"按压归属、全局唯一入口、配置代次与条件画布命令。"}
+{"file":".trellis/tasks/12-18-shortcut-routing-repair/research/routing-evidence.md","reason":"定位窗口、交互线程、画布授权与手势取消的源码及规范段落。"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"核对 ARM64 解决方案、Win7 回退与无窗口验证边界。"}
+{"file":".trellis/tasks/12-18-shortcuts-and-buttons/research/input-and-binding-evidence.md","reason":"对照父任务对键盘输入、右键、录入与实机验证的约束。"}
+{"file":".trellis/tasks/12-18-shortcut-routing-repair/handoff.md","reason":"2026-12-18 实测证据、按住 B 与修饰键待办、超时排查入口。"}

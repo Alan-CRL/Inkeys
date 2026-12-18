@@ -2530,33 +2530,34 @@ namespace Inkeys::Drawing::Draw3
 			}
 		}
 
-		bool ShortcutBaselineBlockedLocked() const noexcept
-		{
-			const auto desired = bridge.Snapshot();
-			const auto expected = desired.presentationTarget
-				? std::optional(Bridge::ReadyIdentityFor(*desired.presentationTarget)) : std::nullopt;
-			return whiteboardStylePending || workspaceTransitionPending || inputStopping.load(std::memory_order_acquire) ||
-				input.ConsumerFatal() || CanvasRecoveryBlocksAdmission(recovery,
-					recoveryReportAvailable ? &reportedRecovery : nullptr) ||
-				shortcutSelectionHandoffPending || commandScenePending ||
-				(desired.workspace == Bridge::Workspace::Whiteboard && whiteboardLoadPending.load(std::memory_order_acquire)) ||
-				(desired.workspace == Bridge::Workspace::Presentation
-				? !expected || readyPresentationTarget != expected ||
-					suspendedPresentationTarget.has_value() ||
-					(startOptions.requirePresentationUiReady && uiReadyPresentationTarget != expected)
-				: workspace.load(std::memory_order_acquire) == Bridge::Workspace::Presentation);
-		}
-
 		Shortcuts::Context ShortcutContextLocked() noexcept
 		{
 			auto context = shortcuts.Snapshot();
 			const auto desired = bridge.Snapshot();
 			const auto target = desired.presentationTarget
 				? std::optional(Bridge::ReadyIdentityFor(*desired.presentationTarget)) : std::nullopt;
-			context.available = running.load(std::memory_order_acquire) &&
-				context.scope.pageEpoch != 0 && !ShortcutBaselineBlockedLocked() &&
-				context.scope.workspace == desired.workspace && context.scope.presentation == target &&
-				(!desired.hasPage || context.scope.pageIndex == desired.page);
+			// 用同一份快照决定准入并记录阻塞原因，避免二次采样跨越页面切换。
+			std::uint32_t blocked = 0;
+			if (!running.load() || inputStopping.load()) blocked |= 1u;
+			if (!context.scope.pageEpoch) blocked |= 2u;
+			if (whiteboardStylePending) blocked |= 4u;
+			if (workspaceTransitionPending) blocked |= 8u;
+			if (input.ConsumerFatal()) blocked |= 16u;
+			if (CanvasRecoveryBlocksAdmission(recovery, recoveryReportAvailable ? &reportedRecovery : nullptr)) blocked |= 32u;
+			if (shortcutSelectionHandoffPending) blocked |= 64u;
+			if (commandScenePending) blocked |= 128u;
+			if (desired.workspace == Bridge::Workspace::Whiteboard && whiteboardLoadPending.load()) blocked |= 256u;
+			if (desired.workspace == Bridge::Workspace::Presentation)
+			{
+				if (!target || readyPresentationTarget != target) blocked |= 512u;
+				if (suspendedPresentationTarget) blocked |= 1024u;
+				if (startOptions.requirePresentationUiReady && uiReadyPresentationTarget != target) blocked |= 2048u;
+			}
+			else if (workspace.load() == Bridge::Workspace::Presentation) blocked |= 4096u;
+			if (context.scope.workspace != desired.workspace || context.scope.presentation != target ||
+				(desired.hasPage && context.scope.pageIndex != desired.page)) blocked |= 8192u;
+			context.blocked = blocked;
+			context.available = !blocked && !context.controllerBlocked;
 			// 即使渲染合并了 A→B→A，也要退休旧意图；内容修订不参与该身份。
 			shortcuts.Publish(context, desired.shortcutIntentEpoch);
 			return shortcuts.Snapshot();
@@ -3465,10 +3466,23 @@ namespace Inkeys::Drawing::Draw3
 			(void)self->ShortcutContextLocked();
 			return self->shortcuts.Authorize(request, actual);
 		}
+		void ReleaseShortcutLocked(std::uint64_t id) noexcept
+		{
+			if (!shortcuts.Release(id)) return;
+			// 选择状态已经发布但绘制线程尚未应用时，保留交接保护。
+			shortcutSelectionHandoffPending = bridge.Snapshot().selectionMode != window.SelectionMode();
+			input.SetShortcutAdmissionBlocked(shortcutSelectionHandoffPending);
+		}
 		static void CompleteShortcut(void* context, std::uint64_t id, Shortcuts::Result result) noexcept
 		{
 			auto* self = static_cast<Impl*>(context);
-			if (self) self->shortcuts.Complete(id, result);
+			if (!self) return;
+			if (const auto lease = self->shortcuts.Complete(id, result))
+			{
+				std::scoped_lock lock(self->presentationTargetMutex);
+				self->ReleaseShortcutLocked(lease);
+			}
+			Inkeys::Input::Bindings::NotifyShortcutCompletion();
 		}
 
 		static void ObserveAcceptedStrokeScene(void* context, const Bridge::AcceptedStrokeBegin& scene) noexcept
@@ -6366,13 +6380,7 @@ namespace Inkeys::Drawing::Draw3
 	void Host::ReleaseShortcutLease(std::uint64_t id) noexcept
 	{
 		std::scoped_lock lock(impl_->presentationTargetMutex);
-		if (impl_->shortcuts.Release(id))
-		{
-			// 状态内核已发布 Selection，但绘制 owner 尚未应用时继续关门，避免 Clear 后插入新笔迹。
-			impl_->shortcutSelectionHandoffPending =
-				impl_->bridge.Snapshot().selectionMode != impl_->window.SelectionMode();
-			impl_->input.SetShortcutAdmissionBlocked(impl_->shortcutSelectionHandoffPending);
-		}
+		impl_->ReleaseShortcutLocked(id);
 	}
 
 	Bridge::CommandResult Host::PublishCommand(Bridge::CommandType command) noexcept

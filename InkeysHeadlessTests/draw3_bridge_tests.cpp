@@ -1380,8 +1380,10 @@ namespace
 		--actual.contentRevision;
 		owned.leaseId = 0;
 		if (!Expect(state.Authorize(owned, actual) == Shortcut::Result::Blocked &&
-			!state.Release(lease + 1) && state.Lease() == lease && state.Release(lease),
+			!state.Release(lease + 1) && state.Lease() == lease && !state.Release(lease),
 			"foreign command and lease release cannot open another transaction gate")) ++failures;
+		state.Complete(ownedId, Shortcut::Result::Applied);
+		if (!Expect(state.Release(lease), "completed transaction releases its lease")) ++failures;
 		for (const auto command : { CommandType::Clear, CommandType::Undo, CommandType::Redo })
 			if (!Expect(state.OrdinaryCommandAllowed(command),
 				"own lease release immediately restores ordinary content commands")) ++failures;
@@ -1390,6 +1392,20 @@ namespace
 		state.Publish(actual, fresh.scope.intentEpoch);
 		if (!Expect(!state.Acquire(fresh, true),
 			"new ink or Undo after first Delete rejects stale second-Delete empty proof")) ++failures;
+		// 已授权的迟到命令不能提前解锁，未授权的请求退休后不能再执行。
+		const auto cancelled = state.Reserve(fresh.scope);
+		state.Retire(cancelled);
+		if (!Expect(cancelled && state.Authorize({cancelled, fresh.scope}, actual) == Shortcut::Result::Stale,
+			"retired shortcut cannot be authorized later")) ++failures;
+		const auto lateLease = state.Acquire(state.Snapshot(), false);
+		const auto late = state.Reserve(fresh.scope);
+		if (!Expect(lateLease && late && state.Authorize({late, fresh.scope, lateLease}, actual) == Shortcut::Result::Applied,
+			"late test enters actual authorization")) ++failures;
+		state.Retire(late);
+		if (!Expect(!state.Release(lateLease) && state.Complete(late, Shortcut::Result::Applied) == lateLease &&
+			state.Release(lateLease) && !state.Complete(late, Shortcut::Result::Applied) &&
+			state.Snapshot().lateCompletions == 1,
+			"late completion releases the retired lease exactly once")) ++failures;
 		const auto beforeRestart = state.Snapshot();
 		state.BeginHost();
 		state.Publish(actual, fresh.scope.intentEpoch);

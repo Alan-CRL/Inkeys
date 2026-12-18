@@ -24,6 +24,8 @@ namespace Inkeys::Drawing::Draw3::Shortcuts
 		std::uint64_t contentRevision = 0;
 		bool available = false;
 		bool hasContent = false;
+		std::uint32_t blocked = 0, controllerBlocked = 0;
+		std::uint64_t lateCompletions = 0;
 	};
 
 	enum class Result : std::uint8_t { Applied, NoContent, Stale, Blocked, Failed };
@@ -79,7 +81,9 @@ namespace Inkeys::Drawing::Draw3::Shortcuts
 		Context Snapshot() const noexcept
 		{
 			std::scoped_lock lock(mutex_);
-			return context_;
+			auto result = context_;
+			result.lateCompletions = lateCompletions_;
+			return result;
 		}
 		std::uint64_t Reserve(const Scope& scope) noexcept
 		{
@@ -94,32 +98,43 @@ namespace Inkeys::Drawing::Draw3::Shortcuts
 			}
 			return 0;
 		}
-		Result Authorize(const Request& request, const Context& actual) const noexcept
+		Result Authorize(const Request& request, const Context& actual) noexcept
 		{
 			std::scoped_lock lock(mutex_);
-			bool pending = false;
-			for (const auto& slot : slots_)
-				if (request.requestId && slot.completion.requestId == request.requestId && !slot.ready)
-					pending = true;
+			Slot* pending = nullptr;
+			for (auto& slot : slots_)
+				if (request.requestId && slot.completion.requestId == request.requestId && !slot.ready && !slot.retired)
+					pending = &slot;
 			if (!pending || context_.scope != request.scope ||
 				actual.scope.pageEpoch != request.scope.pageEpoch ||
 				actual.scope.workspace != request.scope.workspace ||
 				actual.scope.pageIndex != request.scope.pageIndex ||
 				actual.scope.presentation != request.scope.presentation) return Result::Stale;
-			if (!context_.available || !actual.available || leaseId_ != request.leaseId)
+			if (pending->executing || !context_.available || !actual.available || leaseId_ != request.leaseId)
 				return Result::Blocked;
+			pending->executing = true;
+			pending->lease = request.leaseId;
 			return Result::Applied;
 		}
-		void Complete(std::uint64_t id, Result result) noexcept
+		// 旧请求已获授权时，完成之前不能提前归还复合操作的租约。
+		std::uint64_t Complete(std::uint64_t id, Result result) noexcept
 		{
 			std::scoped_lock lock(mutex_);
 			for (auto& slot : slots_) if (id && slot.completion.requestId == id && !slot.ready)
 			{
+				if (slot.retired)
+				{
+					++lateCompletions_;
+					const auto lease = slot.lease;
+					slot = {};
+					return lease;
+				}
 				slot.completion.result = result;
 				slot.completion.resultContext = context_;
 				slot.ready = true;
-				return;
+				return 0;
 			}
+			return 0;
 		}
 		bool Take(std::uint64_t id, Completion& result) noexcept
 		{
@@ -135,7 +150,12 @@ namespace Inkeys::Drawing::Draw3::Shortcuts
 		void Retire(std::uint64_t id) noexcept
 		{
 			std::scoped_lock lock(mutex_);
-			for (auto& slot : slots_) if (id && slot.completion.requestId == id) slot = {};
+			for (auto& slot : slots_) if (id && slot.completion.requestId == id)
+			{
+				if (slot.executing && !slot.ready) slot.retired = true;
+				else slot = {};
+				return;
+			}
 		}
 		std::uint64_t Acquire(const Context& expected, bool requireContentRevision) noexcept
 		{
@@ -149,6 +169,8 @@ namespace Inkeys::Drawing::Draw3::Shortcuts
 		{
 			std::scoped_lock lock(mutex_);
 			if (!id || id != leaseId_) return false;
+			for (const auto& slot : slots_)
+				if (slot.executing && !slot.ready && slot.lease == id) return false;
 			leaseId_ = 0;
 			return true;
 		}
@@ -166,7 +188,13 @@ namespace Inkeys::Drawing::Draw3::Shortcuts
 		}
 
 	private:
-		struct Slot { Completion completion; bool ready = false; };
+		struct Slot
+		{
+			Completion completion;
+			bool ready = false, executing = false, retired = false;
+			std::uint64_t lease = 0;
+		};
+		std::uint64_t lateCompletions_ = 0;
 		mutable std::mutex mutex_;
 		Context context_;
 		std::array<Slot, 64> slots_{};

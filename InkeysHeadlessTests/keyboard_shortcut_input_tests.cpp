@@ -245,6 +245,63 @@ int RunKeyboardShortcutInputTests()
 		check(bridge.HandleKey(Key('Z', true), 17, 100, K::AllEnabled, 5, 9),
 			"bootstrap cannot overwrite actual Ctrl Up observed during sampling");
 	}
+	{
+		Fixture f;
+		K::Intent intent;
+		(void)f.Send(0xa2, true, true);
+		(void)f.Send(0xa2, false);
+		(void)f.Send(0xa2, true);
+		check(f.Send('Z', true) && f.bridge.TryPop(intent) && intent.command == K::Command::Undo,
+			"same-side physical release recovers an unmatched injected modifier");
+	}
+	{
+		Fixture f;
+		K::Intent intent;
+		f.route.businessReady = false;
+		f.Publish();
+		(void)f.Send(0xa2, true);
+		check(f.Send('Z', true) && !f.bridge.TryPop(intent), "blocked canvas owns undo");
+		f.route.businessReady = true;
+		f.Publish();
+		check(f.Send('Z', true) && !f.bridge.TryPop(intent) && f.Send('Z', false),
+			"recovery never replays a blocked undo through autorepeat");
+		f.route.businessReady = false;
+		f.Publish();
+		check(f.Send('Q', true) && f.bridge.TryPop(intent) && intent.command == K::Command::Freeze &&
+			f.Send('Q', true) && !f.bridge.TryPop(intent) && f.Send('Q', false),
+			"freeze availability is checked outside the hook and the whole press stays owned");
+		check(f.Send('E', true) && f.bridge.TryPop(intent) && intent.action == B::Action::Eraser,
+			"unavailable history does not suppress a tool selection");
+		(void)f.Send('E', false);
+		(void)f.Send(0xa2, false);
+		(void)f.Send(0xa4, true);
+		check(f.bridge.AltVisible(100) && f.Send('4', true) && f.bridge.TryPop(intent) &&
+			intent.action == B::Action::Navigate, "Alt navigation is independent of canvas history");
+	}
+	for (unsigned age : { 249u, 250u, 251u })
+	{
+		Fixture f;
+		K::Intent intent;
+		K::Status status;
+		(void)f.Send(0xa2, true);
+		const bool owned = f.bridge.HandleKey(Key('Z', true), f.route.foreground,
+			f.route.heartbeatTick + age, f.enabled, f.config, f.service, &f.table);
+		f.bridge.ReadCounters(status);
+		check(owned && f.bridge.TryPop(intent) == (age <= 250) && status.stale == (age > 250) &&
+			f.Send('Z', false), "lease boundary protects ownership and counts only stale Down");
+	}
+	for (const bool ready : { false, true })
+	{
+		Fixture f;
+		f.route.businessReady = ready;
+		f.Publish();
+		K::Intent intent;
+		// 放映翻页笔通常发送 PageUp/PageDown。未绑定的按下、重复和抬起必须完整放行。
+		for (unsigned key : { 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x08, 0x0d, 0x20, 0x1b, 0x23, 0x24,
+			int('P'), int('N'), int('B'), int('W'), int('1'), int('0') })
+			check(!f.Send(key, true) && !f.Send(key, true) && !f.Send(key, false) && !f.bridge.TryPop(intent),
+				"unbound slideshow keys pass through even when history is unavailable");
+	}
 	for (const unsigned injectedModifier : { 0xa0U, 0xa2U, 0xa4U, 0x5bU })
 	{
 		Fixture f;

@@ -21,6 +21,12 @@ namespace Inkeys::Input::KeyboardShortcuts
 		std::uint32_t heartbeatTick = 0;
 		bool annotation = false, textInput = false, modal = false, businessReady = false;
 	};
+	// 只有直接改动页面的命令需要历史准入。分离式往返在实际清空时另行检查。
+	[[nodiscard]] constexpr bool History(Command c) noexcept
+	{
+		return c == Command::Undo || c == Command::RedoY || c == Command::RedoShiftZ ||
+			c == Command::Clear || c == Command::ClearOnly;
+	}
 	struct Intent
 	{
 		Command command = Command::ToggleAnnotation;
@@ -46,11 +52,16 @@ namespace Inkeys::Input::KeyboardShortcuts
 		std::uint32_t enabledMask = AllEnabled, hookError = 0, hotkeyError = 0;
 		std::uint64_t configGeneration = 0, lifecycleGeneration = 0;
 		std::uint64_t submitted = 0, dropped = 0, consumed = 0, paused = 0;
+		std::uint64_t callbacks = 0, injected = 0, hotkeys = 0, acceptedHotkeys = 0, retired = 0;
+		std::uint64_t stale = 0, unavailable = 0, historyRejected = 0, unknown = 0, untrusted = 0;
+		std::uint32_t lastCallback = 0;
 	};
 
 	// Start/Stop 由生命周期 owner 串行调用；新配置经 Bindings::Configure 发布，SetEnabled 兼容六项旧偏好。
 	// LL 启动先尝试受桌面/权限保护的一次性快照；未知或已按住的键仍等真实 Up，全局注册独立。
-	[[nodiscard]] Status Start();
+	[[nodiscard]] Status Start(void (*notify)() noexcept = nullptr);
+	// 仅供启动前无窗口测试，使用模块自身的匹配器和队列。
+	bool RunInputProbe(bool (*exercise)(bool (*send)(unsigned, bool), void*), void* context);
 	void Stop() noexcept;
 	void SetEnabled(std::uint32_t enabledMask) noexcept;
 	[[nodiscard]] std::uint32_t GetEnabled() noexcept;

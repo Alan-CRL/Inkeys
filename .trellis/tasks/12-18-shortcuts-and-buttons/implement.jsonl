@@ -1,0 +1,10 @@
+{"file": ".trellis/tasks/12-18-shortcuts-and-buttons/research/input-and-binding-evidence.md", "reason": "按源码位置核对现有绑定、笔按钮订阅、模拟输入和各场景的验证边界。"}
+{"file": ".trellis/spec/native-desktop/keyboard-shortcuts.md", "reason": "核对全局往返、普通快捷键的归属、按下与松开、焦点及画布页隔离。"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "沿用现有配置保存、旧值兼容、语言资源和主栏顺序。"}
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "复用主栏与面板的真实按钮顺序，区分设置预览和实际操作。"}
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "核对画布输入所有权、场景切换和当前笔的工具状态。"}
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "组件行动遵守已注册组件的可用性、禁用规则和生命周期。"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "核对 Windows 7 回退及主工程和无窗口测试的验证边界。"}
+{"file": ".trellis/spec/native-desktop/settings-navigation.md", "reason": "在现有按键与快捷键入口组织设置，保持原有导航。"}
+{"file": ".trellis/spec/native-desktop/eraser-attributes.md", "reason": "核对鼠标右键与笔输入的橡皮行为和属性来源。"}
+{"file": ".trellis/spec/native-desktop/memory-resource-lifecycle.md", "reason": "核对临时激光在松键、抬笔、尾迹消退与退出批注时的资源释放，保护掌擦和普通笔迹。"}

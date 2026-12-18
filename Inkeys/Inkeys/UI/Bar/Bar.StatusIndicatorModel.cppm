@@ -16,7 +16,7 @@ import Inkeys.UI.UI3.Animation;
 
 export namespace Inkeys::UI::Bar
 {
-    enum class StatusIndicatorKind : std::uint8_t { PptSlideshow, WpsSlideshow, SuperTop, NewVersion, Debug };
+    enum class StatusIndicatorKind : std::uint8_t { PptSlideshow, WpsSlideshow, SuperTop, NewVersion, Debug, Shortcut };
     enum class StatusIndicatorLifetime : std::uint8_t { Persistent, Notification };
     enum class StatusIndicatorAction : std::uint8_t { None, OpenSoftwareVersion };
     enum class StatusIndicatorIcon : std::uint8_t { Slideshow, Pin, NewVersion, Star, Bell, Info, Bolt };

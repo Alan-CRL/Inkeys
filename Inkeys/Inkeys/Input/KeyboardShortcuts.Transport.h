@@ -98,6 +98,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 	struct Decision
 	{
 		bool consume = false, submit = false;
+		enum class Rejection { None, Unknown, Untrusted, Stale, Unavailable } rejected = Rejection::None;
 		Intent intent;
 	};
 
@@ -105,7 +106,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 	{
 		struct Press
 		{
-			bool down = false, known = false, owned = false;
+			bool down = false, known = false, owned = false, repeatAllowed = false;
 			Entry entry;
 			std::uint64_t id = 0, config = 0, context = 0, mode = 0, scene = 0, foreground = 0;
 		};
@@ -133,6 +134,10 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		{
 			for (const unsigned key : { 0xa0U, 0xa1U, 0xa2U, 0xa3U, 0xa4U, 0xa5U, 0x5bU, 0x5cU })
 				if ((keys[key].down && !keys[key].known) || injectedModifiers[key]) return 16;
+			return PhysicalModifiers();
+		}
+		[[nodiscard]] unsigned PhysicalModifiers() const noexcept
+		{
 			return (Alt() ? 1U : 0U) | (Ctrl() ? 2U : 0U) | (Shift() ? 4U : 0U) | (Win() ? 8U : 0U);
 		}
 		[[nodiscard]] static Intent MakeIntent(const Entry& entry, const RouteSnapshot& route,
@@ -200,10 +205,12 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 				result.consume = press.down && press.owned;
 				const bool wasCtrl = Ctrl();
 				holds.Release(key);
-				const auto oldMods = Modifiers();
+				const auto oldMods = PhysicalModifiers();
+				// 同侧真实抬起也结束缺少配对 Up 的模拟阻断，绝不由模拟 Up 清掉物理按压。
+				if (Modifier(key)) injectedModifiers[key] = false;
 				press = Press{};
 				press.known = true;
-				if (Modifier(key)) holds.ReleaseModifiers(oldMods & ~Modifiers() & 15u);
+				if (Modifier(key)) holds.ReleaseModifiers(oldMods & ~PhysicalModifiers());
 				if (wasCtrl && !Ctrl()) ++gesture;
 				return result;
 			}
@@ -214,7 +221,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			if (repeat)
 			{
 				result.consume = press.owned;
-				if (!press.owned || !press.entry.Repeatable() || event.source != Source::Keyboard ||
+				if (!press.repeatAllowed || !press.entry.Repeatable() || event.source != Source::Keyboard ||
 					!fresh || !trusted || !route.businessReady || !route.annotation || capture.Active() ||
 					route.textInput || route.modal || press.config != config || press.mode != route.modeRevision ||
 					press.scene != route.sceneScope || press.context != route.contextGeneration ||
@@ -235,7 +242,11 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 					return result;
 				}
 				if (key != 0x2e) { ++gesture; ++interruption; }
-				if (!press.known || mods > 15) return result;
+				if (!press.known || mods > 15)
+				{
+					result.rejected = Decision::Rejection::Unknown;
+					return result;
+				}
 				if (capture.Record(trigger))
 				{
 					press.owned = result.consume = true;
@@ -244,11 +255,14 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 				const Entry navigation{ trigger, 0, Action::Navigate };
 				const auto* match = table.navigation && Bindings::Reserved(trigger) ? &navigation : table.Find(trigger);
 				// 已注册的全局组合只由 WM_HOTKEY 交付。注册失败也不能在此抢占。
+				if (!trusted && match && !match->RegisteredKey()) result.rejected = Decision::Rejection::Untrusted;
 				if (!trusted || route.modal || !match || match->RegisteredKey() ||
 					(!match->global && (!route.annotation || route.textInput))) return result;
 				const auto command = match->GetCommand();
 				if (command <= Command::Freeze && !(enabled & Flag(command))) return result;
+				// 归属先于功能准入。即使暂不可用，也不能把这次按压的任何后续边沿交给下层。
 				press.owned = result.consume = true;
+				press.repeatAllowed = fresh && route.businessReady;
 				press.entry = *match;
 				press.config = config;
 				press.context = route.contextGeneration;
@@ -257,11 +271,13 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 				press.foreground = route.foreground;
 				if (match->devices)
 				{
-					if (fresh && route.businessReady) holds.Press(key, table, match, epoch, config);
+					if (fresh) holds.Press(key, table, match, epoch, config);
 					return result;
 				}
 			}
-			result.submit = fresh && route.businessReady;
+			result.submit = fresh && (route.businessReady || !History(press.entry.GetCommand()));
+			if (!result.submit)
+				result.rejected = fresh ? Decision::Rejection::Unavailable : Decision::Rejection::Stale;
 			result.intent = MakeIntent(press.entry, route, config, service, press.id, repeat);
 			result.intent.ctrlSessionId = ctrlSession;
 			result.intent.gestureGeneration = gesture;
@@ -272,9 +288,11 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			std::uint32_t enabled, std::uint64_t config, std::uint64_t service) noexcept
 		{
 			Decision result;
-			if (!trusted || !fresh || route.modal || !route.businessReady ||
+			if (!trusted || route.modal ||
 				(entry.GetCommand() <= Command::Freeze && !(enabled & Flag(entry.GetCommand())))) return result;
-			result.submit = true;
+			result.submit = fresh && (route.businessReady || !History(entry.GetCommand()));
+			if (!result.submit)
+				result.rejected = fresh ? Decision::Rejection::Unavailable : Decision::Rejection::Stale;
 			result.intent = MakeIntent(entry, route, config, service, ++nextPress, false);
 			return result;
 		}
@@ -298,6 +316,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		std::atomic_uint64_t gestureSerial = 0, gestureSession = 0, gestureRevision = 0, interruptionRevision = 0;
 		std::atomic_bool controlDown = false, synchronized = false;
 		std::atomic_uint64_t submitted = 0, dropped = 0, consumed = 0, paused = 0;
+		std::atomic_uint64_t stale = 0, unavailable = 0, historyRejected = 0, unknown = 0, untrusted = 0;
 		void PublishGesture() noexcept
 		{
 			const auto state = matcher.GetGestureState();
@@ -329,14 +348,30 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		}
 		void Submit(const Decision& decision) noexcept
 		{
+			using Reason = Decision::Rejection;
+			if (decision.rejected == Reason::Unknown) ++unknown;
+			if (decision.rejected == Reason::Untrusted) ++untrusted;
+			if (decision.rejected == Reason::Stale) ++stale;
+			if (decision.rejected == Reason::Unavailable) ++unavailable;
+			const bool history = History(decision.intent.command);
+			if (!decision.submit && history && !decision.intent.repeat) ++historyRejected;
 			if (decision.consume) consumed.fetch_add(1, std::memory_order_relaxed);
 			if (!decision.submit) { if (decision.consume) paused.fetch_add(1, std::memory_order_relaxed); return; }
 			// RTS 与低级钩子可能同时提交，争用时按已有饱和策略丢弃，不等待另一线程。
-			if (submitting.test_and_set(std::memory_order_acquire)) { ++dropped; return; }
+			if (submitting.test_and_set(std::memory_order_acquire))
+			{
+				++dropped;
+				if (history && !decision.intent.repeat) ++historyRejected;
+				return;
+			}
 			const bool accepted = intents.TryPush(decision.intent);
 			submitting.clear(std::memory_order_release);
 			if (accepted) submitted.fetch_add(1, std::memory_order_relaxed);
-			else dropped.fetch_add(1, std::memory_order_relaxed);
+			else
+			{
+				++dropped;
+				if (history && !decision.intent.repeat) ++historyRejected;
+			}
 		}
 	public:
 		void ResetProducer() noexcept
@@ -358,7 +393,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		void PublishRoute(const RouteSnapshot& route) noexcept
 		{
 			RouteSnapshot old;
-			if (!route.annotation || route.modal || route.textInput || !route.businessReady ||
+			if (!route.annotation || route.modal || route.textInput ||
 				!routes.TryRead(old) || old.foreground != route.foreground || old.lifecycle != route.lifecycle)
 				holds.Cancel();
 			routes.Publish(route);
@@ -377,7 +412,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		{
 			RouteSnapshot route;
 			return !capture.Active() && routes.TryRead(route) && route.lifecycle && route.annotation &&
-				route.businessReady && !route.modal && !route.textInput && now - route.heartbeatTick <= OwnerLeaseMilliseconds;
+				!route.modal && !route.textInput && now - route.heartbeatTick <= OwnerLeaseMilliseconds;
 		}
 		[[nodiscard]] bool AltVisible(std::uint32_t now) const noexcept
 		{
@@ -421,7 +456,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			const Trigger trigger{ Source::Pen, key, modifiers.load() };
 			if (trigger.modifiers > 15 || capture.Record(trigger)) return;
 			RouteSnapshot route;
-			if (!routes.TryRead(route) || !route.lifecycle || !route.businessReady || route.modal ||
+			if (!routes.TryRead(route) || !route.lifecycle || route.modal ||
 				route.textInput || !route.annotation || route.foreground != foreground ||
 				now - route.heartbeatTick > OwnerLeaseMilliseconds) return;
 			// 窗口级 RTS 没有全局覆盖，不能将仅在本窗口收到的事件当作全局绑定。
@@ -433,7 +468,11 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 				if (penKeys[slot].load() != key) holds.Release(256 + slot);
 				return;
 			}
-			Submit({ false, true, Matcher::MakeIntent(*match, route, config, service, ++penPress, false) });
+			Decision decision;
+			decision.intent = Matcher::MakeIntent(*match, route, config, service, ++penPress, false);
+			decision.submit = route.businessReady || !History(decision.intent.command);
+			if (!decision.submit) decision.rejected = Decision::Rejection::Unavailable;
+			Submit(decision);
 		}
 		[[nodiscard]] bool TryPop(Intent& intent) noexcept { return intents.TryPop(intent); }
 		[[nodiscard]] bool HandleKey(const KeyEvent& event, std::uint64_t foreground, std::uint32_t now,
@@ -473,6 +512,11 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		}
 		void ReadCounters(Status& status) const noexcept
 		{
+			status.stale = stale.load();
+			status.unknown = unknown.load();
+			status.untrusted = untrusted.load();
+			status.unavailable = unavailable.load();
+			status.historyRejected = historyRejected.load();
 			status.submitted = submitted.load(std::memory_order_relaxed);
 			status.dropped = dropped.load(std::memory_order_relaxed);
 			status.consumed = consumed.load(std::memory_order_relaxed);

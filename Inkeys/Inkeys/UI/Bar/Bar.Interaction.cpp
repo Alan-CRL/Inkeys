@@ -392,6 +392,7 @@ struct BarInteractionState
 	unsigned mainInteractionHandlerUsers = 0;
 	bool voluntaryBarCaptureRelease = false;
 	MainInteractionAwaitContext workerContext;
+	bool shortcutReady = false; // 仅共享交互线程读写，控件协程回到顶层等待才可分发。
 };
 
 BarUISetClass::BarUISetClass(Inkeys::UI::Bar::BarInstancePolicy instancePolicy)
@@ -1686,12 +1687,6 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		return true;
 	}
 	const bool productionOwner = InteractionWorkerRunning() && !OffscreenInteractionWorkerActive();
-	if (productionOwner && barKeyboardShortcuts.Poll(false))
-	{
-		// 不在嵌套手势中执行命令，先走已有 cancel 路径退出控件引用栈。
-		MakeBarPointerCancel(barOwner, message);
-		return true;
-	}
 	for (;;)
 	{
 		const auto ordinal = barOwner.pointerCancellation.activeOrdinal.load(std::memory_order_acquire);
@@ -2112,6 +2107,30 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		return PumpInteractionWorker(&context, now);
 	}
 
+
+	std::shared_ptr<BarUISetClass> ShortcutWhiteboard();
+
+	template<class Owner>
+	InteractionClock::time_point PumpBarInteraction(BarUISetClass& barOwner, MainInteractionAwaitContext& context,
+		Owner& shortcuts, InteractionClock::time_point now)
+	{
+		// 白板与桌面共用一个泵。即使指针已抬起，也要等控件退出嵌套协程再执行。
+		const auto board = ::WhiteboardActive() ? ShortcutWhiteboard() : nullptr;
+		const bool desktopActive = BarPointerSessionActive(barOwner);
+		const bool boardActive = board && BarPointerSessionActive(*board);
+		const bool safe = !desktopActive && !boardActive && barOwner.interaction->shortcutReady &&
+			(!board || board->interaction->shortcutReady);
+		if (shortcuts.Poll(safe) && !safe)
+		{
+			if (desktopActive) RequestBarPointerCancellation(barOwner);
+			if (boardActive) RequestBarPointerCancellation(*board);
+		}
+		const auto deadline = PumpSharedInteraction(context, now);
+		if (!safe && barOwner.interaction->shortcutReady && !BarPointerSessionActive(barOwner) &&
+			(!board || (board->interaction->shortcutReady && !BarPointerSessionActive(*board))))
+			return now;
+		return deadline;
+	}
 
 	std::stop_token InteractionBusinessCancellation(BarUISetClass& barOwner)
 	{
@@ -2845,9 +2864,13 @@ namespace Inkeys::UI::Bar
 		}
 		{
 			Scene::EnvironmentSceneChannel scenes;
-			BarUISetClass desktop(BarInstancePolicy::Desktop());
-			BarUISetClass board(BarInstancePolicy::Whiteboard());
-			BarUISetClass preview(BarInstancePolicy::Preview());
+			// Debug 无窗口测试还会解码主栏 PNG，避免三个完整实例叠加占满主线程栈。
+			auto desktopStorage = std::make_unique<BarUISetClass>(BarInstancePolicy::Desktop());
+			auto boardStorage = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			auto previewStorage = std::make_unique<BarUISetClass>(BarInstancePolicy::Preview());
+			auto& desktop = *desktopStorage;
+			auto& board = *boardStorage;
+			auto& preview = *previewStorage;
 			desktop.testSceneFactsSource = board.testSceneFactsSource = preview.testSceneFactsSource = &scenes;
 			Scene::EnvironmentSceneFacts desktopFacts;
 			desktopFacts.hasContent = true;
@@ -3095,7 +3118,15 @@ namespace Inkeys::UI::Bar
 			check(!SnapshotPptIdleInput(desktop).pressed,"main idle press is retired with its real input session");
 			const auto now=InteractionClock::now(),due=now+std::chrono::seconds(10);
 			PublishPptIdleDeadline(desktop, due);MainInteractionAwaitContext idleContext{ &desktop };
-			check(PumpSharedInteraction(idleContext,now)==due,"main idle deadline participates in the real worker wait");
+			BarKeyboardShortcutOwner<BarShortcutTestBackend> shortcutOwner;
+			BarShortcutTestBackend::Reset();
+			const auto cancellations = inputState.barPointerCancelSerial.load();
+			const bool previousReady = std::exchange(inputState.shortcutReady, true);
+			check(PumpBarInteraction(desktop, idleContext, shortcutOwner, now) == due &&
+				inputState.barPointerCancelSerial.load() == cancellations,
+				"idle shortcut poll preserves the real worker deadline without pointer cancellation");
+			inputState.shortcutReady = previousReady;
+			shortcutOwner.Stop();
 			check(PumpSharedInteraction(idleContext,due)==InteractionClock::time_point::max()
 				&&inputState.pptIdleDeadline.ticks.load()==0,"main idle expiry is consumed once without a busy wake loop");
 			{std::scoped_lock lock(inputState.pptIdleInputMutex);inputState.pptIdleInput=savedInput;}
@@ -9322,10 +9353,9 @@ public:
 		if (desktop) (void)Inkeys::Startup::Report(Inkeys::Startup::Milestone::BarInteractionReady);
 		while (!offSignal && !InteractionCancelled(barUISet))
 		{
-			// 旧控件手势已退栈后，才分发快捷键的工具/画布事务。
-			if (desktop && barKeyboardShortcuts.Poll(true))
-				co_await InteractionDelay(barUISet, std::chrono::milliseconds(1));
+			barUISet.interaction->shortcutReady = true;
 			const auto pollResult = co_await PollInteractionMessage();
+			barUISet.interaction->shortcutReady = false;
 			stateMode = GetStateModeSnapshot();
 			if (pollResult == BarInteractionStageResult::Shutdown) break;
 			if (pollResult == BarInteractionStageResult::Consumed) continue;
@@ -9392,7 +9422,6 @@ public:
 			if (pointerResult == BarInteractionStageResult::Shutdown) break;
 			if (pointerResult == BarInteractionStageResult::Consumed) continue;
 		}
-		if (desktop) barKeyboardShortcuts.Stop();
 		(void)FinishInteraction();
 		co_return true;
 	}
@@ -9731,6 +9760,20 @@ namespace
 	};
 	std::mutex hostedRegistrationMutex;
 	std::vector<std::weak_ptr<RoutedBarRegistration>> hostedRegistrations;
+
+	std::shared_ptr<BarUISetClass> ShortcutWhiteboard()
+	{
+		std::lock_guard lock(hostedRegistrationMutex);
+		for (auto it = hostedRegistrations.rbegin(); it != hostedRegistrations.rend(); ++it)
+		{
+			const auto registration = it->lock();
+			if (!registration) continue;
+			// 主栏由注册对象持有，离开注册锁后仍须保留其生命周期。
+			if (auto* owner = registration->NavigationOwner())
+				return std::shared_ptr<BarUISetClass>(registration, owner);
+		}
+		return {};
+	}
 }
 
 std::shared_ptr<Inkeys::UI::Bar::BarInputRegistration> BarUISetClass::RegisterRoutedInput(
@@ -9829,14 +9872,15 @@ void BarUISetClass::Interact()
 			}
 			const auto observed = InteractionInputRevision();
 			DesktopInputHost::PollGlobalMouseInput(*this);
-			auto deadline = PumpSharedInteraction(context, InteractionClock::now());
+			auto deadline = PumpBarInteraction(*this, context, barKeyboardShortcuts, InteractionClock::now());
 			deadline=(std::min)(deadline,statusIndicator.PollDeadline(*this, InteractionClock::now()));
 			if (routine.Done()) continue;
 			// Hook 保留 250ms 安全租约，100ms 仅续租/收包，不请求渲染；Raw/桌面检查仅活动手势轮询。
 			deadline = (std::min)(deadline, InteractionClock::now() + std::chrono::milliseconds(
-				BarPointerSessionActive(*this) ? 8 : 100));
+				BarPointerSessionActive(*this) ? 8 : barKeyboardShortcuts.WaitMilliseconds()));
 			WaitInteractionInput(deadline, observed);
 		}
+		barKeyboardShortcuts.Stop();
 		CancelInteractionBusiness(*this);
 		context.cancelled = true;
 		for (unsigned budget = 0; budget != 64 && !routine.Done(); ++budget)
