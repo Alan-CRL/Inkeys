@@ -102,7 +102,9 @@ int RunSettingSearchTests()
 		{ "a...b..c" }, { "xxa.bc" }, { "a.bc" }, { "a..bc...a.bc" },
 		{ "!abc" }, { "abc!" }, { "abc" }, { "abc" }, { "acb" }
 	});
-	check("abc", { 6, 7, 5, 4, 2, 1, 3, 0 }, "quality, tightest span, start and input order");
+	check("abc", { 6, 7, 5, 4 }, "short Latin input only permits contiguous matches");
+	matcher.Build({ { "a...b..cd" }, { "xxa.bcd" }, { "a.bcd" }, { "a..bcd...a.bcd" } });
+	check("abcd", { 2, 1, 3, 0 }, "longer words retain tightest gap and start ordering");
 	matcher.Build({
 		{ "A", {}, {}, {}, {}, {}, { "gpu" } },
 		{ "B", {}, "GPU" },
@@ -140,14 +142,14 @@ int RunSettingSearchTests()
 	check("默方", {}, "option must be contiguous");
 	check("默认 透明度", { 7 }, "different auxiliary fields can satisfy distinct words");
 	matcher.Build({ { "Reset colour" } });
-	check("esc", { 0 }, "refresh abbreviation set with the index");
+	check("esc", {}, "short input stays literal without an alias table");
 
 	matcher.Build({
 		{ "Theme", "Light" }, { "Theme light" }, { "Theme", "Dark" }
 	});
 	check("  theme\t \u2009LIGHT　", { 1, 0 }, "contiguous phrase before split fields");
 	check("theme theme light", { 1, 0 }, "repetition preserves phrase ranking");
-	check("light theme", { 0, 1 }, "different words can be in either order");
+	check("light theme", { 1, 0 }, "both terms in title before title plus path in reversed order");
 
 	matcher.Build({
 		{ "主栏主题", {}, {}, {}, { "浅色模式", "深色模式", "深色模式" } },
@@ -186,6 +188,69 @@ int RunSettingSearchTests()
 	check("\U0001F401", { 6 }, "no joining surrogate halves of different scalars");
 	check("\U00020001跡", { 7 }, "supplementary characters");
 	check("筆跡", { 7 }, "skip one supplementary character");
+
+	// 数字和单位在不同书写系统下采用同一检索规则，不能借用其他选项的数值。
+	matcher.Build({
+		{ "界面帧率", {}, {}, {}, { "30 FPS", "60 FPS" } },
+		{ "画布帧率", {}, {}, {}, { "60 FPS", "120 FPS", "240 FPS" } },
+		{ "延迟", {}, {}, {}, { "120ms", "30 FPS" } },
+		{ "日志", {}, {}, {}, { "50 MB" } }
+	});
+	for (auto value : { "120fps", "１２０　ＦＰＳ", "120帧", "120 幀", "120フレーム", "120프레임",
+		"120 images", "120 Bilder", "120 fotogramas", "120 quadros", "120 кадров", "120 frame",
+		"120 khung", "120 kare", "120 fotogrammi", "120 klatek", "120 кадрів", "120 cadre" })
+		check(value, { 1 }, "localized frame unit");
+	check("画布120帧", { 1 }, "script plus number plus unit");
+	check("120帧画布", { 1 }, "unit followed directly by another keyword");
+	check("60 fps", { 0, 1 }, "all owners of the same value");
+	check("20fps", {}, "no suffix of a longer number");
+	check("144 FPS", {}, "unsupported frame rate");
+	check("120 ms", { 2 }, "separate milliseconds");
+	check("50Mo", { 3 }, "French size unit");
+	matcher.Build({
+		{ "短", {}, {}, {}, { "短（500ms）" } },
+		{ "Short", {}, {}, {}, { "Short (500 ms)" } },
+		{ "Короткий", {}, {}, {}, { "Короткий (500 мс)" } }
+	});
+	check("500ms", { 0, 1, 2 }, "parentheses are not part of a time unit");
+
+	matcher.Build({
+		{ "撤回", {}, {}, {}, {}, {}, {}, { "Ctrl + Z", "Ctrl+Z" } },
+		{ "重做", {}, {}, { "Ctrl + Z" }, {}, {}, {}, { "Ctrl+Shift+Z" } },
+		{ "删除", {}, {}, {}, {}, {}, {}, { "Ctrl+Delete" } },
+		{ "关闭", {}, {}, {}, {}, {}, {}, { "Alt+F4" } },
+		{ "重做", {}, {}, { "另一组 Ctrl + Shift + Z" }, {}, {}, {}, { "Ctrl+Y" } }
+	});
+	check("Ctrl+Z", { 0 }, "exact shortcut, no extra modifier or reference in description");
+	check("ctrl z", { 0 }, "shortcut with space");
+	check("ＣＴＲＬ＋Ｓｈｉｆｔ＋Ｚ", { 1 }, "full-width shortcut");
+	check("Shift + Ctrl + Z", { 1 }, "modifier ordering");
+	check("Strg+Entf", { 2 }, "local keyboard labels");
+	check("Alt F4", { 3 }, "function key");
+	check("重做 Ctrl + Shift + Z", { 1 }, "mixed search ignores another binding in description");
+	check("Ctrl+Shift+Z 重做", { 1 }, "shortcut before title");
+	check("Ctrl + Z 重做", {}, "shortcut and label must match the same row");
+	check("Alt+F4 关闭", { 3 }, "function key and title");
+	check("Ctrl+F", {}, "no subsequence in shortcut");
+	check("Ctrl+Alt+Z", {}, "cannot discard extra modifiers");
+
+	Text page{ "PPT 演示助手" };
+	page.landing = true;
+	matcher.Build({
+		{ "开关", {}, {}, {}, {}, {}, {}, { "PPT" } }, page,
+		{ "悬浮窗", {}, {}, { "包括 PPT 控件" } },
+		{ "重置控件位置", {}, {}, {}, {}, {}, {}, { "PPT" } },
+		{ "UI scale" }, { "UID" }, { "Build" }, { "u-i" }, { "PPTest" },
+		{ "背景模糊", {}, {}, {}, {}, { "设置透明度" } }, { "栏目背景透明度" }
+	});
+	for (auto value : { "PPT控件", "PPT 控件", "PPT-控件", "ＰＰＴ＿控件" })
+		check(value, { 3, 2 }, "PPT control name before incidental mention");
+	check("ppt", { 1, 0, 3, 2 }, "plugin before switches and incidental description");
+	check("ui", { 4 }, "standalone acronym excludes UID, build and skipped letters");
+	check("透明度", { 10, 9 }, "visible title before alias substring");
+	check("Ctrl+Z", {}, "rebuilding drops prior shortcuts");
+	matcher.Build({ { "同名" }, { "同名", {}, {}, {}, {}, {}, {}, {}, true } });
+	check("同名", { 1, 0 }, "landing before identically named row");
 
 	// 模拟插件修订及移除。相同查询要在 Build 后重新计算，失效下标不能指向新条目。
 	Text plugin{ "点名人数", "插件 › 点名", "Number of students", { "每次点名抽取的人数" }, { "随机抽取" } };

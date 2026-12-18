@@ -12,6 +12,8 @@ struct ImGuiWindow;
 
 namespace Inkeys::UI::Setting::Design
 {
+	inline constexpr std::array FixedShortcutLabels{ "Ctrl + Alt + X", "Ctrl + Z", "Ctrl + Y", "Ctrl + Shift + Z", "Ctrl + Delete", "Ctrl + Q" };
+
 	enum class NavigationActionKind { None, Navigate, Community, Restart, Exit };
 	struct NavigationAction
 	{

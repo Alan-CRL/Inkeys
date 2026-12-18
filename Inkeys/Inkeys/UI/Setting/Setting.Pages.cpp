@@ -2054,7 +2054,6 @@ namespace Inkeys::UI::Setting::Design
 				block.RetainText("description", draft.shortcutHookStatus.c_str()),
 				draft.shortcutStatusWarning ? ImFluentInfoSeverity_Warning : ImFluentInfoSeverity_Informational);
 		}
-		const char* combinations[]{ "Ctrl + Alt + X", "Ctrl + Z", "Ctrl + Y", "Ctrl + Shift + Z", "Ctrl + Delete", "Ctrl + Q" };
 		constexpr std::array shortcutRows{ SearchRows::ShortcutToggleAnnotation, SearchRows::ShortcutUndo,
 			SearchRows::ShortcutRedoY, SearchRows::ShortcutRedoShiftZ, SearchRows::ShortcutClear, SearchRows::ShortcutFreeze };
 		for (int item = 0; item < 6; ++item)
@@ -2063,7 +2062,7 @@ namespace Inkeys::UI::Setting::Design
 			else if (item == 1) SectionHeader(IA(I18nKey.SettingsUI.Design.ShortcutEditingSection).c_str());
 			else if (item == 5) SectionHeader(IA(I18nKey.SettingsUI.Design.ShortcutAuxiliarySection).c_str());
 			ImGui::PushID(item);
-			const std::string shortcutTitle = shortcutRows[item].Title() + "  (" + combinations[item] + ")";
+			const std::string shortcutTitle = shortcutRows[item].Title() + "  (" + FixedShortcutLabels[item] + ")";
 			const auto origin = ImGui::GetCursorScreenPos();
 			events.shortcutsChanged[item] = ToggleRow(shortcutRows[item].LocalId(), shortcutTitle.c_str(),
 				shortcutRows[item].Description().c_str(), "\uf4b8", draft.shortcuts[item],

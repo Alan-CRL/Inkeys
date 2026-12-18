@@ -255,6 +255,7 @@ namespace Inkeys::UI::Setting::Search
 		entries.clear();
 		texts.clear();
 		auto append = [&](const char* titleKey, Entry entry, Text text) {
+			text.landing = entry.target.row.empty();
 			const auto& group = aliases[titleKey];
 			ReadAliases(group, locale, text.aliases);
 			ReadAliases(group, "common", text.commonAliases);
@@ -333,6 +334,12 @@ namespace Inkeys::UI::Setting::Search
 				}
 				if (id == "ppt-helper" || id == "super-top" || id == "ddb") entry.target.row.clear();
 			}
+			// 放映控件归属窗口页，补充其所属插件名，便于跨字段查询“PPT 控件”。
+			if (item.destination.section == Section::WindowPresentationScene && id.starts_with("##ppt-"))
+				text.commonAliases.emplace_back("PPT");
+			if (item.destination.page == PageId::Keys && id.ends_with("/##启用固定快捷键")
+				&& static_cast<std::size_t>(id[0] - '0') < Design::FixedShortcutLabels.size())
+				text.commonAliases.emplace_back(Design::FixedShortcutLabels[id[0] - '0']);
 			ReadKeys(item.description, text.descriptions);
 			ReadKeys(item.options, text.options);
 			if (id == "##language-ui")

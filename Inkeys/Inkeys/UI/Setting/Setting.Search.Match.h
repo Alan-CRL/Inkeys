@@ -19,6 +19,7 @@ namespace Inkeys::UI::Setting::Search
 	{
 		std::string title, path, english;
 		std::vector<std::string> descriptions, options, aliases, englishAliases, commonAliases;
+		bool landing = false; // 页面或插件入口，同等匹配时优先于内部设置。
 	};
 
 	class Matcher
@@ -30,7 +31,11 @@ namespace Inkeys::UI::Setting::Search
 			std::u32string value;
 			Source source;
 		};
-		using Row = std::vector<Field>;
+		struct Row
+		{
+			std::vector<Field> fields;
+			bool landing = false;
+		};
 
 		struct Score
 		{
@@ -41,9 +46,42 @@ namespace Inkeys::UI::Setting::Search
 
 		std::vector<Row> rows;
 		std::vector<std::u32string> abbreviations;
+		std::unordered_map<std::u32string, std::vector<std::size_t>> shortcuts;
 		std::string lastQuery;
 		std::u32string normalizedQuery;
 		std::vector<std::size_t> results;
+
+		static bool Digit(char32_t c) { return c >= U'0' && c <= U'9'; }
+		static bool Latin(char32_t c) { return c >= U'a' && c <= U'z'; }
+		static bool EastAsian(char32_t c)
+		{
+			return (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x9FFF)
+				|| (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x20000 && c <= 0x323AF);
+		}
+
+		static int Script(char32_t c)
+		{
+			if (Digit(c)) return 1;
+			if (EastAsian(c)) return 2;
+			if (Latin(c) || (c >= 0xC0 && c <= 0x24F) || (c >= 0x1E00 && c <= 0x1EFF)) return 3;
+			if (c >= 0x0400 && c <= 0x052F) return 4;
+			return 0;
+		}
+
+		// 只在数字后识别单位。把数值和单位作为一个词，不能拿另一个选项里的数字拼出帧率。
+		static std::u32string_view Unit(std::u32string_view word)
+		{
+			if (word == U"ms" || word == U"mb" || word == U"gb" || word == U"hz" || word == U"dpi") return word;
+			if (word == U"毫秒" || word == U"ミリ秒" || word == U"밀리초" || word == U"мс") return U"ms";
+			if (word == U"mo" || word == U"мб") return U"mb";
+			static constexpr std::u32string_view frames[]{
+				U"fps", U"帧", U"幀", U"フレーム", U"프레임", U"frames", U"frame", U"images", U"bilder",
+				U"fotogramas", U"quadros", U"кадров", U"khung", U"kare", U"fotogrammi", U"klatek", U"кадрів", U"cadre"
+			};
+			for (auto unit : frames)
+				if (word == unit) return U"fps";
+			return {};
+		}
 
 		static std::u32string Normalize(std::string_view input)
 		{
@@ -90,17 +128,37 @@ namespace Inkeys::UI::Setting::Search
 				char32_t c = wide[i];
 				if (i + 1 < wide.size() && IS_SURROGATE_PAIR(c, wide[i + 1]))
 					c = 0x10000 + ((c - 0xD800) << 10) + (wide[++i] - 0xDC00);
-				if ((c >= U'\t' && c <= U'\r') || c == U' ' || c == 0x85 || c == 0xA0 || c == 0x1680
+				if (c == U'-' || c == U'_' || (c >= 0x2010 && c <= 0x2014)
+					|| (c >= U'\t' && c <= U'\r') || c == U' ' || c == 0x85 || c == 0xA0 || c == 0x1680
 					|| (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F
 					|| c == 0x205F || c == 0x3000)
 				{
 					space = !result.empty();
 					continue;
 				}
-				if (space) result.push_back(U' ');
+				// NFKC 后按文字系统和数字分界，保留重音、组合字符及同一东亚词内的跳字检索。
+				if (c == U'İ' || c == U'ı') c = U'i';
+				const int before = result.empty() ? 0 : Script(result.back());
+				const int after = Script(c);
+				if (space || (before && after && before != after)) result.push_back(U' ');
 				space = false;
-				// 土耳其语的两组 I/i 在跨语言搜索中共享同一比较字符。
-				result.push_back(c == U'İ' || c == U'ı' ? U'i' : c);
+				result.push_back(c);
+			}
+			// 只读取单位本身，不能把右括号等标点吞进去。东亚单位后可以直接接下一个词。
+			for (std::size_t pos = 1; pos < result.size(); ++pos)
+			{
+				if (result[pos] != U' ' || !Digit(result[pos - 1])) continue;
+				const auto tail = std::u32string_view(result).substr(pos + 1);
+				std::size_t unitLength = 0;
+				while (unitLength < tail.size() && Script(tail[unitLength]) >= 2) ++unitLength;
+				if (!unitLength) continue;
+				if (tail.front() == U'帧' || tail.front() == U'幀') unitLength = 1;
+				const auto unit = Unit(tail.substr(0, unitLength));
+				if (unit.empty()) continue;
+				const bool separate = unitLength < tail.size() && EastAsian(tail[unitLength]);
+				result.replace(pos, unitLength + 1, unit);
+				pos += unit.size() - 1;
+				if (separate) result.insert(pos + 1, 1, U' ');
 			}
 			return result;
 		}
@@ -122,23 +180,89 @@ namespace Inkeys::UI::Setting::Search
 			return false;
 		}
 
-		static Score Best(const Row& row, std::u32string_view word, bool phrase, bool allowGaps = false)
+		// 组合键按修饰键集合和主键匹配。说明文字常提到其他组合键，不能据此认定实际绑定。
+		static std::u32string Shortcut(std::u32string_view value, std::size_t* consumed = nullptr)
 		{
+			const auto size = value.size();
+			unsigned modifiers = 0;
+			while (!value.empty())
+			{
+				const auto split = value.find_first_of(U" +");
+				const auto key = value.substr(0, split);
+				const unsigned bit = key == U"ctrl" || key == U"control" || key == U"strg" ? 1
+					: key == U"alt" ? 2 : key == U"shift" || key == U"maj" || key == U"umschalt" ? 4
+					: key == U"win" ? 8 : 0;
+				if (!bit) break;
+				if (split == value.npos || (modifiers & bit)) return {};
+				modifiers |= bit;
+				value.remove_prefix(split);
+				if (value.starts_with(U' ')) value.remove_prefix(1);
+				if (value.starts_with(U'+')) value.remove_prefix(1);
+				if (value.starts_with(U' ')) value.remove_prefix(1);
+			}
+			if (!modifiers || value.empty() || (modifiers == 8 && Digit(value.front()))) return {};
+			// 分词会把 F4 写成 f 4。允许组合键前后还有其他关键词，记录实际消耗的长度。
+			const bool functionKey = value.size() >= 3 && value.starts_with(U"f ") && Digit(value[2]);
+			const auto end = value.find(U' ', functionKey ? 2 : 0);
+			if (end != value.npos)
+			{
+				if (!consumed) return {};
+				*consumed = size - value.size() + end + 1;
+				value = value.substr(0, end);
+			}
+			else if (consumed) *consumed = size;
+			if (value.size() == 1 && !Latin(value.front()) && !Digit(value.front())) return {};
+			if (value == U"delete" || value == U"entf" || value == U"suppr" || value == U"supr") value = U"del";
+			if (functionKey && value.size() <= 4 && std::ranges::all_of(value.substr(2), Digit))
+				return std::u32string(1, modifiers) + U"f" + std::u32string(value.substr(2));
+			if (value.size() != 1 && value != U"del" && value != U"esc" && value != U"tab" && value != U"enter"
+				&& value != U"space" && value != U"backspace") return {};
+			return std::u32string(1, modifiers) + std::u32string(value);
+		}
+
+		struct Term
+		{
+			std::u32string_view word;
+			bool allowGaps = false, abbreviation = false;
+		};
+
+		static Score Best(const Row& row, Term term, bool phrase = false)
+		{
+			const auto word = term.word;
 			Score best;
-			for (const auto& field : row)
+			for (const auto& field : row.fields)
 			{
 				const std::u32string_view value = field.value;
 				if (word.size() > value.size()) continue;
+				// 说明中提到整句（如“包括 PPT 控件”）仍按辅助字段计分，不能压过控件本身。
+				if (phrase && field.source != Source::Title && field.source != Source::Alias) continue;
 				const auto priority = static_cast<std::int64_t>(field.source);
-				const auto at = value.find(word);
+				auto at = value.find(word);
+				// 缩写不能藏在普通单词内部，数值不能从更长的数字中截取。保留 120fps 中的 fps。
+				while (at != value.npos)
+				{
+					const auto end = at + word.size();
+					const auto left = at ? value[at - 1] : U' ';
+					const auto right = end < value.size() ? value[end] : U' ';
+					if (!(term.abbreviation && (Latin(left) || Latin(right)))
+						&& !(Digit(word.front()) && Digit(left)) && !(Digit(word.back()) && Digit(right))) break;
+					at = value.find(word, at + 1);
+				}
 				if (at != value.npos)
 				{
-					const int quality = value.size() == word.size() ? 4 : at == 0 ? 3 : 2;
-					best = (std::max)(best, Score{ phrase, quality, priority, 0, -static_cast<std::int64_t>(at) });
+					const bool exact = value.size() == word.size();
+					const bool title = field.source == Source::Title;
+					const bool alias = field.source == Source::Alias;
+					// 优先显示能从标题直接识别的结果。页面与插件入口仅在名称或别名命中时加权。
+					const int quality = title ? (exact ? 10 : at == 0 ? 8 : 6)
+						: alias ? (exact ? 7 : at == 0 ? 5 : 4)
+						: exact ? 4 : at == 0 ? 3 : 2;
+					const auto weight = priority + (row.landing && (title || alias) ? 1 : 0);
+					best = (std::max)(best, Score{ phrase, quality, weight, 0, -static_cast<std::int64_t>(at) });
 					continue;
 				}
 				// 说明、路径和选项容易偶然串出短词，只接受连续命中。
-				if (!allowGaps || best.quality > 1) continue;
+				if (!term.allowGaps || best.quality > 1) continue;
 				if (field.source != Source::Title && field.source != Source::Alias
 					&& field.source != Source::English && field.source != Source::EnglishAlias) continue;
 
@@ -189,13 +313,11 @@ namespace Inkeys::UI::Setting::Search
 				prefix[i + 1] = (std::max)(prefix[i + 1], prefix[i]);
 				const auto rest = query.substr(i);
 				if (rest.size() < 2) break;
-				const auto first = rest.front();
-				const bool eastAsian = (first >= 0x3040 && first <= 0x30FF) || (first >= 0x3400 && first <= 0x9FFF)
-					|| (first >= 0xAC00 && first <= 0xD7A3) || (first >= 0x20000 && first <= 0x323AF);
+				const bool eastAsian = EastAsian(rest.front());
 				// 拉丁字母等不按两字符切分，避免把短缩写和普通词尾当作线索。
 				const std::size_t minimum = eastAsian ? 2 : 4;
 				if (rest.size() < minimum) continue;
-				for (const auto& field : row)
+				for (const auto& field : row.fields)
 				{
 					// 说明和通用选项只参加原有整词检索，长句里的零散片段容易产生噪声。
 					if (field.source == Source::Description || field.source == Source::CommonOption) continue;
@@ -229,7 +351,8 @@ namespace Inkeys::UI::Setting::Search
 		void Build(const std::vector<Text>& texts)
 		{
 			rows.clear();
-			abbreviations.clear();
+			abbreviations = { U"ui", U"gpu", U"ppt", U"fps", U"esc", U"dpi" };
+			shortcuts.clear();
 			rows.reserve(texts.size());
 			lastQuery.clear();
 			normalizedQuery.clear();
@@ -239,16 +362,25 @@ namespace Inkeys::UI::Setting::Search
 			for (const auto& text : texts)
 			{
 				auto& row = rows.emplace_back();
+				row.landing = text.landing;
+				const auto addShortcut = [&](std::u32string_view value) {
+					if (auto shortcut = Shortcut(value); !shortcut.empty())
+					{
+						auto& targets = shortcuts[shortcut];
+						if (targets.empty() || targets.back() != rows.size() - 1) targets.push_back(rows.size() - 1);
+					}
+				};
 				const auto add = [&](std::string_view raw, Source source) {
 					auto value = Normalize(raw);
 					if (value.empty()) return;
+					if (source == Source::Alias || source == Source::Title) addShortcut(value);
 					if (source == Source::Option)
 					{
-						for (const auto& field : row)
+						for (const auto& field : row.fields)
 							if (field.source == Source::Option && field.value == value) return;
 						++optionCounts[value];
 					}
-					row.push_back({ std::move(value), source });
+					row.fields.push_back({ std::move(value), source });
 				};
 				add(text.title, Source::Title);
 				for (const auto& alias : text.aliases) add(alias, Source::Alias);
@@ -256,11 +388,12 @@ namespace Inkeys::UI::Setting::Search
 				{
 					auto value = Normalize(alias);
 					if (value.empty()) continue;
+					addShortcut(value);
 					// 词表里的短缩写（如 Esc、GPU）只按连续字符找，避免串上无关英文标题。
 					if (value.size() <= 4 && std::all_of(value.begin(), value.end(),
 						[](char32_t c) { return (c >= U'a' && c <= U'z') || (c >= U'0' && c <= U'9'); }))
 						abbreviations.push_back(value);
-					row.push_back({ std::move(value), Source::Alias });
+					row.fields.push_back({ std::move(value), Source::Alias });
 				}
 				for (const auto& option : text.options) add(option, Source::Option);
 				for (const auto& description : text.descriptions) add(description, Source::Description);
@@ -271,7 +404,7 @@ namespace Inkeys::UI::Setting::Search
 
 			// 两处主题设置会共享深浅色选项，从三个不同目标起才按高频词降权。
 			for (auto& row : rows)
-				for (auto& field : row)
+				for (auto& field : row.fields)
 					if (field.source == Source::Option && (optionCounts.at(field.value) >= 3 || CommonOption(field.value)))
 						field.source = Source::CommonOption;
 		}
@@ -287,17 +420,38 @@ namespace Inkeys::UI::Setting::Search
 			results.clear();
 			if (normalizedQuery.empty()) return results;
 
-			struct Term { std::u32string_view word; bool allowGaps; };
 			std::vector<Term> words;
+			const std::vector<std::size_t>* bindings = nullptr;
 			std::u32string_view remaining = normalizedQuery;
-			for (;;)
+			while (!remaining.empty())
 			{
+				std::size_t consumed = 0;
+				if (const auto key = Shortcut(remaining, &consumed); !key.empty())
+				{
+					const auto found = shortcuts.find(key);
+					if (found == shortcuts.end() || (bindings && bindings != &found->second)) return results;
+					bindings = &found->second;
+					remaining.remove_prefix(consumed);
+					continue;
+				}
 				const auto next = remaining.find(U' ');
 				const auto word = remaining.substr(0, next);
 				if (std::ranges::find(words, word, &Term::word) == words.end())
-					words.push_back({ word, std::ranges::find(abbreviations, word) == abbreviations.end() });
+				{
+					const bool abbreviation = std::ranges::find(abbreviations, word) != abbreviations.end();
+					const bool shortLatin = word.size() <= 3 && std::ranges::all_of(word, [](char32_t c) { return Script(c) == 3; });
+					const bool literal = abbreviation || shortLatin || std::ranges::any_of(word, Digit)
+						|| word.find(U'+') != word.npos;
+					words.push_back({ word, !literal, abbreviation });
+				}
 				if (next == remaining.npos) break;
 				remaining.remove_prefix(next + 1);
+			}
+
+			if (words.empty())
+			{
+				if (bindings) results = *bindings;
+				return results;
 			}
 
 			// 短语和逐词匹配使用相同的去重词序，重复输入不改变排序。
@@ -316,13 +470,15 @@ namespace Inkeys::UI::Setting::Search
 			std::vector<Hit> hits;
 			for (std::size_t i = 0; i < rows.size(); ++i)
 			{
+				if (bindings && !std::binary_search(bindings->begin(), bindings->end(), i)) continue;
 				Score score;
-				if (!phrase.empty()) score = Best(rows[i], phrase, true);
+				if (!phrase.empty()) score = Best(rows[i], { phrase, false,
+					words.front().abbreviation || words.back().abbreviation }, true);
 				if (!score.phrase)
 				{
 					for (const auto& term : words)
 					{
-						const auto match = Best(rows[i], term.word, false, term.allowGaps);
+						const auto match = Best(rows[i], term);
 						if (!match.quality)
 						{
 							score = {};
@@ -338,7 +494,7 @@ namespace Inkeys::UI::Setting::Search
 			}
 
 			// 有整词命中时保留全覆盖的拆分项和完整标题片段，避免插件同名项遮掉对应页面。
-			if (words.size() == 1 && words.front().allowGaps && words.front().word.size() >= 4)
+			if (!bindings && words.size() == 1 && words.front().allowGaps && words.front().word.size() >= 4)
 			{
 				const auto word = words.front().word;
 				const auto whole = hits.size();

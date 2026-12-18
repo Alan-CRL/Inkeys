@@ -831,6 +831,7 @@ namespace Inkeys::UI::Setting::Search
 			const auto name = Plugins::DisplayName(item);
 			Text text;
 			text.title = name;
+			text.landing = true;
 			text.path = path;
 			entries.push_back(plugin);
 			texts.push_back(std::move(text));
