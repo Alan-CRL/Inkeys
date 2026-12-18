@@ -7727,16 +7727,15 @@ namespace
 			"collapsed startup effect row leaves no live control");
 		io.ConfigFlags = navFlags;
 		HomeMotionState home; home.entry = HomeMotionState::Entry::Pending;
-		checks.Expect(!HomeEntryChromeVisible(home), "opening preparation suppresses optional titlebar actions");
+		checks.Expect(HomeEntryBlocksTitle(home), "opening preparation blocks title actions");
 		home.entry = HomeMotionState::Entry::Playing;
 		for (bool fadeOnly : { false, true })
 		{
 			home.fadeOnly = fadeOnly;
-			const float boundary = fadeOnly ? HomeEntryTiming::WritingEnd + HomeEntryTiming::Dock : HomeEntryTiming::SettleStart;
-			home.entryElapsed = boundary - .001F; checks.Expect(!HomeEntryChromeVisible(home), "optional chrome remains hidden until mask fade finishes");
-			home.entryElapsed = boundary; checks.Expect(HomeEntryChromeVisible(home), "optional chrome becomes available exactly at mask fade completion");
+			home.entryElapsed = home.EntryTotal() - .001F;
+			checks.Expect(HomeEntryBlocksTitle(home), "title actions stay inert through the final settling frame");
 		}
-		FinishHomeEntry(home); checks.Expect(HomeEntryChromeVisible(home), "opening cancellation or completion restores optional chrome");
+		FinishHomeEntry(home); checks.Expect(!HomeEntryBlocksTitle(home), "completion restores title actions");
 		std::cout << "[PageConditionalMotion] scale=" << scale << " frames=" << frames << " actions=" << actions << '\n';
 	}
 

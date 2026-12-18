@@ -35,7 +35,6 @@ namespace Inkeys::UI::Setting::Search
 	{
 		bool edgeLighting = false;
 		bool statusIndicator = false;
-		bool debug = false;
 		bool animation = false;
 		bool startupPreview = false, eraserAutomatic = false, palmDynamic = false;
 		bool speedTouch = false, speedTip = false, speedTail = false;

@@ -118,7 +118,6 @@ namespace Inkeys::UI::Setting::Search
 			if (parent == "##eraser-automatic") return !c.eraserAutomatic;
 			if (parent == "##palm-eraser-size-mode") return !c.palmDynamic;
 			if (parent == "animation") return !c.animation;
-			if (parent == "##experimental-dirty-debug") return !c.debug;
 			return false;
 		}
 

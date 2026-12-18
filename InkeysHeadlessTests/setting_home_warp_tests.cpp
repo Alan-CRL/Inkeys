@@ -323,7 +323,9 @@ namespace
 	{
 		Inkeys::UI::Setting::TitleBarGeometry bar=Inkeys::UI::Setting::ResolveTitleBarGeometry(Width,1,46,56,80);
 		std::string query;
-		bool pressed=false, active=false;
+		bool pressed=false, active=false, hovered=false, titlePressed=false;
+		Design::NavigationActionKind action=Design::NavigationActionKind::None;
+		std::array<Inkeys::UI::Setting::LayoutRect, 4> footer{};
 	};
 
 	struct EntryLayoutProbe
@@ -354,7 +356,6 @@ namespace
 		io.AddMouseButtonEvent(0, search && search->pressed);
 		ImGui_ImplDX11_NewFrame(); ImGui::NewFrame(); Design::ConfigureRowAnimations(layout ? io.DeltaTime : 0, layout && layout->animated, rate);
 		if (motion) Design::ConfigureHomeMotion(*motion, true, serial, delta, enabled, rate);
-		const bool entryBlocked=(motion && Design::CancelHomeEntryOnInput(*motion)) || (layout && layout->blockInput);
 		ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize);
 		const bool rootSuppressed=suppressRoot && motion && Design::CanOmitHomeEntryRootBackground(*motion,
 			solidBackdrop,ImGui::GetStyle().Alpha,ImGui::GetStyle().Colors[ImGuiCol_WindowBg]);
@@ -366,17 +367,29 @@ namespace
 		Design::NavigationState navigation; navigation.animationsEnabled=false;
 		Design::AdvanceNavigationAnimations(navigation,0,false,1);
 		const auto shell=Design::ResolveShellGeometry(io.DisplaySize.x/Design::Pixels(1),io.DisplaySize.y/Design::Pixels(1),navigation);
+		const bool entryBlocked=(motion && Design::CancelHomeEntryOnInput(*motion,search ? &search->bar : nullptr,
+			search ? &shell : nullptr)) || (layout && layout->blockInput);
 		ImGui::GetWindowDrawList()->AddRectFilled({0,0},{static_cast<float>(Width),Design::Pixels(Inkeys::UI::Setting::TitleBarHeightDip)},Design::AppBase);
 		auto* rootDraw=ImGui::GetWindowDrawList();
 		ImDrawList* titleDraw=nullptr;
 		if (search && ImFluent::BeginTitleBar(nullptr,search->bar.height))
 		{
 			titleDraw=ImGui::GetWindowDrawList();
+			const bool blocked=entryBlocked || (motion && Design::HomeEntryBlocksTitle(*motion));
+			ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1);
+			ImGui::BeginDisabled(blocked);
 			const auto& field=search->bar.search;
 			ImGui::SetCursorScreenPos({field.left,field.top});
 			ImGui::SetNextItemWidth(field.Width());
-			ImFluent::SearchBox("##settings-search",search->query,"Search","No match",false,nullptr,nullptr);
+			const bool focus=!blocked && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F, ImGuiInputFlags_RouteGlobal);
+			ImFluent::SearchBox("##settings-search",search->query,"Search","No match",focus,nullptr,nullptr);
 			search->active=ImGui::IsItemActive();
+			search->hovered=ImGui::IsItemHovered();
+			search->titlePressed=Design::RenderFeedbackButton(search->bar.feedback,false,navigation);
+			search->hovered|=ImGui::IsItemHovered();
+			search->titlePressed|=Design::RenderDebugButton(search->bar.debug,false,navigation);
+			search->hovered|=ImGui::IsItemHovered();
+			ImGui::EndDisabled(); ImGui::PopStyleVar();
 			ImFluent::EndTitleBar();
 		}
 		bool skipped=false;
@@ -418,11 +431,16 @@ namespace
 		ImGui::EndChild();
 		if (motion) Design::CompleteHomeEntryLayout(*motion);
 		ImGui::EndChild();
-		ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1); ImGui::BeginDisabled(entryBlocked);
-		Design::RenderNavigationPane(shell,navigation,Design::NavigationDestination{});
-		ImGui::EndDisabled(); ImGui::PopStyleVar();
 		}
 		if (motion) Design::RenderHomeEntryOverlay(*motion);
+		// 开屏交互夹具包含真实的前景按钮。字标网格消融夹具只提交它需要的图层。
+		if (!skipped || search)
+		{
+			ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1); ImGui::BeginDisabled(entryBlocked);
+			const auto action=Design::RenderNavigationPane(shell,navigation,Design::NavigationDestination{},false,false,search ? motion : nullptr);
+			if (search) { search->action=action.kind; search->footer=navigation.footerBounds; }
+			ImGui::EndDisabled(); ImGui::PopStyleVar();
+		}
 		ImGui::End(); ImGui::Render();
 		if (optimized && motion) Design::FilterHomeEntryDrawData(*motion,ImGui::GetDrawData(),rootDraw,titleDraw,ImGui::GetForegroundDrawList());
 		if (clearOmitted)
@@ -1349,7 +1367,7 @@ namespace
 		EntrySearchProbe search;
 		EntryLayoutProbe layout; layout.root="##entry-search"; layout.search=&search;
 		const auto& field=search.bar.search;
-		const ImVec2 mouse{field.left+field.Width()*.5F,field.top+field.Height()*.5F};
+		ImVec2 mouse{field.left+field.Width()*.5F,field.top+field.Height()*.5F};
 		auto frame=[&]() { return Frame(&state,mouse,0,true,43,true,1,false,false,OverlaySubset::All,false,&layout); };
 
 		// 同时检查首帧和省略正文的书写帧，避免开屏过滤 DrawList 时丢掉输入框。
@@ -1364,18 +1382,72 @@ namespace
 			for (int y=static_cast<int>(field.top)+4;y<field.bottom-4;++y)
 				for (int x=static_cast<int>(field.left)+8;x<field.right-8;++x)
 					ink|=pixels[y*Width+x]!=pixels[y*Width+static_cast<int>(mouse.x)];
-			checks.Expect(ink && state.EntryActive() && !Design::HomeEntryChromeVisible(state),
-				"search text or icon is visible above the opening mask while optional actions are hidden");
+			checks.Expect(ink && state.EntryActive() && !search.hovered && !search.active,
+				"search stays visible without hover or focus during opening");
 		}
 		checks.Expect(info.skipped,"search stays visible when the covered page is skipped");
-		search.pressed=true; info=frame(); SubmitPrepared(checks,renderer,state);
-		checks.Expect(!state.EntryActive() && info.inputBlocked && !info.skipped && search.active
-			&& info.action==Design::HomeAction::None,"first click focuses search and blocks the underlying page on entry cancellation");
-		search.pressed=false; frame(); SubmitPrepared(checks,renderer,state);
 		auto& io=ImGui::GetIO();
+		const auto step=[&](bool down, Pixels* pixels=nullptr) {
+			search.pressed=down;
+			info=frame();
+			SubmitPrepared(checks,renderer,state,pixels);
+		};
+		for (const auto& rect : { field, search.bar.version, search.bar.themeToggle, search.bar.feedback, search.bar.debug })
+		{
+			mouse={rect.left+rect.Width()*.5F,rect.top+rect.Height()*.5F};
+			step(false); step(true);
+			checks.Expect(state.EntryActive() && info.skipped && !search.active && !search.hovered,
+				"pressing an inert title control keeps the opening animation playing");
+			step(false);
+			checks.Expect(!search.titlePressed && !search.active && !search.hovered,"title release cannot activate a route");
+		}
+		io.AddKeyEvent(ImGuiMod_Ctrl,true); io.AddKeyEvent(ImGuiKey_F,true); step(false);
+		io.AddKeyEvent(ImGuiKey_F,false); io.AddKeyEvent(ImGuiMod_Ctrl,false); step(false);
+		io.AddInputCharacter(0x06); step(false);
+		checks.Expect(state.EntryActive() && !search.active,"Ctrl+F neither skips opening nor focuses search");
+
+		for (int index : { 2, 3 })
+		{
+			// 重启在书写帧验证，关闭在复用快照的淡退帧验证。
+			if (index==3)
+			{
+				state.entryElapsed=Design::HomeEntryTiming::WritingEnd;
+				for (int i=0;i<6 && !state.preparation.revealReady;++i) step(false);
+				checks.Expect(state.preparation.revealReady && renderer.pageCache.Ready(),"footer remains live after background capture");
+				state.entryElapsed=(Design::HomeEntryTiming::DockStart+Design::HomeEntryTiming::SettleStart)*.5F;
+			}
+			const auto rect=search.footer[index];
+			mouse=Away;
+			Pixels normal,hovered;
+			step(false,&normal);
+			mouse={rect.left+rect.Width()*.5F,rect.top+rect.Height()*.5F};
+			for (int i=0;i<6;++i) step(false);
+			step(false,&hovered);
+			int ink=0, changed=0;
+			for (int y=static_cast<int>(rect.top)+1;y<rect.bottom-1;++y)
+				for (int x=static_cast<int>(rect.left)+1;x<rect.right-1;++x)
+				{
+					ink+=normal[y*Width+x]!=normal[y*Width+static_cast<int>(rect.left)+1];
+					changed+=normal[y*Width+x]!=hovered[y*Width+x];
+				}
+			checks.Expect(ink>10 && changed>10,"restart and exit show text or icons and respond to hover above the mask");
+			step(true);
+			checks.Expect(info.skipped && search.action==Design::NavigationActionKind::None,"footer press waits for release");
+			step(false);
+			checks.Expect(state.EntryActive() && search.action==(index==2 ? Design::NavigationActionKind::Restart
+				: Design::NavigationActionKind::Exit),"each live footer item dispatches its own action on release");
+			step(false);
+			checks.Expect(search.action==Design::NavigationActionKind::None,"footer actions dispatch only once");
+		}
+		mouse={field.left+field.Width()*.5F,field.top+field.Height()*.5F};
+		step(false); step(true);
+		Design::FinishHomeEntry(state);
+		step(false);
+		checks.Expect(!search.active,"holding search across the end of opening does not focus on release");
+		step(true); step(false);
 		io.AddInputCharactersUTF8("abc"); frame(); SubmitPrepared(checks,renderer,state);
 		checks.Expect(search.active && search.query=="abc" && !GImGui->OpenPopupStack.empty(),
-			"search accepts text and opens suggestions immediately after entry cancellation");
+			"search accepts text and opens suggestions after entry completion");
 		io.AddKeyEvent(ImGuiKey_Escape,true); frame(); SubmitPrepared(checks,renderer,state);
 		io.AddKeyEvent(ImGuiKey_Escape,false); frame(); SubmitPrepared(checks,renderer,state);
 	}

@@ -18,6 +18,31 @@ int RunSettingSearchTests()
 		std::cerr << ")\n";
 	};
 
+	// 直接读取生产声明，避免新增调试工具时把内部测试入口加入用户搜索。
+	struct DeclaredRow { std::string_view page, id, options; };
+	constexpr DeclaredRow rows[] = {
+#define SEARCH(id, page, section, detail, title, description, options, parent) { #page, id, options },
+#define SEARCH_NAMED(name, id, page, section, detail, title, description, options, parent) { #page, id, options },
+#include "../Inkeys/Inkeys/UI/Setting/Setting.Search.Pages.def"
+#include "../Inkeys/Inkeys/UI/Setting/Setting.Search.def"
+#undef SEARCH_NAMED
+#undef SEARCH
+	};
+	std::vector<std::string_view> debug;
+	for (const auto& row : rows)
+		if (row.page == "Debug")
+		{
+			debug.push_back(row.id);
+			if (row.id == "##experimental-canvas-debug" && row.options != "UI/Bar/MainButtons/CanvasDebugLabel")
+				++failures;
+		}
+	std::sort(debug.begin(), debug.end());
+	if (debug != std::vector<std::string_view>{ "##experimental-canvas-debug", "##experimental-dirty-debug", "##window-snapshot" })
+	{
+		++failures;
+		std::cerr << "[SettingSearch] unexpected debug search targets\n";
+	}
+
 	check("透明度", {}, "query before first build");
 	std::vector<Text> items{
 		{ "栏目背景透明度", "外观 › 样式", "Bar background opacity" },

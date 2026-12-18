@@ -835,75 +835,13 @@
     "en-US": ["dirty rectangles", "repaint regions"],
     "zh-CN": ["脏矩形", "重绘区域"]
   },
-  "SettingsUI/DebugSoftware/FrameRate/N": {
-    "common": ["FPS"],
-    "en-US": ["fps counter", "show fps"],
-    "zh-CN": ["帧率显示", "帧数统计"],
-    "zh-TW": ["顯示幀數"],
-    "zh-HK": ["顯示幀數"],
-    "en-GB": ["frame counter"]
-  },
-  "SettingsUI/DebugSoftware/DelayWaiting/N": {
-    "en-US": ["simulate delays"],
-    "zh-CN": ["模拟延迟"]
-  },
   "SettingsUI/DebugSoftware/CanvasDebug/N": {
     "en-US": ["canvas diagnostics"],
     "zh-CN": ["画布可视化调试"]
   },
-  "SettingsUI/DebugSoftware/PerformancePreview/N": {
-    "en-US": ["performance monitor preview"],
-    "zh-CN": ["性能面板", "性能仪表盘"],
-    "zh-TW": ["效能儀表板"],
-    "zh-HK": ["效能面板"]
-  },
-  "SettingsUI/DebugSoftware/StatusIndicator/N": {
-    "en-US": ["test status badges"],
-    "zh-CN": ["状态提示测试"]
-  },
-  "SettingsUI/DebugSoftware/CrashTest/N": {
-    "en-US": ["simulate crash", "crash test"],
-    "zh-CN": ["模拟崩溃", "崩溃测试"]
-  },
   "SettingsUI/DebugSoftware/WindowSnapshot/N": {
     "en-US": ["window state dump"],
     "zh-CN": ["窗口状态快照"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/TouchArea/N": {
-    "en-US": ["eraser logs", "touch diagnostics"],
-    "zh-CN": ["擦除日志", "触控诊断"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/PptCOM/N": {
-    "en-US": ["PowerPoint logs"],
-    "zh-CN": ["PPT联动日志", "放映日志"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/Draw3/N": {
-    "en-US": ["drawing driver logs"],
-    "zh-CN": ["显卡驱动日志", "绘图日志"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/ShapeRecognition/N": {
-    "en-US": ["shape detection log"],
-    "zh-CN": ["形状识别日志"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/Haptics/N": {
-    "en-US": ["pen vibration log"],
-    "zh-CN": ["笔震动日志"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/Cursor/N": {
-    "en-US": ["pointer diagnostics"],
-    "zh-CN": ["鼠标指针日志"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/CanvasPan/N": {
-    "en-US": ["whiteboard pan log"],
-    "zh-CN": ["白板拖动日志"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/ContactArea/N": {
-    "en-US": ["contact area log"],
-    "zh-CN": ["接触面积日志"]
-  },
-  "SettingsUI/Experimental/ConsoleOutput/InputTrace/N": {
-    "en-US": ["touch trace", "stroke reconnect log"],
-    "zh-CN": ["断触日志", "输入追踪"]
   },
   "SettingsUI/Regular/SelectAndClickThrough/N": {
     "en-US": ["click through ink", "mouse passthrough", "keep ink visible"],
@@ -2283,7 +2221,7 @@
   },
   "SettingsUI/DebugSoftware/N": {
     "en-US": ["debugging", "diagnostics", "developer tools"],
-    "zh-CN": ["调试", "调试工具", "诊断工具", "开发者工具"],
+    "zh-CN": ["软件调试", "调试", "调试工具", "诊断工具", "开发者工具"],
     "zh-TW": ["偵錯", "診斷工具"],
     "zh-HK": ["除錯工具", "診斷工具"],
     "ja-JP": ["診断ツール"],

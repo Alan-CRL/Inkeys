@@ -101,12 +101,10 @@ namespace Inkeys::UI::Setting::Design
 		[[nodiscard]] bool EntryActive() const noexcept { return entry==Entry::Playing; }
 	};
 
-	// 遮盖层完全淡去后才恢复可选标题栏操作，准备帧也不能提前泄露入口。
-	[[nodiscard]] inline bool HomeEntryChromeVisible(const HomeMotionState& state) noexcept
+	// 开屏准备、播放和最后的归位阶段都要拦截标题栏业务控件的输入。
+	[[nodiscard]] inline bool HomeEntryBlocksTitle(const HomeMotionState& state) noexcept
 	{
-		return state.entry != HomeMotionState::Entry::Pending
-			&& (!state.EntryActive() || state.entryElapsed >= (state.fadeOnly
-				? HomeEntryTiming::WritingEnd + HomeEntryTiming::Dock : HomeEntryTiming::SettleStart));
+		return state.entry == HomeMotionState::Entry::Pending || state.EntryActive();
 	}
 
 	inline void FinishHomeEntry(HomeMotionState& state) noexcept
@@ -159,7 +157,8 @@ namespace Inkeys::UI::Setting::Design
 	void FilterHomeEntryDrawData(const HomeMotionState& state, ImDrawData* data,
 		ImDrawList* root, ImDrawList* titleBar, ImDrawList* foreground);
 
-	bool CancelHomeEntryOnInput(HomeMotionState& state);
+	bool CancelHomeEntryOnInput(HomeMotionState& state, const TitleBarGeometry* title = nullptr,
+		const ShellGeometry* shell = nullptr);
 	// Hide 的重置由唯一渲染线程在排布前消费；同帧 Hide→Show 也不会漏掉。
 	bool ConsumeSettingHomeReset(std::uint64_t resetSerial, std::uint64_t& consumed,
 		NavigationDestination& destination, NavigationState& navigation, HomeMotionState& motion);
@@ -485,7 +484,8 @@ namespace Inkeys::UI::Setting::Design
 	// 按当前语言的实际标签宽度更新展开侧栏与折叠浮层宽度；须在推进导航动画和解析外壳几何之前调用。
 	void UpdateNavigationOpenWidth(NavigationState& state, ImFont* regular, ImFont* strong);
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
-		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false, bool detailPage = false);
+		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false, bool detailPage = false,
+		const HomeMotionState* entry = nullptr);
 	// >=0 是 PageId；-1 无事件，-2 社区，-3 重启，-4 退出。
 	int RenderNavigationPane(const ShellGeometry& geometry,
 		NavigationState& state, int selectedPage);

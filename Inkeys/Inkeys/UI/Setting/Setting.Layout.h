@@ -60,12 +60,11 @@ namespace Inkeys::UI::Setting
 		float height = 0.0F;
 		bool versionVisible = false;
 
-		[[nodiscard]] bool HitsClientControl(float x, float y, bool optionalChromeVisible) const noexcept
+		[[nodiscard]] bool HitsClientControl(float x, float y) const noexcept
 		{
-			// 开屏只隐藏右侧业务按钮，搜索框从首帧起就接收客户区输入。
-			return search.Contains(x, y) || (optionalChromeVisible
-				&& (themeToggle.Contains(x, y) || feedback.Contains(x, y) || debug.Contains(x, y)
-					|| (versionVisible && version.Contains(x, y))));
+			// 开屏期间仍留在客户区，由控件屏蔽输入，避免点击变成拖窗或双击最大化。
+			return search.Contains(x, y) || themeToggle.Contains(x, y) || feedback.Contains(x, y)
+				|| debug.Contains(x, y) || (versionVisible && version.Contains(x, y));
 		}
 	};
 

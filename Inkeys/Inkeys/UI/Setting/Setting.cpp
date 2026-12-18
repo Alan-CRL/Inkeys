@@ -153,7 +153,6 @@ namespace
 	atomic<bool> settingInitialized = false;
 	atomic<bool> settingSessionShouldStop = false;
 	atomic<bool> settingWindowActive = true;
-	atomic<bool> settingOptionalChromeVisible = false; // 与 HWND hit-test 共享本帧开屏可见性。
 	Inkeys::UI::Setting::BackdropMode settingPaletteBackdropMode =
 		Inkeys::UI::Setting::BackdropMode::Solid; // 仅渲染线程：与已应用的 palette 同批冻结。
 	atomic<Inkeys::UI::Setting::BackdropMode> settingBackdropMode =
@@ -963,7 +962,7 @@ namespace
 		if (geometry.close.Contains(x, y)) return HTCLOSE;
 		if (geometry.maximize.Contains(x, y)) return HTMAXBUTTON;
 		if (geometry.minimize.Contains(x, y)) return HTMINBUTTON;
-		if (geometry.HitsClientControl(x, y, settingOptionalChromeVisible.load(memory_order_acquire)))
+		if (geometry.HitsClientControl(x, y))
 			return HTCLIENT;
 		if (geometry.icon.Contains(x, y)) return HTSYSMENU;
 
@@ -3757,15 +3756,7 @@ SettingSessionCoroutine RunSettingSession()
 					openNavigation.fadeOnly && (openNavigation.target==Inkeys::UI::Setting::SettingOpenTarget::SoftwareVersion
 						? destination.page==Design::PageId::Version
 						: destination.page==Design::PageId::Draw && drawingSubpage==Design::DrawingSubpage::SpeedEraser));
-				const bool entryInputBlock=Design::CancelHomeEntryOnInput(homeMotion);
-				const bool optionalChromeVisible = !entryInputBlock && Design::HomeEntryChromeVisible(homeMotion);
-				{
-					lock_guard stateLock(settingStateMutex);
-					// Hide→Show 可发生在旧帧绘制中，旧会话不能覆盖新开屏的命中屏障。
-					if (settingSessionState.IsVisible() && settingSessionState.ShowSerial() == showSerial
-						&& settingSessionState.HideSerial() == hideSerial)
-						settingOptionalChromeVisible.store(optionalChromeVisible, memory_order_release);
-				}
+				bool entryInputBlock = false;
 
 				// TitleBar 与三个 caption buttons 始终由 Inkeys 自绘；DWM 只做
 				// 可选的外框/阴影/圆角增强，因此 Win7 关闭 Aero 时也不会退回
@@ -3783,6 +3774,8 @@ SettingSessionCoroutine RunSettingSession()
 					ImFluent::PopFont();
 					const auto titleBarGeometry = ResolveSettingTitleBarGeometry(
 						setting_window, titleTextWidth, versionTextWidth);
+					entryInputBlock = Design::CancelHomeEntryOnInput(homeMotion, &titleBarGeometry, &shellGeometry);
+					const bool blockTitleInput = entryInputBlock || Design::HomeEntryBlocksTitle(homeMotion);
 					if (ImFluent::BeginTitleBar(nullptr, titleBarGeometry.height))
 					{
 						const ImVec2 origin = ImGui::GetWindowPos();
@@ -3820,17 +3813,18 @@ SettingSessionCoroutine RunSettingSession()
 								titleColor, titleText.c_str(), nullptr, 0.0F, &titleClip);
 						ImFluent::PopFont();
 
-						// 搜索框始终画在标题栏遮罩之上，取消开屏的首次点击或 Ctrl+F 也能直接聚焦。
+						// 五个业务控件从首帧绘制，动画结束前及取消帧禁止悬停、激活和快捷键。
+						ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0F);
+						ImGui::BeginDisabled(blockTitleInput);
 						if (titleBarGeometry.search.Width() > 0.0F)
 						{
 							const auto bounds = ToImRect(titleBarGeometry.search, origin);
 							ImGui::SetCursorScreenPos(bounds.Min);
 							ImGui::SetNextItemWidth(bounds.GetWidth());
-							const bool focus = active && !ImGui::GetTopMostPopupModal()
+							const bool focus = !blockTitleInput && active && !ImGui::GetTopMostPopupModal()
 								&& ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F, ImGuiInputFlags_RouteGlobal);
 							search.conditions.edgeLighting = Experimental.Inkeys3.EdgeLightingEnable;
 							search.conditions.animation = Experimental.Inkeys3.AnimationEnable;
-							search.conditions.debug = Experimental.Inkeys3.DebugMode;
 							search.conditions.statusIndicator = Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator.Enable;
 							search.conditions.startupPreview = Experimental.Inkeys3.StartupPreviewPreferenceState.ConfiguredEnabled();
 							Design::BindTextFonts(ImFontDesignMain, ImFontDesignStrong);
@@ -3861,8 +3855,6 @@ SettingSessionCoroutine RunSettingSession()
 							Design::BindTextFonts(ImFontMain, ImFontStrong);
 						}
 
-						// 取消帧仍阻止按下穿透到刚显露的按钮。
-						if (optionalChromeVisible)
 						{
 							if (titleBarGeometry.versionVisible)
 							{
@@ -3926,6 +3918,8 @@ SettingSessionCoroutine RunSettingSession()
 							if (Design::RenderDebugButton(titleBarGeometry.debug, destination.page == Design::PageId::Debug,
 								navigationState, active ? 1.0F : 0.55F)) navigateTo({ Design::PageId::Debug });
 						}
+						ImGui::EndDisabled();
+						ImGui::PopStyleVar();
 
 						ImFluent::PushFont(ImFluentTextStyle_Body);
 						RenderSettingCaptionButton(drawList, setting_window, origin,
@@ -6656,8 +6650,8 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					if (Design::ConditionalBlock block{"##debug-frame-rate-visibility", Experimental.Inkeys3.DebugMode}; block)
 					{
-						if (Design::ToggleRow(SettingRows::ExperimentalFrameRate.id, IA(SettingRows::ExperimentalFrameRate.title).c_str(),
-								IA(SettingRows::ExperimentalFrameRate.description).c_str(), "\ue9e0", Experimental.Inkeys3.ShowFrameRate))
+						if (Design::ToggleRow("##experimental-frame-rate", IA(I18nKey.SettingsUI.DebugSoftware.FrameRate.N).c_str(),
+								IA(I18nKey.SettingsUI.DebugSoftware.FrameRate.E).c_str(), "\ue9e0", Experimental.Inkeys3.ShowFrameRate))
 						{
 							Inkeys::config.Experimental.Inkeys3.UI3.Debug.ShowFrameRate = Experimental.Inkeys3.ShowFrameRate;
 							Inkeys::UI::Bar::SetDebugOptions(Experimental.Inkeys3.DebugMode, Experimental.Inkeys3.ShowFrameRate);
@@ -6665,8 +6659,8 @@ SettingSessionCoroutine RunSettingSession()
 						}
 					}
 					bool delayWaiting = Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations;
-					if (Design::ToggleRow(SettingRows::DebugDelayWaiting.id, IA(SettingRows::DebugDelayWaiting.title).c_str(),
-						IA(SettingRows::DebugDelayWaiting.description).c_str(), "\ue9e0", delayWaiting))
+					if (Design::ToggleRow("##debug-delay-waiting", IA(I18nKey.SettingsUI.DebugSoftware.DelayWaiting.N).c_str(),
+						IA(I18nKey.SettingsUI.DebugSoftware.DelayWaiting.E).c_str(), "\ue9e0", delayWaiting))
 					{
 						Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations = delayWaiting;
 						QueueConfigWrite();
@@ -6683,8 +6677,8 @@ SettingSessionCoroutine RunSettingSession()
 						// 性能看板预览：只替换性能页看板的显示数据，不影响记录与统计；不写配置，重启恢复“默认”。
 						auto& preview = Design::PerformanceDashboardPreviewSelection();
 						int previewIndex = static_cast<int>(preview);
-						if (Design::ComboRow(SettingRows::DebugPerfDashboardPreview.id, IA(SettingRows::DebugPerfDashboardPreview.title).c_str(),
-							IA(SettingRows::DebugPerfDashboardPreview.description).c_str(), "\ue9e0", previewIndex,
+						if (Design::ComboRow("##debug-perf-dashboard-preview", IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.N).c_str(),
+							IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.E).c_str(), "\ue9e0", previewIndex,
 							{ IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Off), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Empty),
 							  IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Ample), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Moderate),
 							  IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Tight), IA(I18nKey.SettingsUI.DebugSoftware.PerformancePreview.Overloaded),
@@ -6694,9 +6688,9 @@ SettingSessionCoroutine RunSettingSession()
 					}
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.Section).c_str());
 					// 只发布调试命令；条目和动画由主栏渲染线程独占，计数读取其原子快照。
-					const int statusAction = Design::ButtonGroupRow(SettingRows::StatusIndicatorDebug.id,
-						IA(SettingRows::StatusIndicatorDebug.title).c_str(),
-						IA(SettingRows::StatusIndicatorDebug.description).c_str(), "\uf4a3", {
+					const int statusAction = Design::ButtonGroupRow("##status-indicator-debug",
+						IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.N).c_str(),
+						IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.E).c_str(), "\uf4a3", {
 							{ "add", IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.Add), false,
 								Inkeys::UI::Bar::StatusIndicatorCount() >= 25 },
 							{ "remove", IA(I18nKey.SettingsUI.DebugSoftware.StatusIndicator.Remove), false,
@@ -6705,9 +6699,9 @@ SettingSessionCoroutine RunSettingSession()
 					else if (statusAction == 1) Inkeys::UI::Bar::DebugRemoveStatusIndicator();
 					// 崩溃恢复测试：按当前“崩溃处理方式”处理，验证自动重启与墨迹恢复；确认框在业务 worker 上弹出。
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.Section).c_str());
-					const int crashTestAction = Design::ButtonGroupRow(SettingRows::CrashRecoveryTest.id,
-						IA(SettingRows::CrashRecoveryTest.title).c_str(),
-						IA(SettingRows::CrashRecoveryTest.description).c_str(), "\uf869", {
+					const int crashTestAction = Design::ButtonGroupRow("##crash-recovery-test",
+						IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.N).c_str(),
+						IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.E).c_str(), "\uf869", {
 							{ "wild-pointer", IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.WildPointer), false, false },
 							{ "draw3-fatal", IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.Draw3Fatal), false, false },
 							{ "ui-hang", IA(I18nKey.SettingsUI.DebugSoftware.CrashTest.UiHang), false, false } });
@@ -6737,32 +6731,32 @@ SettingSessionCoroutine RunSettingSession()
 							QueueConfigWrite();
 						}
 					};
-					consoleToggle(SettingRows::ConsoleTouchArea.id, IA(SettingRows::ConsoleTouchArea.title).c_str(),
-						IA(SettingRows::ConsoleTouchArea.description).c_str(),
+					consoleToggle("##console-touch-area", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.TouchArea.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.TouchArea.E).c_str(),
 						Experimental.Inkeys3.TouchAreaConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.TouchArea);
-					consoleToggle(SettingRows::ConsolePptCom.id, IA(SettingRows::ConsolePptCom.title).c_str(),
-						IA(SettingRows::ConsolePptCom.description).c_str(),
+					consoleToggle("##console-ppt-com", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.PptCOM.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.PptCOM.E).c_str(),
 						Experimental.Inkeys3.PptCOMConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.PptCOM);
-					consoleToggle(SettingRows::ConsoleDraw3.id, IA(SettingRows::ConsoleDraw3.title).c_str(),
-						IA(SettingRows::ConsoleDraw3.description).c_str(),
+					consoleToggle("##console-draw3", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Draw3.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Draw3.E).c_str(),
 						Experimental.Inkeys3.Draw3ConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.Draw3);
-					consoleToggle(SettingRows::ConsoleShapeRecognition.id, IA(SettingRows::ConsoleShapeRecognition.title).c_str(),
-						IA(SettingRows::ConsoleShapeRecognition.description).c_str(),
+					consoleToggle("##console-shape-recognition", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.ShapeRecognition.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.ShapeRecognition.E).c_str(),
 						Experimental.Inkeys3.ShapeRecognitionConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.ShapeRecognition);
-					consoleToggle(SettingRows::测试触控反馈.id, IA(SettingRows::测试触控反馈.title).c_str(),
-						IA(SettingRows::测试触控反馈.description).c_str(),
+					consoleToggle("测试触控反馈", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Haptics.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Haptics.E).c_str(),
 						Experimental.Inkeys3.HapticsConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.Haptics);
-					consoleToggle(SettingRows::ConsoleCursor.id, IA(SettingRows::ConsoleCursor.title).c_str(),
-						IA(SettingRows::ConsoleCursor.description).c_str(),
+					consoleToggle("##console-cursor", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Cursor.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.Cursor.E).c_str(),
 						Experimental.Inkeys3.CursorConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.Cursor);
-					consoleToggle(SettingRows::ConsoleCanvasPan.id, IA(SettingRows::ConsoleCanvasPan.title).c_str(),
-						IA(SettingRows::ConsoleCanvasPan.description).c_str(),
+					consoleToggle("##console-canvas-pan", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.CanvasPan.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.CanvasPan.E).c_str(),
 						Experimental.Inkeys3.CanvasPanConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.CanvasPan);
-					consoleToggle(SettingRows::ConsoleContactArea.id, IA(SettingRows::ConsoleContactArea.title).c_str(),
-						IA(SettingRows::ConsoleContactArea.description).c_str(),
+					consoleToggle("##console-contact-area", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.ContactArea.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.ContactArea.E).c_str(),
 						Experimental.Inkeys3.ContactAreaConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.ContactArea);
-					consoleToggle(SettingRows::ConsoleInputTrace.id, IA(SettingRows::ConsoleInputTrace.title).c_str(),
-						IA(SettingRows::ConsoleInputTrace.description).c_str(),
+					consoleToggle("##console-input-trace", IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.InputTrace.N).c_str(),
+						IA(I18nKey.SettingsUI.Experimental.ConsoleOutput.InputTrace.E).c_str(),
 						Experimental.Inkeys3.InputTraceConsoleOutput, Inkeys::config.Experimental.Inkeys3.ConsoleOutput.InputTrace);
 					const auto displaySnapshot = Inkeys::Display::GetSnapshot();
 					Design::SectionHeader(IA(I18nKey.SettingsUI.DebugSoftware.CanvasInformation).c_str());
@@ -6920,6 +6914,8 @@ SettingSessionCoroutine RunSettingSession()
 					settingTab = requestedTab; destination = requestedDestination;
 					settingPlugInTab = requestedPlugin; drawingSubpage = requestedDrawing;
 				}
+				}
+				Design::RenderHomeEntryOverlay(homeMotion);
 				Inkeys::UI::Setting::Design::BindTextFonts(ImFontDesignMain, ImFontDesignStrong);
 				ImFluent::PushFont(ImFluentTextStyle_Body);
 				synchronizeDestination();
@@ -6942,7 +6938,7 @@ SettingSessionCoroutine RunSettingSession()
 					}
 				}
 				const auto navigationAction = Design::RenderNavigationPane(navigationGeometry, navigationState, destination,
-					transparentBackdrop, detailPage);
+					transparentBackdrop, detailPage, &homeMotion);
 				Design::SetRowLocator(nullptr);
 				ImGui::EndDisabled();
 				ImGui::PopStyleVar();
@@ -6961,8 +6957,6 @@ SettingSessionCoroutine RunSettingSession()
 				{ commitGeneralSliders(); Inkeys::UI::Setting::Hide(); RestartProgram(); }
 				else if (navigationAction.kind == Design::NavigationActionKind::Exit)
 				{ commitGeneralSliders(); Inkeys::UI::Setting::Hide(); CloseProgram(); }
-				}
-				Design::RenderHomeEntryOverlay(homeMotion);
 				if (entryTitleDraw)
 				{
 					// 与遮罩同帧同色：未播放时 alpha 为 0，整块占位不可见。
@@ -7456,8 +7450,6 @@ namespace
 		if (!settingInitialized.load(memory_order_acquire)) return;
 		{
 			lock_guard stateLock(settingStateMutex);
-			if (!settingSessionState.IsVisible())
-				settingOptionalChromeVisible.store(false, memory_order_release);
 			settingSessionState.RequestShow(target);
 			// 在同一把锁下发布意图并入队，避免跨线程的 Show/Hide 颠倒原生执行顺序。
 			settingBusinessQueue.Enqueue({ .kind = SettingBusinessKind::ShowWindow,

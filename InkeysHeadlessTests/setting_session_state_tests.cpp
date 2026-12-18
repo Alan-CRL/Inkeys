@@ -237,7 +237,7 @@ namespace
 			const int searchY = static_cast<int>(std::ceil(title.search.top));
 			for (const int y : { searchY - 1, searchY })
 				if (!Expect(HitTestWindowFrame(outer, client, client.left + searchX, client.top + y,
-					false, framePixels, title.HitsClientControl(static_cast<float>(searchX), static_cast<float>(y), false))
+					false, framePixels, title.HitsClientControl(static_cast<float>(searchX), static_cast<float>(y)))
 					== (y == searchY ? WindowFrameHit::Client : WindowFrameHit::Top),
 					"search protects its top edge without stealing the resize grip above it")) ++failures;
 			for (int x = client.right - 32; x < client.right; ++x)
@@ -394,15 +394,13 @@ namespace
 					&& !search.Contains(search.right, search.top) && !search.Contains(search.left - 1, search.top)
 					&& bar.drag.Contains(search.left - 1, search.top) && bar.drag.Contains(search.right, search.top),
 					"search uses half-open client bounds with draggable space on both sides")) ++failures;
-				for (const bool visible : { false, true })
-					if (!Expect(bar.HitsClientControl(search.left, search.top, visible)
-						&& !bar.HitsClientControl(search.left - 1, search.top, visible)
-						&& !bar.HitsClientControl(search.right, search.top, visible),
-						"opening and settled search share client bounds and keep both drag gaps")) ++failures;
+				if (!Expect(bar.HitsClientControl(search.left, search.top)
+					&& !bar.HitsClientControl(search.left - 1, search.top)
+					&& !bar.HitsClientControl(search.right, search.top),
+					"search keeps its client bounds and both drag gaps throughout opening")) ++failures;
 				for (const auto& button : { bar.version, bar.themeToggle, bar.feedback, bar.debug })
-					if (!Expect(!bar.HitsClientControl(button.left, button.top, false)
-						&& bar.HitsClientControl(button.left, button.top, true) == (button.Width() > 0),
-						"hidden optional controls only become interactive after the mask and input barrier clear")) ++failures;
+					if (!Expect(bar.HitsClientControl(button.left, button.top) == (button.Width() > 0),
+						"visible title controls never turn into caption drag targets during opening")) ++failures;
 				for (const auto& button : { bar.minimize, bar.maximize, bar.close })
 					if (!Expect(button.Width() == 46 * scale && button.Contains(button.left, 0)
 						&& button.Contains(button.right - 1, 40 * scale - 1) && !button.Contains(button.left, 40 * scale),
@@ -707,14 +705,16 @@ namespace
 			"production uses the tested idempotent transaction and a palette-coherent frame snapshot")) ++failures;
 		const auto configure = setting.find("Design::ConfigureHomeMotion(homeMotion,destination.page==Design::PageId::Home");
 		const auto title = setting.find("if (ImFluent::BeginTitleBar(", configure);
-		const auto search = setting.find("search.Draw(focus)", title);
-		const auto optional = setting.find("if (optionalChromeVisible)", title);
-		const auto version = setting.find("if (titleBarGeometry.versionVisible)", optional);
-		const auto caption = setting.find("RenderSettingCaptionButton(drawList", version);
-		if (!Expect(configure < title && title < search && search < optional && optional < version && version < caption
-			&& contains("!entryInputBlock && Design::HomeEntryChromeVisible(homeMotion)")
-			&& contains("geometry.HitsClientControl(x, y, settingOptionalChromeVisible.load(memory_order_acquire))"),
-			"search precedes the opening gate shared by optional titlebar actions and native hit testing")) ++failures;
+		const auto block = setting.find("ImGui::BeginDisabled(blockTitleInput)", title);
+		const auto search = setting.find("search.Draw(focus)", block);
+		const auto version = setting.find("if (titleBarGeometry.versionVisible)", search);
+		const auto debug = setting.find("Design::RenderDebugButton(", version);
+		const auto resume = setting.find("ImGui::EndDisabled()", block);
+		const auto caption = setting.find("RenderSettingCaptionButton(drawList", debug);
+		if (!Expect(configure < title && title < block && block < search && search < version && version < debug
+			&& debug < resume && resume < caption && contains("entryInputBlock || Design::HomeEntryBlocksTitle(homeMotion)")
+			&& contains("geometry.HitsClientControl(x, y)"),
+			"opening disables search and title actions together but keeps the window buttons available")) ++failures;
 		return failures;
 	}
 

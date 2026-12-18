@@ -554,14 +554,43 @@ namespace Inkeys::UI::Setting::Design
 		draw->PopClipRect();
 	}
 
-	bool CancelHomeEntryOnInput(HomeMotionState& state)
+	bool CancelHomeEntryOnInput(HomeMotionState& state, const TitleBarGeometry* title, const ShellGeometry* shell)
 	{
-		if (!state.EntryActive() && state.entry!=HomeMotionState::Entry::Pending) return false;
+		if (!HomeEntryBlocksTitle(state)) return false;
 		const auto& io=ImGui::GetIO();
-		bool cancel=ImGui::IsAnyMouseDown() || io.MouseWheel!=0 || io.MouseWheelH!=0 || io.InputQueueCharacters.Size>0;
-		// Show 前已按住的导航键也要收束，不能等重复事件在覆盖层下改变焦点。
-		for (int key=ImGuiKey_NamedKey_BEGIN;key<ImGuiKey_NamedKey_END;++key)
-			cancel|=ImGui::IsKeyDown(static_cast<ImGuiKey>(key));
+		// 按下位置决定整次手势的归属，按住后移出标题栏或底部按钮也不打断开屏。
+		const auto protectedPoint = [&](ImVec2 point) {
+			const auto origin = ImGui::GetMainViewport()->Pos;
+			point.x -= origin.x; point.y -= origin.y;
+			if (title && title->HitsClientControl(point.x, point.y)) return true;
+			if (!shell) return false;
+			const auto& pane = shell->pane;
+			const auto sections = ResolveNavigationPaneGeometry(pane.Width(), pane.Height(), ImFluent::GetStyle().NavItemHeight);
+			// pane 与 footer 是两层 child，原点按 ImGui 的窗口规则分别取整。
+			point.x -= ImTrunc(Pixels(pane.left));
+			point.y -= ImTrunc(Pixels(pane.top)) + ImTrunc(Pixels(sections.footer.top));
+			for (int index : { 2, 3 })
+			{
+				const auto& row = sections.footerItems[index];
+				const float top = Pixels(row.top - sections.footer.top);
+				if (point.x >= Pixels(row.left) && point.x < ImTrunc(Pixels(pane.Width())) - Pixels(row.left)
+					&& point.y >= top && point.y < top + Pixels(row.Height())) return true;
+			}
+			return false;
+		};
+		bool cancel = false;
+		// Win32 还可能把 Ctrl+F 单独作为 WM_CHAR 的 ACK 控制字符送到下一帧。
+		for (const auto character : io.InputQueueCharacters)
+			cancel |= character != 0x06;
+		for (int button=0; button<ImGuiMouseButton_COUNT; ++button)
+			if (io.MouseDown[button] && !protectedPoint(io.MouseClickedPos[button])) cancel=true;
+		if ((io.MouseWheel!=0 || io.MouseWheelH!=0) && !protectedPoint(io.MousePos)) cancel=true;
+		// 鼠标也会映射为命名键，不能重复处理。Ctrl+F 在开屏期间既不聚焦也不跳过动画。
+		if (io.KeyCtrl && ImGui::IsKeyDown(ImGuiKey_F))
+			ImGui::SetKeyOwner(ImGuiKey_F, ImGuiKeyOwner_Any, ImGuiInputFlags_LockUntilRelease);
+		for (int key=ImGuiKey_NamedKey_BEGIN; key<ImGuiKey_MouseLeft; ++key)
+			if (key!=ImGuiKey_LeftCtrl && key!=ImGuiKey_RightCtrl)
+				cancel|=ImGui::IsKeyDown(static_cast<ImGuiKey>(key));
 		if (cancel) FinishHomeEntry(state);
 		// 返回本帧屏障：即使取消也不能把同一个按下穿透为链接/导航点击。
 		return cancel;
