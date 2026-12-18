@@ -2347,6 +2347,8 @@ std::shared_ptr<const BarUISetClass::ExternalHits> BarUISetClass::CaptureExterna
 	auto hits = std::make_shared<ExternalHits>();
 	hits->version = version;
 	hits->layoutGeneration = layoutGeneration;
+	hits->navigation = navigationFrame;
+	hits->navigation.layout = layoutGeneration;
 	hits->clip = clip;
 	hits->zoom = zoom;
 	hits->horizontal = horizontal;
@@ -2896,6 +2898,7 @@ void BarUISetClass::PublishPresentedButtonHits()
 {
 	std::lock_guard lock(presentedButtonHitsMutex_);
 	std::swap(presentedInstanceHits_, candidateInstanceHits_);
+	presentedNavigation_ = navigationFrame;
 	presentedButtonHits_.swap(candidateButtonHits_);presentedVisualHits_.swap(candidateVisualHits_);
 	for (Panel* panel : {&mainPanel, &morePanel, &colorPickerPanel, &annotationTooltipPanel,
 		&overflowTooltipPanel, &bottomDockIndicatorPanel, &drawAttributePanel}) panel->CommitPresented();

@@ -736,6 +736,19 @@ namespace
 			CursorModel::CursorStyle::HighlightDot, cursor.HighlightDotFillOpacity.load());
 		state.widthDip = GetPenWidthMetrics(stateMode).resolvedWidthDip;
 		state.colorRgba = ColorRefToRgba(GetPenColor(stateMode));
+		// 同一模式锁内投影各笔型，临时使用不写回当前工具或最近普通笔型。
+		namespace Width = Inkeys::Business::PenWidth;
+		const auto penStyle = [&](const auto& slot, Width::Family family)
+		{
+			return CursorModel::Bridge::PenStyle{ ColorRefToRgba(slot.color),
+				Width::Resolve(slot.widthSelection, family, state.penWidthContext).resolvedWidthDip };
+		};
+		state.temporaryPens.recent = stateMode.Pen.ModeSelect == PenModeSelectEnum::IdtPenHighlighter1
+			? Tool::Highlighter : stateMode.Pen.ModeSelect == PenModeSelectEnum::IdtPenHardPen
+			? Tool::HardPen : Tool::Pen;
+		state.temporaryPens.brush = penStyle(stateMode.Pen.Brush1, Width::Family::Brush);
+		state.temporaryPens.highlighter = penStyle(stateMode.Pen.Highlighter1, Width::Family::Highlighter);
+		state.temporaryPens.laser = penStyle(stateMode.Pen.Laser, Width::Family::Laser);
 		state.shapeTool = GetShapeToolSpec(stateMode);
 		state.shapeStyle = GetShapeStyle(stateMode);
 		state.whiteboardStyle = whiteboardStyleToken;

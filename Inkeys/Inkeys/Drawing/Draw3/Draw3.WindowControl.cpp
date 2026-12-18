@@ -2228,12 +2228,13 @@ namespace Inkeys::Drawing::Draw3
 		uint32_t colorRgba, double widthDip,
 		const Inkeys::Business::PenWidth::Context& context,
 		const draw3::shapes::ToolSpec& shapeTool,
-		const draw3::shapes::ShapeStyle& shapeStyle) noexcept
+		const draw3::shapes::ShapeStyle& shapeStyle,
+		const Bridge::TemporaryPenStyles& temporaryPens) noexcept
 	{
 		if (!Inkeys::Business::PenWidth::IsValidDip(widthDip)) widthDip = 3.0f;
 		{
 			std::scoped_lock lock(productVisualStyleMutex_);
-			productVisualStyle_ = { colorRgba, widthDip, context, shapeTool, shapeStyle };
+			productVisualStyle_ = { colorRgba, widthDip, context, shapeTool, shapeStyle, temporaryPens };
 		}
 		RequestDrawingCursorRender();
 		RequestControlWake();

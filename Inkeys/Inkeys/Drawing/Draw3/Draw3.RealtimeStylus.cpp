@@ -19,6 +19,8 @@
 #include <vector>
 #include "Draw3.SpeedEraser.h"
 #include "Draw3.RtsStartup.h"
+#include "Draw3.PenButtons.h"
+#include "../../Input/ShortcutBindings.h"
 #include "../../Helper/FailedCleanupDeadline.h"
 #include <windows.h>
 #include <RTSCOM.h>
@@ -85,6 +87,7 @@ namespace Inkeys::Drawing::Draw3
 			static_cast<RealTimeStylusDataInterest>(
 				RTSDI_RealTimeStylusEnabled | RTSDI_RealTimeStylusDisabled |
 				RTSDI_StylusInRange | RTSDI_StylusOutOfRange | RTSDI_InAirPackets |
+				RTSDI_StylusButtonDown | RTSDI_StylusButtonUp |
 				RTSDI_StylusDown | RTSDI_Packets | RTSDI_StylusUp |
 				RTSDI_TabletAdded | RTSDI_TabletRemoved | RTSDI_UpdateMapping | RTSDI_Error);
 		struct PacketPropertyMetadata
@@ -1163,6 +1166,7 @@ namespace Inkeys::Drawing::Draw3
 			void ClosePenFeedbackContacts() noexcept
 			{
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
+				ResetButtons();
 				CancelPenFeedbackContacts();
 			}
 
@@ -1259,7 +1263,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			HRESULT STDMETHODCALLTYPE StylusInRange(IRealTimeStylus* source,
-				TABLET_CONTEXT_ID contextId, STYLUS_ID) override
+				TABLET_CONTEXT_ID contextId, STYLUS_ID cursorId) override
 			{
 				RtsStartup::CallbackGate::Lease callback(callbackGate_);
 				if (!callback) return S_OK;
@@ -1267,7 +1271,9 @@ namespace Inkeys::Drawing::Draw3
 				{
 					RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
 					// InRange 不含倒转信息；等待首个 InAir/Pointer 包决定普通笔或笔尾。
-					EnsureContextDecoder(source, contextId, nullptr);
+					const auto* decoder = EnsureContextDecoder(source, contextId, nullptr);
+					if (decoder && decoder->deviceType == InputDeviceType::Pen)
+						DiscoverButtons(source, cursorId);
 				}
 				return S_OK;
 			}
@@ -1281,6 +1287,8 @@ namespace Inkeys::Drawing::Draw3
 					nullptr, nullptr, true, false);
 #endif
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
+				const std::uint32_t cursor = cursorId;
+				buttons_.Release(Inkeys::Input::Bindings::PenButton, &cursor);
 				const auto* binding = activeBindings_.Find(contextId, cursorId);
 				NotifyPenFeedback(binding, PenFeedbackPhase::Cancelled);
 				PublishDefaultPenCursor(binding ? binding->penFeedbackToken : 0);
@@ -1504,14 +1512,14 @@ namespace Inkeys::Drawing::Draw3
 				return S_OK;
 			}
 
-			HRESULT STDMETHODCALLTYPE StylusButtonDown(IRealTimeStylus*, STYLUS_ID, const GUID*, POINT*) override
+			HRESULT STDMETHODCALLTYPE StylusButtonDown(IRealTimeStylus* source, STYLUS_ID cursorId, const GUID* id, POINT*) override
 			{
-				return S_OK;
+				return HandleButton(source, cursorId, id, true);
 			}
 
-			HRESULT STDMETHODCALLTYPE StylusButtonUp(IRealTimeStylus*, STYLUS_ID, const GUID*, POINT*) override
+			HRESULT STDMETHODCALLTYPE StylusButtonUp(IRealTimeStylus* source, STYLUS_ID cursorId, const GUID* id, POINT*) override
 			{
-				return S_OK;
+				return HandleButton(source, cursorId, id, false);
 			}
 
 			HRESULT STDMETHODCALLTYPE InAirPackets(IRealTimeStylus*,
@@ -1682,6 +1690,7 @@ namespace Inkeys::Drawing::Draw3
 				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
 				PublishDefaultPenCursor();
 				// Error 只终止当前 contact；已发布 decoder lifecycle 仍可继续解码后续输入。
+				ResetButtons();
 				ResetActiveContactState(true, "rts-error");
 				return S_OK;
 			}
@@ -1889,6 +1898,7 @@ namespace Inkeys::Drawing::Draw3
 
 			void ResetDecoderLifecycleState(bool closeProducerContacts, const char* reason) noexcept
 			{
+				ResetButtons();
 				ResetActiveContactState(closeProducerContacts, reason);
 				decoderCache_.Reset();
 			}
@@ -2047,6 +2057,101 @@ namespace Inkeys::Drawing::Draw3
 			}
 
 			RtsStartup::CallbackGate callbackGate_;
+			struct ButtonCursor
+			{
+				STYLUS_ID id = 0;
+				bool known = false;
+				PenButtons::Layout layout;
+			};
+			std::array<ButtonCursor, 16> buttonCursors_{};
+			PenButtons::State buttons_;
+			bool buttonsAvailable_ = false;
+
+			void ResetButtons() noexcept
+			{
+				buttons_.Release(Inkeys::Input::Bindings::PenButton);
+				buttonCursors_ = {};
+				if (buttonsAvailable_) Inkeys::Input::Bindings::PenAvailable(false);
+				buttonsAvailable_ = false;
+			}
+
+			void ReportButtons() noexcept
+			{
+				if (!buttonsAvailable_) Inkeys::Input::Bindings::PenAvailable(true);
+				buttonsAvailable_ = true;
+			}
+
+			const PenButtons::Layout* DiscoverButtons(IRealTimeStylus* source, STYLUS_ID cursorId) noexcept
+			{
+				// 只在产品画布低频入范围/按钮回调枚举，测量实例和启动试探不发布快捷键。
+				if (!drawingCursorSink_ || !contactPublication_.CaptureDown() || !source) return nullptr;
+				ButtonCursor* vacant = nullptr;
+				for (auto& cursor : buttonCursors_)
+				{
+					if (cursor.known && cursor.id == cursorId) return &cursor.layout;
+					if (!cursor.known && !vacant) vacant = &cursor;
+				}
+				if (!vacant) return nullptr;
+				Microsoft::WRL::ComPtr<IInkCursor> cursor;
+				Microsoft::WRL::ComPtr<IInkTablet> tablet;
+				Microsoft::WRL::ComPtr<IInkTablet2> tablet2;
+				TabletDeviceKind kind{};
+				if (FAILED(source->GetStylusForId(cursorId, &cursor)) || !cursor ||
+					FAILED(cursor->get_Tablet(&tablet)) || !tablet || FAILED(tablet.As(&tablet2)) ||
+					FAILED(tablet2->get_DeviceKind(&kind)) || kind != TDK_Pen) return nullptr;
+				Microsoft::WRL::ComPtr<IInkCursorButtons> buttons;
+				long count = 0;
+				if (SUCCEEDED(cursor->get_Buttons(&buttons)) && buttons && SUCCEEDED(buttons->get_Count(&count)))
+				{
+					for (long i = 0; i < count && i < 32; ++i)
+					{
+						VARIANT index{};
+						index.vt = VT_I4;
+						index.lVal = i;
+						Microsoft::WRL::ComPtr<IInkCursorButton> button;
+						if (FAILED(buttons->Item(index, &button)) || !button) continue;
+						BSTR value = nullptr;
+						GUID guid{};
+						if (SUCCEEDED(button->get_Id(&value)) && value)
+						{
+							// 兼容驱动返回的带/不带花括号的 GUID，避免将其他文本交给 COM 解析。
+							wchar_t formatted[39] = {};
+							const auto length = SysStringLen(value);
+							if (length == 36)
+							{
+								formatted[0] = L'{';
+								std::copy_n(value, 36, formatted + 1);
+								formatted[37] = L'}';
+							}
+							else if (length == 38 && value[0] == L'{' && value[37] == L'}')
+								std::copy_n(value, 38, formatted);
+							if (formatted[0] && SUCCEEDED(CLSIDFromString(formatted, &guid)))
+								vacant->layout.Add(guid);
+						}
+						SysFreeString(value);
+					}
+				}
+				vacant->id = cursorId;
+				vacant->known = true;
+				if (vacant->layout.count || vacant->layout.hasBarrel) ReportButtons();
+				return &vacant->layout;
+			}
+
+			HRESULT HandleButton(IRealTimeStylus* source, STYLUS_ID cursorId, const GUID* id, bool down) noexcept
+			{
+				RtsStartup::CallbackGate::Lease callback(callbackGate_);
+				if (!callback || !id || *id == PenButtons::tip || *id == PenButtons::secondaryTip) return S_OK;
+				RtsStateWriterGuard stateWriter(stateWriterMutex_, stateGate_);
+				if (!drawingCursorSink_ || !contactPublication_.CaptureDown() || !decoderCache_.LifecycleEnabled())
+					return S_OK;
+				// 标准笔杆 GUID 自身可以识别按键；部分驱动只能提供回调，不能枚举游标按钮。
+				const auto* layout = *id == PenButtons::barrel ? nullptr : DiscoverButtons(source, cursorId);
+				const auto key = *id == PenButtons::barrel ? 1u : layout ? layout->Key(*id) : 0u;
+				if (key && down) ReportButtons();
+				buttons_.Set(cursorId, key, down, Inkeys::Input::Bindings::PenButton);
+				return S_OK;
+			}
+
 			RtsStartup::ContactPublicationGate contactPublication_;
 			std::atomic<ULONG> referenceCount_ = 1;
 			ContactInputCoordinator& coordinator_;
@@ -2143,6 +2248,7 @@ namespace Inkeys::Drawing::Draw3
 		constexpr uint32_t expected =
 			RTSDI_RealTimeStylusEnabled | RTSDI_RealTimeStylusDisabled |
 			RTSDI_StylusInRange | RTSDI_StylusOutOfRange | RTSDI_InAirPackets |
+			RTSDI_StylusButtonDown | RTSDI_StylusButtonUp |
 			RTSDI_StylusDown | RTSDI_Packets | RTSDI_StylusUp |
 			RTSDI_TabletAdded | RTSDI_TabletRemoved | RTSDI_UpdateMapping | RTSDI_Error;
 		const uint32_t actual = static_cast<uint32_t>(kProductionRtsDataInterest);

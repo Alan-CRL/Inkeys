@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <iostream>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -11,6 +12,7 @@ namespace
 {
 	namespace K = Inkeys::Input::KeyboardShortcuts;
 	namespace T = K::Transport;
+	namespace B = Inkeys::Input::Bindings;
 	T::KeyEvent Key(unsigned key, bool down, bool injected = false)
 	{
 		T::KeyEvent event;
@@ -34,20 +36,43 @@ namespace
 	}
 	struct Fixture
 	{
-		T::Bridge bridge;
+		std::unique_ptr<T::Bridge> storage = std::make_unique<T::Bridge>();
+		T::Bridge& bridge = *storage;
+		T::Table table{ B::Defaults() };
 		K::RouteSnapshot route = Route();
 		std::uint32_t enabled = K::AllEnabled;
 		std::uint64_t config = 5, service = 9;
 		Fixture()
 		{
 			bridge.PublishRoute(route);
+			bridge.Changed(table.navigation, config);
 			// 直接调用生产启动校准入口；无窗口测试用已验证的全 Up 值模拟权限保护后的快照。
 			bridge.SeedInitialState({});
 		}
 		bool Send(unsigned key, bool down, bool injected = false)
 		{
 			return bridge.HandleKey(Key(key, down, injected), route.foreground, route.heartbeatTick,
-				enabled, config, service);
+				enabled, config, service, &table);
+		}
+		void Configure(const B::Config& next)
+		{
+			table = T::Table(next);
+			++config;
+			bridge.Changed(next.navigation, config);
+		}
+		void Pen(unsigned key, bool down)
+		{
+			bridge.HandlePen(key, down, route.foreground, route.heartbeatTick, config, service, table);
+		}
+		bool Mouse(unsigned key, bool down)
+		{
+			auto event = Key(key, down);
+			event.source = B::Source::Mouse;
+			return bridge.HandleKey(event, route.foreground, route.heartbeatTick, enabled, config, service, &table);
+		}
+		B::Held Held(std::uint8_t device)
+		{
+			return bridge.CurrentHold(device, route.heartbeatTick);
 		}
 		void Publish() { bridge.PublishRoute(route); }
 	};
@@ -60,6 +85,124 @@ int RunKeyboardShortcutInputTests()
 	{
 		if (!condition) { ++failures; std::cerr << "[KeyboardShortcutInput] FAIL " << description << '\n'; }
 	};
+	{
+		Fixture f;
+		K::Intent intent;
+		(void)f.Send(0xa2, true);
+		for (const unsigned key : { 'P', 'E' })
+		{
+			check(f.Send(key, true) && f.bridge.TryPop(intent) && intent.command == K::Command::Custom &&
+				intent.action == (key == 'P' ? B::Action::Pen : B::Action::Eraser) && intent.bindingId && !intent.global,
+				"default Ctrl P/E selects a specific tool");
+			check(f.Send(key, true) && !f.bridge.TryPop(intent) && f.Send(key, false), "tool repeat is consumed only");
+		}
+	}
+	{
+		Fixture f;
+		K::Intent intent;
+		(void)f.Send(0xa4, true);
+		check(f.bridge.AltVisible(100), "annotation Alt exposes navigation");
+		for (const unsigned key : { '4', '4', '0' })
+		{
+			check(f.Send(key, true) && f.bridge.TryPop(intent) && intent.action == B::Action::Navigate &&
+				intent.digit == key - '0' && !intent.global && !intent.bindingId, "Alt navigation preserves each independent digit");
+			check(f.Send(key, true) && !f.bridge.TryPop(intent) && f.Send(key, false), "Alt repeat cannot activate a button");
+		}
+		f.route.annotation = false;
+		f.Publish();
+		check(!f.bridge.AltVisible(100) && !f.Send('4', true) && !f.Send('4', false), "selection releases Alt navigation");
+		f.route.annotation = true;
+		f.Publish();
+		f.Configure({ false, { { 20, B::Action::Clear, {}, { B::Source::Keyboard, '4', 1 } } } });
+		check(!f.bridge.AltVisible(100) && f.Send('4', true) && f.bridge.TryPop(intent) &&
+			intent.command == K::Command::ClearOnly && intent.bindingId == 20, "custom Alt digit replaces disabled navigation");
+		check(f.Send('4', true) && !f.bridge.TryPop(intent), "clear only never repeats");
+	}
+	{
+		Fixture f;
+		K::Intent intent;
+		f.Configure({ true, {
+			{ 31, B::Action::ToggleEraser, {}, { B::Source::Pen, 0x12345678 } },
+			{ 32, B::Action::ClearOrSelect, {}, { B::Source::Mouse, 5 }, true, true },
+			{ 33, B::Action::ShapePreset, "cone", { B::Source::Keyboard, 'G', 2 }, true, true }
+		} });
+		f.Pen(0x12345678, true);
+		f.Pen(0x12345678, true);
+		check(f.bridge.TryPop(intent) && intent.bindingId == 31 && !f.bridge.TryPop(intent), "pen button toggles once");
+		f.Pen(0x12345678, false);
+		f.route.annotation = false;
+		f.Publish();
+		f.Pen(0x12345678, true);
+		check(!f.bridge.TryPop(intent), "annotation pen binding pauses outside annotation");
+		check(f.Mouse(5, true) && f.bridge.TryPop(intent) && intent.command == K::Command::Clear &&
+			intent.global && intent.bindingId == 32 && f.Mouse(5, false), "global mouse button supports selection");
+		check(!f.Mouse(2, true) && !f.Mouse(2, false), "right click reaches the canvas");
+		(void)f.Send(0xa2, true);
+		check(!f.Send('G', true) && !f.bridge.TryPop(intent), "registered keyboard shortcut has no hook fallback");
+		f.bridge.HandleHotkey(17, 100, f.enabled, f.config, f.service, f.table.Find({ B::Source::Keyboard, 'G', 2 }));
+		check(f.bridge.TryPop(intent) && intent.global && intent.action == B::Action::ShapePreset &&
+			intent.bindingId == 33, "registered action preserves stable binding ID");
+	}
+	{
+		Fixture f;
+		K::Intent intent;
+		B::Trigger trigger;
+		f.bridge.BeginCapture();
+		check(f.Send(0xa2, true) && f.Send('Z', true) && f.bridge.TakeCapture(trigger) &&
+			trigger == B::Trigger{ B::Source::Keyboard, 'Z', 2 }, "capture owns exact keyboard chord");
+		f.bridge.HandleHotkey(17, 100, f.enabled, 5, 9);
+		check(!f.bridge.TryPop(intent) && !f.bridge.TakeCapture(trigger), "capture suppresses local and registered actions");
+		f.bridge.EndCapture();
+		check(f.Send('Z', true) && f.Send('Z', false) && f.Send(0xa2, false) && !f.bridge.TryPop(intent),
+			"closing capture cannot leak a held key");
+		f.bridge.BeginCapture();
+		check(f.Mouse(6, true) && f.bridge.TakeCapture(trigger) && trigger == B::Trigger{ B::Source::Mouse, 6 },
+			"capture distinguishes mouse buttons");
+		f.Pen(2, true);
+		check(f.bridge.TakeCapture(trigger) && trigger == B::Trigger{ B::Source::Pen, 2 }, "native pen capture");
+		(void)f.Send(0x1b, true);
+		f.bridge.EndCapture();
+		f.bridge.BeginCapture();
+		check(!f.bridge.TakeCapture(trigger), "stale capture discarded");
+	}
+	{
+		Fixture f;
+		f.Configure({ true, {
+			{ 41, B::Action::HoldEraser, {}, { B::Source::Keyboard, 'B' }, true, false, B::Pen },
+			{ 42, B::Action::HoldPen, {}, { B::Source::Keyboard, 'B' }, true, false, B::Touch, B::PenKind::Hard },
+			{ 43, B::Action::HoldLaser, {}, { B::Source::Mouse, 6 }, true, false, B::Pen },
+			{ 44, B::Action::HoldPen, {}, { B::Source::Pen, 15 }, true, false, B::Pen }
+		} });
+		check(!f.Send('B', true, true) && !f.Held(B::Pen).active, "simulated key cannot start hold");
+		check(f.Send('B', true) && f.Held(B::Pen).active && f.Held(B::Pen).action == B::Action::HoldEraser &&
+			f.Held(B::Touch).pen == B::PenKind::Hard && !f.Held(B::Mouse).active, "same key routes by drawing device");
+		check(f.Mouse(6, true) && f.Send('B', true) && f.Held(B::Pen).action == B::Action::HoldLaser,
+			"repeat cannot overtake the newer mouse button");
+		f.Pen(15, true);
+		check(f.Held(B::Pen).action == B::Action::HoldPen && f.Held(B::Pen).pen == B::PenKind::Recent,
+			"native pen participates in shared press order");
+		f.bridge.DisconnectPen();
+		check(f.Held(B::Pen).action == B::Action::HoldLaser && f.Mouse(6, false) &&
+			f.Held(B::Pen).action == B::Action::HoldEraser, "disconnect and release restore previous eligible holds");
+		f.Configure({});
+		check(!f.Held(B::Pen).active && f.Send('B', false), "configuration cancels holds but owns the release");
+	}
+	{
+		Fixture f;
+		f.Configure({ true, { { 45, B::Action::HoldPen, {}, { B::Source::Keyboard, 'H', 2 },
+			true, false, B::Mouse, B::PenKind::Soft } } });
+		(void)f.Send(0xa2, true);
+		check(f.Send('H', true) && f.Held(B::Mouse).active, "modified hold activates on exact chord");
+		(void)f.Send(0xa2, false);
+		(void)f.Send(0xa2, true);
+		check(!f.Held(B::Mouse).active && f.Send('H', false), "modifier release ends hold until fresh key down");
+		(void)f.Send('H', true);
+		f.route.annotation = false;
+		f.Publish();
+		f.route.annotation = true;
+		f.Publish();
+		check(!f.Held(B::Mouse).active, "return to annotation never revives an earlier hold");
+	}
 	check(T::HotkeyAfterConfiguration(101, 100) && !T::HotkeyAfterConfiguration(100, 100)
 		&& !T::HotkeyAfterConfiguration(99, 100) && T::HotkeyAfterConfiguration(20, 0xfffffff0U),
 		"global hotkey gate rejects old and same-tick messages across configuration and tick wrap");
@@ -197,22 +340,12 @@ int RunKeyboardShortcutInputTests()
 		for (unsigned repeat = 0; repeat < 4; ++repeat) check(f.Send(0x2e, true), "Delete auto-repeat remains consumed");
 		check(!f.bridge.TryPop(second), "Delete repeats never become second press");
 		(void)f.Send(0x2e, false);
-		(void)f.Send(0xa3, true);
 		(void)f.Send(0xa2, false);
+		(void)f.Send(0xa3, true);
 		(void)f.Send(0x2e, true);
-		check(f.bridge.TryPop(second) && second.pressId != first.pressId
-			&& second.ctrlSessionId == first.ctrlSessionId && second.gestureGeneration == first.gestureGeneration,
-			"two physical Deletes share continuous Ctrl session even when changing sides");
-		(void)f.Send(0xa3, false);
-		const auto afterControlUp = f.bridge.GetGestureState();
-		check(afterControlUp.valid && !afterControlUp.controlDown
-			&& afterControlUp.gestureGeneration != second.gestureGeneration
-			&& afterControlUp.interruptionGeneration == second.interruptionGeneration,
-			"CtrlUp cancels candidate but is distinguishable from an interruption of formed second step");
-		(void)f.Send('Q', true);
-		const auto afterOtherKey = f.bridge.GetGestureState();
-		check(afterOtherKey.interruptionGeneration != second.interruptionGeneration,
-			"other terminal invalidates formed gesture without relying on timers");
+		check(f.bridge.TryPop(second) && second.pressId != first.pressId &&
+			first.action == B::Action::ClearOrSelect && second.action == first.action &&
+			second.ctrlSessionId != first.ctrlSessionId, "clear or select is independent of the Ctrl session");
 	}
 	{
 		Fixture f;

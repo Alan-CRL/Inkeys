@@ -8,17 +8,18 @@
 
 - `Input/KeyboardShortcuts.h`：`Start/Stop/SetEnabled/GetStatus/PublishRoute/TryPop/GetGestureState`。
 - `KeyboardShortcuts.Transport.h`：生产 Matcher、RoutePublisher、Bridge、固定 SPSC；输入回调只调用这条纯传输路径。
-- `Bar.KeyboardShortcuts.h`：交互线程唯一业务 owner；`Poll(false)` 收包并促使嵌套手势退栈，`Poll(true)` 顶层安全分发。
+- `Bar.KeyboardShortcuts.cppm` 由交互线程处理意图，Poll(false) 仅收包，Poll(true) 在顶层分发。
 - `ChangeStateModeForShortcutIfRevision`、`ToggleFreezeForShortcutIfRevision`：普通用户快捷键状态事务；不调用带真实 PPT 退出标识的 SelectionIfRevision。
 - `Draw3.Shortcut.h`：Scope/Context、固定64个具名回执槽、租约、只读 Fence；Product/Host 条件 API 将身份传到实际 Controller。
-- `config.Input.Shortcuts.{ToggleAnnotation,Undo,RedoY,RedoShiftZ,Clear,Freeze}`：六个独立 NoUpload bool，默认 true；只存 Inkeys3 main.json，不迁移/绑定旧配置。
+- `Input/ShortcutBindings.h` 定义 Trigger、Binding、Config。Defaults(mask) 将 Input.Shortcuts 的六个旧 NoUpload 开关按 ToggleAnnotation、Undo、RedoY、RedoShiftZ、Clear、Freeze 分别迁移，Clear 对应 ClearOrSelect。新配置保留明确的空列表。
+- ReadConfig / SaveConfig 负责本机持久化。Configure 发布生效版本。录入只改草稿，取消保持原配置。停用或注销的插件保留绑定和原启停偏好，释放键位，恢复时优先保留后来的有效绑定。
 
 ## 3. Contracts
 
 ### 输入与归属
 
-- 专用 jthread 同线程安装/卸载 WH_KEYBOARD_LL、注册/注销 Ctrl+Alt+X，并泵消息。系统注册与 Hook 各自报告成功/失败；一个失败不拆掉另一个，不偷偷回退抢键或模拟补键。
-- X 只有 WM_HOTKEY 生成业务意图，LL 只观察链传。注册消息按配置代次和严格晚于配置切换时间验证，关闭再开启不重放旧消息。关闭请求和实际注销状态分开，注销失败不能假称系统已归还组合。
+- 输入服务线程负责注册与注销全局组合并泵消息。系统注册与 Hook 各自报告成功或失败，注册失败不得默默改为拦截该组合。
+- 全局键盘注册与普通键盘匹配必须只有一个业务来源。关闭或更改后拒绝旧消息，注销失败不能假称系统已归还组合。
 - 回调固定键位状态、一次全原子快照读取及有界提交；禁止业务锁、分配、UI/State/Host/HiMsg、配置/磁盘、格式化日志和任意业务 callback。SPSC256槽有效255；Bar mailbox有界128，有限batch消费。
 - 首次 Down 固定整次按压 Forward/Owned。不能先放行后在 repeat 中途接管；Owned repeat/Up 不因松Ctrl、模式/配置/前台变化泄漏。注入事件不建立物理动作或清除物理票据；注入修饰键另作阻止精确匹配的状态。
 - 精确区分左右修饰、额外修饰和 Shift+Z；Undo/Redo 可跟随系统 repeat，Delete/Q/X 每次物理按压仅一次。队列满时已确认属于批注的组合保持消费但不执行，避免撤回/删除下层文档。普通 owner 汇总饱和计数，限频日志，不在回调记录。
@@ -37,36 +38,52 @@
 | Ctrl+Alt+X | 合成式批注→Selection保留墨迹；分离式先清空当前页再Selection；Selection/已有ClickThrough→最近批注工具，无有效记忆用Pen |
 | Ctrl+Z | 当前页Undo，无SuperRecovery |
 | Ctrl+Y / Ctrl+Shift+Z | 同一Redo，两个独立开关 |
-| Ctrl+Delete | 一击Clear保留工具，即使空页也不进入Selection；同一持续Ctrl会话内第二独立Delete进入Selection |
+| Ctrl+Delete | ClearOrSelect。执行前为空才进入选择，有内容时只清空并保留当前工具 |
+| 自定义 Clear | 普通清空，空白页也保留工具 |
+| Ctrl+P / Ctrl+E | 批注时直选画笔或橡皮。ToggleEraser 是独立行动，往返还原具体笔型或图形 |
 | Ctrl+Q | 批注且Freeze可用时切换；PPT/白板不可用不执行 |
 
-- 白板菜单：键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
-- 普通五组合按真实 Pen/Shape/Eraser 批注状态归属，空页/栏收起不改变；Selection/ClickThrough放行。
-- 白板稳定打开（阶段Active且请求一致、未最小化）按普通批注处理：Z/Y/Shift+Z/Delete作用于当前白板页；X与第二Delete与主栏选择按钮一致，分离式在白板内不清空直接Selection；Q因Freeze不可用仅消费。owner以`WhiteboardSwitching()`（Entering/Exiting或请求与稳定阶段不一致）及白板最小化计入modal，`ChangeStateModeForShortcutIfRevision`仅在`WhiteboardSwitching()`时拒绝；不得再以覆盖整个白板会话的`WhiteboardTransactionActive()`暂停快捷键。设置实际获得键盘焦点与模态输入优先，不能仅因设置后台可见禁用快捷键。
-- 专用全局X在设置普通编辑仍生效；模态/退出期间暂停业务但系统组合仍保留。AltGr可能与Ctrl+Alt重叠，不能后验模拟重放；提供独立关闭及准确说明。
+- Alt 导航仅限真实批注环境。按最深可见层的前九个可见按钮编号，灰项占号，隐藏项跳过。松 Alt 仅隐藏角标。0 逐层返回，桌面根层可收起，白板根层保持展开。
+- 仅批注绑定按真实 Pen/Shape/Eraser 状态归属，选择或穿透放行。全局字母和数字须含 Ctrl、Alt、Win 之一。导航开启时保留 Alt+0–9。
+- 白板稳定打开（阶段Active且请求一致、未最小化）按普通批注处理：Z/Y/Shift+Z/Delete作用于当前白板页；X 与空页进入选择的效果与主栏选择按钮一致，分离式在白板内不清空直接Selection；Q因Freeze不可用仅消费。owner以`WhiteboardSwitching()`（Entering/Exiting或请求与稳定阶段不一致）及白板最小化计入modal，`ChangeStateModeForShortcutIfRevision`仅在`WhiteboardSwitching()`时拒绝；不得再以覆盖整个白板会话的`WhiteboardTransactionActive()`暂停快捷键。设置实际获得键盘焦点与模态输入优先，不能仅因设置后台可见禁用快捷键。
+- 录入和设置输入焦点优先，模态与退出期间暂停业务。AltGr 可能与 Ctrl+Alt 重叠，不模拟重放。
 - 返回保留工具子型、Laser、宽色；退出只按捕获Freeze版本收尾，返回不恢复定格。全局X连续按压按owner合法顺序串行，不把同一旧快照重复解释为清空；前一失败退休其依赖切换。
 
-### 条件命令和两击Delete
+### 条件命令和空页选择
 
 - 稳定页作用域包含Host生命周期、页epoch、工作区/PPT完整身份以及Bridge页面意图epoch；内容修订单独记录。Clear→Undo→Redo同页FIFO不应因Clear自身修订而失效，A→B→A仍拒绝旧事件。
 - 条件与入队共锁验证，Controller实际消费再次核验；快捷键不能借普通 captured-scene 重放切回旧页。Accepted仅为入队，不证明Clear成功。
 - 回执预约固定slot后接纳，requestId关联 Applied/NoContent/Stale/Blocked/Failed。只有有效画布实际空页可回NoContent；退休/停止不回调已销毁owner。磁盘durable完成不作为选择切换前提。
-- 分离式退出租约→真实Clear回执→条件Selection；第二Delete则使用第一次Clear的具名后置内容版本，租约→Controller只读Fence确认空态→条件Selection，不再Clear或覆盖恢复点。
+- 分离式往返保留租约、清空回执与条件 Selection。ClearOrSelect 仅在 Clear 返回 NoContent 后取得对应内容修订的租约，Controller 只读 Fence 确认空态，再切换到选择。Applied 仅代表本次成功清空。
 - 租约仅短期阻止新contact；已接纳contact须由Controller active收尾后再验证Fence。Selection已发布但绘制线程尚未应用时保留短期交接门。快捷键门禁与PPT/load/fatal基础门独立组合，释放自己的租约不能打开别人的门。
 - 复合租约期间普通Clear/Undo/Redo在同一发布同步边界拒绝新入队，防止Fence确认空态之后被别的编辑恢复墨迹；先前已接纳命令保持FIFO。外部新工具/页面等意图退休旧快捷键事务。
-- 第一次单Clear不长期持租约。它之后的新笔迹/Undo等内容变化必须在匹配下一次Delete之前退休候选，下一Del成为新第一击；已进入Fence后的晚到内容变化按Stale拒绝Selection。
-- 两个Delete须有中间Up，Ctrl从未全部松开；无额外500ms时间窗。第二Down之前CtrlUp取消候选；两个Down已捕获后CtrlUp不撤销已形成的第二步。其它终键/额外修饰及上下文变化另作中断代次。
+- 普通清空不长期持租约。Fence 前后的新墨迹和页切换按 Stale 拒绝选择。两次独立按下串行处理，每次按执行时的页面状态判断，键位、上一次触发和 Ctrl 会话均不参与判断。
+
+### 多绑定与按住工具
+
+- 按行动分组显示，每条绑定使用独立标识。相同键位且生效范围相交时先确认。两条按住绑定只替换交集设备。设置不可因列表重排改错记录。
+- 每次无接触后的首次落笔从适用设备中选仍按住且最近按下的绑定。自动重复不重排，松开不改变当前笔。边擦边写保留每个接触的实际工具，激光按多指规则继承。临时笔型不可改写主栏原工具及最近非激光笔型。
 
 ## 4. Validation & Error Matrix
 
 - Hook安装/注册/注销失败、初始同步失败分别显示真实状态，不冒充成功或透传。
 - 回执/输入/mailbox饱和、owner暂停、重复Start/Stop、配置切换、DWORD回绕和注入交错均须有纯生产路径覆盖。
-- 清空失败、真实空页、晚到新页/工具、CtrlUp前后、同轮新笔迹与第二Delete、临时交接不可用与后继X均须生产owner回归。
+- 清空失败、真实空页、晚到新页/工具、普通清空与空页选择、排队期间的新笔迹、临时交接不可用与后继X均须生产owner回归。
 - 跨C++ module global fragment的自由函数不必然随接口类型可达；实现单元调用头内函数时显式include该头，不删除IFC缓存或改工具链掩盖源码依赖。
 
-## 5. Tests Required
+## 5. Good / Base / Bad Cases
+
+- 同一个 B 绑定笔和触摸擦除，给笔改为临时画笔后，触摸仍然擦除。
+- Ctrl+Delete 首次在空页执行可进入选择，任何方式恢复笔迹后再执行只清空。
+- 过期页、失效组件、已取消录入、注册失败都不能作为有效行动执行。
+
+## 6. Tests Required
 
 - `InkeysHeadlessTests.exe --no-window`：生产Matcher/Bridge/Scope/回执/门禁、六bool严格读写/ReadMini/冻结快照/NoUpload。
 - `Inkeys.exe --state-mode-production-test`：初始化前真实IdtState和同一Bar owner Dispatch/Drain，延迟后端测试真实回执策略；不创建窗口、Host或安装Hook。
 - `Scripts/i18n.ps1 sync/check`、完整InkeysRepo.sln Debug|ARM64原生MSBuild、编码/BOM/CRLF及最小diff检查。
 - 真正系统钩子、实际按键手感、PPT/WPS、管理员焦点/UIPI、Win7、布局/AltGr、设置三语缩放另列人工验收；纯策略或桥时延不能代替实机结论。
+
+## 7. Wrong vs Correct
+
+错误做法是按两次按键的时间差、连续 Ctrl 会话或清空后的空白状态切入选择。正确做法是区分 Clear 和 ClearOrSelect，在后者收到同一请求的 NoContent 回执且复核通过后才进入选择。

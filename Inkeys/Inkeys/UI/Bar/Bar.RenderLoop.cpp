@@ -20,6 +20,7 @@
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "../../Window/Window.Legacy.hpp"
 #include "../../Input/UiPointerInput.h"
+#include "../../Input/ShortcutBindings.h"
 #include <cmath>
 #include <optional>
 #include <dxgi.h>
@@ -2449,6 +2450,170 @@ void Inkeys::UI::Bar::PrepareMainContentButtonVisuals(Inkeys::UI::UI3::VisualDir
 	retire(visuals.moreButtons, visuals.moreLive);
 }
 
+Inkeys::UI::Bar::NavigationLayer BarUISetClass::CurrentNavigationLayer() const
+{
+	using enum Inkeys::UI::Bar::NavigationLayer;
+	const auto& draw = barState.drawAttributeBar;
+	if (barState.fold) return Root;
+	if (draw.colorPickerOpen) return Picker;
+	if (draw.thicknessAnnotationPinned) return Annotation;
+	if (draw.thicknessOverflowPinned) return Overflow;
+	if (draw.penTypeMenuOpen) return PenMenu;
+	if (barState.moreExpanded) return More;
+	if (barState.geometryAttribute) return geometryAttribute.paletteOpen_ ? Palette : Geometry;
+	if (barState.eraserAttribute) return barState.eraserSensitivityOpen ? Sensitivity : Eraser;
+	if (barState.recallAttribute) return Recall;
+	return barState.drawAttribute ? Draw : Root;
+}
+
+void BarUISetClass::PrepareNavigation(const std::vector<std::shared_ptr<BarButtonClass>>& main,
+	const BarMoreButtonSnapshotClass& more, const StateModeClass& mode, bool show)
+{
+	using namespace Inkeys::UI::Bar;
+	using Layer = NavigationLayer;
+	using Shape = BarUISetShapeEnum;
+	auto& frame = navigationFrame;
+	frame = {};
+	if (!policy.actionsLive || barState.fold || IsComputerInteractionMode(mode.StateModeSelect)) return;
+	frame.layer = CurrentNavigationLayer();
+	frame.show = show;
+	frame.ready = true;
+	frame.layout = barButtonSet.LayoutGeneration();
+	// 只保留前九个槽位。灰项占位，分隔线、裁出视区和隐藏的按钮不占位。
+	auto add = [&](int index, const ButtonHitSnapshot& hit, bool pinned = false, bool below = false, const std::string* id = nullptr)
+	{
+		const auto& r = hit.boundsDip;
+		if (!hit.visible || r.right <= r.left || r.bottom <= r.top || frame.count == frame.items.size()) return;
+		auto& slot = frame.items[frame.count++];
+		slot.index = index;
+		slot.enabled = hit.enabled;
+		if (id) slot.id = *id;
+		// 与固定图钉使用相同的角点，图钉在场时沿同一边向左让出一个角标。
+		const float inset = std::clamp((std::max(r.right-r.left, r.bottom-r.top) - 32.f) / 38.f, 0.f, 1.f) * 9.f;
+		slot.x = r.right - inset - (pinned ? 15.f : 0.f);
+		slot.y = below ? r.bottom - inset : r.top + inset;
+	};
+	const auto rect = [](const auto& r, bool enabled)
+	{
+		return ButtonHitSnapshot{ D2D1::RectF(float(r.left), float(r.top), float(r.right), float(r.bottom)), true, enabled };
+	};
+	if (frame.layer == Layer::Root || frame.layer == Layer::More)
+	{
+		int index = 0;
+		const auto append = [&](const auto& list)
+		{
+			for (const auto& b : list)
+			{
+				const int current = index++;
+				if (!b || frame.count == frame.items.size()) continue;
+				const auto hit = Inkeys::UI::Bar::ResolveButtonHitSnapshot(*b, {b->button.inhX, b->button.inhY});
+				add(current, hit, b->badge && (b->badge->shown || b->badge->progress.val > 0),
+					b->badge && b->badge->below.val > 0.5, &b->id);
+			}
+		};
+		if (frame.layer == Layer::Root) append(main);
+		else
+		{
+			append(more.explicitMore);
+			if (const auto close = shapeMap.find(Shape::MorePanelCloseHit); close != shapeMap.end() && close->second)
+			{
+				const auto& s = *close->second;
+				add(-1, ResolveShapeHitSnapshot(s, {s.inhX, s.inhY}));
+			}
+		}
+		return;
+	}
+	// 面板的控件数组以功能为下标；排序取本帧实际位置，包含用户重排和面板翻转。
+	struct Candidate { int index; ButtonHitSnapshot hit; bool pin, below; };
+	std::vector<Candidate> list;
+	const auto offer = [&](int index, ButtonHitSnapshot hit, bool pin = false, bool below = false)
+	{
+		if (hit.visible && hit.boundsDip.right > hit.boundsDip.left && hit.boundsDip.bottom > hit.boundsDip.top)
+			list.push_back({index, hit, pin, below});
+	};
+	const auto shape = [&](Shape key)
+	{
+		const auto found = shapeMap.find(key);
+		if (found == shapeMap.end() || !found->second) return;
+		auto& s = *found->second;
+		offer(static_cast<int>(key), ResolveShapeHitSnapshot(s, {s.inhX, s.inhY}));
+	};
+	switch (frame.layer)
+	{
+	case Layer::Geometry:
+	case Layer::Palette:
+	{
+		const auto& g = geometryAttribute.frame_;
+		frame.category = g.category;
+		frame.order = g.orderRevisions;
+		frame.ready = g.acceptsInput && g.categoriesAcceptInput;
+		for (int i = 0; i < GeometryControlCount; ++i)
+		{
+			if ((i >= GeometrySwatchBegin) != (frame.layer == Layer::Palette)) continue;
+			const auto& button = geometryAttribute.buttons_[i];
+			offer(i, g.hits[i], button && button->badge && (button->badge->shown || button->badge->progress.val > 0),
+				button && button->badge && button->badge->below.val > 0.5);
+		}
+		break;
+	}
+	case Layer::Sensitivity:
+	case Layer::Eraser:
+	{
+		const auto& e = eraserAttribute.parts_.frame_;
+		frame.ready = frame.layer == Layer::Sensitivity ? e.menuVisible : e.panelVisible;
+		for (int i = 0; i <= 10; ++i)
+		{
+			if ((i >= 6 && i <= 9) != (frame.layer == Layer::Sensitivity) || (i == 0 && e.geometry.compact)) continue;
+			if (frame.layer == Layer::Sensitivity ? e.menuVisible : e.panelVisible) offer(i, rect(e.geometry.items[i], true));
+		}
+		break;
+	}
+	case Layer::Recall:
+		if (recallAttribute.frame_.panelVisible)
+			offer(0, rect(recallAttribute.frame_.geometry.items[0], recallAttribute.commandEnabled_));
+		break;
+	case Layer::Picker:
+		for (const auto part : {ColorPickerPart::Tone, ColorPickerPart::Close})
+			if (auto s = colorPicker.Shape(part))
+				offer(static_cast<int>(part), ResolveShapeHitSnapshot(*s, {s->inhX, s->inhY}));
+		break;
+	case Layer::Overflow: shape(Shape::DrawAttributeBar_ThicknessOverflowPopupCloseHit); break;
+	case Layer::Annotation: shape(Shape::DrawAttributeBar_ThicknessAnnotationPopupCloseHit); break;
+	case Layer::PenMenu:
+		shape(Shape::DrawAttributeBar_PenTypeMenuFreeLine);
+		shape(Shape::DrawAttributeBar_PenTypeMenuAnnotationLine);
+		if (!list.empty() && list.back().index == static_cast<int>(Shape::DrawAttributeBar_PenTypeMenuAnnotationLine))
+			list.back().hit.enabled = false;
+		shape(Shape::DrawAttributeBar_ThicknessAnnotationInfoHit);
+		break;
+	case Layer::Draw:
+		for (auto key : {Shape::DrawAttributeBar_Brush1, Shape::DrawAttributeBar_SoftPen,
+			Shape::DrawAttributeBar_Laser, Shape::DrawAttributeBar_Highlight1}) shape(key);
+		if (!mode.laserActive && PenModeSupportsAnnotationLine(mode.Pen.ModeSelect))
+			shape(Shape::DrawAttributeBar_PenTypeExtensionHit);
+		if (IsLaserThicknessPresetMode(mode) || PenModeUsesThicknessPresets(mode.Pen.ModeSelect, mode))
+		{
+			shape(Shape::DrawAttributeBar_ThicknessFine);
+			shape(Shape::DrawAttributeBar_ThicknessMedium);
+			shape(Shape::DrawAttributeBar_ThicknessCoarse);
+			if (!IsLaserThicknessPresetMode(mode)) shape(Shape::DrawAttributeBar_ThicknessAdjust);
+		}
+		if (barState.drawAttributeBar.thicknessOverflowHintPresent) shape(Shape::DrawAttributeBar_ThicknessOverflowInfoHit);
+		for (int i = 0; i < 12; ++i) shape(static_cast<Shape>(static_cast<int>(Shape::DrawAttributeBar_ColorSelect1) + i));
+		break;
+	default: break;
+	}
+	std::stable_sort(list.begin(), list.end(), [&](const Candidate& a, const Candidate& b)
+	{
+		const auto& l = a.hit.boundsDip;
+		const auto& r = b.hit.boundsDip;
+		if (frame.layer != Layer::Eraser && frame.layer != Layer::Sensitivity && frame.layer != Layer::Picker &&
+			std::lround(l.top) != std::lround(r.top)) return std::lround(l.top) < std::lround(r.top);
+		return l.left < r.left;
+	});
+	for (const auto& entry : list) add(entry.index, entry.hit, entry.pin, entry.below);
+}
+
 void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, double frameZoom,
 	const std::vector<std::shared_ptr<BarButtonClass>>& mainButtons, const BarMoreButtonSnapshotClass& moreButtons)
 {
@@ -2475,6 +2640,27 @@ void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, dou
 	if (!state.visualPanelsRegistered[4])
 	{
 		RegisterBarMainVisuals(state, mainContent);
+		// 和按钮共用脏区事务，松开 Alt 时旧角标即使没有其他动画也会被擦除。
+		(void)state.visualPanels.Add({}, [&state, &owner](VisualSample& out)
+		{
+			const auto& frame = owner.navigationFrame;
+			if (!frame.show || !frame.count) return;
+			out.visible = true;
+			const auto mapping = frame.layer == Inkeys::UI::Bar::NavigationLayer::Root ? BarVisualMapping::Body : BarVisualMapping::Rigid;
+			const double z = state.visualFrameZoom;
+			out.state.Real(z);
+			out.state.Color(state.spec.FrameThemeColor(ThemeColorEnum::Accent));
+			for (unsigned i = 0; i < frame.count; ++i)
+			{
+				const auto& item = frame.items[i];
+				const RECT box{LONG(floor((item.x - 10) * z)), LONG(floor((item.y - 10) * z)),
+					LONG(ceil((item.x + 10) * z)), LONG(ceil((item.y + 10) * z))};
+				RenderingAttribute::UnionRectInPlace(out.bounds, MapBarVisualBounds(state, mapping, box));
+				out.state.Real(item.x);
+				out.state.Real(item.y);
+				out.state.Bool(item.enabled);
+			}
+		}, "bar.navigation");
 		state.visualPanelsRegistered[4] = true;
 	}
 	Inkeys::UI::Bar::PrepareMainContentButtonVisuals(state.visualPanels, mainContent, state.visualMainContent, mainButtons, moreButtons);
@@ -2499,6 +2685,7 @@ void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, dou
 	owner.geometryAttribute.PrepareVisuals();
 	owner.eraserAttribute.PrepareVisuals();
 	owner.recallAttribute.PrepareVisuals();
+	owner.PrepareNavigation(mainButtons, moreButtons, state.stateModeSnapshot, Inkeys::Input::Bindings::AltVisible());
 	// 调试模式也记录变化项名称，供整窗刷新诊断日志使用（最多 16 项）。
 	state.visualPanels.SetRecordChanged(static_cast<bool>(owner.visualShadowObserver) || state.surface.debug.observedEnabled);
 	{
@@ -7309,6 +7496,31 @@ void BarRenderLoopCoordinator::DrawMainBarContent(
 		state.current = currentContentBounds;
 		SetRigidTransform();
 		owner_.constructionPrompt.Draw(contentRenderer, barDeviceContext);
+		const auto& navigation = owner_.navigationFrame;
+		if (navigation.show && navigation.count)
+		{
+			if (navigation.layer == Inkeys::UI::Bar::NavigationLayer::Root) SetBodyTransform();
+			const float zoom = static_cast<float>(frameZoom);
+			auto* format = state.barMedia.formatCache->GetFormat(contentRenderer.GetFontFamily(), 11.f * zoom,
+				content.fontCollection, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+				contentRenderer.GetTextLocale(), DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+			const auto accent = contentRenderer.FrameThemeColor(ThemeColorEnum::Accent);
+			for (unsigned i = 0; format && i < navigation.count; ++i)
+			{
+				const auto& slot = navigation.items[i];
+				const auto fill = slot.enabled ? accent : RGB(128, 128, 128);
+				const auto ink = GetRValue(fill) * 299 + GetGValue(fill) * 587 + GetBValue(fill) * 114 > 145000
+					? RGB(0, 0, 0) : RGB(255, 255, 255);
+				const float x = slot.x * zoom, y = slot.y * zoom, radius = 7.5f * zoom;
+				const auto bounds = D2D1::RectF(x - radius, y - radius, x + radius, y + radius);
+				Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(barDeviceContext);
+				if (auto brush = contentRenderer.GetFrameSolidColorBrush(barDeviceContext, fill, 1.0))
+					barDeviceContext->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), radius, radius), brush);
+				const wchar_t number = static_cast<wchar_t>(L'1' + i);
+				if (auto brush = contentRenderer.GetFrameSolidColorBrush(barDeviceContext, ink, 1.0))
+					barDeviceContext->DrawTextW(&number, 1, format, bounds, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+			}
+		}
 		SetBaseTransform();
 		if (dockTargetIndicatorVisible)
 		{

@@ -9,6 +9,7 @@
 #include "../../../IdtState.h"
 #include "../../Drawing/Draw3/Draw3.Product.h"
 #include "../../Input/KeyboardShortcuts.h"
+#include "../../Input/ShortcutBindings.h"
 #include "../../Window/Window.Legacy.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -236,13 +237,7 @@ namespace Inkeys::UI::Bar
 		}
 
 		namespace Keyboard = Inkeys::Input::KeyboardShortcuts;
-		const auto& keys = Inkeys::config.Input.Shortcuts;
-		Keyboard::SetEnabled((keys.ToggleAnnotation.load() ? Keyboard::Flag(Keyboard::Command::ToggleAnnotation) : 0U) |
-			(keys.Undo.load() ? Keyboard::Flag(Keyboard::Command::Undo) : 0U) |
-			(keys.RedoY.load() ? Keyboard::Flag(Keyboard::Command::RedoY) : 0U) |
-			(keys.RedoShiftZ.load() ? Keyboard::Flag(Keyboard::Command::RedoShiftZ) : 0U) |
-			(keys.Clear.load() ? Keyboard::Flag(Keyboard::Command::Clear) : 0U) |
-			(keys.Freeze.load() ? Keyboard::Flag(Keyboard::Command::Freeze) : 0U));
+		Inkeys::Input::Bindings::Configure(Inkeys::Input::Bindings::ReadConfig());
 		const auto keyboardStatus = Keyboard::Start();
 		if ((!keyboardStatus.hookInstalled ||
 			((keyboardStatus.enabledMask & Keyboard::Flag(Keyboard::Command::ToggleAnnotation)) &&

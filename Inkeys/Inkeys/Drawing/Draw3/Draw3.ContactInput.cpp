@@ -5,6 +5,7 @@
 #endif
 
 #include "Draw3.HiddenWindowTest.h"
+#include "../../Input/ShortcutBindings.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -846,8 +847,8 @@ namespace Inkeys::Drawing::Draw3
 	uint64_t ContactRecord::NavigationEpoch() const noexcept { return navigationEpoch_; }
 	uint64_t ContactRecord::NavigationSequence() const noexcept { return navigationSequence_; }
 
-	ContactInputCoordinator::ContactInputCoordinator()
-		: impl_(std::make_unique<ContactInputCoordinatorImpl>(ComputeDefaultSlotCapacity()))
+	ContactInputCoordinator::ContactInputCoordinator(HoldReader readHold)
+		: readHold_(readHold), impl_(std::make_unique<ContactInputCoordinatorImpl>(ComputeDefaultSlotCapacity()))
 	{
 	}
 
@@ -879,6 +880,15 @@ namespace Inkeys::Drawing::Draw3
 
 		uint64_t generation;
 		ContactSnapshot admitted = snapshot;
+		if (readHold_)
+		{
+			namespace Keys = Inkeys::Input::Bindings;
+			if (deviceType == InputDeviceType::MouseRight)
+				admitted.rightEraser = Keys::RightEraserEnabled();
+			else
+				admitted.held = readHold_(deviceType == InputDeviceType::Pen ? Keys::Pen :
+					deviceType == InputDeviceType::Touch ? Keys::Touch : Keys::Mouse);
+		}
 		admitted.routedCancelEpoch = impl_->RoutedCancelEpoch(deviceType);
 		admitted.admissionRevision = impl_->admissionRevision.load(std::memory_order_acquire);
 		{

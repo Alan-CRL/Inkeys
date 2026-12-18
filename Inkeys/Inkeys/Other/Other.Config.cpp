@@ -3,6 +3,7 @@
 #include "../../IdtMain.h"
 #include "../../PptSettingsPersistence.h"
 #include "../Business/DesktopShortcut.h"
+#include "../Input/ShortcutBindings.h"
 #include "../UI/StartupPreview.Effect.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <sstream>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -283,6 +285,121 @@ namespace
 			Json::Value result(Json::objectValue);
 			result["BackgroundRgb"] = value.backgroundRgb; result["Pattern"] = value.pattern;
 			return result;
+		}
+	};
+
+	namespace Keys = Inkeys::Input::Bindings;
+
+	Keys::Config MigrateShortcuts(const Json::Value& root)
+	{
+		// 位序与 Defaults 一致。即使只读 Bindings，也从同一份文档取齐六项旧值。
+		constexpr const char* names[]{ "ToggleAnnotation", "Undo", "RedoY", "RedoShiftZ", "Clear", "Freeze" };
+		std::uint32_t mask = 0;
+		for (unsigned i = 0; i < std::size(names); ++i)
+		{
+			const auto* item = TryGetValueAtPath(root, { "Input", "Shortcuts" }, names[i]);
+			if (!item || !item->isBool() || item->asBool()) mask |= 1u << i;
+		}
+		return Keys::Defaults(mask);
+	}
+
+	bool ValidShortcuts(const Keys::Config& config)
+	{
+		std::unordered_set<std::uint64_t> ids;
+		for (const auto& item : config.bindings)
+		{
+			// 停用插件的绑定可以和新绑定、导航共存，实际占键由运行时按组件可用性决定。
+			if (!item.id || !ids.insert(item.id).second ||
+				!Keys::Valid(item, config.navigation && item.action != Keys::Action::Component)) return false;
+			if (!item.target.empty() && (item.target.find('\0') != std::string::npos ||
+				item.target.size() > static_cast<std::size_t>(kMaxConfigFileBytes) ||
+				!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, item.target.data(),
+					static_cast<int>(item.target.size()), nullptr, 0))) return false;
+		}
+		return true;
+	}
+
+	template <>
+	struct JsonValueCodec<Inkeys::ShortcutBindingPreferences, void>
+	{
+		// 第 1 版按固定的行动名保存，枚举插入新项时不能改变旧记录的含义。
+		static constexpr std::string_view actions[]{
+			"ToggleAnnotation", "Select", "PassThrough", "Pen", "Eraser", "ToggleEraser", "Shape",
+			"SoftPen", "HardPen", "Highlighter", "Laser", "Undo", "Redo", "ClearOrSelect", "Clear",
+			"Freeze", "ShapePreset", "Component", "HoldEraser", "HoldPen", "HoldLaser"
+		};
+		static_assert(std::size(actions) == static_cast<std::size_t>(Keys::Action::Navigate));
+
+		template <typename T>
+		static bool Integer(const Json::Value& field, T& result)
+		{
+			return (field.type() == Json::intValue || field.type() == Json::uintValue) &&
+				JsonValueCodec<T>::TryRead(field, result);
+		}
+
+		static bool Decode(const Json::Value& node, Keys::Config& result)
+		{
+			unsigned version = 0;
+			if (!node.isObject() || !Integer(node["Version"], version) || version != 1 ||
+				!JsonValueCodec<bool>::TryRead(node["Navigation"], result.navigation) ||
+				!node["Items"].isArray()) return false;
+			for (const auto& row : node["Items"])
+			{
+				Keys::Binding item;
+				std::uint8_t source = 0, pen = 0;
+				if (!row.isObject() || !row["Action"].isString() ||
+					!Integer(row["Id"], item.id) || !Integer(row["Source"], source) ||
+					!Integer(row["Key"], item.trigger.key) || !Integer(row["Modifiers"], item.trigger.modifiers) ||
+					!Integer(row["Devices"], item.devices) || !Integer(row["Pen"], pen) ||
+					!JsonValueCodec<std::string>::TryRead(row["Target"], item.target) ||
+					!JsonValueCodec<bool>::TryRead(row["Enabled"], item.enabled) ||
+					!JsonValueCodec<bool>::TryRead(row["Global"], item.global)) return false;
+				const auto action = std::find(std::begin(actions), std::end(actions), row["Action"].asString());
+				if (action == std::end(actions)) return false;
+				item.action = static_cast<Keys::Action>(action - std::begin(actions));
+				item.trigger.source = static_cast<Keys::Source>(source);
+				item.pen = static_cast<Keys::PenKind>(pen);
+				result.bindings.push_back(std::move(item));
+			}
+			return ValidShortcuts(result);
+		}
+
+		static bool TryRead(const Json::Value& node, Inkeys::ShortcutBindingPreferences& result)
+		{
+			Keys::Config parsed;
+			if (Decode(node, parsed)) result.value = std::move(parsed);
+			else result.unsupported = node; // 整组保留，包括显式 null，防止其他偏好写回时覆盖原文。
+			return true;
+		}
+
+		static Json::Value Encode(const Keys::Config& config)
+		{
+			Json::Value node(Json::objectValue);
+			node["Version"] = 1;
+			node["Navigation"] = config.navigation;
+			auto& items = node["Items"] = Json::Value(Json::arrayValue);
+			for (const auto& item : config.bindings)
+			{
+				Json::Value row(Json::objectValue);
+				row["Id"] = static_cast<Json::UInt64>(item.id);
+				row["Action"] = actions[static_cast<std::size_t>(item.action)].data();
+				row["Target"] = item.target;
+				row["Source"] = static_cast<unsigned>(item.trigger.source);
+				row["Key"] = item.trigger.key;
+				row["Modifiers"] = item.trigger.modifiers;
+				row["Enabled"] = item.enabled;
+				row["Global"] = item.global;
+				row["Devices"] = static_cast<unsigned>(item.devices);
+				row["Pen"] = static_cast<unsigned>(item.pen);
+				items.append(std::move(row));
+			}
+			return node;
+		}
+
+		static Json::Value ToJson(const Inkeys::ShortcutBindingPreferences& value)
+		{
+			if (value.unsupported) return *value.unsupported;
+			return value.value ? Encode(*value.value) : Json::Value{};
 		}
 	};
 
@@ -1164,9 +1281,43 @@ namespace Inkeys
 		return ReadImpl(NormalizePaths(paths), readOnly);
 	}
 
+	Inkeys::Input::Bindings::Config Config::GetShortcutBindings() const
+	{
+		std::shared_lock lock(rwMutex);
+		const auto& saved = Input.Shortcuts.Bindings;
+		if (saved.unsupported) return Keys::Config{ false, {} };
+		return saved.value ? *saved.value : Keys::Defaults();
+	}
+
+	bool Config::SaveShortcutBindings(const Keys::Config& next)
+	{
+		if (!ValidShortcuts(next)) return false;
+		auto candidate = next;
+		std::unique_lock lock(rwMutex);
+		auto& saved = Input.Shortcuts.Bindings;
+		// 只允许沿用原来失联组件的保留键，不能新建冲突项，也不阻碍恢复冲突期间保存其他设置。
+		if (next.navigation)
+			for (const auto& item : next.bindings)
+			{
+				if (!item.enabled || !Keys::Reserved(item.trigger)) continue;
+				if (!saved.value || (!saved.value->navigation && !Keys::Unavailable(item)) ||
+					std::find(saved.value->bindings.begin(), saved.value->bindings.end(), item) == saved.value->bindings.end())
+					return false;
+			}
+		// 整份配置共用同一把写锁。原子替换成功前，内存和下一次普通 Write 都只认旧值。
+		if (saved.unsupported || !WriteLocked(&candidate)) return false;
+		saved.value = std::move(candidate);
+		return true;
+	}
+
 	bool Config::Write()
 	{
 		unique_lock<shared_mutex> lock(rwMutex);
+		return WriteLocked();
+	}
+
+	bool Config::WriteLocked(const Keys::Config* shortcuts)
+	{
 		if (!hasLoadedDocument && !hasReadAllDocument)
 		{
 			const std::wstring path = GetFilePath();
@@ -1217,6 +1368,27 @@ namespace Inkeys
 
 		Json::Value outputRoot = autoCleanEnabled ? Json::Value(Json::objectValue) : baseRoot;
 		OverlayDocument(outputRoot);
+		auto& saved = Input.Shortcuts.Bindings;
+		ShortcutBindingPreferences initial;
+		auto& bindings = outputRoot["Input"]["Shortcuts"]["Bindings"];
+		if (!saved.value && !saved.unsupported)
+		{
+			// 尚未全量读取（例如只做了 ReadMini）时不得用默认值覆盖磁盘上的新版记录。
+			const auto& original = hasReadAllDocument ? readAllDocument : loadedDocument;
+			if (const auto* previous = TryGetValueAtPath(original, { "Input", "Shortcuts" }, "Bindings"))
+			{
+				JsonValueCodec<ShortcutBindingPreferences>::TryRead(*previous, initial);
+				if (shortcuts && initial.unsupported) return false;
+				bindings = *previous;
+			}
+			else if (!shortcuts)
+			{
+				initial.value = MigrateShortcuts(TryGetValueAtPath(original, { "Input" }, "Shortcuts")
+					? original : outputRoot);
+				bindings = JsonValueCodec<ShortcutBindingPreferences>::Encode(*initial.value);
+			}
+		}
+		if (shortcuts) bindings = JsonValueCodec<ShortcutBindingPreferences>::Encode(*shortcuts);
 		auto& draw3Node = outputRoot["Experimental"]["Inkeys3"]["Draw3"];
 		draw3Node.removeMember("EnableDirectComposition");
 		// 交换链类型已由呈现方式固定，旧偏好键不再写回。
@@ -1264,6 +1436,7 @@ namespace Inkeys
 		if (outputRoot.isMember("$Info") && outputRoot["$Info"].isObject()) outputRoot["$Info"].removeMember("UpdateChannel");
 
 		if (!WriteDocumentToFile(GetFilePath(), outputRoot)) return false;
+		if (!shortcuts && (initial.value || initial.unsupported)) saved = std::move(initial);
 
 		loadedDocument = outputRoot;
 		hasLoadedDocument = true;
@@ -1295,7 +1468,10 @@ namespace Inkeys
 	void Config::ResetToDefaults()
 	{
 		std::unique_lock lock(rwMutex);
+		auto unsupported = std::move(Input.Shortcuts.Bindings.unsupported);
 		ApplyDefaults(std::vector<std::string>{});
+		if (unsupported) Input.Shortcuts.Bindings.unsupported = std::move(unsupported);
+		else Input.Shortcuts.Bindings.value = Keys::Defaults();
 		compactLayoutPending = panelLayoutPending = false;
 	}
 
@@ -1523,6 +1699,9 @@ namespace Inkeys
 	{
 		ReadDocumentHandler handler(root, paths, includeWriteOnly);
 		TraverseSchema(handler);
+		auto& saved = Input.Shortcuts.Bindings;
+		if (IsSelectedValuePath("Input.Shortcuts.Bindings", paths) && !saved.value && !saved.unsupported)
+			saved.value = MigrateShortcuts(root);
 		auto& shortcut = Application.Shortcut;
 		shortcut.NamePreset = Business::DesktopShortcut::NormalizePreset(shortcut.NamePreset.load(), shortcut.CustomName);
 		auto& whiteboard = Application.WhiteboardShortcut;
@@ -1608,4 +1787,21 @@ namespace Inkeys
 			return false;
 		return Inkeys::PptSettings::WriteAtomically(filePath, jsonContent);
 	}
+}
+
+// 与普通头文件中的声明保持相同的全局模块归属。
+extern "C++"
+{
+namespace Inkeys::Input::Bindings
+{
+	Config ReadConfig()
+	{
+		return Inkeys::config.GetShortcutBindings();
+	}
+
+	bool SaveConfig(const Config& next)
+	{
+		return Inkeys::config.SaveShortcutBindings(next);
+	}
+}
 }

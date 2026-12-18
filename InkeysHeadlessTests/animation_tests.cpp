@@ -108,6 +108,7 @@ int RunAutoCollapseTests();
 int RunKeyboardShortcutConfigTests();
 int RunDesktopShortcutConfigTests();
 int RunKeyboardShortcutInputTests();
+int RunShortcutBindingTests();
 int RunAutoCollapseInteractionTests();
 int RunMouseHookTransportTests();
 int RunStatusIndicatorTests();
@@ -2009,6 +2010,7 @@ int main(int argc, char** argv)
 	failureCount += RunKeyboardShortcutConfigTests();
 	failureCount += RunDesktopShortcutConfigTests();
 	failureCount += RunKeyboardShortcutInputTests();
+	failureCount += RunShortcutBindingTests();
 	failureCount += RunAutoCollapseInteractionTests();
 	failureCount += RunMouseHookTransportTests();
 	failureCount += RunStatusIndicatorTests();

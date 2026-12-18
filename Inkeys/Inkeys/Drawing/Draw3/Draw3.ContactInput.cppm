@@ -5,6 +5,7 @@
 #endif
 
 #include "Draw3.SpeedEraser.h"
+#include "../../Input/ShortcutBindings.h"
 
 #include <atomic>
 #include <cstddef>
@@ -85,6 +86,9 @@ export namespace Inkeys::Drawing::Draw3
 		SpeedEraser::InputSource source;
 		// 取消终态来自窗口级清理（Pointer 后端在取消模式 / 销毁 / 关闭时整体取消），路由器据此只撤销未激活凭据（E3）。
 		bool windowCancel = false;
+		// 仅 Down 有效。释放键可能早于绘制线程出队，届时不可重新查询。
+		Inkeys::Input::Bindings::Held held;
+		bool rightEraser = true;
 	};
 
 	// 仅允许使用所有目标架构上始终无锁的平凡标量。
@@ -247,7 +251,8 @@ export namespace Inkeys::Drawing::Draw3
 	class ContactInputCoordinator
 	{
 	public:
-		ContactInputCoordinator();
+		using HoldReader = Inkeys::Input::Bindings::Held(*)(uint8_t) noexcept;
+		ContactInputCoordinator(HoldReader readHold = nullptr);
 #if defined(DRAW3_TESTING)
 		// 测试构建可精确注入 slot 数；正式运行始终使用系统容量策略。
 		explicit ContactInputCoordinator(size_t slotCapacityForTesting);
@@ -356,6 +361,7 @@ export namespace Inkeys::Drawing::Draw3
 		ContactInputDiagnosticsSnapshot DiagnosticsSnapshot() const noexcept;
 
 	private:
+		HoldReader readHold_ = nullptr;
 		std::unique_ptr<ContactInputCoordinatorImpl> impl_;
 	};
 }

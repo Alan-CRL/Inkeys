@@ -121,6 +121,7 @@ export namespace Inkeys::Drawing::Draw3
 		Inkeys::Business::PenWidth::Context penWidthContext;
 		draw3::shapes::ToolSpec shapeTool;
 		draw3::shapes::ShapeStyle shapeStyle;
+		Bridge::TemporaryPenStyles temporaryPens;
 	};
 
 	using SetExtendedStyleFlagsCallback = bool(*)(
@@ -271,7 +272,8 @@ export namespace Inkeys::Drawing::Draw3
 		void SetProductVisualStyle(uint32_t colorRgba, double widthDip,
 			const Inkeys::Business::PenWidth::Context& context = {},
 			const draw3::shapes::ToolSpec& shapeTool = {},
-			const draw3::shapes::ShapeStyle& shapeStyle = {}) noexcept;
+			const draw3::shapes::ShapeStyle& shapeStyle = {},
+			const Bridge::TemporaryPenStyles& temporaryPens = {}) noexcept;
 		ProductVisualStyle ProductVisualStyleSnapshot() const noexcept;
 		void EnqueueCanvasCommand(CanvasCommand command);
 		// 单个预留终态槽不分配；占用时调用者保留 payload，消费后唤醒继续交付。

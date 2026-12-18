@@ -3,6 +3,7 @@
 #endif
 
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Bridge.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TemporaryTools.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TouchpadNavigation.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TouchpadInput.h"
 
@@ -45,6 +46,63 @@ namespace
 		snapshot.qpc = 1;
 		snapshot.phase = phase;
 		return snapshot;
+	}
+
+	void TestTemporaryTools(int& failures)
+	{
+		namespace Keys = Inkeys::Input::Bindings;
+		using namespace TemporaryTools;
+		auto check = [&](bool ok, const char* name) { if (!Expect(ok, name)) ++failures; };
+		Bridge::TemporaryPenStyles pens{ Bridge::Tool::Highlighter,
+			{ 0x111111ffu, 3.5 }, { 0x222222ffu, 9.25 }, { 0x333333ffu, 2.75 } };
+		const Keys::Held laser{ Keys::Action::HoldLaser, Keys::PenKind::Recent, true };
+		const Keys::Held eraser{ Keys::Action::HoldEraser, Keys::PenKind::Recent, true };
+		const Keys::Held recent{ Keys::Action::HoldPen, Keys::PenKind::Recent, true };
+		const auto ink = Resolve(nullptr, {}, pens);
+		check(!Resolve(&ink, laser, pens).active && !Resolve(&ink, eraser, pens).active,
+			"ordinary stroke blocks mid-contact keys");
+		const auto first = Resolve(nullptr, laser, pens);
+		const auto finger = Resolve(&first, {}, pens);
+		check(finger.Laser() && finger.style == pens.laser && Resolve(&finger, recent, pens).Laser(),
+			"laser batch survives release and first contact up");
+		const auto rubbing = Resolve(nullptr, eraser, pens);
+		check(EraseContact(rubbing, eraser) && !EraseContact(rubbing, {}) &&
+			!Resolve(&rubbing, laser, pens).Laser(), "eraser can overlap ordinary writing");
+		const auto follow = Resolve(nullptr, recent, pens);
+		const auto hard = Resolve(nullptr, { Keys::Action::HoldPen, Keys::PenKind::Hard, true }, pens);
+		check(follow.tool == Bridge::Tool::Highlighter && follow.style == pens.highlighter &&
+			hard.tool == Bridge::Tool::HardPen && hard.style == pens.brush &&
+			Resolve(nullptr, recent, pens).tool == Bridge::Tool::Highlighter,
+			"fixed pen and laser preserve recent ordinary style");
+		pens.recent = Bridge::Tool::Pen;
+		check(Resolve(nullptr, recent, pens).tool == Bridge::Tool::Pen &&
+			Resolve(&follow, {}, pens).style == follow.style, "recent is read once per batch");
+	}
+
+	void TestHoldPublication(int& failures)
+	{
+		namespace Keys = Inkeys::Input::Bindings;
+		static bool pressed = false;
+		ContactInputCoordinator input{ +[](std::uint8_t device) noexcept
+		{
+			return Keys::Held{ Keys::Action::HoldPen, Keys::PenKind::Hard, pressed && device == Keys::Pen };
+		} };
+		for (auto device : { InputDeviceType::Touch, InputDeviceType::MouseLeft, InputDeviceType::Pen })
+		{
+			pressed = true;
+			const auto id = static_cast<uint32_t>(device) + 1;
+			const bool published = input.PublishDown(7, id, device, MakeSnapshot(0, 0, ContactPhase::Down));
+			pressed = false;
+			ContactRecord* record = nullptr;
+			if (!Expect(published && input.TryDequeue(record) && record &&
+				record->DownSnapshot().held.active == (device == InputDeviceType::Pen),
+				"hold captured before key release, filtered by drawing device")) ++failures;
+			if (record)
+			{
+				input.PublishUp(7, id, MakeSnapshot(0, 0, ContactPhase::Up));
+				input.Recycle({ record, record->Generation() });
+			}
+		}
 	}
 
 	void TestLiveTaperDevices(int& failures)
@@ -2684,6 +2742,8 @@ int RunDraw3ContactInputTests()
 	TestContactLifecycle(failures);
 	TestRetiringTargetAdmissionAndDrain(failures);
 	TestContactMeasurementReader(failures);
+	TestTemporaryTools(failures);
+	TestHoldPublication(failures);
 	TestLiveTaperDevices(failures);
 	TestNavigationHistory(failures);
 	TestNavigationHistoryOverflow(failures);

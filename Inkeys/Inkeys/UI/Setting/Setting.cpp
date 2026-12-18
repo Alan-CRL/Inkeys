@@ -21,6 +21,7 @@
 #include "../../Drawing/Draw3/Draw3.Product.h"
 #include "../../Drawing/Draw3/Draw3.PalmEraser.h"
 #include "../../Input/KeyboardShortcuts.h"
+#include "../../Input/ShortcutBindings.h"
 #include "../../Window/Window.Legacy.hpp"
 #include "../../Window/Window.MessageDispatch.h"
 #include "../../Window/Window.DiagnosticSnapshot.h"
@@ -3495,8 +3496,20 @@ SettingSessionCoroutine RunSettingSession()
 		const auto commitPalmSliders = [&]() {
 			if (std::exchange(palmSavePending, false)) QueueConfigWrite();
 		};
+		Design::ShortcutDraft shortcutDraft;
+		bool capturingShortcut = false;
+		auto syncShortcutCapture = [&]()
+		{
+			if (capturingShortcut == shortcutDraft.editor.capturing) return;
+			capturingShortcut = shortcutDraft.editor.capturing;
+			if (capturingShortcut) Inkeys::Input::Bindings::BeginCapture();
+			else Inkeys::Input::Bindings::EndCapture();
+		};
 		auto commitGeneralSliders = [&]()
 		{
+			// 隐藏或离页后可能不再绘制，必须在此结束录入，丢弃未提交的编辑。
+			shortcutDraft.editor = {};
+			syncShortcutCapture();
 			commitPalmSliders();
 			commitDesktopShortcutName();
 			commitDesktopShortcutName(Inkeys::Business::DesktopShortcut::Kind::Whiteboard);
@@ -4430,28 +4443,43 @@ SettingSessionCoroutine RunSettingSession()
 						const int stored = collapsePreferences[item]->load();
 						draft.autoCollapse[item] = stored >= 0 && stored <= 2 ? stored : (item == 0 ? 1 : 0);
 					}
-					auto& shortcuts = Inkeys::config.Input.Shortcuts;
-					IdtAtomic<bool>* shortcutPreferences[]{ &shortcuts.ToggleAnnotation, &shortcuts.Undo, &shortcuts.RedoY,
-						&shortcuts.RedoShiftZ, &shortcuts.Clear, &shortcuts.Freeze };
-					for (int item = 0; item < 6; ++item) draft.shortcuts[item] = shortcutPreferences[item]->load();
 					if (destination.page == Design::PageId::Keys)
 					{
-						const auto shortcutStatus = Inkeys::Input::KeyboardShortcuts::GetStatus();
-						string globalStatus = !shortcutStatus.running ? IA(I18nKey.SettingsUI.HotKey.NotRunning)
-							: !shortcuts.ToggleAnnotation.load() ? (shortcutStatus.hotkeyRegistered
-								? (shortcutStatus.hotkeyError ? IA(I18nKey.SettingsUI.HotKey.UnregisterFailed) : IA(I18nKey.SettingsUI.HotKey.Disabling))
-								: IA(I18nKey.SettingsUI.HotKey.Disabled))
-							: shortcutStatus.hotkeyRegistered ? IA(I18nKey.SettingsUI.HotKey.Registered)
-							: shortcutStatus.hotkeyError ? IA(I18nKey.SettingsUI.HotKey.RegisterFailed) : IA(I18nKey.SettingsUI.HotKey.Registering);
-						if (shortcutStatus.hotkeyError != 0)
-							globalStatus += " (" + to_string(shortcutStatus.hotkeyError) + ")";
-						string hookStatus = !shortcutStatus.hookInstalled ? IA(I18nKey.SettingsUI.HotKey.HookFailed)
-							: shortcutStatus.synchronizationPending ? IA(I18nKey.SettingsUI.HotKey.SynchronizationPending)
-							: IA(I18nKey.SettingsUI.HotKey.HookReady);
-						if (shortcutStatus.hookError != 0) hookStatus += " (" + to_string(shortcutStatus.hookError) + ")";
-						draft.shortcutGlobalStatus = std::move(globalStatus);
-						draft.shortcutHookStatus = std::move(hookStatus);
-						draft.shortcutStatusWarning = shortcutStatus.hotkeyError || shortcutStatus.hookError;
+						namespace Keys = Inkeys::Input::Bindings;
+						draft.shortcuts = &shortcutDraft;
+						const auto current = Keys::ReadConfig();
+						const bool stale = shortcutDraft.editor.open && shortcutDraft.config != current;
+						if (stale || !settingWindowActive.load(memory_order_acquire) || holdingPage)
+						{
+							shortcutDraft.editor = {};
+							syncShortcutCapture();
+							if (stale) shortcutDraft.saveFailed = true;
+						}
+						shortcutDraft.config = current;
+						shortcutDraft.components = Keys::Components();
+						const auto status = Inkeys::Input::KeyboardShortcuts::GetStatus();
+						const auto& hotKey = I18nKey.SettingsUI.HotKey;
+						shortcutDraft.service = !status.running ? IA(hotKey.NotRunning) :
+							!status.hookInstalled ? IA(hotKey.HookFailed) :
+							status.synchronizationPending ? IA(hotKey.SynchronizationPending) : string{};
+						if (status.hookError) shortcutDraft.service += " (" + to_string(status.hookError) + ")";
+						shortcutDraft.errors.clear();
+						for (const auto& item : current.bindings)
+						{
+							auto reason = Keys::Error(item.id);
+							if (reason.empty()) continue;
+							if (reason == "conflict") reason = IA(hotKey.Conflict);
+							else if (reason == "component") reason = IA(hotKey.Unavailable);
+							else if (reason == "pending") reason = IA(hotKey.Applying);
+							else if (reason == "pen-global") reason = IA(hotKey.PenGlobalError);
+							else if (reason == "mouse" || reason == "pen") reason = IA(hotKey.KeyUnavailable);
+							else if (reason == "keyboard") reason = IA(hotKey.HookFailed);
+							else if (item.global && item.trigger.source == Keys::Source::Keyboard)
+								reason = IA(hotKey.RegistrationError) + " (" + reason + ")";
+							shortcutDraft.errors.emplace_back(item.id, std::move(reason));
+						}
+						Keys::Trigger trigger;
+						if (capturingShortcut && Keys::TakeCapture(trigger)) shortcutDraft.Capture(trigger);
 					}
 					desktopShortcutDraft.correct = Inkeys::config.Application.Shortcut.CorrectLnk;
 					desktopShortcutDraft.create = Inkeys::config.Application.Shortcut.CreateLnk;
@@ -4974,20 +5002,18 @@ SettingSessionCoroutine RunSettingSession()
 							*collapsePreferences[item] = draft.autoCollapse[item];
 							QueueConfigWrite();
 						}
-					bool shortcutsChanged = false;
-					for (int item = 0; item < 6; ++item)
-						if (events.shortcutsChanged[item])
-						{
-							*shortcutPreferences[item] = draft.shortcuts[item];
-							shortcutsChanged = true;
-						}
-					if (shortcutsChanged)
+					if (draft.shortcuts)
 					{
-						uint32_t mask = 0;
-						for (int item = 0; item < 6; ++item) if (shortcutPreferences[item]->load()) mask |= 1U << item;
-						// 注册和卸载继续由键盘线程异步完成。
-						Inkeys::Input::KeyboardShortcuts::SetEnabled(mask);
-						QueueConfigWrite();
+						namespace Keys = Inkeys::Input::Bindings;
+						syncShortcutCapture();
+						if (events.shortcutsChanged)
+						{
+							// 确认的冲突范围只对当前快照有效，目录变化时不能静默替换新绑定。
+							const auto& next = *events.shortcutsChanged;
+							shortcutDraft.saveFailed = shortcutDraft.config != Keys::ReadConfig() ||
+								shortcutDraft.components != Keys::Components() || !Keys::SaveConfig(next);
+							if (!shortcutDraft.saveFailed) Keys::Configure(next);
+						}
 					}
 					break;
 				}

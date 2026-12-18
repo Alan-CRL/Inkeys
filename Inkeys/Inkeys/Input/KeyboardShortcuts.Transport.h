@@ -1,6 +1,6 @@
 #pragma once
 
-#include "KeyboardShortcuts.h"
+#include "KeyboardShortcuts.Bindings.h"
 
 #include <array>
 #include <atomic>
@@ -11,8 +11,12 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 	static_assert(std::atomic_uint64_t::is_always_lock_free);
 	static_assert(std::atomic_size_t::is_always_lock_free);
 	inline constexpr std::uint32_t OwnerLeaseMilliseconds = 250;
-	inline constexpr std::array<unsigned, 12> BootstrapKeys{
-		0xa0U, 0xa1U, 0xa2U, 0xa3U, 0xa4U, 0xa5U, 0x5bU, 0x5cU, 'Z', 'Y', 'Q', 0x2eU };
+	inline constexpr auto BootstrapKeys = []
+	{
+		std::array<unsigned, 256> keys{};
+		for (unsigned i = 0; i < keys.size(); ++i) keys[i] = i;
+		return keys;
+	}();
 	// 同 tick 的新消息宁可舍弃，也不能把配置切换前的全局动作重新认领。
 	[[nodiscard]] constexpr bool HotkeyAfterConfiguration(std::uint32_t eventTime, std::uint32_t configuredAt) noexcept
 	{ return static_cast<std::int32_t>(eventTime - configuredAt) > 0; }
@@ -89,6 +93,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		std::uint32_t virtualKey = 0, scanCode = 0, flags = 0, time = 0;
 		std::uintptr_t extraInfo = 0;
 		bool down = false, injected = false, extended = false;
+		Source source = Source::Keyboard;
 	};
 	struct Decision
 	{
@@ -101,7 +106,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		struct Press
 		{
 			bool down = false, known = false, owned = false;
-			Command command = Command::ToggleAnnotation;
+			Entry entry;
 			std::uint64_t id = 0, config = 0, context = 0, mode = 0, scene = 0, foreground = 0;
 		};
 		std::array<Press, 256> keys{};
@@ -123,25 +128,22 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		{
 			return (key >= 0xa0 && key <= 0xa5) || key == 0x5b || key == 0x5c;
 		}
-		[[nodiscard]] bool Match(unsigned key, Command& command) const noexcept
+	public:
+		[[nodiscard]] unsigned Modifiers() const noexcept
 		{
-			// 已观察到但尚未见过 Up 的启动修饰键也必须排除，不能漏掉额外 Shift/Alt。
-			for (const unsigned modifier : { 0xa0U, 0xa1U, 0xa2U, 0xa3U, 0xa4U, 0xa5U, 0x5bU, 0x5cU })
-				if ((keys[modifier].down && !keys[modifier].known) || injectedModifiers[modifier]) return false;
-			if (!Ctrl() || Alt() || Win()) return false;
-			if (key == 'Z') { command = Shift() ? Command::RedoShiftZ : Command::Undo; return true; }
-			if (Shift()) return false;
-			if (key == 'Y') command = Command::RedoY;
-			else if (key == 0x2e) command = Command::Clear;
-			else if (key == 'Q') command = Command::Freeze;
-			else return false;
-			return true;
+			for (const unsigned key : { 0xa0U, 0xa1U, 0xa2U, 0xa3U, 0xa4U, 0xa5U, 0x5bU, 0x5cU })
+				if ((keys[key].down && !keys[key].known) || injectedModifiers[key]) return 16;
+			return (Alt() ? 1U : 0U) | (Ctrl() ? 2U : 0U) | (Shift() ? 4U : 0U) | (Win() ? 8U : 0U);
 		}
-		[[nodiscard]] Intent MakeIntent(Command command, const RouteSnapshot& route,
-			std::uint64_t config, std::uint64_t service, std::uint64_t press, bool repeat) const noexcept
+		[[nodiscard]] static Intent MakeIntent(const Entry& entry, const RouteSnapshot& route,
+			std::uint64_t config, std::uint64_t service, std::uint64_t press, bool repeat) noexcept
 		{
 			Intent intent;
-			intent.command = command;
+			intent.command = entry.GetCommand();
+			intent.action = entry.action;
+			intent.bindingId = entry.id;
+			intent.global = entry.global;
+			if (entry.action == Action::Navigate) intent.digit = entry.trigger.key - '0';
 			intent.lifecycle = route.lifecycle;
 			intent.modeRevision = route.modeRevision;
 			intent.sceneScope = route.sceneScope;
@@ -150,13 +152,9 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			intent.configGeneration = config;
 			intent.serviceGeneration = service;
 			intent.pressId = press;
-			intent.ctrlSessionId = ctrlSession;
-			intent.gestureGeneration = gesture;
-			intent.interruptionGeneration = interruption;
 			intent.repeat = repeat;
 			return intent;
 		}
-	public:
 		void Reset() noexcept { *this = Matcher{}; }
 		void SeedInitialState(const std::array<bool, 256>& held) noexcept
 		{
@@ -169,15 +167,20 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		}
 		[[nodiscard]] bool Synchronized() const noexcept
 		{
-			for (const auto key : BootstrapKeys) if (!keys[key].known) return false;
+			for (const auto key : BootstrapKeys)
+				if ((key == 2 || key == 5 || key == 6 || (key >= 7 && key < 255 && (key < 16 || key > 18))) &&
+					!keys[key].known) return false;
 			return true;
 		}
 		[[nodiscard]] GestureState GetGestureState() const noexcept { return { ctrlSession, gesture, interruption, Ctrl(), true }; }
 		[[nodiscard]] Decision Handle(const KeyEvent& event, const RouteSnapshot& route, bool trusted,
-			bool fresh, std::uint32_t enabled, std::uint64_t config, std::uint64_t service) noexcept
+			bool fresh, std::uint32_t enabled, std::uint64_t config, std::uint64_t service,
+			const Table& table, Capture& capture, Holds& holds) noexcept
 		{
 			Decision result;
-			if (event.virtualKey >= keys.size()) return result;
+			if (event.virtualKey >= keys.size() || event.source == Source::Pen) return result;
+			if (event.source == Source::Mouse && event.virtualKey != 2 && event.virtualKey != 5 && event.virtualKey != 6) return result;
+			if (event.source == Source::Keyboard && event.virtualKey < 7) return result;
 			const auto key = Normalize(event);
 			if (event.injected)
 			{
@@ -196,59 +199,83 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			{
 				result.consume = press.down && press.owned;
 				const bool wasCtrl = Ctrl();
+				holds.Release(key);
+				const auto oldMods = Modifiers();
 				press = Press{};
 				press.known = true;
+				if (Modifier(key)) holds.ReleaseModifiers(oldMods & ~Modifiers() & 15u);
 				if (wasCtrl && !Ctrl()) ++gesture;
 				return result;
 			}
-			if (press.down)
+			const auto epoch = holds.Epoch();
+			const bool repeat = press.down;
+			const auto mods = Modifiers();
+			const Trigger trigger{ event.source, key, mods };
+			if (repeat)
 			{
 				result.consume = press.owned;
-				if (!press.owned || !fresh || !trusted || !route.businessReady || !route.annotation
-					|| route.textInput || route.modal || press.config != config || press.mode != route.modeRevision
-					|| press.scene != route.sceneScope || press.context != route.contextGeneration
-					|| press.foreground != route.foreground || (enabled & Flag(press.command)) == 0) return result;
-				Command current;
-				if (!Match(key, current) || current != press.command) return result;
-				result.submit = current == Command::Undo || current == Command::RedoY || current == Command::RedoShiftZ;
-				result.intent = MakeIntent(current, route, config, service, press.id, true);
-				return result;
+				if (!press.owned || !press.entry.Repeatable() || event.source != Source::Keyboard ||
+					!fresh || !trusted || !route.businessReady || !route.annotation || capture.Active() ||
+					route.textInput || route.modal || press.config != config || press.mode != route.modeRevision ||
+					press.scene != route.sceneScope || press.context != route.contextGeneration ||
+					press.foreground != route.foreground || press.entry.trigger != trigger ||
+					!(enabled & Flag(press.entry.GetCommand()))) return result;
 			}
-			const bool wasKnown = press.known;
-			const bool wasCtrl = Ctrl();
-			press.down = true;
-			press.id = ++nextPress;
-			if (Modifier(key))
+			else
 			{
-				if (!wasCtrl && Ctrl()) ++ctrlSession;
-				if (key != 0xa2 && key != 0xa3) { ++gesture; ++interruption; }
-				return result;
+				const bool wasCtrl = Ctrl();
+				press.down = true;
+				press.id = ++nextPress;
+				if (Modifier(key))
+				{
+					if (!wasCtrl && Ctrl()) ++ctrlSession;
+					if (key != 0xa2 && key != 0xa3) { ++gesture; ++interruption; }
+					press.owned = press.known && capture.Active();
+					result.consume = press.owned;
+					return result;
+				}
+				if (key != 0x2e) { ++gesture; ++interruption; }
+				if (!press.known || mods > 15) return result;
+				if (capture.Record(trigger))
+				{
+					press.owned = result.consume = true;
+					return result;
+				}
+				const Entry navigation{ trigger, 0, Action::Navigate };
+				const auto* match = table.navigation && Bindings::Reserved(trigger) ? &navigation : table.Find(trigger);
+				// 已注册的全局组合只由 WM_HOTKEY 交付。注册失败也不能在此抢占。
+				if (!trusted || route.modal || !match || match->RegisteredKey() ||
+					(!match->global && (!route.annotation || route.textInput))) return result;
+				const auto command = match->GetCommand();
+				if (command <= Command::Freeze && !(enabled & Flag(command))) return result;
+				press.owned = result.consume = true;
+				press.entry = *match;
+				press.config = config;
+				press.context = route.contextGeneration;
+				press.mode = route.modeRevision;
+				press.scene = route.sceneScope;
+				press.foreground = route.foreground;
+				if (match->devices)
+				{
+					if (fresh && route.businessReady) holds.Press(key, table, match, epoch, config);
+					return result;
+				}
 			}
-			// Delete 本身不退休同 Ctrl 会话的首击，其它真实终键会退休候选。
-			if (key != 0x2e) { ++gesture; ++interruption; }
-			Command command;
-			if (!wasKnown || !trusted || !route.annotation || route.textInput || route.modal
-				|| !Match(key, command) || (enabled & Flag(command)) == 0) return result;
-			press.owned = true;
-			press.command = command;
-			press.config = config;
-			press.context = route.contextGeneration;
-			press.mode = route.modeRevision;
-			press.scene = route.sceneScope;
-			press.foreground = route.foreground;
-			result.consume = true;
 			result.submit = fresh && route.businessReady;
-			result.intent = MakeIntent(command, route, config, service, press.id, false);
+			result.intent = MakeIntent(press.entry, route, config, service, press.id, repeat);
+			result.intent.ctrlSessionId = ctrlSession;
+			result.intent.gestureGeneration = gesture;
+			result.intent.interruptionGeneration = interruption;
 			return result;
 		}
-		[[nodiscard]] Decision Hotkey(const RouteSnapshot& route, bool trusted, bool fresh,
+		[[nodiscard]] Decision Hotkey(const Entry& entry, const RouteSnapshot& route, bool trusted, bool fresh,
 			std::uint32_t enabled, std::uint64_t config, std::uint64_t service) noexcept
 		{
 			Decision result;
-			if (!trusted || !fresh || route.modal || !route.businessReady
-				|| (enabled & Flag(Command::ToggleAnnotation)) == 0) return result;
+			if (!trusted || !fresh || route.modal || !route.businessReady ||
+				(entry.GetCommand() <= Command::Freeze && !(enabled & Flag(entry.GetCommand())))) return result;
 			result.submit = true;
-			result.intent = MakeIntent(Command::ToggleAnnotation, route, config, service, ++nextPress, false);
+			result.intent = MakeIntent(entry, route, config, service, ++nextPress, false);
 			return result;
 		}
 	};
@@ -258,6 +285,15 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		RoutePublisher routes;
 		SpscRing<Intent, 256> intents;
 		Matcher matcher;
+		Table defaults{ Bindings::Defaults() };
+		Capture capture;
+		Holds holds;
+		std::atomic_uint32_t modifiers = 0;
+		std::array<std::atomic_uint32_t, 16> penKeys{};
+		std::atomic_uint64_t penPress = 1ULL << 63;
+		std::atomic_flag submitting{};
+		std::atomic_bool navigation = true;
+		std::atomic_uint64_t holdConfig = 1;
 		RouteSnapshot lastRoute;
 		std::atomic_uint64_t gestureSerial = 0, gestureSession = 0, gestureRevision = 0, interruptionRevision = 0;
 		std::atomic_bool controlDown = false, synchronized = false;
@@ -265,7 +301,8 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		void PublishGesture() noexcept
 		{
 			const auto state = matcher.GetGestureState();
-			synchronized.store(matcher.Synchronized(), std::memory_order_release);
+			if (!synchronized.load(std::memory_order_relaxed)) synchronized.store(matcher.Synchronized(), std::memory_order_release);
+			modifiers.store(matcher.Modifiers());
 			gestureSerial.fetch_add(1, std::memory_order_relaxed);
 			std::atomic_thread_fence(std::memory_order_release);
 			gestureSession.store(state.ctrlSessionId, std::memory_order_relaxed);
@@ -294,13 +331,21 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		{
 			if (decision.consume) consumed.fetch_add(1, std::memory_order_relaxed);
 			if (!decision.submit) { if (decision.consume) paused.fetch_add(1, std::memory_order_relaxed); return; }
-			if (intents.TryPush(decision.intent)) submitted.fetch_add(1, std::memory_order_relaxed);
+			// RTS 与低级钩子可能同时提交，争用时按已有饱和策略丢弃，不等待另一线程。
+			if (submitting.test_and_set(std::memory_order_acquire)) { ++dropped; return; }
+			const bool accepted = intents.TryPush(decision.intent);
+			submitting.clear(std::memory_order_release);
+			if (accepted) submitted.fetch_add(1, std::memory_order_relaxed);
 			else dropped.fetch_add(1, std::memory_order_relaxed);
 		}
 	public:
 		void ResetProducer() noexcept
 		{
 			matcher.Reset();
+			synchronized.store(false);
+			holds.Cancel();
+			DisconnectPen();
+			capture.End();
 			lastRoute = {};
 			PublishGesture();
 		}
@@ -310,27 +355,108 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			PublishGesture();
 		}
 		[[nodiscard]] bool Synchronized() const noexcept { return synchronized.load(std::memory_order_acquire); }
-		void PublishRoute(const RouteSnapshot& route) noexcept { routes.Publish(route); }
+		void PublishRoute(const RouteSnapshot& route) noexcept
+		{
+			RouteSnapshot old;
+			if (!route.annotation || route.modal || route.textInput || !route.businessReady ||
+				!routes.TryRead(old) || old.foreground != route.foreground || old.lifecycle != route.lifecycle)
+				holds.Cancel();
+			routes.Publish(route);
+		}
+		void Changed(bool navigate, std::uint64_t config) noexcept
+		{
+			holdConfig.store(config);
+			navigation.store(navigate);
+			holds.Cancel();
+		}
+		void BeginCapture() noexcept { capture.Begin(); holds.Cancel(); }
+		void EndCapture() noexcept { capture.End(); }
+		bool TakeCapture(Trigger& trigger) noexcept { return capture.Take(trigger); }
+		bool Capturing() const noexcept { return capture.Active(); }
+		[[nodiscard]] bool Annotation(std::uint32_t now) const noexcept
+		{
+			RouteSnapshot route;
+			return !capture.Active() && routes.TryRead(route) && route.lifecycle && route.annotation &&
+				route.businessReady && !route.modal && !route.textInput && now - route.heartbeatTick <= OwnerLeaseMilliseconds;
+		}
+		[[nodiscard]] bool AltVisible(std::uint32_t now) const noexcept
+		{
+			return navigation.load() && modifiers.load() == 1 && Annotation(now);
+		}
+		[[nodiscard]] Bindings::Held CurrentHold(std::uint8_t device, std::uint32_t now) const noexcept
+		{
+			return Annotation(now) ? holds.Current(device, holdConfig.load()) : Bindings::Held{};
+		}
+		void DisconnectPen() noexcept
+		{
+			for (unsigned i = 0; i < penKeys.size(); ++i)
+			{
+				holds.Release(256 + i);
+				penKeys[i].store(0);
+			}
+		}
+		void HandlePen(std::uint32_t key, bool down, std::uint64_t foreground, std::uint32_t now,
+			std::uint64_t config, std::uint64_t service, const Table& table) noexcept
+		{
+			if (!key) return;
+			const auto epoch = holds.Epoch();
+			unsigned slot = static_cast<unsigned>(penKeys.size());
+			for (unsigned i = 0; i < penKeys.size(); ++i)
+			{
+				const auto held = penKeys[i].load();
+				if (held == key)
+				{
+					if (!down)
+					{
+						holds.Release(256 + i);
+						penKeys[i].store(0);
+					}
+					return;
+				}
+				if (!held) slot = i;
+			}
+			if (!down || slot == penKeys.size()) return;
+			unsigned empty = 0;
+			if (!penKeys[slot].compare_exchange_strong(empty, key)) return;
+			const Trigger trigger{ Source::Pen, key, modifiers.load() };
+			if (trigger.modifiers > 15 || capture.Record(trigger)) return;
+			RouteSnapshot route;
+			if (!routes.TryRead(route) || !route.lifecycle || !route.businessReady || route.modal ||
+				route.textInput || !route.annotation || route.foreground != foreground ||
+				now - route.heartbeatTick > OwnerLeaseMilliseconds) return;
+			// 窗口级 RTS 没有全局覆盖，不能将仅在本窗口收到的事件当作全局绑定。
+			const auto* match = table.Find(trigger);
+			if (!match || match->global) return;
+			if (match->devices)
+			{
+				holds.Press(256 + slot, table, match, epoch, config);
+				if (penKeys[slot].load() != key) holds.Release(256 + slot);
+				return;
+			}
+			Submit({ false, true, Matcher::MakeIntent(*match, route, config, service, ++penPress, false) });
+		}
 		[[nodiscard]] bool TryPop(Intent& intent) noexcept { return intents.TryPop(intent); }
 		[[nodiscard]] bool HandleKey(const KeyEvent& event, std::uint64_t foreground, std::uint32_t now,
-			std::uint32_t enabled, std::uint64_t config, std::uint64_t service) noexcept
+			std::uint32_t enabled, std::uint64_t config, std::uint64_t service, const Table* table = nullptr) noexcept
 		{
 			RouteSnapshot route;
 			bool fresh = false;
 			const bool trusted = ReadRoute(route, foreground, now, fresh);
 			if (!trusted) route.foreground = foreground;
-			const auto decision = matcher.Handle(event, route, trusted, fresh, enabled, config, service);
+			const auto decision = matcher.Handle(event, route, trusted, fresh, enabled, config, service, table ? *table : defaults, capture, holds);
 			PublishGesture();
 			Submit(decision);
 			return decision.consume;
 		}
 		void HandleHotkey(std::uint64_t foreground, std::uint32_t now, std::uint32_t enabled,
-			std::uint64_t config, std::uint64_t service) noexcept
+			std::uint64_t config, std::uint64_t service, const Entry* entry = nullptr) noexcept
 		{
+			if (capture.Active()) return;
+			if (!entry) entry = defaults.Find({ Source::Keyboard, 'X', 3 });
 			RouteSnapshot route;
 			bool fresh = false;
 			const bool trusted = ReadRoute(route, foreground, now, fresh);
-			Submit(matcher.Hotkey(route, trusted, fresh, enabled, config, service));
+			Submit(matcher.Hotkey(*entry, route, trusted, fresh, enabled, config, service));
 		}
 		[[nodiscard]] GestureState GetGestureState() const noexcept
 		{

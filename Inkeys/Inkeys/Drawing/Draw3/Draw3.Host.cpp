@@ -1,5 +1,6 @@
 ﻿#include "Draw3.DiagnosticOutput.h"
 #include "Draw3.Host.h"
+#include "../../Input/ShortcutBindings.h"
 #include "Draw3.HiddenWindowTest.h"
 #include "Draw3.RecoverySession.h"
 #include "../../Helper/Helper.Fatal.h"
@@ -656,7 +657,7 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<PresentationPagedCompletion> pendingPresentationCompletion;
 		std::optional<DesktopInkCompletion> pendingDesktopCompletion;
 		bool desktopPersistenceInstallationClosed = false; // 由绘制 owner 在退出 ACK 前封闭。
-		ContactInputCoordinator input;
+		ContactInputCoordinator input{ Inkeys::Input::Bindings::CurrentHold };
 		// 声明在 input 之后，析构时 worker 不会唤醒已析构的协调器。
 		DesktopInkSnapshots desktopSnapshots;
 		PresentationStoreRegistry presentationStores;
@@ -3771,7 +3772,7 @@ namespace Inkeys::Drawing::Draw3
 			window.SetEraserToolPolicy(state.tool==Bridge::Tool::FixedEraser?SpeedEraser::EraserToolPolicy::Fixed:
 				state.tool==Bridge::Tool::SpeedEraser?SpeedEraser::EraserToolPolicy::Speed:SpeedEraser::EraserToolPolicy::ByEntry);
 			window.SetProductVisualStyle(state.colorRgba, state.widthDip, state.penWidthContext,
-				state.shapeTool, state.shapeStyle);
+				state.shapeTool, state.shapeStyle, state.temporaryPens);
 			const bool dispatchScene = PresentationSceneNeedsDispatch(state,
 				workspace.load(std::memory_order_acquire), requestedWorkspace,
 				requestedPresentationTargetRevision, restoreLatestScene);

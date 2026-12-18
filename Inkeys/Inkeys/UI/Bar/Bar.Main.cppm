@@ -414,6 +414,7 @@ private:
 	Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1}; // 仅渲染线程消费输入反馈并操作按钮动画。
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
 	Inkeys::UI::Bar::RecallSurfaceMotion panelMotion_;
+	bool commandEnabled_ = false;
 	BarButtonClass redoButton_;
 	UiShapeClass surface_;
 	unsigned long long deviceGeneration_ = 0;
@@ -1137,8 +1138,32 @@ export namespace Inkeys::UI::Bar
 		bool continuous = false;
 		std::chrono::steady_clock::time_point businessDeadline = std::chrono::steady_clock::time_point::max();
 	};
+	enum class NavigationLayer { Root, More, Draw, PenMenu, Picker, Geometry, Palette, Eraser, Sensitivity, Recall, Annotation, Overflow };
+	struct NavigationItem
+	{
+		int index = 0;
+		bool enabled = true;
+		float x = 0, y = 0;
+		std::string id;
+	};
+	struct NavigationFrame
+	{
+		NavigationLayer layer = NavigationLayer::Root;
+		std::array<NavigationItem, 9> items{};
+		unsigned count = 0;
+		bool show = false, ready = false;
+		std::uint64_t layout = 0;
+		ShapeToolbarCategory category{};
+		PanelLayoutRevisions order{};
+
+		const NavigationItem* Find(unsigned digit) const noexcept
+		{
+			return digit && digit <= count && items[digit - 1].enabled ? &items[digit - 1] : nullptr;
+		}
+	};
 	struct BarExternalHitSnapshot
 	{
+		NavigationFrame navigation;
 		std::uint64_t version{}, layoutGeneration{};
 		RECT clip{};
 		double zoom = 1;
@@ -1336,6 +1361,13 @@ public:
 		if (!spec.UpdateFontRenderingPolicy(allowFractional)) return false;
 		penPreviewRendering.ResetTypographyCaches(); return true;
 	}
+	// 只在成功呈现后发布本帧的编号。白板通过外部命中批次传递同一份值。
+	Inkeys::UI::Bar::NavigationFrame navigationFrame;
+	Inkeys::UI::Bar::NavigationLayer CurrentNavigationLayer() const;
+	void PrepareNavigation(const std::vector<std::shared_ptr<BarButtonClass>>& main,
+		const BarMoreButtonSnapshotClass& more, const StateModeClass& mode, bool show);
+	bool NavigateBar(unsigned digit);
+	void ToggleMorePanel();
 	bool ReplayDrawAttributeClickForTest(short x, short y);
 	bool HitTestPresentedButton(const BarButtonClass& button,
 		double layoutXDip, double layoutYDip) const;
@@ -1866,6 +1898,7 @@ protected:
 		std::uint32_t visiblePanelMask = ~std::uint32_t{};
 		std::optional<RECT> clip;
 	};
+	Inkeys::UI::Bar::NavigationFrame presentedNavigation_;
 	InstanceHitGeometry candidateInstanceHits_, presentedInstanceHits_;
 	mutable std::mutex presentedButtonHitsMutex_;
 	std::unordered_map<const BarButtonClass*, Inkeys::UI::UI3::ButtonHitSnapshot> presentedButtonHits_, candidateButtonHits_;

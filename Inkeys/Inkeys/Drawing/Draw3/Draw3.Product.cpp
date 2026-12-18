@@ -310,6 +310,7 @@ namespace Inkeys::Drawing::Draw3
 		merged.widthDip = state.widthDip;
 		merged.penWidthContext = state.penWidthContext;
 		merged.colorRgba = state.colorRgba;
+		merged.temporaryPens = state.temporaryPens;
 		// 图形构造与样式必须随绘制属性同代发布，不能遗留桥接中的旧工具参数。
 		merged.shapeTool = state.shapeTool;
 		merged.shapeStyle = state.shapeStyle;

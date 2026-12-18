@@ -8,14 +8,15 @@
 #include <atomic>
 #include <cwchar>
 #include <future>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <thread>
 
 namespace
 {
 	namespace Shortcuts = Inkeys::Input::KeyboardShortcuts;
 	std::mutex operationMutex, wakeMutex;
-	std::jthread serviceThread;
 	HANDLE wakeEvent = nullptr;
 	HHOOK hookHandle = nullptr;
 	std::atomic_bool running = false, hookInstalled = false, hotkeyRegistered = false;
@@ -24,7 +25,55 @@ namespace
 	// mask 与代次在同一个原子值中发布，回调不会看到“新开关+旧代次”。
 	std::atomic_uint64_t enabledState = (1ULL << 8) | Shortcuts::AllEnabled;
 	Shortcuts::Transport::Bridge bridge;
-	constexpr int HotkeyId = 0x4b58;
+	namespace B = Inkeys::Input::Bindings;
+	namespace T = Shortcuts::Transport;
+	HHOOK mouseHook = nullptr;
+	std::atomic_bool mouseInstalled = false, penAvailable = false;
+	std::atomic_uint64_t captureEnded = 0;
+	std::array<DWORD, 256> injectedDown{};
+
+	bool AfterBoundary(DWORD time, ULONGLONG boundary) noexcept
+	{
+		return GetTickCount64() - boundary >= 0x80000000ULL ||
+			T::HotkeyAfterConfiguration(time, static_cast<DWORD>(boundary));
+	}
+	std::mutex configMutex;
+
+	struct Settings
+	{
+		B::Config config;
+		T::Table table;
+		std::uint64_t version;
+		Settings(const B::Config& value, std::uint64_t generation)
+			: config(value), table(value), version(generation) {}
+	};
+
+	// 低级钩子和 RTS 只借用不可变表。发布方延迟回收，最后一个读者不在回调内析构表。
+	auto current = std::make_unique<Settings>(B::Defaults(), 1);
+	std::vector<std::unique_ptr<Settings>> retiredSettings;
+	std::atomic<const Settings*> published = current.get();
+	std::atomic_uint32_t readers = 0;
+	struct ReadSettings
+	{
+		const Settings* value;
+		ReadSettings() noexcept { ++readers; value = published.load(); }
+		~ReadSettings() { --readers; }
+	};
+	std::unordered_map<std::uint64_t, DWORD> registrationErrors;
+	std::uint64_t appliedVersion = 0;
+	std::jthread serviceThread;
+
+	std::uint64_t Foreground() noexcept
+	{
+		return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetForegroundWindow()));
+	}
+
+	bool HandleEvent(const T::KeyEvent& event) noexcept
+	{
+		const ReadSettings snapshot;
+		return bridge.HandleKey(event, Foreground(), GetTickCount(), Shortcuts::AllEnabled,
+			snapshot.value->version, lifecycle.load(), &snapshot.value->table);
+	}
 
 	void WakeService() noexcept
 	{
@@ -47,48 +96,88 @@ namespace
 		event.down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
 		event.injected = (source.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
 		event.extended = (source.flags & LLKHF_EXTENDED) != 0;
-		const auto enabled = enabledState.load(std::memory_order_acquire);
-		const bool consumed = bridge.HandleKey(event,
-			static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetForegroundWindow())), GetTickCount(),
-			static_cast<std::uint32_t>(enabled & Shortcuts::AllEnabled), enabled >> 8,
-			lifecycle.load(std::memory_order_acquire));
-		if (consumed) return 1;
+		// WM_HOTKEY 自身没有注入标志，拒绝与已观察到的模拟按下同键同时间的消息。
+		if (event.down && event.virtualKey < injectedDown.size())
+			injectedDown[event.virtualKey] = event.injected ? event.time : event.time - 1;
+		if (HandleEvent(event)) return 1;
 		return CallNextHookEx(hookHandle, code, message, lParam);
 	}
 
-	void ConfigureGlobalHotkey(bool& attempted, bool& requested, bool& registered,
-		std::uint64_t& appliedConfiguration, DWORD& acceptAfter) noexcept
+	LRESULT CALLBACK MouseProc(int code, WPARAM message, LPARAM lParam)
 	{
-		const auto configuration = enabledState.load(std::memory_order_acquire);
-		if (configuration != appliedConfiguration)
+		if (code < 0 || !running.load() || !lParam ||
+			(message != WM_XBUTTONDOWN && message != WM_XBUTTONUP && message != WM_RBUTTONDOWN && message != WM_RBUTTONUP))
+			return CallNextHookEx(mouseHook, code, message, lParam);
+		const auto& source = *reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+		// 屏幕笔和触摸的兼容鼠标消息不能重复触发笔按钮。
+		if (!(source.flags & LLMHF_INJECTED) && (source.dwExtraInfo & 0xffffff00U) != 0xff515700U)
 		{
-			appliedConfiguration = configuration;
-			acceptAfter = GetTickCount();
-			// 重新启用不复活旧注册消息；配置更新也退休已排队但未执行的 X。
-			MSG retired{};
-			for (unsigned count = 0; count < 256
-				&& PeekMessageW(&retired, nullptr, WM_HOTKEY, WM_HOTKEY, PM_REMOVE); ++count) {}
+			T::KeyEvent event;
+			event.source = B::Source::Mouse;
+			event.down = message == WM_XBUTTONDOWN || message == WM_RBUTTONDOWN;
+			event.virtualKey = message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ? VK_RBUTTON :
+				HIWORD(source.mouseData) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2;
+			event.time = source.time;
+			if (HandleEvent(event)) return 1;
 		}
-		const bool next = (configuration & Shortcuts::Flag(Shortcuts::Command::ToggleAnnotation)) != 0;
-		if (attempted && next == requested) return;
-		attempted = true;
-		requested = next;
-		if (registered && !next)
+		return CallNextHookEx(mouseHook, code, message, lParam);
+	}
+
+	struct Registration
+	{
+		T::Entry entry;
+		bool active = false;
+	};
+	using Registrations = std::unordered_map<int, Registration>;
+
+	int SystemId(const B::Trigger& trigger) noexcept
+	{
+		return static_cast<int>((trigger.modifiers << 8) | trigger.key);
+	}
+
+	void ConfigureGlobalHotkeys(Registrations& registered, std::uint64_t& version, ULONGLONG& acceptAfter)
+	{
+		if (version == enabledState.load() >> 8) return;
+		const ReadSettings snapshot;
+		version = snapshot.value->version;
+		const auto& table = snapshot.value->table;
+		std::unordered_map<std::uint64_t, DWORD> errors;
+		// 相同组合可以继续使用原注册。撤销失败时仍保留系统所有权记录，但禁止交付旧行动。
+		for (auto it = registered.begin(); it != registered.end();)
 		{
-			if (!UnregisterHotKey(nullptr, HotkeyId))
+			auto& record = it->second;
+			const auto* next = table.Find(record.entry.trigger);
+			if (next && next->RegisteredKey() && next->Repeatable() == record.entry.Repeatable())
 			{
-				hotkeyError.store(GetLastError(), std::memory_order_relaxed);
-				return; // 注销失败仍报告实际保留状态，不假称该组合已经交还系统。
+				record = { *next, true };
+				++it;
+				continue;
 			}
-			registered = false;
+			if (UnregisterHotKey(nullptr, it->first)) it = registered.erase(it);
+			else
+			{
+				const auto error = GetLastError();
+				record.active = false;
+				errors[record.entry.id] = error;
+				if (next) errors[next->id] = error;
+				++it;
+			}
 		}
-		hotkeyError.store(0, std::memory_order_relaxed);
-		if (next && !registered)
+		for (const auto& entry : table.entries)
 		{
-			registered = RegisterHotKey(nullptr, HotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'X') != FALSE;
-			if (!registered) hotkeyError.store(GetLastError(), std::memory_order_relaxed);
+			if (!entry.RegisteredKey()) continue;
+			const int id = SystemId(entry.trigger);
+			if (registered.contains(id)) continue;
+			const auto modifiers = entry.trigger.modifiers | (entry.Repeatable() ? 0u : MOD_NOREPEAT);
+			if (RegisterHotKey(nullptr, id, modifiers, entry.trigger.key)) registered.emplace(id, Registration{ entry, true });
+			else errors[entry.id] = GetLastError();
 		}
-		hotkeyRegistered.store(registered, std::memory_order_release);
+		acceptAfter = GetTickCount64();
+		hotkeyRegistered.store(!registered.empty());
+		hotkeyError.store(errors.empty() ? 0 : errors.begin()->second);
+		std::scoped_lock lock(configMutex);
+		appliedVersion = version;
+		registrationErrors.swap(errors);
 	}
 
 	bool ReadIntegrity(HANDLE process, DWORD& level) noexcept
@@ -163,21 +252,25 @@ namespace
 		std::stop_callback onStop(stop, [] { WakeService(); });
 		// 未取得可信启动快照前，未知按压整次 Forward；不从失败零值猜测 Up。
 		bridge.ResetProducer();
+		injectedDown.fill(GetTickCount());
 		running.store(true, std::memory_order_release);
 		hookHandle = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardProc, GetModuleHandleW(nullptr), 0);
 		hookInstalled.store(hookHandle != nullptr, std::memory_order_release);
 		hookError.store(hookHandle ? 0 : GetLastError(), std::memory_order_relaxed);
+		mouseHook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, GetModuleHandleW(nullptr), 0);
+		mouseInstalled.store(mouseHook != nullptr);
 		bool baselineCaptured = BootstrapKeys();
 		DWORD lastBootstrapAttempt = GetTickCount();
-		bool attempted = false, requested = false, registered = false;
+		Registrations registered;
+		captureEnded.store(GetTickCount64());
 		std::uint64_t appliedConfiguration = 0;
-		DWORD acceptAfter = 0;
-		ConfigureGlobalHotkey(attempted, requested, registered, appliedConfiguration, acceptAfter);
-		startup.set_value(); // 两个入口独立失败；一个失败不拆掉另一个。
+		ULONGLONG acceptAfter = 0;
+		ConfigureGlobalHotkeys(registered, appliedConfiguration, acceptAfter);
+		startup.set_value(); // 各输入来源独立初始化，按能力降级。
 		bool quit = false;
 		while (!stop.stop_requested() && !quit)
 		{
-			ConfigureGlobalHotkey(attempted, requested, registered, appliedConfiguration, acceptAfter);
+			ConfigureGlobalHotkeys(registered, appliedConfiguration, acceptAfter);
 			const auto now = GetTickCount();
 			if (!baselineCaptured && !bridge.Synchronized() && now - lastBootstrapAttempt >= 500)
 			{
@@ -190,15 +283,19 @@ namespace
 			while (!stop.stop_requested() && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
 			{
 				if (message.message == WM_QUIT) { quit = true; break; }
-				if (message.message == WM_HOTKEY && message.wParam == HotkeyId)
+				if (message.message == WM_HOTKEY)
 				{
-					// LL 只观察 X；同一线程的 WM_HOTKEY 是往返意图的唯一 producer。
-					const auto enabled = enabledState.load(std::memory_order_acquire);
-					if (registered && enabled == appliedConfiguration
-						&& Shortcuts::Transport::HotkeyAfterConfiguration(message.time, acceptAfter)) bridge.HandleHotkey(
-						static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetForegroundWindow())), GetTickCount(),
-						static_cast<std::uint32_t>(enabled & Shortcuts::AllEnabled), enabled >> 8,
-						lifecycle.load(std::memory_order_acquire));
+					const auto it = registered.find(static_cast<int>(message.wParam));
+					if (it != registered.end() && it->second.active && appliedConfiguration == enabledState.load() >> 8 &&
+						AfterBoundary(message.time, acceptAfter) &&
+						AfterBoundary(message.time, captureEnded.load()))
+					{
+						const auto& entry = it->second.entry;
+						if (HIWORD(message.lParam) == entry.trigger.key && injectedDown[entry.trigger.key] != message.time &&
+							(LOWORD(message.lParam) & 15u) == entry.trigger.modifiers)
+							bridge.HandleHotkey(Foreground(), GetTickCount(), Shortcuts::AllEnabled,
+								appliedConfiguration, lifecycle.load(), &entry);
+					}
 					continue;
 				}
 				TranslateMessage(&message);
@@ -206,7 +303,12 @@ namespace
 			}
 		}
 		running.store(false, std::memory_order_release);
-		if (registered) (void)UnregisterHotKey(nullptr, HotkeyId);
+		for (const auto& item : registered) (void)UnregisterHotKey(nullptr, item.first);
+		if (mouseHook) (void)UnhookWindowsHookEx(mouseHook);
+		mouseHook = nullptr;
+		mouseInstalled.store(false);
+		bridge.DisconnectPen();
+		bridge.EndCapture();
 		hotkeyRegistered.store(false, std::memory_order_release);
 		if (hookHandle) (void)UnhookWindowsHookEx(hookHandle);
 		hookHandle = nullptr;
@@ -259,17 +361,8 @@ namespace Inkeys::Input::KeyboardShortcuts
 	}
 	void SetEnabled(std::uint32_t requested) noexcept
 	{
-		requested &= AllEnabled;
-		auto previous = enabledState.load(std::memory_order_acquire);
-		while ((previous & AllEnabled) != requested)
-		{
-			const auto next = (((previous >> 8) + 1) << 8) | requested;
-			if (enabledState.compare_exchange_weak(previous, next, std::memory_order_acq_rel))
-			{
-				WakeService();
-				return;
-			}
-		}
+		try { Bindings::Configure(Bindings::Defaults(requested & AllEnabled)); }
+		catch (...) { hookError.store(ERROR_NOT_ENOUGH_MEMORY); }
 	}
 	std::uint32_t GetEnabled() noexcept
 	{
@@ -297,9 +390,91 @@ namespace Inkeys::Input::KeyboardShortcuts
 		const auto currentService = lifecycle.load(std::memory_order_acquire);
 		for (unsigned retired = 0; retired < 16 && bridge.TryPop(intent); ++retired)
 		{
-			if (running.load(std::memory_order_acquire) && intent.serviceGeneration == currentService) return true;
+			if (running.load(std::memory_order_acquire) && intent.serviceGeneration == currentService &&
+				intent.configGeneration == enabledState.load() >> 8 && !bridge.Capturing()) return true;
 		}
 		return false;
 	}
 	GestureState GetGestureState() noexcept { return bridge.GetGestureState(); }
+}
+
+namespace Inkeys::Input::Bindings
+{
+	void Configure(const Config& config)
+	{
+		{
+			std::scoped_lock lock(configMutex);
+			auto next = std::make_unique<Settings>(config, current->version + 1);
+			UpdateRightEraser(config);
+			if (config == current->config && next->table == current->table && registrationErrors.empty()) return;
+			unsigned mask = 0;
+			for (const auto& e : next->table.entries)
+				if (e.GetCommand() <= Shortcuts::Command::Freeze) mask |= Shortcuts::Flag(e.GetCommand());
+			retiredSettings.push_back(std::move(current));
+			current = std::move(next);
+			published.store(current.get());
+			enabledState.store((current->version << 8) | mask);
+			bridge.Changed(config.navigation, current->version);
+			if (!readers.load()) retiredSettings.clear();
+		}
+		WakeService();
+	}
+
+	Binding Lookup(std::uint64_t id)
+	{
+		std::scoped_lock lock(configMutex);
+		for (const auto& b : current->config.bindings)
+			if (b.id == id) return b;
+		return {};
+	}
+
+	std::string Error(std::uint64_t id)
+	{
+		std::scoped_lock lock(configMutex);
+		const auto& table = current->table;
+		const auto contains = [id](const auto& ids) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
+		if (contains(table.unavailable)) return "component";
+		if (contains(table.conflicts)) return "conflict";
+		if (appliedVersion == current->version)
+			if (const auto it = registrationErrors.find(id); it != registrationErrors.end())
+				return std::to_string(it->second);
+		for (const auto& e : table.entries)
+		{
+			if (e.id != id) continue;
+			if (e.trigger.source == Source::Pen && e.global) return "pen-global";
+			if (e.trigger.source == Source::Pen && !penAvailable.load()) return "pen";
+			if (e.trigger.source == Source::Mouse && !mouseInstalled.load()) return "mouse";
+			if (e.RegisteredKey()) return running.load() && appliedVersion == current->version ? "" : "pending";
+			if ((e.trigger.source == Source::Keyboard || e.trigger.modifiers) && !hookInstalled.load()) return "keyboard";
+			if (!running.load()) return "pending";
+			break;
+		}
+		return {};
+	}
+
+	void BeginCapture() { bridge.BeginCapture(); }
+	void EndCapture()
+	{
+		if (!bridge.Capturing()) return;
+		captureEnded.store(GetTickCount64());
+		bridge.EndCapture();
+	}
+	bool TakeCapture(Trigger& trigger) { return bridge.TakeCapture(trigger); }
+	Held CurrentHold(std::uint8_t device) noexcept
+	{
+		return running.load() ? bridge.CurrentHold(device, GetTickCount()) : Held{};
+	}
+	void PenButton(std::uint32_t key, bool down) noexcept
+	{
+		if (!running.load() || !penAvailable.load()) return;
+		const ReadSettings snapshot;
+		bridge.HandlePen(key, down, Foreground(), GetTickCount(), snapshot.value->version,
+			lifecycle.load(), snapshot.value->table);
+	}
+	void PenAvailable(bool available) noexcept
+	{
+		penAvailable.store(available);
+		if (!available) bridge.DisconnectPen();
+	}
+	bool AltVisible() noexcept { return running.load() && bridge.AltVisible(GetTickCount()); }
 }

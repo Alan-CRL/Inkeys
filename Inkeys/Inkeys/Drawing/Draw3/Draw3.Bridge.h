@@ -343,10 +343,25 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		std::uint64_t generation = 0;
 	};
 
+	// 软笔与硬笔共用主画笔样式；最近笔型不受选择激光笔影响。
+	struct PenStyle
+	{
+		std::uint32_t colorRgba = 0x000000FFu;
+		double widthDip = 2.0;
+		bool operator==(const PenStyle&) const = default;
+	};
+	struct TemporaryPenStyles
+	{
+		Tool recent = Tool::Pen;
+		PenStyle brush, highlighter, laser;
+		bool operator==(const TemporaryPenStyles&) const = default;
+	};
+
 	struct ProductState
 	{
 		WhiteboardStyleToken whiteboardStyle;
 		Tool tool = Tool::Pen;
+		TemporaryPenStyles temporaryPens;
 		std::uint32_t colorRgba = 0x000000FFu;
 		double widthDip = 2.0;
 		draw3::shapes::ToolSpec shapeTool;

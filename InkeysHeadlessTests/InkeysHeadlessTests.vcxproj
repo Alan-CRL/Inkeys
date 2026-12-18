@@ -277,6 +277,7 @@
     </ClCompile>
     <ClCompile Include="mouse_hook_transport_tests.cpp" />
     <ClCompile Include="keyboard_shortcut_input_tests.cpp" />
+    <ClCompile Include="shortcut_binding_tests.cpp" />
     <ClCompile Include="..\Inkeys\Inkeys\Input\UiPointerInput.cpp" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Setting\Setting.PointerInput.cpp" />
     <ClCompile Include="..\Inkeys\Inkeys\UI\Setting\Setting.Scroll.cpp" />

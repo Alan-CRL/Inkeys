@@ -3,6 +3,7 @@
 #endif
 
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.RtsStartup.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.PenButtons.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.MouseInput.h"
 
 #include <atomic>
@@ -512,9 +513,39 @@ namespace
 	}
 }
 
+namespace
+{
+	void TestPenButtons(int& failures)
+	{
+		using namespace Inkeys::Drawing::Draw3::PenButtons;
+		Layout a, b;
+		const GUID x{ 11 }, y{ 22 };
+		for (const auto& id : { tip, secondaryTip, barrel, x, y }) a.Add(id);
+		for (const auto& id : { y, x, x, barrel }) b.Add(id);
+		if (!Expect(a.Key(barrel) == 1 && !a.Key(tip) && !a.Key(secondaryTip) &&
+			a.Key(x) != a.Key(y) && a.Key(x) == b.Key(x) && a.Key(y) == b.Key(y),
+			"button ids exclude tips and survive enumeration order changes")) ++failures;
+		State state;
+		std::vector<int> events;
+		auto emit = [&](std::uint32_t key, bool down) { events.push_back(down ? int(key) : -int(key)); };
+		const std::uint32_t first = 71;
+		state.Set(first, 1, true, emit);
+		state.Set(first, 1, true, emit);
+		state.Set(99, 1, true, emit);
+		state.Set(first, 2, true, emit);
+		state.Release(emit, &first);
+		state.Set(first, 1, false, emit);
+		state.Release(emit);
+		state.Release(emit);
+		if (!Expect(events == std::vector<int>{ 1, 2, -2, -1 },
+			"repeat, out-of-range, duplicate up and teardown release each held button once")) ++failures;
+	}
+}
+
 int RunDraw3RtsStartupTests()
 {
 	int failures = 0;
+	TestPenButtons(failures);
 	TestInputResolution(failures);
 	TestInputSettingsStatus(failures);
 	TestBackendFallback(failures);

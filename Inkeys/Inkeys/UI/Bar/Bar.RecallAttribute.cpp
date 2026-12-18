@@ -190,6 +190,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	auto& b = redoButton_;
 	const bool showsRedo = chrome.popupShowsRedo;
 	const bool commandEnabled = showsRedo ? chrome.redoEnabled : chrome.undoEnabled;
+	commandEnabled_ = commandEnabled;
 	const auto commandPreset = showsRedo ? BarButtonPresetEnum::Redo : BarButtonPresetEnum::Recall;
 	const auto iconResource = showsRedo ? L"barRedo" : L"barRecall";
 	const auto label = showsRedo ? RedoButtonLabel() : UndoButtonLabel();

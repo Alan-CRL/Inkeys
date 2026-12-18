@@ -444,6 +444,7 @@
     <ClInclude Include="IdtAtomic.h" />
     <ClInclude Include="Inkeys\Input\MouseHook.Transport.h" />
     <ClInclude Include="Inkeys\Input\KeyboardShortcuts.h" />
+    <ClInclude Include="Inkeys\Input\ShortcutBindings.h" />
     <ClInclude Include="Inkeys\Input\KeyboardShortcuts.Transport.h" />
     <ClInclude Include="Inkeys\Business\PptSessionToken.h" />
     <ClInclude Include="Inkeys\UI\RenderPipeline\RenderPipeline.Diagnostics.h" />

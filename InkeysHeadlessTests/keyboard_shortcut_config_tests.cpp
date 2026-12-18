@@ -3,6 +3,7 @@
 #endif
 #include "../Inkeys/IdtConfiguration.h"
 #include "../Inkeys/Inkeys/Business/DesktopShortcut.h"
+#include "../Inkeys/Inkeys/Input/ShortcutBindings.h"
 #include <thread>
 #include <atomic>
 
@@ -10,11 +11,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <initializer_list>
+#include <utility>
 
 import Inkeys.Other.Config;
 
 int RunKeyboardShortcutConfigTests()
 {
+	namespace Keys = Inkeys::Input::Bindings;
 	namespace fs = std::filesystem;
 	int failures = 0;
 	auto check = [&](bool value, const char* name)
@@ -54,6 +58,12 @@ int RunKeyboardShortcutConfigTests()
 	};
 	Inkeys::Config config;
 	const auto upload = config.GetUploadInfo();
+	{
+		Inkeys::Config first;
+		check(first.Write() && first.SaveShortcutBindings(Keys::Config{ false, {} }) &&
+			first.ReadAll() && first.GetShortcutBindings() == Keys::Config{ false, {} },
+			"first startup write leaves bindings editable");
+	}
 	for (auto field : fields(config)) check(field->load(), "all six defaults enabled");
 	// 每个组合独立持久化；两个重做组合不能共用一个开关。
 	for (unsigned mask = 0; mask < 64; ++mask)
@@ -99,6 +109,120 @@ int RunKeyboardShortcutConfigTests()
 	for (auto field : fields(config)) *field = false;
 	config.ResetToDefaults();
 	for (auto field : fields(config)) check(field->load(), "reset restores all defaults");
+	check(config.GetShortcutBindings() == Keys::Defaults(), "reset restores the new defaults");
+
+	// 从真正缺少 Bindings 的旧文件迁移，逐个组合核对两个重做以及旧清空的含义。
+	for (unsigned mask = 0; mask < 64; ++mask)
+	{
+		Json::Value legacy(Json::objectValue);
+		for (unsigned i = 0; i < 6; ++i) legacy["Input"]["Shortcuts"][names[i]] = (mask & (1u << i)) != 0;
+		check(write(legacy) && config.ReadAll() && !config.ReadAllHasValue("Input.Shortcuts.Bindings"),
+			"read a legacy-only shortcut document");
+		const auto migrated = config.GetShortcutBindings();
+		check(migrated == Keys::Defaults(mask) && migrated.bindings.size() == 9 &&
+			migrated.bindings[2].trigger.key == 'Y' && migrated.bindings[2].enabled == !!(mask & 4) &&
+			migrated.bindings[3].trigger.key == 'Z' && migrated.bindings[3].enabled == !!(mask & 8) &&
+			migrated.bindings[4].action == Keys::Action::ClearOrSelect && migrated.bindings[4].enabled == !!(mask & 16) &&
+			migrated.bindings[6].trigger.key == 'P' && migrated.bindings[7].trigger.key == 'E' &&
+			migrated.bindings[8].trigger.key == VK_RBUTTON, "legacy mask maps independently to nine bindings");
+		if (mask == 4)
+		{
+			Inkeys::Config mini;
+			check(mini.ReadMini({ "Input.Shortcuts.Bindings" }, true) && mini.GetShortcutBindings() == migrated &&
+				mini.Input.Shortcuts.Freeze.load(), "mini migration reads sibling bits without assigning them");
+			Inkeys::Config restarted;
+			check(config.Write() && restarted.ReadAll() && restarted.ReadAllHasValue("Input.Shortcuts.Bindings") &&
+				restarted.GetShortcutBindings() == migrated && !restarted.Input.Shortcuts.RedoShiftZ.load(),
+				"ordinary config write persists migrated bindings and keeps legacy switches");
+		}
+	}
+
+	Keys::Config custom{ true, {
+		{ 0x100000001ULL, Keys::Action::Component, "plugin.插件/按钮", { Keys::Source::Keyboard, 'K', MOD_CONTROL }, true, true },
+		{ 52, Keys::Action::ShapePreset, std::string(Keys::ShapeId(19)), { Keys::Source::Mouse, VK_XBUTTON1 } },
+		{ 53, Keys::Action::Clear, {}, { Keys::Source::Pen, 1 } },
+		{ 54, Keys::Action::ClearOrSelect, {}, { Keys::Source::Keyboard, '4', MOD_ALT }, false },
+		{ 55, Keys::Action::HoldPen, {}, { Keys::Source::Keyboard, 'B' }, true, false, Keys::Pen, Keys::PenKind::Hard },
+		{ 56, Keys::Action::HoldEraser, {}, { Keys::Source::Keyboard, 'B' }, true, false, Keys::Touch | Keys::Mouse }
+	} };
+	const auto before = config.GetUploadInfo();
+	check(config.SaveShortcutBindings(custom) && config.GetShortcutBindings() == custom &&
+		config.GetUploadInfo() == before, "save complete binding set locally without uploading");
+	Inkeys::Config snapshot;
+	snapshot = config;
+	const Keys::Config empty{ false, {} };
+	check(config.SaveShortcutBindings(empty) && config.Write() && config.ReadAll() &&
+		config.GetShortcutBindings() == empty && snapshot.GetShortcutBindings() == custom,
+		"explicit empty list and navigation off survive restart, frozen copy remains independent");
+	check(snapshot.Write() && config.ReadMini({ "Input.Shortcuts.Bindings" }) && config.GetShortcutBindings() == custom,
+		"mini reload preserves stable ids, targets, devices, pen, sources, scopes and disabled reserved keys");
+	auto reservedComponent = custom;
+	reservedComponent.bindings.front().trigger = { Keys::Source::Keyboard, '4', MOD_ALT };
+	check(!config.SaveShortcutBindings(reservedComponent) && config.GetShortcutBindings() == custom,
+		"navigation blocks new reserved component bindings without overwriting prior records");
+	auto invalid = custom;
+	invalid.bindings.back().id = invalid.bindings.front().id;
+	check(!config.SaveShortcutBindings(invalid) && config.GetShortcutBindings() == custom, "duplicate id rejected");
+	invalid = custom;
+	invalid.bindings.back().devices = 0;
+	check(!config.SaveShortcutBindings(invalid) && config.GetShortcutBindings() == custom, "empty device mask rejected");
+
+	// 独占目标文件使原子替换确实失败，之后再保存无关配置也不能带出刚才的草稿。
+	const auto locked = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	check(locked != INVALID_HANDLE_VALUE, "lock main.json for failure test");
+	if (locked != INVALID_HANDLE_VALUE)
+	{
+		const bool saved = config.SaveShortcutBindings(empty);
+		CloseHandle(locked);
+		Inkeys::Config restarted;
+		check(!saved && config.GetShortcutBindings() == custom && restarted.ReadAll() &&
+			restarted.GetShortcutBindings() == custom && config.Write() && config.ReadAll() &&
+			config.GetShortcutBindings() == custom, "failed atomic save leaves in-memory and durable bindings untouched");
+	}
+
+	auto read = [&]()
+	{
+		std::ifstream input(file, std::ios::binary);
+		Json::CharReaderBuilder reader;
+		Json::Value result;
+		std::string errors;
+		check(Json::parseFromStream(reader, input, &result, &errors), "read saved JSON");
+		return result;
+	};
+	const auto good = read()["Input"]["Shortcuts"]["Bindings"];
+	check(good["Version"] == 1 && good["Items"].size() == custom.bindings.size(), "versioned item array");
+	auto reject = [&](const Json::Value& node)
+	{
+		Json::Value document(Json::objectValue);
+		document["Input"]["Shortcuts"]["Bindings"] = node;
+		check(write(document) && config.ReadAll() && config.GetShortcutBindings() == empty &&
+			!config.SaveShortcutBindings(custom), "unsupported or corrupt set cannot trigger or be overwritten");
+		config.Config.AutoClean = true;
+		// JsonCpp 可能把同一个正整数解析为有符号或无符号，比较写出的 JSON 值。
+		const Json::StreamWriterBuilder writer;
+		check(config.Write() && Json::writeString(writer, read()["Input"]["Shortcuts"]["Bindings"]) ==
+			Json::writeString(writer, node),
+			"unrelated write preserves original unsupported data even with auto-clean");
+	};
+	reject(Json::Value{});
+	auto bad = good;
+	bad["Version"] = 2;
+	reject(bad);
+	bad = good;
+	bad["Navigation"] = 1;
+	reject(bad);
+	bad = good;
+	bad.removeMember("Items");
+	reject(bad);
+	for (const auto& [key, value] : std::initializer_list<std::pair<const char*, Json::Value>>{
+		{ "Id", 0 }, { "Id", 52 }, { "Action", "Unknown" }, { "Key", 75.0 },
+		{ "Key", static_cast<Json::UInt64>(0x10000004bULL) }, { "Modifiers", -1 },
+		{ "Enabled", 1 }, { "Global", "true" }, { "Target", false }, { "Source", 256 }, { "Pen", 257 }, { "Devices", 256 } })
+	{
+		bad = good;
+		bad["Items"][0][key] = value;
+		reject(bad);
+	}
 	std::cout << "Keyboard shortcut config tests: " << failures << " failures\n";
 	return failures;
 }

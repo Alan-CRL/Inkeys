@@ -2454,35 +2454,7 @@ namespace Inkeys::UI::Setting::Design
 		}
 	}
 
-	static void RenderKeyShortcuts(GeneralDraft& draft, GeneralEvents& events)
-	{
-		Notice("##hotkey-notice", IA(I18nKey.SettingsUI.HotKey.N).c_str(), IA(I18nKey.SettingsUI.HotKey.E).c_str());
-		if (ConditionalBlock block{"##hotkey-status-visibility",
-			!draft.shortcutGlobalStatus.empty() || !draft.shortcutHookStatus.empty()}; block)
-		{
-			Notice("##hotkey-status", block.RetainText("title", draft.shortcutGlobalStatus.c_str()),
-				block.RetainText("description", draft.shortcutHookStatus.c_str()),
-				draft.shortcutStatusWarning ? ImFluentInfoSeverity_Warning : ImFluentInfoSeverity_Informational);
-		}
-		const char* combinations[]{ "Ctrl + Alt + X", "Ctrl + Z", "Ctrl + Y", "Ctrl + Shift + Z", "Ctrl + Delete", "Ctrl + Q" };
-		const std::string names[]{ IA(I18nKey.SettingsUI.HotKey.ToggleAnnotationN), IA(I18nKey.SettingsUI.HotKey.UndoN),
-			IA(I18nKey.SettingsUI.HotKey.RedoYN), IA(I18nKey.SettingsUI.HotKey.RedoShiftZN),
-			IA(I18nKey.SettingsUI.HotKey.ClearN), IA(I18nKey.SettingsUI.HotKey.FreezeN) };
-		const std::string descriptions[]{ IA(I18nKey.SettingsUI.HotKey.ToggleAnnotationE), IA(I18nKey.SettingsUI.HotKey.UndoE),
-			IA(I18nKey.SettingsUI.HotKey.RedoYE), IA(I18nKey.SettingsUI.HotKey.RedoShiftZE),
-			IA(I18nKey.SettingsUI.HotKey.ClearE), IA(I18nKey.SettingsUI.HotKey.FreezeE) };
-		for (int item = 0; item < 6; ++item)
-		{
-			if (item == 0) SectionHeader(IA(I18nKey.SettingsUI.Design.ShortcutGlobalSection).c_str());
-			else if (item == 1) SectionHeader(IA(I18nKey.SettingsUI.Design.ShortcutEditingSection).c_str());
-			else if (item == 5) SectionHeader(IA(I18nKey.SettingsUI.Design.ShortcutAuxiliarySection).c_str());
-			ImGui::PushID(item);
-			const std::string shortcutTitle = names[item] + "  (" + combinations[item] + ")";
-			events.shortcutsChanged[item] = ToggleRow("##启用固定快捷键", shortcutTitle.c_str(), descriptions[item].c_str(),
-				"\uf4b8", draft.shortcuts[item], item == 5 ? IA(I18nKey.SettingsUI.HotKey.FreezeNote).c_str() : nullptr);
-			ImGui::PopID();
-		}
-	}
+	#include "Setting.Shortcuts.inc"
 
 	static void RenderDesktopShortcuts(GeneralDraft& draft, GeneralEvents& events)
 	{
@@ -2857,7 +2829,7 @@ namespace Inkeys::UI::Setting::Design
 		case Section::LogsLog: RenderLogs(draft, events); break;
 		case Section::WindowDisplay: RenderWindowDisplay(); break;
 		default:
-			if (destination.page == PageId::Keys) RenderKeyShortcuts(draft, events);
+			if (destination.page == PageId::Keys && draft.shortcuts) ShortcutPage::Render(*draft.shortcuts, events);
 			break;
 		}
 		return events;

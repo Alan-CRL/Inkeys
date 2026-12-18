@@ -2,6 +2,7 @@
 
 #include "../../IdtMain.h"
 #include "../../IdtConfiguration.h"
+#include "../Input/ShortcutBindings.h"
 #include "../UI/StartupPreview.Effect.h"
 
 #include <algorithm>
@@ -154,6 +155,13 @@ export namespace Inkeys
 		std::uint32_t backgroundRgb = 0x123B32;
 		std::uint32_t pattern = 0;
 		friend bool operator==(const WhiteboardThemePreference&, const WhiteboardThemePreference&) = default;
+	};
+
+	// value 缺失表示尚未载入。无法识别的原文单独保留，不能当成旧版或用户主动清空。
+	struct ShortcutBindingPreferences
+	{
+		std::optional<Input::Bindings::Config> value;
+		std::optional<Json::Value> unsupported;
 	};
 
 	namespace BarButtonId
@@ -642,6 +650,7 @@ GROUP(UI, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, RedoShiftZ, true) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Clear, true) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Freeze, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", ShortcutBindingPreferences, Bindings, ShortcutBindingPreferences{}) \
 		) \
 	) \
 	GROUP(Drawing, \
@@ -934,6 +943,8 @@ namespace Inkeys
 		// 启动准入可只读所选偏好，禁止兼容布局迁移写盘。
 		bool ReadMini(std::initializer_list<std::string_view> paths, bool readOnly = false);
 		bool Write();
+		Inkeys::Input::Bindings::Config GetShortcutBindings() const;
+		bool SaveShortcutBindings(const Inkeys::Input::Bindings::Config& next);
 		bool SetWhiteboardThemeDefault(std::uint32_t backgroundRgb, std::uint32_t pattern) noexcept;
 		std::pair<int, std::wstring> GetShortcutNamePreference() const;
 		bool SetShortcutNamePreference(int preset, std::wstring customName);
@@ -957,6 +968,7 @@ namespace Inkeys
 
 	private:
 		mutable shared_mutex rwMutex;
+		bool WriteLocked(const Inkeys::Input::Bindings::Config* shortcuts = nullptr);
 
 	private:
 		Json::Value loadedDocument = Json::Value(Json::objectValue);

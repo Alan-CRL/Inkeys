@@ -8,6 +8,7 @@
 #include "../../Drawing/Draw3/Draw3.Product.h"
 #include "../../Drawing/Draw3/Draw3.Shortcut.h"
 #include "../../Input/KeyboardShortcuts.h"
+#include "../../Input/ShortcutBindings.h"
 #include "../../Log/Log.h"
 #include <cstdint>
 #include <cstdio>
@@ -30,6 +31,7 @@ using namespace Inkeys::UI::UI3;
 
 // 分区内声明不导出；所有业务状态仍归交互线程。
 	namespace Keyboard = Inkeys::Input::KeyboardShortcuts;
+	namespace ShortcutBindings = Inkeys::Input::Bindings;
 	namespace ShortcutCanvas = Inkeys::Drawing::Draw3;
 
 	struct BarShortcutBackend
@@ -46,7 +48,6 @@ using namespace Inkeys::UI::UI3;
 		static auto Acquire(const ShortcutCanvas::Shortcuts::Context& expected, bool content = false)
 		{ return ShortcutCanvas::AcquireProductShortcutLease(expected, content); }
 		static void Release(std::uint64_t id) { ShortcutCanvas::ReleaseProductShortcutLease(id); }
-		static auto Gesture() { return Keyboard::GetGestureState(); }
 		static auto Foreground() { return reinterpret_cast<std::uint64_t>(GetForegroundWindow()); }
 		static void UpdateUi()
 		{
@@ -65,14 +66,8 @@ using namespace Inkeys::UI::UI3;
 		{
 			Keyboard::Intent intent{};
 			std::uint64_t request = 0, lease = 0, freezeRevision = 0;
-			bool firstDelete = false, select = false, toggle = false;
+			bool select = false, toggle = false;
 		} pending;
-		struct DeleteCandidate
-		{
-			Keyboard::Intent intent{};
-			Context cleared{};
-			bool valid = false, ready = false;
-		} candidate;
 		std::deque<Keyboard::Intent> queue;
 		Context context{};
 		std::uint64_t scene = 1, generation = 1, ownRevision = 0;
@@ -96,7 +91,6 @@ using namespace Inkeys::UI::UI3;
 		void Retire()
 		{
 			CancelPending();
-			candidate = {};
 			queue.clear();
 			chainSourceRevision = 0;
 		}
@@ -112,13 +106,6 @@ using namespace Inkeys::UI::UI3;
 			return intent.modeRevision == revision || (allowToggleChain && chainSourceRevision &&
 				intent.modeRevision == chainSourceRevision && ownRevision == revision);
 		}
-		bool SameDelete(const Keyboard::Intent& intent) const
-		{
-			return candidate.valid && intent.command == Command::Clear && !intent.repeat &&
-				intent.ctrlSessionId == candidate.intent.ctrlSessionId &&
-				intent.gestureGeneration == candidate.intent.gestureGeneration &&
-				intent.pressId != candidate.intent.pressId && Current(intent);
-		}
 		bool Select(std::uint64_t revision, std::uint64_t freezeRevision)
 		{
 			if (!ChangeStateModeForShortcutIfRevision(false, revision, freezeRevision)) return false;
@@ -126,12 +113,9 @@ using namespace Inkeys::UI::UI3;
 			Backend::UpdateUi();
 			return true;
 		}
-		bool FinishSecondDelete(const Context& cleared, const Keyboard::Intent& intent)
+		bool VerifyEmptyPage(const Context& cleared, const Keyboard::Intent& intent)
 		{
-			const auto gesture = Backend::Gesture();
-			if (!Current(intent) || !gesture.valid ||
-				gesture.interruptionGeneration != intent.interruptionGeneration) return false;
-			// 第二击只验证具名 Clear 后的空态，不再 Clear，避免覆盖清空恢复点。
+			// NoContent 表示执行前就已空。交接前再次验证同一页，避免覆盖刚写入的笔迹。
 			const auto lease = Backend::Acquire(cleared, true);
 			if (!lease) return false;
 			const auto request = Backend::Fence(cleared, lease);
@@ -141,7 +125,7 @@ using namespace Inkeys::UI::UI3;
 			pending.request = request;
 			pending.lease = lease;
 			pending.freezeRevision = Inkeys::UI::Freeze::Snapshot().revision;
-			pending.firstDelete = pending.select = true;
+			pending.select = true;
 			return true;
 		}
 
@@ -155,25 +139,12 @@ using namespace Inkeys::UI::UI3;
 			const bool valid = Success(completion) && Current(completed.intent) &&
 				completion.resultContext.scope == context.scope;
 			bool selected = false;
-			const auto gesture = Backend::Gesture();
-			const bool interrupted = completed.firstDelete && (!gesture.valid ||
-				gesture.interruptionGeneration != completed.intent.interruptionGeneration);
-			if (valid && completed.select && !interrupted)
-			{
-				if (completed.lease)
-					selected = Select(completed.intent.modeRevision, completed.freezeRevision);
-				else selected = FinishSecondDelete(completion.resultContext, completed.intent);
-			}
+			if (valid && completed.select)
+				selected = Select(completed.intent.modeRevision, completed.freezeRevision);
+			else if (valid && completed.intent.command == Command::Clear &&
+				completion.result == ShortcutCanvas::Shortcuts::Result::NoContent)
+				(void)VerifyEmptyPage(completion.resultContext, completed.intent);
 			if (completed.lease) Backend::Release(completed.lease);
-			if (completed.firstDelete)
-			{
-				if (valid && !completed.select && candidate.valid)
-				{
-					candidate.cleared = completion.resultContext;
-					candidate.ready = true;
-				}
-				else candidate = {};
-			}
 			if (completed.toggle && (!valid || !selected))
 			{
 				// 后续往返依赖这次退出完成；失败不能把后续 X 解释成又一次清空。
@@ -181,34 +152,32 @@ using namespace Inkeys::UI::UI3;
 				chainSourceRevision = 0;
 			}
 		}
-		bool BeginClear(const Keyboard::Intent& intent, bool select, bool toggle)
+		bool BeginClear(const Keyboard::Intent& intent, bool toggle)
 		{
 			pending = {};
 			pending.intent = intent;
-			pending.select = select;
+			pending.select = toggle;
 			pending.toggle = toggle;
-			pending.firstDelete = !toggle;
 			pending.freezeRevision = Inkeys::UI::Freeze::Snapshot().revision;
-			if (select)
+			if (toggle)
 			{
 				pending.lease = Backend::Acquire(context);
-				if (!pending.lease) { pending = {}; candidate = {}; return false; }
+				if (!pending.lease) { pending = {}; return false; }
 			}
 			pending.request = Backend::Publish(
 				ShortcutCanvas::Bridge::CommandType::Clear, context.scope, pending.lease);
-			if (!pending.request) { CancelPending(); candidate = {}; return false; }
+			if (!pending.request) { CancelPending(); return false; }
 			return true;
 		}
 		void Dispatch(Keyboard::Intent intent)
 		{
 			const bool toggle = intent.command == Command::ToggleAnnotation;
-			if (!Current(intent, toggle) || (!toggle && textInput)) return;
+			if (!Current(intent, toggle) || textInput) return;
 			const auto mode = GetStateModeVersionedSnapshot();
 			if (toggle)
 			{
 				if (!chainSourceRevision) chainSourceRevision = intent.modeRevision;
 				intent.modeRevision = mode.revision;
-				candidate = {};
 				const auto freeze = Inkeys::UI::Freeze::Snapshot();
 				if (IsComputerInteractionMode(mode.state.StateModeSelect))
 				{
@@ -224,7 +193,7 @@ using namespace Inkeys::UI::UI3;
 				// 与主栏选择按钮一致：白板内分离式也不先清空。
 				else if (GetSelectAndClickThroughMode() == 1 && !::WhiteboardActive())
 				{
-					if (!BeginClear(intent, true, true))
+					if (!BeginClear(intent, true))
 					{
 						queue.clear();
 						chainSourceRevision = 0;
@@ -233,21 +202,29 @@ using namespace Inkeys::UI::UI3;
 				else (void)Select(mode.revision, freeze.revision);
 				return;
 			}
-			if (IsComputerInteractionMode(mode.state.StateModeSelect)) return;
-			if (intent.command == Command::Clear)
+			if (!intent.global && IsComputerInteractionMode(mode.state.StateModeSelect)) return;
+			chainSourceRevision = 0;
+			if (intent.command == Command::Custom)
 			{
-				if (SameDelete(intent) && candidate.ready)
+				if (intent.action == ShortcutBindings::Action::Navigate)
 				{
-					(void)FinishSecondDelete(candidate.cleared, intent);
-					candidate = {};
-					return;
+					if (!IsComputerInteractionMode(mode.state.StateModeSelect))
+						ShortcutBindings::Navigate(intent.digit);
 				}
-				candidate = { intent, {}, true, false };
-				(void)BeginClear(intent, false, false);
+				else
+				{
+					const auto binding = ShortcutBindings::Lookup(intent.bindingId);
+					if (!binding.id || binding.action != intent.action || !binding.enabled ||
+						Keyboard::GetStatus().configGeneration != intent.configGeneration) return;
+					ShortcutBindings::Execute(binding.action, binding.target);
+				}
 				return;
 			}
-			candidate = {};
-			chainSourceRevision = 0;
+			if (intent.command == Command::Clear || intent.command == Command::ClearOnly)
+			{
+				if (!intent.repeat) (void)BeginClear(intent, false);
+				return;
+			}
 			if (intent.command == Command::Freeze)
 			{
 				(void)ToggleFreezeForShortcutIfRevision(mode.revision);
@@ -269,9 +246,6 @@ using namespace Inkeys::UI::UI3;
 				++scene;
 			}
 			context = next;
-			// 必须在认领下一次 Delete 前退休候选；新墨迹后的 Delete 是一次新的清空。
-			if (candidate.valid && candidate.ready && (context.scope != candidate.cleared.scope ||
-				context.contentRevision != candidate.cleared.contentRevision)) candidate = {};
 		}
 
 		void Drain()
@@ -280,13 +254,6 @@ using namespace Inkeys::UI::UI3;
 			for (unsigned i = 0; i < 16; ++i)
 			{
 				RefreshCanvas();
-				// 两个 Down 已入队时先形成复合意图，再观察 Ctrl Up；松 Ctrl 不撤销已形成第二步。
-				if (pending.request && pending.firstDelete && !pending.select &&
-					!queue.empty() && SameDelete(queue.front()))
-				{
-					pending.select = true;
-					queue.pop_front();
-				}
 				CompletePending();
 				if (pending.request || queue.empty()) break;
 				RefreshCanvas();
@@ -296,12 +263,6 @@ using namespace Inkeys::UI::UI3;
 				queue.pop_front();
 				Dispatch(intent);
 			}
-			const auto gesture = Backend::Gesture();
-			if (gesture.valid && candidate.valid && !(pending.request && pending.select) &&
-				(gesture.ctrlSessionId != candidate.intent.ctrlSessionId ||
-				gesture.gestureGeneration != candidate.intent.gestureGeneration || !gesture.controlDown ||
-				(candidate.ready && (context.scope != candidate.cleared.scope ||
-					context.contentRevision != candidate.cleared.contentRevision)))) candidate = {};
 			if (!pending.request && queue.empty()) chainSourceRevision = 0;
 		}
 
@@ -309,6 +270,16 @@ using namespace Inkeys::UI::UI3;
 		// 嵌套等待只收包。切工具/关闭面板必须在 Run 顶层、旧手势退栈之后执行。
 		bool Poll(bool dispatch)
 		{
+			if (dispatch)
+			{
+				static DWORD lastCatalog = 0;
+				const auto now = GetTickCount();
+				if (!lastCatalog || now - lastCatalog >= 250)
+				{
+					lastCatalog = now;
+					ShortcutBindings::RefreshComponents();
+				}
+			}
 			const auto next = Backend::Capture();
 			const auto status = Keyboard::GetStatus();
 			const auto mode = GetStateModeVersionedSnapshot();
@@ -374,7 +345,6 @@ using namespace Inkeys::UI::UI3;
 	struct BarShortcutTestBackend
 	{
 		inline static ShortcutCanvas::Shortcuts::State state;
-		inline static Keyboard::GestureState gesture;
 		inline static std::uint64_t request = 0;
 		inline static unsigned clears = 0, undos = 0, redos = 0;
 		inline static bool pauseOnRelease = false;
@@ -387,7 +357,6 @@ using namespace Inkeys::UI::UI3;
 			context.hasContent = true;
 			context.scope.pageEpoch = 1;
 			state.Publish(context, 1);
-			gesture = { 1, 1, 1, true, true };
 			request = 0;
 			clears = undos = redos = 0;
 			pauseOnRelease = false;
@@ -425,7 +394,6 @@ using namespace Inkeys::UI::UI3;
 				state.Publish(context, context.scope.intentEpoch);
 			}
 		}
-		static auto Gesture() { return gesture; }
 		static auto Foreground() { return foreground; }
 		static void UpdateUi() {}
 		static void Finish(ShortcutCanvas::Shortcuts::Result result)
@@ -517,27 +485,25 @@ using namespace Inkeys::UI::UI3;
 				require(IsLaserToolActive() && owner.queue.empty() && Backend::clears == 1,
 					"dependent-x-resumes-after-selection-handoff");
 			}
-			for (const auto result : { Result::Applied, Result::NoContent })
+			for (const auto command : { Command::Clear, Command::ClearOnly })
 			{
 				BarKeyboardShortcutOwner owner;
 				seed(owner);
-				const auto first = input(owner, Command::Clear, 1);
-				owner.queue.push_back(first);
+				owner.queue.push_back(input(owner, command, 1));
 				owner.Drain();
-				require(owner.pending.request && !Backend::state.Lease(), "single-delete-does-not-block-drawing");
-				auto second = first;
-				second.pressId = 2;
-				owner.queue.push_back(second);
-				Backend::gesture.controlDown = false;
-				++Backend::gesture.gestureGeneration;
-				Backend::Finish(result);
-				owner.Drain();
-				require(owner.pending.request && Backend::state.Lease() && IsLaserToolActive(),
-					"second-delete-waits-controller-fence");
+				require(owner.pending.request && !Backend::state.Lease(), "clear-does-not-block-drawing");
 				Backend::Finish(Result::NoContent);
 				owner.Drain();
-				require(GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection &&
-					Backend::clears == 1 && !Backend::state.Lease(), "second-delete-survives-ctrl-up-no-second-clear");
+				if (command == Command::Clear)
+				{
+					require(owner.pending.request && Backend::state.Lease() && IsLaserToolActive(),
+						"empty-page-waits-for-fence");
+					Backend::Finish(Result::NoContent);
+					owner.Drain();
+					require(GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection &&
+						Backend::clears == 1 && !Backend::state.Lease(), "first-empty-clear-selects");
+				}
+				else require(!owner.pending.request && IsLaserToolActive(), "plain-empty-clear-keeps-tool");
 			}
 			for (const auto result : { Result::Blocked, Result::Stale, Result::Failed })
 			{
@@ -580,22 +546,26 @@ using namespace Inkeys::UI::UI3;
 				owner.Drain();
 				first.pressId = 2;
 				owner.queue.push_back(first);
-				++Backend::gesture.interruptionGeneration;
 				Backend::Finish(Result::Applied);
 				owner.Drain();
-				require(IsLaserToolActive() && Backend::clears == 1, "another-terminal-retires-formed-second-delete");
+				require(IsLaserToolActive() && Backend::clears == 2 && !Backend::state.Lease(),
+					"queued-clear-checks-page-after-first-result");
+				Backend::Finish(Result::NoContent);
+				owner.Drain();
+				require(Backend::state.Lease() && owner.pending.request, "queued-empty-fence");
+				Backend::Finish(Result::Stale);
+				owner.Drain();
+				require(IsLaserToolActive() && !Backend::state.Lease(), "new-ink-during-fence-keeps-tool");
 			}
 			{
 				BarKeyboardShortcutOwner owner;
 				seed(owner);
 				owner.queue.push_back(input(owner, Command::Clear, 1));
 				owner.Drain();
-				Backend::gesture.controlDown = false;
-				++Backend::gesture.gestureGeneration;
 				owner.Drain();
 				Backend::Finish(Result::Applied);
 				owner.Drain();
-				require(!owner.candidate.valid && IsLaserToolActive(), "ctrl-up-before-second-retires-candidate");
+				require(!owner.pending.request && IsLaserToolActive(), "applied-clear-keeps-tool");
 				owner.queue.push_back(input(owner, Command::Undo, 2));
 				owner.Drain();
 				require(Backend::undos == 1 && owner.pending.request,
@@ -628,7 +598,7 @@ using namespace Inkeys::UI::UI3;
 				owner.Drain();
 				require(IsLaserToolActive() && !Backend::state.Lease(), "late-clear-does-not-select-new-page");
 			}
-			std::fputs("[ShortcutBusinessProduction] PASS: owner roundtrip, named clear, double Delete, leases, cancellation\n", stderr);
+			std::fputs("[ShortcutBusinessProduction] PASS: owner roundtrip, clear and empty-page selection, leases, cancellation\n", stderr);
 			return 0;
 		}
 		catch (const char* check)

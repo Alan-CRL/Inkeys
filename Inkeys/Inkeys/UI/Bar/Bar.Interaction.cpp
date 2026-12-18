@@ -16,6 +16,7 @@
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "../../Drawing/Draw3/Draw3.Shortcut.h"
 #include "../../Input/KeyboardShortcuts.h"
+#include "../../Input/ShortcutBindings.h"
 #include <deque>
 #include <vector>
 #include <cstdio>
@@ -62,6 +63,8 @@ import :Layout;
 import :Theme;
 
 import Inkeys.Conv.Color;
+import Inkeys.Plugin.BarCatalog;
+import Inkeys.Conv.Text;
 import Inkeys.Message;
 import Inkeys.Other.Inputs;
 import Inkeys.Other.Config;
@@ -349,6 +352,7 @@ struct BarInteractionState
 	BarPointerDragDiagnostics barPointerDragDiagnostics;
 	Pointer::Session barPointerSession;
 	BarHaptics::Click barPointerHapticSession;
+	bool navigationVisible = false;
 	Pointer::MouseGesture barMouseGesture;
 	Pointer::Sample barPointerLatest{};
 	bool barPointerSampleReady = false;
@@ -1995,6 +1999,67 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		CancelAcceptedMainCapture(*context.owner);
 	}
 	// 主栏的时间事件与表面 tick 共用同一 owner，长按重复不依赖绘制帧率。
+	struct PendingBarNavigation
+	{
+		unsigned digit;
+		BarActionIdentity action;
+		std::uint64_t revision;
+		std::uint64_t config;
+		HWND foreground;
+		Inkeys::UI::Bar::NavigationLayer layer;
+		InteractionClock::time_point expires;
+	};
+	// 桌面和白板共用同一交互线程，切换工作区时只允许原实例继续消费。
+	thread_local std::deque<PendingBarNavigation> pendingNavigation;
+
+	void DrainBarNavigation(BarUISetClass& owner, InteractionClock::time_point now)
+	{
+		if (pendingNavigation.empty()) return;
+		auto* context = CurrentWorkerContext(owner);
+		if (!context || BarPointerSessionActive(owner))
+		{
+			pendingNavigation.clear();
+			return;
+		}
+		const auto& first = pendingNavigation.front();
+		if (owner.policy.TrimForWhiteboard() != ::WhiteboardActive() || now >= first.expires || first.layer != owner.CurrentNavigationLayer()
+			|| first.revision != StateModeTransitionRevision() || !BarActionCurrent(owner, first.action, "navigation")
+			|| first.config != Inkeys::Input::KeyboardShortcuts::GetStatus().configGeneration || first.foreground != GetForegroundWindow()
+			|| (owner.policy.TrimForWhiteboard() && Inkeys::Window::GetService().WhiteboardWindowMinimized())
+			|| WhiteboardSwitching() || Inkeys::UI::MessageBox::IsShowing())
+		{
+			pendingNavigation.clear();
+			return;
+		}
+		// 键盘操作有独立的场景身份，不能继承上一笔点击或触摸的动作票据。
+		auto previous = std::exchange(context->action, first.action);
+		const bool done = owner.NavigateBar(first.digit);
+		context->action = std::move(previous);
+		if (done)
+		{
+			pendingNavigation.pop_front();
+			if (!pendingNavigation.empty())
+			{
+				pendingNavigation.front().revision = StateModeTransitionRevision();
+				pendingNavigation.front().layer = owner.CurrentNavigationLayer();
+			}
+			UpdatePptIdleInput(owner, false, false, true);
+		}
+	}
+
+	void QueueBarNavigation(BarUISetClass& owner, unsigned digit)
+	{
+		const auto now = InteractionClock::now();
+		if (!pendingNavigation.empty() && (pendingNavigation.front().action.host != BarInputKey(owner)
+			|| now >= pendingNavigation.front().expires)) pendingNavigation.clear();
+		if (pendingNavigation.size() >= 16) return;
+		pendingNavigation.push_back({digit, CaptureBarAction(owner, {}), StateModeTransitionRevision(),
+			Inkeys::Input::KeyboardShortcuts::GetStatus().configGeneration, GetForegroundWindow(),
+			owner.CurrentNavigationLayer(), now + std::chrono::milliseconds(700)});
+		// 同一批数字先全部交给交互泵，再按顺序切工具，避免第一击使同批后续按键的工具修订号失效。
+		WakeInteractionWorker();
+	}
+
 	InteractionClock::time_point TickMainInteractionInput(BarUISetClass& barOwner, InteractionClock::time_point now)
 	{
 		auto deadline = Inkeys::UI::UI3::UiNoDeadline;
@@ -2003,6 +2068,22 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 			else Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
 		};
 		using Inkeys::UI::UI3::UiEarliest;
+		if (barOwner.policy.actionsLive && barOwner.policy.TrimForWhiteboard() == ::WhiteboardActive())
+		{
+			auto& visible = barOwner.interaction->navigationVisible;
+			const bool next = Inkeys::Input::Bindings::AltVisible();
+			if (next != visible)
+			{
+				visible = next;
+				barOwner.UpdateRendering(false);
+				wake();
+			}
+			if (!pendingNavigation.empty() && pendingNavigation.front().action.host == BarInputKey(barOwner))
+			{
+				DrainBarNavigation(barOwner, now);
+				if (!pendingNavigation.empty()) deadline = (std::min)(deadline, now + std::chrono::milliseconds(8));
+			}
+		}
 		bool idleDue = false;
 		deadline = UiEarliest(deadline, barOwner.interaction->pptIdleDeadline.Consume(now, idleDue));
 		if (idleDue) wake();
@@ -2615,6 +2696,57 @@ namespace Inkeys::UI::Bar
 		{
 			if (!value) { ++failures; std::fprintf(stderr, "[UI3Input] FAIL %s\n", name); }
 		};
+		{
+			// 使用实际生成角标的路径验证槽位。隐藏、灰色和分隔线同时出现时，灰项仍须占位。
+			auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Desktop(), FrameTargetKind::ExternalContext);
+			std::vector<std::shared_ptr<BarButtonClass>> entries;
+			for (unsigned i = 0; i < 12; ++i)
+			{
+				auto b = std::make_shared<BarButtonClass>();
+				b->id = std::to_string(i);
+				b->preset = i == 1 ? BarButtonPresetEnum::Divider : BarButtonPresetEnum::None;
+				b->hide = i == 3;
+				b->button.Initialization(0., 0., 60., 40., 4., 4., std::nullopt, RGB(30,30,30), std::nullopt);
+				b->button.enable.Initialization(true);
+				if (i == 4) b->state->state = WidgetState::Disable;
+				entries.push_back(std::move(b));
+			}
+			auto mode = GetStateModeSnapshot();
+			mode.StateModeSelect = StateModeSelectEnum::IdtPen;
+			owner->barState.fold = false;
+			owner->PrepareNavigation(entries, {}, mode, true);
+			const auto& frame = owner->navigationFrame;
+			check(frame.ready && frame.show && frame.count == 9 && !frame.Find(0) && !frame.Find(10) &&
+				frame.items[2].id == "4" && !frame.Find(3) && frame.Find(4) && frame.Find(4)->id == "5"
+				&& frame.items[8].id == "10", "navigation-hidden-disabled-limit");
+			std::swap(entries[2], entries[11]);
+			owner->PrepareNavigation(entries, {}, mode, true);
+			check(frame.items[1].id == "11", "navigation-reordered-tenth");
+			owner->barState.moreExpanded = true;
+			BarMoreButtonSnapshotClass more;
+			more.explicitMore.push_back(entries.front());
+			owner->PrepareNavigation(entries, more, mode, false);
+			check(!frame.show && frame.layer == NavigationLayer::More && frame.count == 1 && owner->barState.moreExpanded,
+				"navigation-alt-release-retains-more");
+			owner->barState.moreExpanded = false;
+			owner->barState.eraserAttribute = true;
+			owner->barState.eraserSensitivityOpen = true;
+			check(owner->CurrentNavigationLayer() == NavigationLayer::Sensitivity, "navigation-deepest-menu");
+			owner->barState.eraserSensitivityOpen = false;
+			check(owner->CurrentNavigationLayer() == NavigationLayer::Eraser, "navigation-parent-after-close");
+			owner->barState.eraserAttribute = false;
+			owner->barState.fold = true;
+			owner->PrepareNavigation(entries, {}, mode, true);
+			check(!frame.show && !frame.count, "navigation-folded-no-badges");
+			owner->barState.fold = false;
+			mode.StateModeSelect = StateModeSelectEnum::IdtClickThrough;
+			owner->PrepareNavigation(entries, {}, mode, true);
+			check(!frame.show && !frame.count, "navigation-passthrough-no-badges");
+			mode.StateModeSelect = StateModeSelectEnum::IdtPen;
+			auto preview = std::make_unique<BarUISetClass>(BarInstancePolicy::Preview(), FrameTargetKind::ExternalContext);
+			preview->PrepareNavigation(entries, {}, mode, true);
+			check(!preview->navigationFrame.show && !preview->navigationFrame.count, "navigation-preview-inert");
+		}
 		{
 			Inkeys::Testing::WorkspaceSceneScope scene(WorkspaceScene::Desktop);
 			check(static_cast<bool>(scene), "drawing-refresh-workspace");
@@ -4386,6 +4518,252 @@ void BarUISetClass::ShutdownWindowInput(HWND hWnd)
 	barState.drawAttributeBar.colorPickerPointerCapture = false;
 	ReleaseBarNativeCapture(*this, hWnd, interaction->mainNativeCaptureOwnership.Current(hWnd));
 	SuspendBorderCursorTracking(hWnd);
+}
+
+namespace
+{
+	bool ReturnsBusinessFocus(BarButtonPresetEnum preset)
+	{
+		switch (preset)
+		{
+		case BarButtonPresetEnum::Select:
+		case BarButtonPresetEnum::Draw:
+		case BarButtonPresetEnum::Eraser:
+		case BarButtonPresetEnum::Geometry:
+		case BarButtonPresetEnum::Clean:
+		case BarButtonPresetEnum::Recall:
+		case BarButtonPresetEnum::Redo:
+		case BarButtonPresetEnum::Pierce:
+		case BarButtonPresetEnum::CanvasDebug:
+			return true;
+		default: return false;
+		}
+	}
+}
+
+void BarUISetClass::ToggleMorePanel()
+{
+	if (!TryBeginToggle(BarToggleChannel::More)) return;
+	barState.moreExpanded = !barState.moreExpanded;
+	if (barState.moreExpanded)
+	{
+		CloseDrawAttributeTooltips();
+		barState.drawAttribute = false;
+		barState.geometryAttribute = false;
+		CloseThicknessSlider(true);
+		CloseColorPicker(true);
+	}
+}
+
+bool BarUISetClass::NavigateBar(unsigned digit)
+{
+	using namespace Inkeys::UI::Bar;
+	using Layer = NavigationLayer;
+	using Shape = BarUISetShapeEnum;
+	const auto mode = GetStateModeVersionedSnapshot();
+	if (!policy.actionsLive || digit > 9 || IsComputerInteractionMode(mode.state.StateModeSelect)
+		|| !CanExecuteInputAction("navigation")) return true;
+	const auto layer = CurrentNavigationLayer();
+	auto& draw = barState.drawAttributeBar;
+	if (barState.fold)
+	{
+		// 折叠状态的第一击（包括 0）只展开。自动重复在按键首次按下时已经过滤。
+		barState.fold = false;
+		RequestBottomDockCenterAfterExpand();
+		UpdateRendering();
+		return true;
+	}
+	if (!digit)
+	{
+		switch (layer)
+		{
+		case Layer::Root:
+			if (!policy.TrimForWhiteboard()) FoldBarAutomatically(*this);
+			return true;
+		case Layer::Picker: CloseColorPicker(true); break;
+		case Layer::Annotation: CloseAnnotationTooltip(); break;
+		case Layer::Overflow: CloseThicknessOverflowTooltip(); break;
+		case Layer::PenMenu: ClosePenTypeMenu(); break;
+		case Layer::Palette: geometryAttribute.paletteOpen_ = false; break;
+		case Layer::Sensitivity: barState.eraserSensitivityOpen = false; break;
+		case Layer::More: barState.moreExpanded = false; break;
+		case Layer::Recall: recallAttribute.Close(*this); break;
+		case Layer::Eraser: eraserAttribute.Close(*this); break;
+		case Layer::Geometry: geometryAttribute.Close(*this); break;
+		case Layer::Draw:
+			if (draw.thicknessSliderPinned || draw.thicknessViewMode == ThicknessViewMode::FineDial)
+				CloseThicknessSlider(true);
+			else CollapseAuxiliaryPanels(true);
+			break;
+		}
+		UpdateRendering(false);
+		return true;
+	}
+	NavigationFrame frame;
+	if (policy.TrimForWhiteboard())
+	{
+		const auto input = CaptureInputFrame();
+		if (!input.hits) return false;
+		BindInputFrame(input);
+		frame = input.hits->navigation;
+	}
+	else
+	{
+		std::lock_guard lock(presentedButtonHitsMutex_);
+		frame = presentedNavigation_;
+	}
+	// 上一击刚切层时等待新层的成功呈现，不能让下一击落回原层或缓存已关闭的面板。
+	if (frame.layer != layer || !frame.ready || frame.layout != barButtonSet.LayoutGeneration()
+		|| barButtonSet.LayoutHitSuspended()) return false;
+	const auto* target = frame.Find(digit);
+	if (!target) return true;
+	const int item = target->index;
+	switch (layer)
+	{
+	case Layer::Root:
+	case Layer::More:
+	{
+		const bool inMore = layer == Layer::More;
+		if (inMore && item == -1)
+		{
+			barState.moreExpanded = false;
+			UpdateRendering(false);
+			break;
+		}
+		const auto list = inMore ? barButtonSet.GetMoreButtonSnapshot().explicitMore : barButtonSet.buttonList.Snapshot();
+		if (item < 0 || static_cast<size_t>(item) >= list.size()) return true;
+		const auto& button = list[item];
+		if (!button || button->id != target->id || button->state->state == WidgetState::Disable ||
+			!barButtonSet.IsActiveLayoutButton(button, inMore) || frame.layout != barButtonSet.LayoutGeneration()) return true;
+		if (inMore)
+		{
+			if (button->closeMoreAfterAction) barState.moreExpanded = false;
+			(void)DispatchButtonAction(*button);
+		}
+		else
+		{
+			ClosePenTypeMenu();
+			if (button->preset == BarButtonPresetEnum::More) ToggleMorePanel();
+			else if (button->preset == BarButtonPresetEnum::Clean) barButtonSet.ExecuteClearClick(false);
+			else (void)DispatchButtonAction(*button);
+			if (ReturnsBusinessFocus(button->preset.load()) && !interaction->routed.load()) NotifyPptBusinessAction();
+		}
+		UpdateRendering(!inMore);
+		break;
+	}
+	case Layer::Geometry:
+	case Layer::Palette:
+	{
+		bool executed;
+		{
+			std::scoped_lock lock(geometryAttribute.presentationMutex_, barButtonSet.layoutCommitMutex);
+			const auto& presented = geometryAttribute.presented_;
+			if (mode.state.StateModeSelect != StateModeSelectEnum::IdtShape || !barState.geometryAttribute ||
+				frame.category != presented.category || frame.order != presented.orderRevisions ||
+				frame.order != barButtonSet.panelLayoutRevisions || !presented.hits[item].enabled) return true;
+			executed = geometryAttribute.Execute(*this, item, mode.revision, frame.category);
+		}
+		UpdateRendering(executed);
+		break;
+	}
+	case Layer::Eraser:
+	case Layer::Sensitivity:
+	{
+		std::uint64_t generation;
+		{
+			std::lock_guard lock(eraserAttribute.presentationMutex_);
+			if (eraserAttribute.reorderBlocksItems_) return true;
+			generation = eraserAttribute.reorderGeneration_;
+		}
+		(void)eraserAttribute.Execute(*this, item, generation);
+		break;
+	}
+	case Layer::Recall: (void)recallAttribute.Execute(*this, item); break;
+	case Layer::Picker:
+	{
+		const auto part = static_cast<ColorPickerPart>(item);
+		colorPicker.Activate(part);
+		if (part == ColorPickerPart::Tone)
+		{
+			const auto color = GetPenColor() & 0x00FFFFFF;
+			colorPicker.ProjectColor(color, IsBarPresetColor(color),
+				draw.colorPickerForGeometry ? geometryAttribute.PresentationSnapshot().below : bool(barState.widgetPosition.primaryBar), true);
+		}
+		UpdateRendering(false);
+		break;
+	}
+	case Layer::PenMenu:
+		if (item == static_cast<int>(Shape::DrawAttributeBar_ThicknessAnnotationInfoHit)) draw.thicknessAnnotationPinned = true;
+		else ClosePenTypeMenu();
+		UpdateRendering(false);
+		break;
+	case Layer::Annotation: CloseAnnotationTooltip(); UpdateRendering(false); break;
+	case Layer::Overflow: CloseThicknessOverflowTooltip(); UpdateRendering(false); break;
+	case Layer::Draw:
+	{
+		if (mode.state.StateModeSelect != StateModeSelectEnum::IdtPen) return true;
+		const auto key = static_cast<Shape>(item);
+		const auto pen = [&](PenToolSelectionEnum tool)
+		{
+			if (tool == PenToolSelectionEnum::Laser || PenToolSelectionWouldChange(tool))
+			{
+				ClosePenTypeMenu();
+				CloseThicknessSlider(true);
+			}
+			ChangeStateModeToPenTool(tool);
+		};
+		switch (key)
+		{
+		case Shape::DrawAttributeBar_Brush1: pen(PenToolSelectionEnum::HardPen); break;
+		case Shape::DrawAttributeBar_SoftPen: pen(PenToolSelectionEnum::SoftPen); break;
+		case Shape::DrawAttributeBar_Highlight1: pen(PenToolSelectionEnum::Highlighter); break;
+		case Shape::DrawAttributeBar_Laser: pen(PenToolSelectionEnum::Laser); break;
+		case Shape::DrawAttributeBar_PenTypeExtensionHit:
+			if (!mode.state.laserActive && PenModeSupportsAnnotationLine(mode.state.Pen.ModeSelect))
+			{
+				if (draw.thicknessViewMode != ThicknessViewMode::FineDial) CloseThicknessSlider(true);
+				CloseThicknessOverflowTooltip();
+				draw.penTypeMenuOpenBelow = barState.widgetPosition.primaryBar;
+				draw.penTypeMenuAnchorMode = static_cast<int>(mode.state.Pen.ModeSelect);
+				draw.penTypeMenuDirectionLocked = true;
+				draw.penTypeMenuOpen = true;
+			}
+			break;
+		case Shape::DrawAttributeBar_ThicknessFine:
+		case Shape::DrawAttributeBar_ThicknessMedium:
+		case Shape::DrawAttributeBar_ThicknessCoarse:
+			(void)ApplyBarThicknessPresetIfRevision(*this, key == Shape::DrawAttributeBar_ThicknessFine ? 0 :
+				key == Shape::DrawAttributeBar_ThicknessMedium ? 1 : 2, mode.revision);
+			break;
+		case Shape::DrawAttributeBar_ThicknessAdjust:
+			draw.thicknessSliderPinned = !draw.thicknessSliderPinned;
+			draw.thicknessViewMode = draw.thicknessSliderPinned ? ThicknessViewMode::Slider : ThicknessViewMode::Preview;
+			draw.thicknessSliderHover = false;
+			break;
+		case Shape::DrawAttributeBar_ThicknessOverflowInfoHit: draw.thicknessOverflowPinned = true; break;
+		case Shape::DrawAttributeBar_ColorSelect12:
+		{
+			ClosePenTypeMenu();
+			CloseDrawAttributeTooltips();
+			CloseThicknessSlider(true);
+			draw.colorPickerForGeometry = false;
+			draw.colorPickerOpen = true;
+			const auto color = GetPenColor() & 0x00FFFFFF;
+			colorPicker.ProjectColor(color, IsBarPresetColor(color), barState.widgetPosition.primaryBar, true);
+			break;
+		}
+		default:
+			if (key >= Shape::DrawAttributeBar_ColorSelect1 && key <= Shape::DrawAttributeBar_ColorSelect11)
+				(void)ApplyBarPenColorIfRevision(*this, GetPresetColor(static_cast<BarThemePresetColorEnum>(
+					item - static_cast<int>(Shape::DrawAttributeBar_ColorSelect1))), mode.revision);
+			break;
+		}
+		UpdateRendering();
+		break;
+	}
+	default: break;
+	}
+	return true;
 }
 
 namespace
@@ -6978,23 +7356,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										// ClosePenTypeMenu确有写入，后续拒绝不能假称NoBusinessWrite。
 										finiteMutation.ObserveBusinessWrite();
 										if (temp->preset == BarButtonPresetEnum::More)
-										{
-											if (barUISet.TryBeginToggle(
-												BarToggleChannel::More))
-											{
-												bool opening = !static_cast<bool>(
-													barState.moreExpanded);
-												barState.moreExpanded = opening;
-												if (opening)
-												{
-													CloseDrawAttributeTooltips();
-													barState.drawAttribute = false;
-													barState.geometryAttribute = false;
-													CloseThicknessSlider(true);
-													CloseColorPicker(true);
-												}
-											}
-										}
+											barUISet.ToggleMorePanel();
 										else if (temp->preset == BarButtonPresetEnum::Clean)
 											barButtonSet.ExecuteClearClick(doubleClick);
 										else if (temp->clickFunc)
@@ -7004,21 +7366,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										}
 										if (!barUISet.policy.actionsLive) break;
 										// 仅业务动作交还焦点；打开设置/颜色等编辑入口不抢走输入。
-										switch (temp->preset.load())
-										{
-										case BarButtonPresetEnum::Select:
-										case BarButtonPresetEnum::Draw:
-										case BarButtonPresetEnum::Eraser:
-										case BarButtonPresetEnum::Geometry:
-										case BarButtonPresetEnum::Clean:
-										case BarButtonPresetEnum::Recall:
-										case BarButtonPresetEnum::Redo:
-										case BarButtonPresetEnum::Pierce:
-										case BarButtonPresetEnum::CanvasDebug:
-											if (!barUISet.interaction->routed.load()) Inkeys::UI::Bar::NotifyPptBusinessAction();
-											break;
-										default: break;
-										}
+										if (ReturnsBusinessFocus(temp->preset.load()) && !barUISet.interaction->routed.load()) Inkeys::UI::Bar::NotifyPptBusinessAction();
 										lastClickedMainBarButton = retainedButton;
 										lastClickedLayoutGeneration = pressGeneration;
 										clickCompleted = true;
@@ -9374,6 +9722,11 @@ namespace
 			if (publishFrames_ && !canvasContactStarted_.exchange(true)) WakeInteractionWorker();
 		}
 		std::atomic_int panelRequest_{-1};
+	public:
+		BarUISetClass* NavigationOwner() const
+		{
+			return publishFrames_ && !mailbox_->Frozen() && owner_->policy.TrimForWhiteboard() ? owner_.get() : nullptr;
+		}
 		void RequestDrawPanel(bool open) override { panelRequest_.store(open ? 1 : 0); WakeInteractionWorker(); }
 	};
 	std::mutex hostedRegistrationMutex;
@@ -9412,6 +9765,25 @@ std::shared_ptr<Inkeys::UI::Bar::BarInputRegistration> BarUISetClass::RegisterRo
 		hostedRegistrations.emplace_back(input);
 	}
 	return input;
+}
+
+extern "C++" void Inkeys::Input::Bindings::Navigate(unsigned digit)
+{
+	if (digit > 9 || !boundWorkerContext || WhiteboardSwitching()) return;
+	if (!::WhiteboardActive())
+	{
+		QueueBarNavigation(DesktopBarInstance(), digit);
+		return;
+	}
+	// 先取得宿主强引用，再离开注册锁执行业务；白板停用后绝不回退到桌面。
+	std::shared_ptr<RoutedBarRegistration> active;
+	{
+		std::lock_guard lock(hostedRegistrationMutex);
+		for (auto it = hostedRegistrations.rbegin(); it != hostedRegistrations.rend(); ++it)
+			if (auto host = it->lock(); host && host->NavigationOwner()) { active = std::move(host); break; }
+	}
+	if (active)
+		if (auto* owner = active->NavigationOwner()) QueueBarNavigation(*owner, digit);
 }
 
 // 鼠标交互
@@ -11099,3 +11471,5 @@ namespace Inkeys::UI::Bar
 		}
 	}
 }
+
+#include "Bar.ShortcutActions.inc"

@@ -193,6 +193,7 @@ class BarButtonSetClass
 	// 新建按钮集（白板窗口每次进入都新建白板栏）的第一次投影直接落定内容，不从初始化内容过渡。
 	bool contentProjected_ = false;
 	std::mutex drawStyleMutex, eraserStyleMutex, geometryStyleMutex;
+	friend class BarUISetClass;
 	friend class BarGeometryAttributePanel;
 	friend class BarRenderLoopCoordinator;
 public:

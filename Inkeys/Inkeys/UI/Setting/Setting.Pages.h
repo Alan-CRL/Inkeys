@@ -1,6 +1,8 @@
 ﻿#pragma once
 
 #include "Setting.Controls.h"
+#include "../../Input/ShortcutBindings.h"
+#include <optional>
 #include "Setting.HomeBrand.h"
 #include "Setting.SessionState.h"
 #include "Setting.EraserDemo.h"
@@ -390,6 +392,53 @@ namespace Inkeys::UI::Setting::Design
 		std::string text;
 	};
 
+	namespace Keys = Inkeys::Input::Bindings;
+	struct ShortcutDraft
+	{
+		Keys::Config config;
+		std::vector<Keys::Component> components;
+		std::vector<std::pair<std::uint64_t, std::string>> errors;
+		std::string service;
+		int tab = 0;
+		bool saveFailed = false;
+		// 弹窗独占一份副本。取消、保存失败都不改变列表中的原始记录。
+		struct Editor
+		{
+			Keys::Binding item;
+			bool open = false, capturing = false;
+		} editor;
+
+		void Edit(Keys::Binding item, bool capture)
+		{
+			editor = { std::move(item), true, capture };
+			saveFailed = false;
+		}
+		void Capture(Keys::Trigger trigger)
+		{
+			if (!editor.capturing) return;
+			editor.item.trigger = trigger;
+			if (editor.item.action == Keys::Action::HoldEraser && trigger.source == Keys::Source::Mouse && trigger.key == 2)
+				editor.item.devices = Keys::Mouse;
+			editor.capturing = false;
+		}
+		bool NavigationConflict(const Keys::Binding& b) const
+		{
+			// 已停用或注销的组件不占键。保留用户选择，待重新注册时由输入服务判断是否与导航冲突。
+			return b.enabled && Keys::Reserved(b.trigger) && (b.action != Keys::Action::Component ||
+				std::any_of(components.begin(), components.end(), [&](const auto& entry) { return entry.id == b.target && entry.enabled; }));
+		}
+		// 导航确认仅停用冲突项，保留每条绑定供关闭导航后重新启用。
+		Keys::Config WithNavigation(bool enabled) const
+		{
+			auto next = config;
+			next.navigation = enabled;
+			if (enabled)
+				for (auto& binding : next.bindings)
+					if (NavigationConflict(binding)) binding.enabled = false;
+			return next;
+		}
+	};
+
 	struct GeneralDraft
 	{
 		bool startup;
@@ -409,9 +458,7 @@ namespace Inkeys::UI::Setting::Design
 		// 交互模式：0 大屏触控模式，1 桌面交互模式（沿用原绘图设备选项）。
 		int paintDevice = 1;
 		std::array<int, 4> autoCollapse{ 0, 0, 0, 0 };
-		std::array<bool, 6> shortcuts{ true, true, true, true, true, true };
-		std::string shortcutGlobalStatus, shortcutHookStatus;
-		bool shortcutStatusWarning = false;
+		ShortcutDraft* shortcuts = nullptr;
 		int settingEntryAnimation = 1;
 		bool allowMultipleInstances = false;
 		int themeMode = 0; // 0=深色，1=浅色；配置值映射在 Setting.cpp 完成。
@@ -471,7 +518,7 @@ namespace Inkeys::UI::Setting::Design
 		bool selectModeChanged = false, iconOrderChanged = false, expansionDirectionChanged = false;
 		bool paintDeviceChanged = false;
 		std::array<bool, 4> autoCollapseChanged{};
-		std::array<bool, 6> shortcutsChanged{};
+		std::optional<Keys::Config> shortcutsChanged;
 		bool statusIndicatorChanged = false;
 		std::array<bool, 3> statusIndicatorTypesChanged{};
 		bool logThresholdChanged = false, logRetentionChanged = false, logMaxSizeChanged = false;

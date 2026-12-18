@@ -53,6 +53,7 @@
 #include <mmsystem.h>
 
 #include "Draw3.Bridge.h"
+#include "Draw3.TemporaryTools.h"
 #include "Draw3.Host.h"
 #include "Draw3.HiddenWindowTest.h"
 #include "Draw3.PresentationState.h"
@@ -4343,6 +4344,7 @@ namespace Inkeys::Drawing::Draw3
 			uint64_t touchGestureKey = 0;
 			ContactHandle handle = {};
 			DrawingTool selectedTool = DrawingTool::Pen;
+			TemporaryTools::Batch temporary;
 			DrawingTool tool = DrawingTool::Pen;
 			ProductVisualStyle visualStyle = {};
 			EraserWidthMode eraserWidthMode = EraserWidthMode::Fixed;
@@ -24333,6 +24335,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 		} metricsRunExit{ metricsState_.get() };
 		using namespace ink::stroke_model;
+		using ink::stroke_model::Input;
 		struct SessionExit
 		{
 			DrawingEnvironments& environments;
@@ -26564,7 +26567,7 @@ namespace Inkeys::Drawing::Draw3
 			if(selected==DrawingTool::Eraser)return true;
 			const bool overrideTool=selected==DrawingTool::Pen || selected==DrawingTool::HardPen ||
 				selected==DrawingTool::Highlighter || IsShapeDrawingTool(selected);
-			return overrideTool && (entry==SpeedEraser::InputEntry::MouseRight ||
+			return overrideTool && ((entry==SpeedEraser::InputEntry::MouseRight && Inkeys::Input::Bindings::RightEraserEnabled()) ||
 				(entry==SpeedEraser::InputEntry::PenTail && invertedPenEraserEnabled_.load(std::memory_order_acquire)));
 		};
 		auto initializeSpeedEraserController = [&](RuntimeStroke& runtime,const ContactSnapshot& down)
@@ -27065,7 +27068,7 @@ namespace Inkeys::Drawing::Draw3
 					}
 				}
 				const DrawingTool downTool = window_.ActiveTool();
-				const ProductVisualStyle downVisualStyle = window_.ProductVisualStyleSnapshot();
+				ProductVisualStyle downVisualStyle = window_.ProductVisualStyleSnapshot();
 				DrawingTool batchTool = downTool;
 				uint32_t batchEraserWidthModeRevision =
 					synchronizeSpeedEraserHoverMode();
@@ -27077,7 +27080,7 @@ namespace Inkeys::Drawing::Draw3
 				auto batchEraserInputs=observedEraserInputs;
 				auto batchEraserPolicy=observedEraserPolicy;
 				bool hasSpeedEraserBatchContact = false;
-				bool hasActiveBatchContact = false;
+				const TemporaryTools::Batch* previousBatch = nullptr;
 				for (RuntimeStroke* activeRuntime : active)
 				{
 					if (activeRuntime && !activeRuntime->cancelled && !hasSpeedEraserBatchContact)
@@ -27100,20 +27103,27 @@ namespace Inkeys::Drawing::Draw3
 							hasSpeedEraserBatchContact = true;
 						}
 					}
-					if (activeRuntime && !activeRuntime->ended && !activeRuntime->awaitingReconnect &&
-						runtimeContactPhysicallyLive(*activeRuntime))
-					{
-						if (!hasActiveBatchContact)
-						{
-							batchTool = ResolveContactDrawingTool(downTool, activeRuntime->selectedTool);
-							// 不复制第一个contact已解析出的模式；后续入口仍各自解析。
-							batchEraserInputs=activeRuntime->eraserInputs;
-							batchEraserPolicy=activeRuntime->eraserPolicy;
-							batchEraserWidthModeRevision =
-								activeRuntime->eraserWidthModeRevision;
-						}
-						hasActiveBatchContact = true;
-					}
+					if (!activeRuntime || previousBatch || activeRuntime->cancelled) continue;
+					// 以真实终态时间判定重叠；等待断触续接的宽限期本身不占用按住操作。
+					ContactSnapshot latest = activeRuntime->lastInputSnapshot;
+					input_.TryReadSnapshot(activeRuntime->handle, latest);
+					const bool terminal = latest.phase == ContactPhase::Up || latest.phase == ContactPhase::Cancelled;
+					if (terminal ? latest.qpc < down.qpc : (activeRuntime->ended || activeRuntime->awaitingReconnect))
+						continue;
+					previousBatch = &activeRuntime->temporary;
+					batchTool = ResolveContactDrawingTool(downTool, activeRuntime->selectedTool);
+					batchEraserInputs=activeRuntime->eraserInputs;
+					batchEraserPolicy=activeRuntime->eraserPolicy;
+					batchEraserWidthModeRevision = activeRuntime->eraserWidthModeRevision;
+				}
+				const auto temporary = TemporaryTools::Resolve(previousBatch, down.held, downVisualStyle.temporaryPens);
+				if (temporary.active && !temporary.Eraser())
+				{
+					batchTool = temporary.Laser() ? DrawingTool::Laser :
+						temporary.tool == Bridge::Tool::Highlighter ? DrawingTool::Highlighter :
+						temporary.tool == Bridge::Tool::HardPen ? DrawingTool::HardPen : DrawingTool::Pen;
+					downVisualStyle.colorRgba = temporary.style.colorRgba;
+					downVisualStyle.widthDip = temporary.style.widthDip;
 				}
 				const bool selectedToolSupportsOverride =
 					batchTool == DrawingTool::Pen || batchTool == DrawingTool::HardPen ||
@@ -27126,9 +27136,13 @@ namespace Inkeys::Drawing::Draw3
 				const bool invertedEraser = ShouldUseInvertedPenEraser(deviceType,
 					down.isInvertedCursor, effectiveInvertedPenEraserEnabled,
 					selectedToolSupportsOverride);
-				const bool rightEraser=deviceType==InputDeviceType::MouseRight && selectedToolSupportsOverride && !window_.SelectionMode();
-				const DrawingTool tool = (invertedEraser || rightEraser) ? DrawingTool::Eraser : batchTool;
-				if (tool == DrawingTool::Laser && (downTool != DrawingTool::Laser ||
+				const bool rightEraser = deviceType == InputDeviceType::MouseRight && down.rightEraser &&
+					selectedToolSupportsOverride && !window_.SelectionMode();
+				const DrawingTool tool = (invertedEraser || rightEraser || TemporaryTools::EraseContact(temporary, down.held))
+					? DrawingTool::Eraser : batchTool;
+				// 临时激光和常驻激光一样阻断前一笔尚未落地的识别提案。
+				if (tool == DrawingTool::Laser) recognitionBlockingInteraction = canvasInteractionGeneration;
+				if (tool == DrawingTool::Laser && ((!temporary.Laser() && downTool != DrawingTool::Laser) ||
 					window_.SelectionMode() || !prepareLaserSelectionResources()))
 				{
 					// Discard 后 producer 可复用 record；先保存已登记的 Touch 身份，再退休手势接触。
@@ -27610,6 +27624,7 @@ namespace Inkeys::Drawing::Draw3
 				// 与普通 Fixed 橡皮使用同一 DIP→画布像素路径，在独立 Down 锁存默认大小。
 				runtime->palmDefaultDiameterPx = SpeedEraser::FixedDiameterPx(
 					runtime->resolvedEraser.config.sizes.fixedDiameterDip, runtime->speedEraserDisplayScale);
+				runtime->temporary = temporary;
 				runtime->selectedTool = batchTool; // 倒转覆盖不能污染同批后续 contact 的原始选择。
 				runtime->tool = tool;
 				// 产品样式与工具一样在 Down 时锁存，活动笔划和断触续接不读取后续修改。
@@ -28566,7 +28581,12 @@ namespace Inkeys::Drawing::Draw3
 			const bool selected = !window_.SelectionMode() && window_.ActiveTool() == DrawingTool::Laser;
 			if (selected && !laserResourceSelection) laserIncrementalEnsureAttempted = false;
 			laserResourceSelection = selected;
-			if (!selected) finishHeldLaserContacts(false);
+			// 临时激光不改主栏。仅退出批注或切离常驻激光时提前结束，否则由各接触的终态收尾。
+			if (!selected && laserLifecycle.activeContactCount != 0 &&
+				(window_.SelectionMode() || !std::any_of(active.begin(), active.end(), [](const RuntimeStroke* runtime)
+				{
+					return runtime && !runtime->ended && runtime->tool == DrawingTool::Laser && runtime->temporary.Laser();
+				}))) finishHeldLaserContacts(false);
 			if (KeepLaserResources(selected, laserLifecycle.phase != LaserTrailPhase::Inactive)) prepareLaserSelectionResources();
 			else releaseUnusedLaserResources();
 		};
@@ -28680,9 +28700,15 @@ namespace Inkeys::Drawing::Draw3
 					return;
 				}
 				traceRoute("canvas-hit", routeId);
+				if (record->DeviceType() == InputDeviceType::MouseRight && !record->DownSnapshot().rightEraser)
+				{
+					// 停用右键橡皮后右键不应落成当前工具的一笔。白板控件已在前面独立路由。
+					input_.DiscardUntilTerminal(handle);
+					return;
+				}
 				// 一次独立的画布操作（笔画、手势、选择模式拖动）：等待中的识别结果作废。按落下的设备时刻记录。
-				// 激光不是会被恢复的普通笔画：按阻断处理，等待中的纠正不会排到激光之后。
-				advanceCanvasInteraction(record->DownSnapshot().qpc, window_.ActiveTool() != DrawingTool::Laser);
+				// 激光是否阻断等待中的纠正，由建笔时的实际工具决定。
+				advanceCanvasInteraction(record->DownSnapshot().qpc, true);
 				if (controlsInputRegistered && controlsHost->MenuVisible()) controlsHost->DismissPageMenu();
 				// Selection：白板移动模式的 Touch/鼠标左键成为平移触点（不经建笔、不受多指书写开关限制）；
 				// 笔、鼠标右键、另一类设备及桌面/PPT 的 Selection 丢弃到终态。
@@ -28698,7 +28724,7 @@ namespace Inkeys::Drawing::Draw3
 					registerCanvasDebugProbe(handle);
 					return;
 				}
-				if (laserLifecycle.activeContactCount != 0 && window_.ActiveTool() == DrawingTool::Laser)
+				if (laserLifecycle.activeContactCount != 0)
 				{
 					const int64_t downQpc = record->DownSnapshot().qpc;
 					// 关闭断笔接续时 Down 可能先出队；只补消费早于该 Down 的激光终态。
@@ -29204,7 +29230,7 @@ namespace Inkeys::Drawing::Draw3
 			bool primaryCursorSourceVisible = false;
 			size_t runtimeCursorSourceCount = 0;
 #endif
-			if (cursorTool == DrawingTool::Laser && window_.ActiveTool() == DrawingTool::Laser)
+			if (cursorTool == DrawingTool::Laser && (primaryRuntime || window_.ActiveTool() == DrawingTool::Laser))
 			{
 				DrawingCursorVisual primary = ResolveLaserDrawingCursorVisual(
 					penSample, mouseSample, window_.CursorOwner(),
@@ -29218,7 +29244,7 @@ namespace Inkeys::Drawing::Draw3
 					laserTipVisuals.push_back({
 						.dot = { primary.x, primary.y,
 							primary.appearance.width * 0.5f, primary.appearance.opacity },
-						.visualStyle = currentProductVisualStyle });
+						.visualStyle = primaryRuntime ? primaryRuntime->visualStyle : currentProductVisualStyle });
 					if (CursorDiagnosticsEnabled())
 						RecordCursorDiagnostic("laser-dot frameQpc=%lld layer=0 source=%s inputQpc=%lld x=%.3f y=%.3f",
 							static_cast<long long>(frameStartQpc), primaryUsesPen ? "pen" : "mouse",
@@ -29289,7 +29315,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				if (runtime && !runtime->ended && !runtime->awaitingReconnect && !runtime->palmObservationOnly &&
 					runtime->metricDeviceType == InputDeviceType::Touch &&
-					runtime->tool == DrawingTool::Laser && window_.ActiveTool() == DrawingTool::Laser)
+					runtime->tool == DrawingTool::Laser)
 				{
 					const ContactSnapshot& snapshot = runtime->lastModelSnapshot;
 					const auto tip = liveCursorTip(*runtime).value_or(DirectX::XMFLOAT2{ snapshot.position.x, snapshot.position.y });
@@ -34919,6 +34945,7 @@ namespace Inkeys::Drawing::Draw3
 					input_.DiscardUntilTerminal(runtime->handle); // 合成收尾不释放仍按下的物理路由。
 					runtime->stroke.Reset(kPenDiameter, configuration_.expectedSpeed);
 					runtime->handle = {};
+					runtime->temporary = {};
 					runtime->selectedTool = DrawingTool::Pen;
 					runtime->tool = DrawingTool::Pen;
 					runtime->visualStyle = {};

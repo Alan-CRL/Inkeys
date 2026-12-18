@@ -4643,7 +4643,10 @@ namespace
 			bool logs = false, pptAutoDock = false, whiteboardAutoDock = false;
 		};
 		ImGuiWindow* host = nullptr;
-		int modeChanges = 0, entryAnimationChanges = 0, multipleInstanceChanges = 0, startupEffectChanges = 0; std::array<int, 6> shortcutChanges{};
+		int modeChanges = 0, entryAnimationChanges = 0, multipleInstanceChanges = 0, startupEffectChanges = 0; int shortcutChanges = 0;
+		Design::ShortcutDraft shortcuts;
+		shortcuts.config = Design::Keys::Defaults();
+		draft.shortcuts = &shortcuts;
 		checks.Expect(!draft.allowMultipleInstances, "multiple-instance preference is disabled in the initial general draft");
 		auto draw = [&](Design::NavigationDestination destination, ImVec2 mouse, bool down)
 		{
@@ -4674,14 +4677,18 @@ namespace
 			frame.obsoleteSettingZoom = rowSeen("setting-zoom"); frame.barZoom = rowSeen("bar-zoom");
 			frame.pptAutoDock = rowSeen("##ppt-auto-dock"); frame.whiteboardAutoDock = rowSeen("##whiteboard-auto-dock");
 			frame.logs = rowSeen("log-threshold") && rowSeen("log-folder") && rowSeen("log-retention") && rowSeen("log-max-size");
-			ImGui::PushID(5); frame.shortcuts = rowSeen("##启用固定快捷键"); ImGui::PopID();
+			frame.shortcuts = rowSeen("shortcut-navigation");
 			for (const auto& vertex : host->DrawList->VtxBuffer)
 				if (vertex.col == Design::GetPalette().notice[0]) ++frame.blueVertices;
 			modeChanges += frame.events.selectModeChanged ? 1 : 0;
 			entryAnimationChanges += frame.events.settingEntryAnimationChanged ? 1 : 0;
 			startupEffectChanges += frame.events.startupEffectChanged ? 1 : 0;
 			multipleInstanceChanges += frame.events.allowMultipleInstancesChanged ? 1 : 0;
-			for (int item = 0; item < 6; ++item) shortcutChanges[item] += frame.events.shortcutsChanged[item] ? 1 : 0;
+			if (frame.events.shortcutsChanged)
+			{
+				++shortcutChanges;
+				shortcuts.config = *frame.events.shortcutsChanged;
+			}
 			ImGui::PopID(); ImFluent::PopFont(); ImGui::End(); ImGui::Render();
 			frame.vertices = ImGui::GetDrawData()->TotalVtxCount;
 			return frame;
@@ -4699,7 +4706,7 @@ namespace
 				&& !events.pptDockMaskChanged && !events.pptDockDirectionChanged
 				&& !events.selectModeChanged && !events.iconOrderChanged && !events.expansionDirectionChanged
 				&& std::none_of(events.autoCollapseChanged.begin(), events.autoCollapseChanged.end(), [](bool value) { return value; })
-				&& std::none_of(events.shortcutsChanged.begin(), events.shortcutsChanged.end(), [](bool value) { return value; })
+				&& !events.shortcutsChanged
 				&& !events.statusIndicatorChanged
 				&& std::none_of(events.statusIndicatorTypesChanged.begin(), events.statusIndicatorTypesChanged.end(), [](bool value) { return value; })
 				&& !events.logThresholdChanged && !events.logRetentionChanged && !events.logMaxSizeChanged && !events.openLogFolder;
@@ -4802,11 +4809,41 @@ namespace
 		checks.Expect(!draft.allowMultipleInstances && multipleInstanceChanges == 2 && draft.safetyMode == 1,
 			"actual safety-page switch disables future extra instances without changing the safety selection");
 		draw(keysPage, outside, false);
-		focus(keysPage, "##启用固定快捷键", "##toggle", 5);
+		focus(keysPage, "shortcut-navigation", "##toggle");
 		chord(keysPage, ImGuiKey_Space);
-		checks.Expect(!draft.shortcuts[5] && shortcutChanges[5] == 1
-			&& std::all_of(draft.shortcuts.begin(), draft.shortcuts.begin() + 5, [](bool value) { return value; }),
-			"independent shortcuts page toggles only the chosen shortcut and returns one configuration event");
+		checks.Expect(!shortcuts.config.navigation && shortcutChanges == 1
+			&& shortcuts.config.bindings == Design::Keys::Defaults().bindings,
+			"navigation switch emits one change without rewriting shortcuts");
+		{
+			namespace Keys = Inkeys::Input::Bindings;
+			auto& bindings = shortcuts.config.bindings;
+			bindings.push_back({ 10, Keys::Action::Clear, {}, { Keys::Source::Keyboard, '0', MOD_ALT }, true, true });
+			bindings.push_back({ 11, Keys::Action::ToggleEraser, {}, { Keys::Source::Keyboard, '4', MOD_ALT } });
+			bindings.push_back({ 12, Keys::Action::Component, "absent-plugin", { Keys::Source::Keyboard, '2', MOD_ALT } });
+			const auto before = shortcuts.config;
+			focus(keysPage, "shortcut-navigation", "##toggle");
+			chord(keysPage, ImGuiKey_Space);
+			checks.Expect(shortcuts.editor.open && shortcuts.editor.item.action == Keys::Action::Navigate
+				&& before == shortcuts.config && shortcutChanges == 1, "conflicting Alt digits require confirmation");
+			auto expected = before;
+			expected.navigation = true;
+			expected.bindings[9].enabled = expected.bindings[10].enabled = false;
+			checks.Expect(shortcuts.WithNavigation(true) == expected, "navigation keeps both scopes and the missing component preference");
+			shortcuts.editor = {};
+			draw(keysPage, outside, false);
+			shortcuts.tab = 1;
+			shortcuts.Edit({ .action = Keys::Action::HoldPen, .devices = Keys::Pen, .pen = Keys::PenKind::Hard }, true);
+			draw(keysPage, outside, false);
+			shortcuts.Capture({ Keys::Source::Keyboard, 'H' });
+			shortcuts.Capture({ Keys::Source::Keyboard, 'K' });
+			const auto hold = draw(keysPage, outside, false);
+			checks.Expect(!hold.shortcuts && !shortcuts.editor.capturing && shortcuts.editor.item.trigger.key == 'H'
+				&& shortcuts.editor.item.pen == Keys::PenKind::Hard && shortcuts.editor.item.devices == Keys::Pen
+				&& noEdits(hold.events) && shortcuts.config == before, "recording keeps pen type and scope without committing the draft");
+			shortcuts.editor = {};
+			draw(keysPage, outside, false);
+			shortcuts.tab = 0;
+		}
 		// 新页实际控件保持独立事件；无效编辑不能误触发创建。
 		draw(Dest(Design::Section::DesktopShortcuts), outside, false);
 		focus(Dest(Design::Section::DesktopShortcuts), "desktop-shortcut-correct", "##toggle");
