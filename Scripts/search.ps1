@@ -12,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 $InkeysDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'Inkeys'
 $SettingDir = Join-Path $InkeysDir 'Inkeys/UI/Setting'
 $AliasPath = Join-Path $InkeysDir 'src/setting/SearchAliases.jsonc'
+$SynonymPath = Join-Path $InkeysDir 'src/setting/SearchSynonyms.jsonc'
 
 function Get-SearchTitles {
 	# 生成头的成员名可能经过转换，只认等号右侧的原始路径。
@@ -136,6 +137,47 @@ function Read-SearchAliases {
 	}
 }
 
+function Read-SearchSynonyms {
+	param($Root, $Stats)
+
+	if ($Root.ValueKind -ne 'Object') { throw 'SearchSynonyms.jsonc 根节点必须是对象。' }
+	$languages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+	$groups = 0
+	$total = 0
+	foreach ($entry in $Root.EnumerateObject()) {
+		$tag = $entry.Name
+		if ($tag -eq 'common' -or !$Stats.Contains($tag)) { throw "同义词语言标签 '$tag' 无效。" }
+		if (!$languages.Add($tag)) { throw "同义词语言标签 '$tag' 重复。" }
+		if ($entry.Value.ValueKind -ne 'Array' -or !$entry.Value.GetArrayLength()) {
+			throw "'$tag' 的同义词组必须是非空数组。"
+		}
+
+		# 同一语言中的词只能属于一个组，避免双向替换时出现歧义。
+		$words = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+		$number = 0
+		foreach ($group in $entry.Value.EnumerateArray()) {
+			$number++
+			$location = "'$tag' 第 $number 组"
+			if ($group.ValueKind -ne 'Array' -or $group.GetArrayLength() -lt 2) {
+				throw "$location 必须是至少包含两个同义词的数组。"
+			}
+			foreach ($item in $group.EnumerateArray()) {
+				if ($item.ValueKind -ne 'String') { throw "$location 的同义词必须是字符串。" }
+				# 与搜索一致，合并全半角、连续空白和连字符的变体。
+				$word = ($item.GetString().Normalize([Text.NormalizationForm]::FormKC) -replace '[\s_\u2010-\u2014-]+', ' ').Trim()
+				if (!$word) { throw "$location 的同义词不能为空。" }
+				if (!$words.Add($word)) { throw "$location 出现重复同义词 '$word'。" }
+			}
+		}
+		$groups += $number
+		$total += $words.Count
+	}
+	foreach ($tag in $Stats.Keys) {
+		if ($tag -ne 'common' -and !$languages.Contains($tag)) { throw "SearchSynonyms.jsonc 缺少语言 '$tag'。" }
+	}
+	Write-Host "同义词覆盖 $($languages.Count) 种语言，共 $groups 组、$total 个词。"
+}
+
 function Add-MissingTitles {
 	param([string]$Text, [string[]]$Missing)
 
@@ -179,6 +221,11 @@ elseif ($Command -eq 'check') { throw "找不到 $AliasPath，请先运行 searc
 $options = [System.Text.Json.JsonDocumentOptions]@{ CommentHandling = 'Skip'; AllowTrailingCommas = $true }
 $document = [System.Text.Json.JsonDocument]::Parse($source, $options)
 try { $stale = @(Read-SearchAliases $document.RootElement $titles $stats) }
+finally { $document.Dispose() }
+
+$synonyms = [IO.File]::ReadAllText($SynonymPath, [Text.UTF8Encoding]::new($false, $true))
+$document = [System.Text.Json.JsonDocument]::Parse($synonyms, $options)
+try { Read-SearchSynonyms $document.RootElement $stats }
 finally { $document.Dispose() }
 
 $missing = @($titles.Keys | Where-Object { !$titles[$_] })

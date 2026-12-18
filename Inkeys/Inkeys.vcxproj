@@ -1418,6 +1418,7 @@
     <None Include="src\i18n\en-US.jsonc" />
     <None Include="src\i18n\zh-CN.jsonc" />
     <None Include="src\setting\SearchAliases.jsonc" />
+    <None Include="src\setting\SearchSynonyms.jsonc" />
     <None Include="Inkeys\UI\Setting\Setting.Search.def" />
     <None Include="Inkeys\UI\Setting\Setting.Search.Pages.def" />
     <None Include="src\i18n\zh-TW.jsonc" />

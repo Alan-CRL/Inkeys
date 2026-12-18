@@ -45,10 +45,10 @@ namespace Inkeys::UI::Setting::Search
 #undef SEARCH
 		};
 
-		::Json::Value LoadAliases()
+		::Json::Value LoadWords(int resource)
 		{
-			// 别名属于可选资源。加载失败不影响标题、说明和选项的匹配。
-			const HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_SETTING_SEARCH_ALIASES), L"JSON");
+			// 别名和同义词分别加载。加载失败不影响标题、说明和选项的匹配。
+			const HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(resource), L"JSON");
 			if (!res) return {};
 			const auto handle = LoadResource(nullptr, res);
 			const auto data = handle ? static_cast<const char*>(LockResource(handle)) : nullptr;
@@ -60,6 +60,22 @@ namespace Inkeys::UI::Setting::Search
 			std::string error;
 			if (!::Json::parseFromStream(reader, stream, &root, &error) || !root.isObject()) return {};
 			return root;
+		}
+
+		Synonyms ReadSynonyms(const char* locale)
+		{
+			static const auto root = LoadWords(IDR_SETTING_SEARCH_SYNONYMS);
+			Synonyms groups;
+			if (!root[locale].isArray()) return groups;
+			for (const auto& group : root[locale])
+			{
+				if (!group.isArray()) continue;
+				std::vector<std::string> words;
+				for (const auto& item : group)
+					if (item.isString()) words.push_back(item.asString());
+				if (words.size() >= 2) groups.push_back(std::move(words));
+			}
+			return groups;
 		}
 
 		void ReadAliases(const ::Json::Value& group, const char* locale, std::vector<std::string>& out)
@@ -178,15 +194,25 @@ namespace Inkeys::UI::Setting::Search
 			{
 				const auto& entry = state.entries[index];
 				const auto& text = state.texts[index];
+				const auto& highlight = state.matcher.Highlights(index);
 				const char* subtitle = text.path.c_str();
+				int hintBytes = 0;
 				if (const auto* parent = Parent(entry, state.conditions))
 				{
+					// 保留前置操作提示，不能让别名挤掉用户需要先开启的设置。
 					state.hints.push_back(Prerequisite(*parent, entry) + " · " + text.path);
+					subtitle = state.hints.back().c_str();
+				}
+				else if (!highlight.hint.empty() && highlight.hint != text.path)
+				{
+					state.hints.push_back(highlight.hint + " · " + text.path);
+					hintBytes = static_cast<int>(highlight.hint.size());
 					subtitle = state.hints.back().c_str();
 				}
 				state.visible.push_back(index);
 				const auto& key = entry.target.row.empty() ? entry.target.plugin : entry.target.row;
-				output.push_back({ text.title.c_str(), subtitle, entry.glyph, entry.pageKey ? entry.pageKey : key.c_str() });
+				output.push_back({ text.title.c_str(), subtitle, entry.glyph, entry.pageKey ? entry.pageKey : key.c_str(),
+					highlight.title.data(), static_cast<int>(highlight.title.size() / 2), hintBytes });
 			}
 		}
 	}
@@ -251,7 +277,7 @@ namespace Inkeys::UI::Setting::Search
 		static I18n::PreparedLanguage english;
 		// 英文界面直接使用当前标题。准备失败时，等下次索引重建再尝试。
 		if (!englishLocale && english.values.empty()) (void)I18n::prepare(1, L"JSON", L"en-US", english);
-		static const auto aliases = LoadAliases();
+		static const auto aliases = LoadWords(IDR_SETTING_SEARCH_ALIASES);
 		entries.clear();
 		texts.clear();
 		auto append = [&](const char* titleKey, Entry entry, Text text) {
@@ -379,7 +405,7 @@ namespace Inkeys::UI::Setting::Search
 			append(item.title, std::move(entry), std::move(text));
 		}
 		BuildPluginEntries();
-		matcher.Build(texts);
+		matcher.Build(texts, ReadSynonyms(locale));
 		language = revision;
 	}
 

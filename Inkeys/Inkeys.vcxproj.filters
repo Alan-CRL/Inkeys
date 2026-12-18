@@ -3059,6 +3059,9 @@
     <None Include="src\setting\SearchAliases.jsonc">
       <Filter>资源文件</Filter>
     </None>
+    <None Include="src\setting\SearchSynonyms.jsonc">
+      <Filter>资源文件</Filter>
+    </None>
     <None Include="Inkeys\UI\Setting\Setting.Search.def">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </None>

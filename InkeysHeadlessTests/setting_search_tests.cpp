@@ -252,6 +252,42 @@ int RunSettingSearchTests()
 	matcher.Build({ { "同名" }, { "同名", {}, {}, {}, {}, {}, {}, {}, true } });
 	check("同名", { 1, 0 }, "landing before identically named row");
 
+	const auto highlight = [&](std::size_t index, std::vector<int> ranges, const std::string& hint = {}) {
+		const auto& actual = matcher.Highlights(index);
+		if (actual.title != ranges || actual.hint != hint)
+		{
+			std::cerr << "[SettingSearch] incorrect highlight for " << index << " (" << actual.hint << ")\n";
+			++failures;
+		}
+	};
+	matcher.Build({
+		{ "清空当前页", {}, {}, {}, {}, { "清除所有墨迹" } }, { "清除笔迹" }, { "笔迹颜色" },
+		{ "赞助我们", {}, {}, {}, {}, { "打赏" } }, { "栏目背景透明度" }, { "创建桌面快捷方式", "白板" },
+		{ "Écran ＡＢ" }, { "e\u0301cran" }, { "筆\U00020001跡" }, { "Keyboard shortcuts" }, { "Inkjet" }
+	}, { { "墨迹", "笔迹" }, { "擦除", "清除" }, { "hotkeys", "keyboard shortcuts" }, { "ink", "pen" } });
+	check("清除笔迹", { 1, 0 }, "literal before synonyms");
+	highlight(1, { 0, 12 }); highlight(0, {}, "清除所有墨迹");
+	check("擦除笔迹", { 1, 0 }, "two independent substitutions without duplicated hits");
+	check("打赏", { 3 }, "alias-only feedback"); highlight(3, {}, "打赏");
+	check("栏背透", { 4 }, "non-contiguous title highlighting"); highlight(4, { 0, 3, 6, 9, 12, 15 });
+	check("白板快捷方式", { 5 }, "highlight matched title fragment"); highlight(5, { 12, 24 });
+	check("ab", { 6 }, "width normalization preserves byte ranges"); highlight(6, { 7, 13 });
+	check("é", { 6, 7 }, "decomposed accent"); highlight(6, { 0, 2 }); highlight(7, { 0, 3 });
+	check("筆跡", { 8 }, "UTF-8 ranges around a supplementary character"); highlight(8, { 0, 3, 7, 10 });
+	check("hotkeys", { 9 }, "multi-word synonym"); highlight(9, { 0, 8, 9, 18 });
+	check("pen", {}, "no synonym inside a longer word");
+	matcher.Build({ { "GPU偏好——设置" }, { "显卡管理" } }, { { "图形处理器", "GPU", "显卡" } });
+	check("图形处理器偏好", { 0 }, "synonym introduces script boundary");
+	check("偏好", { 0 }, "separator folding offsets implicit whitespace");
+	highlight(0, { 3, 9 });
+	matcher.Build({ { "选择", {}, {}, { "选择时清空墨迹" } }, { "清空当前页", {}, {}, {}, {}, { "清除所有墨迹" } } },
+		{ { "墨迹", "笔迹" }, { "擦除", "清除", "清空" } });
+	check("擦除笔迹", { 1 }, "indirect mentions in descriptions do not create synonym hits");
+	matcher.Build({ { "C" } }, { { "a", "b" }, { "b", "c" } });
+	check("a", {}, "no transitive synonym expansion");
+	matcher.Build({ { "清空当前页", {}, {}, {}, {}, { "清除所有墨迹" } } });
+	check("清除笔迹", {}, "empty dictionary drops old locale expansions");
+
 	// 模拟插件修订及移除。相同查询要在 Build 后重新计算，失效下标不能指向新条目。
 	Text plugin{ "点名人数", "插件 › 点名", "Number of students", { "每次点名抽取的人数" }, { "随机抽取" } };
 	matcher.Build({ { "点名" }, plugin, plugin });

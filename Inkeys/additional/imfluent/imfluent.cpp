@@ -4451,7 +4451,54 @@ static bool HasSearchText( const char * text )
     return false;
 }
 
-static void SearchLine( const char * text, ImFluentTextStyle font, ImFluentCol color, const ImRect & bounds )
+static void DrawSearchHighlights( ImDrawList * list, ImVec2 pos, const ImVec2 & max_pos, const char * text, const char * end,
+    const int * ranges, int count )
+{
+    ImFont * font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize();
+    const ImU32 normal = ImGui::GetColorU32( ImGuiCol_Text );
+    const ImU32 accent = ImGui::GetColorU32( ImFluent::GetColorU32( ImFluentCol_AccentTextPrimary ) );
+    const ImVec4 clip( pos.x, pos.y, max_pos.x, max_pos.y );
+    // 与 RenderTextEllipsis 一致，按整行计算可见末尾和省略号位置，避免逐段取整改变截断点。
+    const ImVec2 extent = ImGui::CalcTextSize( text, end, false );
+    const bool ellipsis = extent.x > max_pos.x - pos.x;
+    ImVec2 dots = pos;
+    if ( ellipsis )
+    {
+        const float width = ImGui::GetFontBaked()->GetCharAdvance( font->EllipsisChar ) * list->_Data->FontScale;
+        dots.x += font->CalcTextSizeA( size, ImMax( max_pos.x - width - pos.x, 1.f ), 0.f, text, end, &end ).x;
+    }
+
+    // 各段共享整行的裁剪框，由 AddText 再与弹层滚动区求交。空格或被裁掉的字形不一定生成顶点。
+    const bool fine_clip = pos.x + extent.x >= max_pos.x || pos.y + extent.y >= max_pos.y;
+    const char * cursor = text;
+    while ( cursor < end )
+    {
+        const char * next = end;
+        bool hit = false;
+        for ( int i = 0; i < count; ++i )
+        {
+            const char * first = text + ranges[ 2 * i ];
+            const char * last = text + ranges[ 2 * i + 1 ];
+            if ( first > cursor )
+                next = ImMin( next, first );
+            else if ( last > cursor )
+            {
+                hit = true;
+                next = ImMin( next, last );
+            }
+        }
+        list->AddText( font, size, pos, hit ? accent : normal, cursor, next, 0.f, fine_clip ? &clip : NULL );
+        if ( next < end )
+            pos.x += font->CalcTextSizeA( size, FLT_MAX, 0.f, cursor, next ).x;
+        cursor = next;
+    }
+    if ( ellipsis )
+        font->RenderChar( list, size, dots, normal, font->EllipsisChar, &clip );
+}
+
+static void SearchLine( const char * text, ImFluentTextStyle font, ImFluentCol color, const ImRect & bounds,
+    const int * ranges = nullptr, int count = 0 )
 {
     if ( !text || !*text || bounds.GetWidth() <= 0.f )
         return;
@@ -4459,7 +4506,11 @@ static void SearchLine( const char * text, ImFluentTextStyle font, ImFluentCol c
     ImGui::PushStyleColor( ImGuiCol_Text, ImFluent::GetColorU32( color ) );
     const float y = ImTrunc( bounds.GetCenter().y - ImGui::GetFontSize() * 0.5f );
     // 显式传入末尾，插件名称中的 ## 也是可见文字。每行由当前字体按完整字符独立省略。
-    ImGui::RenderTextEllipsis( ImGui::GetWindowDrawList(), ImVec2( bounds.Min.x, y ), bounds.Max, bounds.Max.x, text, text + strcspn( text, "\r\n" ), NULL );
+    const char * end = text + strcspn( text, "\r\n" );
+    if ( ranges && count > 0 )
+        DrawSearchHighlights( ImGui::GetWindowDrawList(), ImVec2( bounds.Min.x, y ), bounds.Max, text, end, ranges, count );
+    else
+        ImGui::RenderTextEllipsis( ImGui::GetWindowDrawList(), ImVec2( bounds.Min.x, y ), bounds.Max, bounds.Max.x, text, end, NULL );
     ImGui::PopStyleColor();
     ImFluent::PopFont();
 }
@@ -4542,8 +4593,11 @@ static int SearchPopup( ImGuiID popup_id, const ImRect & input, const ImVector< 
                     const float right = bb.Max.x - inset;
                     const float middle = bb.GetCenter().y + FluentDpx( 1.f );
                     DrawIcon( row.Glyph, ImVec2( icon_left, middle - FluentDpx( 20.f ) ), ImVec2( icon_left + FluentDpx( 16.f ), middle ), 16.f, GetColorU32( ImFluentCol_TextPrimary ) );
-                    SearchLine( row.Title, ImFluentTextStyle_Body, ImFluentCol_TextPrimary, ImRect( text_left, middle - FluentDpx( 20.f ), right, middle ) );
-                    SearchLine( row.Path, ImFluentTextStyle_Caption, ImFluentCol_TextSecondary, ImRect( text_left, middle, right, middle + FluentDpx( 18.f ) ) );
+                    SearchLine( row.Title, ImFluentTextStyle_Body, ImFluentCol_TextPrimary, ImRect( text_left, middle - FluentDpx( 20.f ), right, middle ),
+                        row.TitleHighlights, row.TitleHighlightCount );
+                    const int prefix[] = { 0, row.SubtitleHighlightBytes };
+                    SearchLine( row.Path, ImFluentTextStyle_Caption, ImFluentCol_TextSecondary, ImRect( text_left, middle, right, middle + FluentDpx( 18.f ) ),
+                        prefix, row.SubtitleHighlightBytes > 0 ? 1 : 0 );
                 }
                 ImGui::PopID();
             } );

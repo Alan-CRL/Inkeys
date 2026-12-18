@@ -428,7 +428,7 @@ struct ImFluentActions
 
 typedef int ( *ImFluentAutoSuggestPredicate )( const char * item, const char * filter, void * user_data );
 
-// 文本由调用方持有，至少保持到本帧 SearchBox 返回。
+// 文本和命中区间由调用方持有，至少保持到本帧 SearchBox 返回。
 struct ImFluentSuggestion
 {
     const char * Title;
@@ -436,6 +436,10 @@ struct ImFluentSuggestion
     const char * Glyph;
     // 同名同路径的候选被替换时，阻止旧的点击或回车提交到新目标。
     const char * Key = nullptr;
+    // 原文 UTF-8 字节下标，标题每个 [start, end) 占两个 int，副标题只标记前缀。
+    const int * TitleHighlights = nullptr;
+    int TitleHighlightCount = 0;
+    int SubtitleHighlightBytes = 0;
 };
 
 namespace ImFluent

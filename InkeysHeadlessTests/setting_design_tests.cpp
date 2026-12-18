@@ -1942,7 +1942,10 @@ namespace
 		struct Sample
 		{
 			std::string observed;
-			std::string longText = std::string(100, 'W') + "测试";
+			std::string longText = "栏A目##" + std::string(100, 'W') + "测试";
+			// 标题跳过 A 和 ##，末段跨过省略位置。副标题只命中“栏A”。
+			const int ranges[6]{ 0, 3, 4, 7, 9, static_cast<int>(longText.size()) };
+			bool highlight = false;
 			const char* targetKey = "plugin.first";
 			int count = 2;
 		} sample;
@@ -1952,6 +1955,12 @@ namespace
 			if (source.observed == "none") return;
 			for (int i = 0; i < source.count; ++i)
 				rows.push_back({ source.longText.c_str(), i ? "Plugin B" : source.longText.c_str(), ImFluentIcon_Search, source.targetKey });
+			if (source.highlight && !rows.empty())
+			{
+				rows[0].TitleHighlights = source.ranges;
+				rows[0].TitleHighlightCount = 3;
+				rows[0].SubtitleHighlightBytes = 4;
+			}
 		};
 		struct Frame
 		{
@@ -1998,6 +2007,30 @@ namespace
 					const auto bounds = glyph ? GlyphDrawBounds(frame.popup->DrawList, 0, *glyph) : LayoutRect{};
 					checks.Expect(glyph && bounds.Width() > 0 && bounds.left > frame.popup->Rect().GetCenter().x,
 						"long suggestion title and path each draw a trailing ellipsis");
+
+					// 按各自字号的图集坐标检查第一行候选，避免把选中底色或第二个同名标题算作命中。
+					const bool title = role == ImFluentTextStyle_Body;
+					const auto normal = ImFluent::GetColorU32(title ? ImFluentCol_TextPrimary : ImFluentCol_TextSecondary);
+					const auto accent = ImFluent::GetColorU32(ImFluentCol_AccentTextPrimary);
+					const auto hasColor = [&](ImWchar point, bool hit) {
+						const auto* shape = ImGui::GetFontBaked()->FindGlyphNoFallback(point);
+						if (!shape) return false;
+						const auto expected = sample.highlight && hit ? accent : normal;
+						int vertices = 0;
+						for (const auto& vertex : frame.popup->DrawList->VtxBuffer)
+						{
+							if (vertex.pos.y >= frame.popup->Rect().GetCenter().y
+								|| vertex.uv.x < shape->U0 || vertex.uv.x > shape->U1
+								|| vertex.uv.y < shape->V0 || vertex.uv.y > shape->V1) continue;
+							if (vertex.col != expected) return false;
+							++vertices;
+						}
+						return vertices >= 4;
+					};
+					checks.Expect(normal != accent && hasColor(L'栏', true) && hasColor('A', !title)
+						&& hasColor(L'目', title) && hasColor('#', false) && hasColor('W', title)
+						&& hasColor(ImGui::GetFont()->EllipsisChar, false),
+						"UTF-8 suggestion colors cover only the requested title spans and caption prefix, excluding ellipses");
 					ImFluent::PopFont();
 				}
 			}
@@ -2030,6 +2063,14 @@ namespace
 			"search collects the post-edit value in the input frame");
 		inspectEllipsis = true;
 		frame = draw();
+		sample.highlight = true;
+		for (bool dark : { true, false })
+		{
+			Design::ApplyPalette(dark);
+			frame = draw();
+			checks.Expect(frame.popup && frame.active, "theme changes preserve the highlighted search popup");
+		}
+		sample.highlight = false;
 		inspectEllipsis = false;
 		checks.Expect(frame.popup && Near(frame.field.GetHeight(), 32 * scale, 1) && Near(frame.field.GetWidth(), width * scale, 1)
 			&& Near(initial.field.Min.x, frame.field.Min.x) && Near(initial.field.Max.x, frame.field.Max.x)
