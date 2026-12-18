@@ -173,7 +173,7 @@ namespace
 			const auto color=ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
 			Design::FrameSubmissionKey key;
 			key.output=state && state->preparation.keyValid ? state->preparation.key
-				: Design::MakeHomeEntryFrameKey({0,Design::Pixels(32),static_cast<float>(targetWidth),static_cast<float>(targetHeight)},0,
+				: Design::MakeHomeEntryFrameKey({0,Design::Pixels(Inkeys::UI::Setting::TitleBarHeightDip),static_cast<float>(targetWidth),static_cast<float>(targetHeight)},0,
 					1,1,0,ImGui::GetIO().Fonts->Fonts[0],nullptr,nullptr,solidClear ? 1 : 0);
 			key.clear={solidClear ? color.x*color.w : 0,solidClear ? color.y*color.w : 0,
 				solidClear ? color.z*color.w : 0,solidClear ? color.w : 0};
@@ -357,7 +357,7 @@ namespace
 		Design::NavigationState navigation; navigation.animationsEnabled=false;
 		Design::AdvanceNavigationAnimations(navigation,0,false,1);
 		const auto shell=Design::ResolveShellGeometry(io.DisplaySize.x/Design::Pixels(1),io.DisplaySize.y/Design::Pixels(1),navigation);
-		ImGui::GetWindowDrawList()->AddRectFilled({0,0},{static_cast<float>(Width),Design::Pixels(32)},Design::AppBase);
+		ImGui::GetWindowDrawList()->AddRectFilled({0,0},{static_cast<float>(Width),Design::Pixels(Inkeys::UI::Setting::TitleBarHeightDip)},Design::AppBase);
 		auto* rootDraw=ImGui::GetWindowDrawList();
 		bool skipped=false;
 		if (optimized && motion)
@@ -384,7 +384,7 @@ namespace
 		ImGui::PopStyleVar();
 		ImGui::PopStyleColor();
 		const auto outerClip=ImGui::GetCurrentWindow()->ClipRect;
-		if (motion) Design::ConfigureHomeEntryViewport(*motion,{0,Design::Pixels(32),io.DisplaySize.x,io.DisplaySize.y},
+		if (motion) Design::ConfigureHomeEntryViewport(*motion,{0,Design::Pixels(Inkeys::UI::Setting::TitleBarHeightDip),io.DisplaySize.x,io.DisplaySize.y},
 			{outerClip.Min.x,outerClip.Min.y,outerClip.Max.x,outerClip.Max.y});
 		const float available = ImGui::GetContentRegionAvail().x; contentWidth=available;
 		const float pageWidth=(std::min)(available,Design::Pixels(Design::PageMaximumWidth));
@@ -1246,7 +1246,7 @@ namespace
 			checks.Expect(control==optimized,"production Solid clear with suppressed root exactly equals full root at every entrance phase including title/border");
 			bool edges=true;
 			for (UINT y=0;y<Height;++y) for (UINT x=0;x<Width;++x)
-				if (y<32 || x<2 || y<2 || x>=Width-2 || y>=Height-2)
+				if (y<Inkeys::UI::Setting::TitleBarHeightDip || x<2 || y<2 || x>=Width-2 || y>=Height-2)
 				{ ++edgePixels; edges &= control[static_cast<size_t>(y)*Width+x]==optimized[static_cast<size_t>(y)*Width+x]; }
 			checks.Expect(edges,"root alpha suppression leaves titlebar and rounded outside border pixels exactly unchanged");
 			++comparisons;
@@ -2123,7 +2123,7 @@ int RunSettingHomeWarpProbe(ImFont* regular, ImFont* strong, ImFont* icons)
 			for (UINT y=0;y<Height;++y) for (UINT x=0;x<Width;++x)
 			{
 				const auto index=static_cast<size_t>(y)*Width+x;
-				if (changed[index]!=baseline[index]) { outside+=y<32; navChanged+=x<200 && y>=32; }
+				if (changed[index]!=baseline[index]) { outside+=y<Inkeys::UI::Setting::TitleBarHeightDip; navChanged+=x<200 && y>=Inkeys::UI::Setting::TitleBarHeightDip; }
 			}
 			checks.Expect(outside==0,"full-window foreground excludes titlebar exactly");
 			if (time<Design::HomeEntryTiming::SettleStart) checks.Expect(navChanged>100,"entry cover includes actual navigation, not only hero background");

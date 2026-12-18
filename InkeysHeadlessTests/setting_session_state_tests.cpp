@@ -232,8 +232,16 @@ namespace
 						== WindowFrameHit::Client,
 						"caption and theme controls stay clickable through their complete top edge")) ++failures;
 			}
+			// 输入框上沿可能落在顶部缩放热区内，紧邻的上方留白仍可缩放。
+			const int searchX = static_cast<int>(std::ceil(title.search.left));
+			const int searchY = static_cast<int>(std::ceil(title.search.top));
+			for (const int y : { searchY - 1, searchY })
+				if (!Expect(HitTestWindowFrame(outer, client, client.left + searchX, client.top + y,
+					false, framePixels, title.search.Contains(static_cast<float>(searchX), static_cast<float>(y)))
+					== (y == searchY ? WindowFrameHit::Client : WindowFrameHit::Top),
+					"search protects its top edge without stealing the resize grip above it")) ++failures;
 			for (int x = client.right - 32; x < client.right; ++x)
-				for (const int y : { client.top + 32, client.bottom - 1 })
+				for (const int y : { client.top + static_cast<int>(title.height), client.bottom - 1 })
 					if (!Expect(HitTestWindowFrame(outer, client, x, y, false, framePixels)
 						== WindowFrameHit::Client,
 						"top-only grip cannot steal any of the content scrollbar track")) ++failures;
@@ -345,7 +353,7 @@ namespace
 					&& std::abs(title.feedback.Width() - 32.0F * scale) < 0.001F
 					&& title.feedback.Contains(title.feedback.left + 16.0F * scale, y)
 					&& !title.drag.Contains(title.feedback.left + 16.0F * scale, y)
-					&& title.drag.Width() > 0 && (width < 720 || title.drag.Width() >= 96 * scale)
+					&& title.drag.Width() > 0 && (width < 720 || title.drag.Width() - title.search.Width() >= 96 * scale)
 					&& std::abs(title.debug.Width() - 32.0F * scale) < 0.001F
 					&& title.debug.right < title.minimize.left
 					&& title.debug.Contains(title.debug.left + 16.0F * scale, y)
@@ -355,6 +363,45 @@ namespace
 			}
 		return failures;
 	}
+
+	int CheckTitleBarSearch()
+	{
+		using namespace Inkeys::UI::Setting;
+		int failures = 0;
+		struct Sample { float width, title, version, search; bool versionVisible; };
+		// 720 DIP 样本刚好保留版本号和 150 DIP 输入框，再加宽标题或版本号就要让出版本区。
+		const Sample samples[]{
+			{ 720, 56, 80, 150, true }, { 720, 57, 80, 261, false },
+			{ 720, 56, 81, 262, false }, { 720, 56, 0, 262, false },
+			{ 720, 500, 80, 150, false }, { 960, 100, 120, 306, true },
+			{ 960, 56, 80, 360, true }, { 1920, 100, 120, 360, true },
+		};
+		for (const float scale : { 1.0F, 1.25F, 1.5F, 1.875F, 2.0F, 4.0F })
+			for (const auto& sample : samples)
+			{
+				const auto bar = ResolveTitleBarGeometry(sample.width * scale, scale,
+					46 * scale, sample.title * scale, sample.version * scale);
+				const auto& search = bar.search;
+				const float leftGap = search.left - bar.identity.right;
+				const float rightGap = (bar.versionVisible ? bar.version.left : bar.themeToggle.left) - search.right;
+				if (!Expect(bar.versionVisible == sample.versionVisible
+					&& bar.identity.right >= bar.icon.right && bar.identity.right <= (48 + sample.title) * scale
+					&& search.Width() == sample.search * scale && leftGap == rightGap && leftGap >= 48 * scale,
+					"search is centered between the measured title and first visible action with two drag gaps")) ++failures;
+				if (!Expect(bar.height == 40 * scale && search.Height() == 32 * scale
+					&& search.top == 4 * scale && bar.height - search.bottom == 4 * scale
+					&& search.Contains(search.left, search.top) && !search.Contains(search.left, search.bottom)
+					&& !search.Contains(search.right, search.top) && !search.Contains(search.left - 1, search.top)
+					&& bar.drag.Contains(search.left - 1, search.top) && bar.drag.Contains(search.right, search.top),
+					"search uses half-open client bounds with draggable space on both sides")) ++failures;
+				for (const auto& button : { bar.minimize, bar.maximize, bar.close })
+					if (!Expect(button.Width() == 46 * scale && button.Contains(button.left, 0)
+						&& button.Contains(button.right - 1, 40 * scale - 1) && !button.Contains(button.left, 40 * scale),
+						"caption controls cover the full 40 DIP height without reaching the content")) ++failures;
+			}
+		return failures;
+	}
+
 	int CheckSettingPlatformCompatibility()
 	{
 		using namespace Inkeys::Window;
@@ -392,7 +439,7 @@ namespace
 				systemFrame, 0, 0);
 			const auto title = ResolveTitleBarGeometry(960 * scale, scale, 46 * scale, 100 * scale, 120 * scale);
 			if (!Expect(minimum.width == ScaleDip(720, scale) + 16
-				&& minimum.height == ScaleDip(520, scale) + 8 && title.height == 32 * scale,
+				&& minimum.height == ScaleDip(520, scale) + 8 && title.height == 40 * scale,
 				"Win8.1 latest message scales client minimum and title together without scaling the native frame")) ++failures;
 		}
 		using Inkeys::Window::MessageDispatch::MatchesSettingModalWake;
@@ -444,8 +491,9 @@ namespace
 					&& HitTestWindowFrame(window, client, window.left, window.top, true, 0, false, false) == WindowFrameHit::Client
 					&& HitTestWindowFrame(window, client, -1100, window.top, false, f) == WindowFrameHit::Top,
 					"accent main window never answers inside resize hits; legacy inside grips are unchanged")) ++failures;
+				const float scale = static_cast<float>(framePixels) / 8.0F;
 				for (int x = client.right - 32; x < client.right; ++x)
-					for (const int y : { client.top + 32, -550, client.bottom - 1 })
+					for (const int y : { client.top + ScaleDip(TitleBarHeightDip, scale), -550, client.bottom - 1 })
 						if (!Expect(HitTestWindowFrame(window, client, x, y, false, 0, false, false) == WindowFrameHit::Client,
 							"accent window keeps the whole scrollbar track as client")) ++failures;
 
@@ -471,10 +519,9 @@ namespace
 					"fallback keeps interior content and caption controls as client")) ++failures;
 
 				// 真实标题栏几何横跨回退 frame：检查每个控件顶沿与左右边缘，而非仅中心。
-				const float scale = static_cast<float>(framePixels) / 8.0F;
 				const auto fallbackTitle = ResolveTitleBarGeometry(static_cast<float>(client.Width()), scale,
 					46.0F * scale, 100.0F * scale, 120.0F * scale);
-				for (const auto& control : { fallbackTitle.icon, fallbackTitle.themeToggle, fallbackTitle.feedback,
+				for (const auto& control : { fallbackTitle.icon, fallbackTitle.search, fallbackTitle.themeToggle, fallbackTitle.feedback,
 					fallbackTitle.debug, fallbackTitle.version, fallbackTitle.minimize, fallbackTitle.maximize, fallbackTitle.close })
 					for (const int x : { client.left + static_cast<int>(std::ceil(control.left)),
 						client.left + static_cast<int>(std::ceil(control.right)) - 1 })
@@ -928,6 +975,7 @@ int RunSettingSessionStateTests()
 	failures += CheckSettingWindowFrame();
 	failures += CheckSettingNativeMessageRouting();
 	failures += CheckSettingPresentInputLock();
+	failures += CheckTitleBarSearch();
 	failures += CheckSettingPlatformCompatibility();
 	failures += CheckSettingResizeBorder();
 	failures += CheckSettingBackdropSourceContract();
@@ -1028,17 +1076,17 @@ int RunSettingSessionStateTests()
 	{
 		const auto titleBar = Inkeys::UI::Setting::ResolveTitleBarGeometry(
 			960.0F, 1.0F, 46.0F, 56.0F, 80.0F);
-		if (!Expect(titleBar.height == 32.0F
+		if (!Expect(titleBar.height == 40.0F
 			&& titleBar.icon.Width() == 16.0F
 			&& titleBar.minimize.left == 822.0F
 			&& titleBar.maximize.left == 868.0F
 			&& titleBar.close.left == 914.0F
 			&& titleBar.versionVisible
-			&& titleBar.drag.Width() >= 96.0F,
-			"titlebar geometry keeps 32 DIP identity, drag, right header and captions"))
+			&& titleBar.drag.Width() - titleBar.search.Width() >= 96.0F,
+			"40 DIP titlebar keeps identity, drag, right header and captions"))
 			++failures;
 		if (!Expect(titleBar.close.Contains(959.0F, 16.0F)
-			&& !titleBar.close.Contains(914.0F, 32.0F)
+			&& !titleBar.close.Contains(914.0F, 40.0F)
 			&& titleBar.version.right < titleBar.minimize.left,
 			"titlebar hit rectangles stay disjoint and use half-open bounds"))
 			++failures;
@@ -1047,7 +1095,9 @@ int RunSettingSessionStateTests()
 			360.0F, 1.0F, 46.0F, 56.0F, 80.0F);
 		if (!Expect(!narrowTitleBar.versionVisible
 			&& narrowTitleBar.drag.Width() > 0.0F
-			&& narrowTitleBar.drag.right < narrowTitleBar.themeToggle.left
+			&& narrowTitleBar.search.Width() == 0.0F
+			&& narrowTitleBar.drag.right == narrowTitleBar.themeToggle.left
+			&& !narrowTitleBar.drag.Contains(narrowTitleBar.themeToggle.left, 20.0F)
 			&& narrowTitleBar.feedback.Width() == 32.0F
 			&& narrowTitleBar.close.right == 360.0F,
 			"sub-minimum titlebar hides version and preserves all three actions, captions and a positive remaining drag area"))

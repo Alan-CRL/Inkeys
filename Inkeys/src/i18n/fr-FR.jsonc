@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Options Inkeys",
+    "Search":
+    {
+      "Hint": "Rechercher un paramètre",
+      "Empty": "Aucun paramètre correspondant",
+      "Requires": "Activez d’abord « {0} »"
+    },
     "Design":
     {
       "NavigationTitle": "Paramètres",

@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Tùy chọn Inkeys",
+    "Search":
+    {
+      "Hint": "Tìm thiết lập",
+      "Empty": "Không tìm thấy thiết lập phù hợp",
+      "Requires": "Hãy bật “{0}” trước"
+    },
     "Design":
     {
       "NavigationTitle": "Thiết lập",

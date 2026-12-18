@@ -428,6 +428,16 @@ struct ImFluentActions
 
 typedef int ( *ImFluentAutoSuggestPredicate )( const char * item, const char * filter, void * user_data );
 
+// 文本由调用方持有，至少保持到本帧 SearchBox 返回。
+struct ImFluentSuggestion
+{
+    const char * Title;
+    const char * Path;
+    const char * Glyph;
+    // 同名同路径的候选被替换时，阻止旧的点击或回车提交到新目标。
+    const char * Key = nullptr;
+};
+
 namespace ImFluent
 {
     IMGUI_API ImFluentStyle & GetStyle();
@@ -532,6 +542,9 @@ namespace ImFluent
     IMGUI_API void SetNextAutoSuggestBoxPredicate( ImFluentAutoSuggestPredicate predicate, void * user_data = NULL );
     IMGUI_API bool AutoSuggestBox( const char * label, char * buf, size_t buf_size, const char * const items[], int items_count, int * selected_index = NULL, const char * hint = NULL, ImGuiInputTextFlags flags = 0, ImGuiComboFlags combo_flags = 0 );
     IMGUI_API bool AutoSuggestBox( const char * label, std::string & str, const char * const items[], int items_count, int * selected_index = NULL, const char * hint = NULL, ImGuiInputTextFlags flags = 0, ImGuiComboFlags combo_flags = 0 );
+
+    // 在输入更新后收集已排序的非空查询结果。确认只返回本次结果下标，未选择返回 -1，保留用户原词。
+    IMGUI_API int SearchBox( const char * label, std::string & query, const char * hint, const char * empty_text, bool request_focus, void ( *collect )( const char *, void *, ImVector< ImFluentSuggestion > & ), void * user_data );
 
     IMGUI_API void TextBlock( const char * text, ImFluentTextStyle style = ImFluentTextStyle_Body );
     IMGUI_API void TextBlockColored( const char * text, ImU32 color_u32, ImFluentTextStyle style = ImFluentTextStyle_Body );

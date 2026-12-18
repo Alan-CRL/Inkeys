@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Inkeysのオプション",
+    "Search":
+    {
+      "Hint": "設定を検索",
+      "Empty": "一致する設定が見つかりません",
+      "Requires": "先に「{0}」を有効にしてください"
+    },
     "Design":
     {
       "NavigationTitle": "設定",

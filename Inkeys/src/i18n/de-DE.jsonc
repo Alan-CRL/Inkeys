@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Inkeys-Optionen",
+    "Search":
+    {
+      "Hint": "Einstellungen suchen",
+      "Empty": "Keine passenden Einstellungen gefunden",
+      "Requires": "Zuerst „{0}“ aktivieren"
+    },
     "Design":
     {
       "NavigationTitle": "Einstellungen",

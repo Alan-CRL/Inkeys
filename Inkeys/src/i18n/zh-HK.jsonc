@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Inkeys 選項",
+    "Search":
+    {
+      "Hint": "搜尋設定",
+      "Empty": "找不到相符的設定",
+      "Requires": "請先啟用「{0}」"
+    },
     "Design":
     {
       "NavigationTitle": "設定",

@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Opsi Inkeys",
+    "Search":
+    {
+      "Hint": "Cari setelan",
+      "Empty": "Tidak ada setelan yang cocok",
+      "Requires": "Aktifkan “{0}” terlebih dahulu"
+    },
     "Design":
     {
       "NavigationTitle": "Setelan",

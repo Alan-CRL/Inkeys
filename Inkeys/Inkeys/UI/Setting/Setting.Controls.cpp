@@ -1147,6 +1147,32 @@ namespace Inkeys::UI::Setting::Design
 		pendingTitleChip.tone = tone;
 	}
 
+	namespace
+	{
+		thread_local RowLocator* activeLocator = nullptr;
+	}
+
+	void SetRowLocator(RowLocator* locator)
+	{
+		activeLocator = locator;
+	}
+
+	void LocateRow(const char* id, const ImVec2& topLeft, const ImVec2& bottomRight)
+	{
+		auto* locator = activeLocator;
+		if (!locator || locator->found || !id || std::strcmp(locator->id, id) != 0) return;
+		auto* owner = locator->scroll;
+		if (locator->reveal && owner)
+		{
+			// 正文内部的自适应高度子窗口只排版，滚动目标属于外层正文或组件库。
+			const float center = (topLeft.y + bottomRight.y) * 0.5F;
+			ImGui::SetScrollFromPosY(owner, center - owner->Pos.y, 0.5F);
+		}
+		ImGui::GetWindowDrawList()->AddRect(topLeft, bottomRight, ImGui::GetColorU32(GetPalette().accent),
+			Pixels(4.0F), 0, Pixels(2.0F));
+		locator->found = true;
+	}
+
 	void SettingRow(const char* id, const char* title, const char* description,
 		const char* glyph, float actionWidthDip, float actionHeightDip,
 		const std::function<void(const LayoutRect&)>& action, ImU32 fill, ImU32 border, ImTextureID iconTexture, ImU32 iconTint, bool keepDescriptionInline, const char* note, bool showNoteIcon, const InlineRowContent* inlineContent,
@@ -1237,6 +1263,7 @@ namespace Inkeys::UI::Setting::Design
 		const ImVec2 bottom(origin.x + width, rowBottom);
 		if (grouped) DrawGroupedCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F), groupFirst, groupLast);
 		else DrawCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F));
+		LocateRow(id, origin, bottom);
 		if (titleChip.text.empty())
 			TextAt(title, { origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) },
 				Pixels(row.title.Width()));

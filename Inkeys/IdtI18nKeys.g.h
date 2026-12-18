@@ -311,6 +311,12 @@ inline constexpr struct I18nKeyRoot
     struct Node__SettingsUI
     {
         const char* N = "SettingsUI/N";
+        struct Node__SettingsUI__Search
+        {
+            const char* Hint = "SettingsUI/Search/Hint";
+            const char* Empty = "SettingsUI/Search/Empty";
+            const char* Requires = "SettingsUI/Search/Requires";
+        } Search{};
         struct Node__SettingsUI__Design
         {
             const char* NavigationTitle = "SettingsUI/Design/NavigationTitle";

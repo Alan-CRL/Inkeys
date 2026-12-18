@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Opțiuni Inkeys",
+    "Search":
+    {
+      "Hint": "Caută în setări",
+      "Empty": "Nu s-au găsit setări potrivite",
+      "Requires": "Activează mai întâi „{0}”"
+    },
     "Design":
     {
       "NavigationTitle": "Setări",

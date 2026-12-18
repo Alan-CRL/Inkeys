@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+struct ImGuiWindow;
+
 namespace Inkeys::UI::Setting::Design
 {
 	// 入场完整准备帧可固定到 native 终态条宽；当前帧嵌套 child 同步，普通页面仍保留出现/消失动效。
@@ -64,6 +66,17 @@ namespace Inkeys::UI::Setting::Design
 	float ButtonWidth(const char* label);
 	// 由现有会话在帧边界提供时钟和软件动画偏好，不新增计时器或持久化状态。
 	void ConfigureRowAnimations(float delta, bool enabled, float rate);
+
+	// 只在目标页实际绘制的这一帧收集布局，避免跨帧保存 ImGui 窗口指针。
+	struct RowLocator
+	{
+		const char* id = nullptr;
+		ImGuiWindow* scroll = nullptr;
+		bool reveal = false;
+		bool found = false;
+	};
+	void SetRowLocator(RowLocator* locator);
+	void LocateRow(const char* id, const ImVec2& topLeft, const ImVec2& bottomRight);
 	struct InlineRowContent
 	{
 		std::function<float(float)> height; // 可用宽度和返回高度均为物理像素。

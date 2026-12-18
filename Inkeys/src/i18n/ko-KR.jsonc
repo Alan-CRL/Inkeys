@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Inkeys 옵션",
+    "Search":
+    {
+      "Hint": "설정 검색",
+      "Empty": "일치하는 설정이 없습니다",
+      "Requires": "먼저 ‘{0}’ 설정을 켜세요"
+    },
     "Design":
     {
       "NavigationTitle": "설정",

@@ -308,6 +308,12 @@
   "SettingsUI":
   {
     "N": "Inkeys Seçenekleri",
+    "Search":
+    {
+      "Hint": "Ayarlarda ara",
+      "Empty": "Eşleşen ayar bulunamadı",
+      "Requires": "Önce “{0}” seçeneğini etkinleştirin"
+    },
     "Design":
     {
       "NavigationTitle": "Ayarlar",

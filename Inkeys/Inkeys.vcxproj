@@ -517,6 +517,8 @@
     <ClInclude Include="Inkeys\UI\Setting\Setting.Design.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Typography.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Controls.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Search.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Search.Match.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.ComponentEditor.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Plugins.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.IconTextures.h" />
@@ -1192,6 +1194,7 @@
     <ClCompile Include="Inkeys\UI\Freeze\Freeze.cppm" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Base.cppm" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Controls.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Search.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.ComponentEditor.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Plugins.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.IconTextures.cpp" />
@@ -1414,6 +1417,9 @@
     <None Include="PptCOM.dll" />
     <None Include="src\i18n\en-US.jsonc" />
     <None Include="src\i18n\zh-CN.jsonc" />
+    <None Include="src\setting\SearchAliases.jsonc" />
+    <None Include="Inkeys\UI\Setting\Setting.Search.def" />
+    <None Include="Inkeys\UI\Setting\Setting.Search.Pages.def" />
     <None Include="src\i18n\zh-TW.jsonc" />
     <None Include="src\i18n\id-ID.jsonc" />
     <None Include="src\i18n\vi-VN.jsonc" />
