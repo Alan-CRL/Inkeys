@@ -2879,6 +2879,8 @@ namespace Inkeys::UI::Setting::Design
 	bool ComponentCard(const char* id, const ComponentCardSpec& spec, const ImVec2& size, bool* dragStarted,
 		bool holdForTouch, bool* holding)
 	{
+		// 与其他设置行一样参与页面入场（渐显与上浮）；同一行的卡片顶边相同，共用一个入场次序。
+		PageBlockScope motion(id);
 		const ImVec2 origin = ImGui::GetCursorScreenPos();
 		const ImVec2 bottom{ origin.x + size.x, origin.y + size.y };
 		ImDrawList* draw = ImGui::GetWindowDrawList();

@@ -92,7 +92,8 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		{
 			EditHelpState state;
 			ImRect anchor, flyout, close;
-			bool anchorHot = false, closeHot = false;
+			bool anchorHot = false, closeHot = false, showClose = false;
+			float amount = 0;
 
 			bool Contains(ImVec2 mouse) const { return anchor.Contains(mouse) || flyout.Contains(mouse); }
 
@@ -115,39 +116,63 @@ namespace Inkeys::UI::Setting::ComponentEditor
 					|| ((io.MouseClicked[0] || io.MouseClicked[1]) && !overAnchor && !inside);
 				ImGui::PopClipRect();
 				if (anchorHot || closeHot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-				state.Update(anchorHot && io.MouseSource != ImGuiMouseSource_TouchScreen, inside, activate, dismiss);
+				state.Update(anchorHot && io.MouseSource != ImGuiMouseSource_TouchScreen, activate, dismiss);
 			}
 
-			void Draw(ImDrawList* list, const ImRect& capsule, const ImRect& clip)
+			// 渐显/渐隐进度（0 为完全隐藏）；仍在过渡时宿主需继续唤醒。
+			bool Animating() const { return amount != (state.Open() ? 1.f : 0.f); }
+
+			void Draw(ImDrawList* list, const ImRect& capsule, const ImRect& clip, float step)
 			{
 				anchor = capsule;
 				anchor.ClipWith(clip);
 				flyout = close = {};
-				if (!state.Open()) return;
+				const bool open = state.Open();
+				amount += ((open ? 1.f : 0.f) - amount) * step;
+				if (amount < 1.f / 255) amount = 0;
+				else if (amount > 254.f / 255) amount = 1;
+				// 关闭按钮是否显示只在打开期间更新：退场渐隐时保持最后的样子，不在淡出中途闪掉。
+				if (open) showClose = state.Pinned();
+				if (amount <= 0) return;
 
-				// 说明紧贴胶囊上沿，鼠标可以连续移到关闭按钮。文字和关闭按钮各自保留一列。
+				// 说明与胶囊之间留一道间隙。关闭按钮那一列无论是否显示都保留，悬停与固定两态宽度和换行一致。
 				const auto text = IA(I18nKey.SettingsUI.Related.EditHelp);
-				const float padding = Design::Pixels(12), side = Design::Pixels(32), inset = Design::Pixels(4);
+				const float padding = Design::Pixels(12), side = Design::Pixels(32), inset = Design::Pixels(4), gap = Design::Pixels(8);
 				const float width = (std::min)(Design::Pixels(380), clip.GetWidth());
 				const float textWidth = width - padding * 2 - side - inset;
 				// 极小裁剪区无法呈现完整关闭按钮时，解除固定，避免保留不可见的浮窗。
-				if (textWidth <= 0 || anchor.Min.y - clip.Min.y < side + 2 * inset)
+				if (textWidth <= 0 || anchor.Min.y - gap - clip.Min.y < side + 2 * inset)
 				{
 					state.Dismiss(true);
+					amount = 0;
 					return;
 				}
 				const float height = (std::max)(side + 2 * inset, Design::TextHeight(text.c_str(), textWidth) + 2 * padding);
+				const float bottom = anchor.Min.y - gap;
 				const float x = std::clamp(anchor.GetCenter().x - width / 2, clip.Min.x, (std::max)(clip.Min.x, clip.Max.x - width));
-				const float y = (std::max)(clip.Min.y, anchor.Min.y - height);
-				flyout = {x, y, x + width, anchor.Min.y};
-				close = {flyout.Max.x - inset - side, y + inset, flyout.Max.x - inset, y + inset + side};
+				const float y = (std::max)(clip.Min.y, bottom - height);
+				const ImRect rect{x, y, x + width, bottom};
+				const ImRect button{rect.Max.x - inset - side, y + inset, rect.Max.x - inset, y + inset + side};
+				// 只有固定后的浮窗接收点击（关闭键与“点内部不收起”）；悬停预览和退场中的浮窗不拦截预览输入。
+				if (open && showClose)
+				{
+					flyout = rect;
+					close = button;
+				}
 				const auto& colors = Design::PaletteForTheme(Design::IsDarkMode());
-				list->AddRectFilled(flyout.Min, flyout.Max, colors.cardSecondary, Design::Pixels(8));
-				list->AddRect(flyout.Min, flyout.Max, colors.stroke, Design::Pixels(8));
-				list->PushClipRect(flyout.Min, flyout.Max, true);
-				Design::TextAt(text.c_str(), {x + padding, y + padding}, textWidth, ImFluentTextStyle_Body, colors.textPrimary);
-				if (closeHot) list->AddRectFilled(close.Min, close.Max, colors.subtleHover, Design::Pixels(4));
-				ImFluent::DrawIcon(list, "\uf369", close.Min, close.Max, 16.f, colors.textPrimary);
+				const auto fade = [&](ImU32 color) {
+					const auto alpha = ImU32(std::round(((color >> IM_COL32_A_SHIFT) & 0xFF) * amount));
+					return (color & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT);
+				};
+				list->AddRectFilled(rect.Min, rect.Max, fade(colors.cardSecondary), Design::Pixels(8));
+				list->AddRect(rect.Min, rect.Max, fade(colors.stroke), Design::Pixels(8));
+				list->PushClipRect(rect.Min, rect.Max, true);
+				Design::TextAt(text.c_str(), {x + padding, y + padding}, textWidth, ImFluentTextStyle_Body, fade(colors.textPrimary));
+				if (showClose)
+				{
+					if (closeHot && close.GetHeight() > 0) list->AddRectFilled(button.Min, button.Max, fade(colors.subtleHover), Design::Pixels(4));
+					ImFluent::DrawIcon(list, "\uf369", button.Min, button.Max, 16.f, fade(colors.textPrimary));
+				}
 				list->PopClipRect();
 			}
 		};
@@ -814,7 +839,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 					Design::TextAt(label.c_str(), {textLeft, centerY - Design::TextHeight(label.c_str(), labelWidth + 1) / 2},
 						textWidth, ImFluentTextStyle_Body, ink);
 				list->PopClipRect();
-				if (!dragging) e.help.Draw(list, capsule, ImGui::GetCurrentWindow()->ClipRect);
+				if (!dragging) e.help.Draw(list, capsule, ImGui::GetCurrentWindow()->ClipRect, step);
 				else if (release) e.help.anchor = capsule;
 			}
 			else e.help = {};
@@ -984,7 +1009,7 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		ImGui::EndChild();
 		ImGui::PopClipRect();
 		// 唤醒仍归宿主（输入、拖动、垃圾桶、推进与两个期限）；管线尚有出帧需求（失败重试、调试末帧等）时同样唤醒。
-		if (e.dirty || dragging || e.trashAmount > 0 || frame.active || frame.hintDeadline || frame.panelDeadline
+		if (e.dirty || dragging || e.trashAmount > 0 || e.help.Animating() || frame.active || frame.hintDeadline || frame.panelDeadline
 			|| e.instance.NeedsPresent()) Wake();
 	}
 }

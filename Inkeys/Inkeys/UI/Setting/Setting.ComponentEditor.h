@@ -385,14 +385,16 @@ namespace Inkeys::UI::Setting::ComponentEditor
 		Mode mode = Mode::Closed;
 
 		bool Open() const { return mode == Mode::Hover || mode == Mode::Pinned; }
+		bool Pinned() const { return mode == Mode::Pinned; }
 		void Dismiss(bool anchor) { mode = anchor ? Mode::WaitForLeave : Mode::Closed; }
-		void Update(bool anchor, bool flyout, bool activate, bool dismiss)
+		void Update(bool anchor, bool activate, bool dismiss)
 		{
 			if (dismiss) Dismiss(anchor);
 			else if (activate) mode = Mode::Pinned;
 			else if (mode == Mode::WaitForLeave && !anchor) mode = Mode::Closed;
 			else if (mode == Mode::Closed && anchor) mode = Mode::Hover;
-			else if (mode == Mode::Hover && !anchor && !flyout) mode = Mode::Closed;
+			// 与主栏“?”提示一致：悬停预览只跟随胶囊，移出胶囊即退场；点击固定后才显示关闭按钮。
+			else if (mode == Mode::Hover && !anchor) mode = Mode::Closed;
 		}
 	};
 
