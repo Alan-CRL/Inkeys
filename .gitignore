@@ -38,6 +38,7 @@
 /.trellis/.template-hashes.json
 
 # Local AI agent integrations
+/.agent/
 /.agents/
 /.codex/
 /.claude/
