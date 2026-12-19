@@ -20,6 +20,7 @@
 module Inkeys.UI.Bar;
 import :Main;
 import :Theme;
+import Inkeys.UI.UI3.AnimationRange;
 import Inkeys.UI.Bar.EraserAttributeLayout;
 import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.Setting;
@@ -440,6 +441,93 @@ void Inkeys::UI::Bar::AdvanceEraserVisuals(EraserVisualParts& parts,const Eraser
 	parts.panel_.SetExternalState(open,motion.panelMotion_.Geometry(),parts.frame_.panelOpacity);
 	parts.menuPanel_.SetExternalState(menuOpen,motion.menuMotion_.Geometry(),parts.frame_.menuOpacity);
 }
+
+static RECT EraserSurfaceBounds(UiRectD rect,double zoom,double scale)
+{
+	const int padding=static_cast<int>(ceil((ButtonFrameThicknessDip*scale+RenderingAttribute::pointLightDiffuseExtraWidth)*zoom))+RenderingAttribute::dirtyAntialiasPadding;
+	return IntegerRect(rect,zoom,padding);
+}
+
+static UiRectD EraserHull(UiRectD a,UiRectD b)
+{
+	return {(std::min)(a.left,b.left),(std::min)(a.top,b.top),(std::max)(a.right,b.right),(std::max)(a.bottom,b.bottom)};
+}
+
+// 换序时外壳可能裁窄，菜单横向重新锚定，不能只合并两个已夹取的布局。
+static void IncludeEraserOrder(EraserAttributeLayout& target,const EraserAttributeLayout& from,bool interpolateWork)
+{
+	const double peak=UiPanelOpenProgressRange().maximum;
+	const auto sweep=[&](UiRectD a,UiRectD b){
+		return EraserHull(a,{std::lerp(a.left,b.left,peak),std::lerp(a.top,b.top,peak),
+			std::lerp(a.right,b.right,peak),std::lerp(a.bottom,b.bottom,peak)});
+	};
+	if(interpolateWork)
+	{
+		// 工作区的内交集给出最靠内的四条夹取边，起点和回弹端分别可能限制菜单。
+		const auto& a=from.work;auto& w=target.work;
+		w={(std::max)(a.left,std::lerp(a.left,w.left,peak)),(std::max)(a.top,std::lerp(a.top,w.top,peak)),
+			(std::min)(a.right,std::lerp(a.right,w.right,peak)),(std::min)(a.bottom,std::lerp(a.bottom,w.bottom,peak))};
+	}
+	target.panel=sweep(from.panel,target.panel);
+	target.automatic=sweep(from.automatic,target.automatic);
+	const double width=(std::max)(from.menu.Width(),std::lerp(from.menu.Width(),target.menu.Width(),peak));
+	auto menu=sweep(from.menu,target.menu);
+	menu.left=(std::min)(menu.left,target.automatic.left-width/2);
+	menu.right=(std::max)(menu.right,target.automatic.right+width/2);
+	target.menu=UiFitSurfaceEnvelope(menu,target.work,width,0);
+}
+
+static RECT EraserCapacityBounds(const EraserAttributeLayout& layout,double zoom,UiScalarRange parent,
+	bool hasMenu,UiScalarRange child,bool reordering=false)
+{
+	const auto& panel=layout.panel;const auto& work=layout.work;
+	const double compact=BarDrawAttributeCompactWidth;
+	const auto pose=[&](double p){return UiResolveSurfacePose(panel,layout.anchor,p,compact);};
+	const double parentScale=reordering?(std::max)(1.0,parent.maximum):pose(parent.maximum).scale;
+	// 换序时外壳中心和紧凑倍率都可能移动。任意点 X 变换后为 A(1-p)+P(p-s)+Xs，
+	// A 为锚点、P 为外壳中心；倍率 s 始终在 p 与 1 之间，故取两端可保守覆盖夹取折点。
+	const auto orderSweep=[](UiRectD shell,UiRectD anchor,UiRectD points,UiScalarRange progress){
+		const auto at=[&](double p,double scale){
+			const double dx=(std::abs(1-p)*anchor.Width()+std::abs(p-scale)*shell.Width()+std::abs(scale)*points.Width())/2;
+			const double dy=(std::abs(1-p)*anchor.Height()+std::abs(p-scale)*shell.Height()+std::abs(scale)*points.Height())/2;
+			const double x=(1-p)*EraserRectCenterX(anchor)+(p-scale)*EraserRectCenterX(shell)+scale*EraserRectCenterX(points);
+			const double y=(1-p)*EraserRectCenterY(anchor)+(p-scale)*EraserRectCenterY(shell)+scale*EraserRectCenterY(points);
+			return UiRectD{x-dx,y-dy,x+dx,y+dy};
+		};
+		const auto edge=[&](double p){return EraserHull(at(p,p),at(p,1));};
+		return EraserHull(edge(progress.minimum),edge(progress.maximum));
+	};
+	auto raw=reordering?orderSweep(panel,layout.anchor,panel,parent):
+		UiSurfaceEnvelope(panel,layout.anchor,compact,parent);
+	const auto start=pose(parent.minimum);
+	if(!reordering && start.scale==0.001)raw=EraserHull(raw,start.Apply(panel));
+	const auto fitted=UiFitSurfaceEnvelope(raw,work,panel.Width()*parentScale,panel.Height()*parentScale);
+	RECT result=EraserSurfaceBounds(fitted,zoom,parentScale);
+	if(!hasMenu)return result;
+
+	// 先取子菜单本地包络，再组合父级两端；父子进度独立，不能只取同步开合的对角线。
+	const auto& menu=layout.menu;
+	const double childScale=reordering?(std::max)(1.0,child.maximum):
+		UiResolveSurfacePose(menu,layout.automatic,child.maximum,compact).scale;
+	const auto local=reordering?orderSweep(menu,layout.automatic,menu,child):
+		UiSurfaceEnvelope(menu,layout.automatic,compact,child);
+	auto world=reordering?orderSweep(panel,layout.anchor,local,parent):
+		EraserHull(start.Apply(local),pose(parent.maximum).Apply(local));
+	if(!reordering && start.scale==0.001)
+	{
+		// 极宽面板的最小倍率在区间内产生折点。
+		const double c=pose(0).scale;
+		if(c<1)world=EraserHull(world,pose((0.001-c)/(1-c)).Apply(local));
+	}
+	// 父级贴边时菜单随之平移，之后还要按自身最大尺寸做第二次适配。
+	world.left-=(std::max)(0.0,raw.right-work.right);world.top-=(std::max)(0.0,raw.bottom-work.bottom);
+	world.right+=(std::max)(0.0,work.left-raw.left);world.bottom+=(std::max)(0.0,work.top-raw.top);
+	const double menuScale=parentScale*childScale;
+	const auto bounds=UiFitSurfaceEnvelope(world,work,menu.Width()*menuScale,menu.Height()*menuScale);
+	RenderingAttribute::UnionRectInPlace(result,EraserSurfaceBounds(bounds,zoom,menuScale));
+	return result;
+}
+
 bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double speed,double zoom,UINT dpi,
 	RECT workArea,POINT origin,double rigidX,double rigidY,const UiTimelineClass* parentTimeline,
 	bool dragPlacementLocked,std::optional<bool> eraserSelected,
@@ -575,7 +663,67 @@ bool BarEraserAttributePanel::Advance(BarUISetClass& owner,double dt,double spee
 		}
 		stableLayoutInput_=input;hasStableLayoutInput_=true;
 	}
+	const auto orderTargetWork=input.work;
 	AdvanceEraserOrder(motion_,input,switching,context,changed_,active_);
+	// 只在实际几何运动期间预约，悬停、选中环和已关闭的子菜单不保留历史峰值。
+	capacityBounds_={};motionBounds_={};
+	const bool reordering=!switching && !motion_.reorderProgress_.IsSame();
+	if(motion_.panelMotion_.Visible() && (motion_.panelMotion_.Active() || motion_.menuMotion_.Active() || reordering))
+	{
+		auto layout=motion_.layout_;
+		layout.anchor=input.anchor;layout.work=input.work;
+		const auto parentMotion=motion_.panelMotion_.MotionRange();
+		const auto childMotion=motion_.menuMotion_.MotionRange();
+		const bool hasMenu=motion_.menuMotion_.Visible();
+		motionBounds_=EraserCapacityBounds(layout,zoom,parentMotion,hasMenu,childMotion);
+		if(reordering)
+		{
+			auto orderTarget=input;orderTarget.work=orderTargetWork;
+			layout=ResolveEraserAttributeLayout(orderTarget);
+			// 换序以真实起点、目标和回弹端重新夹取菜单。资源另留跨槽位和倍率变化的余量。
+			const auto& from=motion_.reorderStart_;
+			auto peak=layout;
+			const double t=UiPanelOpenProgressRange().maximum;
+			if(motion_.interpolateReorderWork_)
+			{
+				const auto& a=from.work;auto& b=peak.work;
+				b={std::lerp(a.left,b.left,t),std::lerp(a.top,b.top,t),std::lerp(a.right,b.right,t),std::lerp(a.bottom,b.bottom,t)};
+			}
+			InterpolateEraserOrder(from,peak,t);
+			for(const auto& sample:{from,layout,peak})
+				RenderingAttribute::UnionRectInPlace(motionBounds_,EraserCapacityBounds(sample,zoom,parentMotion,hasMenu,childMotion));
+			IncludeEraserOrder(layout,from,motion_.interpolateReorderWork_);
+		}
+		// 子菜单展开时父级可能已静止，但下一次关闭会同时收起两级，须提前计入父级回弹。
+		auto parentRange=motion_.panelMotion_.ReservationRange();
+		if(motion_.menuMotion_.Visible())
+		{
+			parentRange.minimum=(std::min)(parentRange.minimum,UiPanelBounceProgressRange().minimum);
+			parentRange.maximum=(std::max)(parentRange.maximum,UiPanelReversalPeak());
+		}
+		capacityBounds_=EraserCapacityBounds(layout,zoom,parentRange,
+			motion_.menuMotion_.Visible(),motion_.menuMotion_.ReservationRange(),reordering);
+		if(switching && open)
+		{
+			// 新侧以实时工作区和新顺序重新选菜单侧，旧侧继续沿用锁定的布局。
+			currentInput.below=targetBelow;currentInput.reversed=targetReversed;
+			// 左右换向时入口仍沿主栏关键帧移动。按最终按钮姿态同时预测新侧，覆盖夹取、取整后的菜单边缘。
+			const auto& button=anchor->button;
+			const double left=root->x.val+main->x.tar-main->w.tar/2;
+			const double top=root->y.val+main->y.tar-main->h.tar/2;
+			const double x=left+button.x.tar,y=top+button.y.tar;
+			currentInput.main={left,top,left+main->w.tar,top+main->h.tar};
+			currentInput.anchor={x-button.w.tar/2,y-button.h.tar/2,x+button.w.tar/2,y+button.h.tar/2};
+			const auto target=ResolveEraserAttributeLayout(currentInput);
+			const auto opening=UiPanelOpenProgressRange();
+			auto destination=EraserCapacityBounds(target,zoom,opening,menuOpen,opening);
+			if(targetReversed!=motion_.previousReversed_ && menuOpen)InflateRect(&destination,0,1);
+			RenderingAttribute::UnionRectInPlace(motionBounds_,destination);
+			const UiScalarRange range{UiPanelBounceProgressRange().minimum,UiPanelReversalPeak()};
+			RenderingAttribute::UnionRectInPlace(capacityBounds_,EraserCapacityBounds(target,zoom,range,menuOpen,range));
+		}
+	}
+
 	active_|=holdReleaseOrderPlacement;
 	if(menuOpen && motion_.menuSide_<0)motion_.menuSide_=motion_.layout_.menuBelow?1:0;
 	const EraserVisualSelection selection{preferences.cursorPattern,preferences.cursorTheme,
@@ -796,18 +944,15 @@ bool Inkeys::UI::Bar::RegisterEraserVisuals(EraserVisualParts& parts,VisualDirty
 
 void BarEraserAttributePanel::UpdatePanelFrame()
 {
-	auto bounds=[&](EraserAttributeRect rect,double scale)
-	{
-		const int padding=static_cast<int>(ceil((ButtonFrameThicknessDip*scale+RenderingAttribute::pointLightDiffuseExtraWidth)*parts_.zoom_))+RenderingAttribute::dirtyAntialiasPadding;
-		return IntegerRect(rect,parts_.zoom_,padding);
-	};
 	const auto set=[&](Panel& panel,EraserAttributeRect r,double scale,bool visible){
 		const double radius=BarMainBarCornerRadiusDip*scale;
-		panel.SetCandidate(bounds(r,scale),{{r.left,r.top,r.right,r.bottom},radius,radius,PanelHitGeometry::RoundedWithPixelTolerance,parts_.zoom_},visible);
+		panel.SetCandidate(EraserSurfaceBounds(r,parts_.zoom_,scale),{{r.left,r.top,r.right,r.bottom},radius,radius,PanelHitGeometry::RoundedWithPixelTolerance,parts_.zoom_},visible);
 	};
 	set(parts_.panel_,parts_.frame_.geometry.panel,parts_.frame_.panelPose.scale,parts_.frame_.panelVisible);
 	set(parts_.menuPanel_,parts_.frame_.geometry.menu,parts_.frame_.menuPose.scale,parts_.frame_.menuVisible);
 }
+RECT BarEraserAttributePanel::MotionBounds() const noexcept { return motionBounds_; }
+RECT BarEraserAttributePanel::CapacityBounds() const { return capacityBounds_; }
 RECT BarEraserAttributePanel::Bounds() const
 {
 	RECT result=parts_.panel_.CandidateBounds();if(!parts_.frame_.panelVisible)return result;

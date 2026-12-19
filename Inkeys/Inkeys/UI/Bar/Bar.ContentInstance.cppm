@@ -18,6 +18,7 @@
 
 export module Inkeys.UI.Bar:ContentInstance;
 import Inkeys.UI.UI3;
+import Inkeys.UI.UI3.PanelMotion;
 import Inkeys.UI.Bar.Metrics;
 import Inkeys.UI.Bar.LayoutModel;
 import Inkeys.UI.Bar.PanelLayoutModel;
@@ -291,6 +292,9 @@ namespace Inkeys::UI::Bar
 		UiShapeClass *panel, *divider, *close;
 		UiSVGClass* closeSvg;
 		UiValueClass& pressScale;
+		// 同一布局分别提供位图容量与当前段窗口轨迹，预览可省略。
+		UI3::UiRectD* capacity = nullptr;
+		UI3::UiRectD* moreMotion = nullptr;
 	};
 	struct MoreLayoutMotion
 	{

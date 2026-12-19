@@ -24710,11 +24710,21 @@ namespace Inkeys::Drawing::Draw3
 						}
 					}
 				}
+				// 保留期不占用动画时钟。静止层也要参与最早等待，已准入和退避中的批次仍由上面的路径调度。
+				if (slot && kind == LayerKind::Controls && controlsHost && controlsTargetGeneration && !controlsParked)
+					if (const auto deadline = controlsHost->CapacityDeadline())
+					{
+						if (!nowMs) nowMs = GetQpcTimeMilliseconds();
+						const auto delay = (std::max)(0.0, *deadline - *nowMs);
+						result = result ? (std::min)(*result, delay) : delay;
+						if (controlsDue && delay > 0.0) *controlsDue = deadline;
+					}
 				if (!slot || (!slot->clock.active && !slot->sleep.finalFramePending)) continue;
 				if (!nowMs) nowMs = GetQpcTimeMilliseconds();
 				const double now = kind == LayerKind::Cursor ? cursorClock(*nowMs) : *nowMs;
 				slot->clock.IncludeDeadline(result, now, slot->sleep.finalFramePending);
-				if (controlsDue && kind == LayerKind::Controls && slot->clock.active && slot->clock.nextDue > now)
+				if (controlsDue && kind == LayerKind::Controls && slot->clock.active && slot->clock.nextDue > now &&
+					(!*controlsDue || slot->clock.nextDue < **controlsDue))
 					*controlsDue = slot->clock.nextDue;
 			}
 			return result;
@@ -36273,6 +36283,16 @@ namespace Inkeys::Drawing::Draw3
 					if (newRevision && !controlsFrozen && revision && !tiles.empty())
 					{
 						controlsHost->CopyAppearanceForTest(*probe);
+						probe->barCapacity = tiles.front().capacity;
+						probe->barAcceptedMs = GetQpcTimeMilliseconds();
+						probe->barDeadline = controlsHost->CapacityDeadline().value_or(0.0);
+						probe->barClockActive = layerSlot(LayerKind::Controls)->clock.active;
+						if (!probe->measure.load() && (tiles.front().capacityAnimating || probe->barDeadline || !probe->barDamageRevision))
+							std::fprintf(stderr, "[WhiteboardBar] revision=%llu device=%llu required=%ldx%ld reserve=%ldx%ld moving=%d capacity=%ldx%ld deadline=%.1f\n",
+								static_cast<unsigned long long>(revision), static_cast<unsigned long long>(environmentDeviceGeneration),
+								tiles.front().bounds.right - tiles.front().bounds.left, tiles.front().bounds.bottom - tiles.front().bounds.top,
+								tiles.front().capacityReserve.cx, tiles.front().capacityReserve.cy, int(tiles.front().capacityAnimating),
+								probe->barCapacity.cx, probe->barCapacity.cy, probe->barDeadline);
 						if (probe->retryOrder && probe->rejectedBatch)
 						{
 							probe->acceptedRetryBatch = probe->batches;
@@ -36375,6 +36395,11 @@ namespace Inkeys::Drawing::Draw3
 							}
 							return true;
 						}, [weak, probe = observer_.hiddenTestControls](size_t index, HRESULT hr) {
+							if (probe && index == 0 && hr == S_OK)
+							{
+								std::scoped_lock lock(probe->mutex);
+								++probe->barRasters;
+							}
 							if (probe && probe->measure.load() && index + 1 == probe->batchSize)
 							{
 								const auto cost = Layers::LayerDiagnostics::CostBucket(GetQpcTimeMilliseconds() - probe->batchStartMs);

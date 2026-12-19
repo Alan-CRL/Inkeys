@@ -67,6 +67,7 @@ import draw3.uink_store;
 #include <tpcshrd.h>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include <variant>
@@ -4022,8 +4023,31 @@ namespace Inkeys::Drawing::Draw3
 		if (!frame(nullptr,false,false,true,0,true)) return false;
 		arm(true); Bar::SetThemeMode(ThemeModeDark);
 		if (!frame(nullptr,true,false,true,0,true)) return false;
+		probe.primeBarCapacity.store(true);
 		arm(); panel(false);
 		if (!frame(L"dark-regular",true,false,false,0,false)) return false;
+		{
+			// 在已完成布局的窗口中停止输入，检查静止主栏按期自主回收。
+			std::unique_lock lock(probe.mutex);
+			const auto deadline = probe.barDeadline;
+			const auto batches = probe.batches;
+			const auto rasters = probe.barRasters;
+			const auto hits = probe.hits;
+			const RECT closed = probe.barBounds;
+			if (!Check(deadline > 0 && probe.barCapacity.cx >= 1024 && probe.barCapacity.cy >= 1024
+				&& !probe.barClockActive, "closed toolbar holds its texture without an animation clock", failures)) return false;
+			lock.unlock();
+			if (!Check(WaitUntil([&] {
+				std::scoped_lock guard(probe.mutex);
+				return probe.barAcceptedMs >= deadline && !probe.barDeadline && probe.sleeping && !probe.barClockActive &&
+					probe.barCapacity.cx == closed.right - closed.left && probe.barCapacity.cy == closed.bottom - closed.top &&
+					probe.hits > hits && probe.displayedHitMask == 3 && EqualRect(&probe.barBounds, &closed) &&
+					EqualRect(&probe.obstacle, &probe.body) && probe.batches == batches+1 &&
+					probe.barRasters == rasters+1 && !probe.barDamageRevision;
+			}, std::chrono::seconds(15)), "idle whiteboard wakes for one damage-free toolbar raster and republishes matching hits", failures))
+				return false;
+			std::fprintf(stderr, "[WhiteboardWindow] PASS idle toolbar capacity and wake\n");
+		}
 		arm(true); Bar::SetSizeMode(1);
 		if (!frame(L"dark-compact",true,true,false,0,true)) return false;
 		arm(); pageMenu(5);
@@ -4709,7 +4733,7 @@ namespace Inkeys::Drawing::Draw3
 			controls.panelRequest.store(0);
 			ProductHost().WakeShapeEditor();
 			if (!Check(waitForState([&] { return readControls([&](const auto& c) {
-				return c.barButtons[4].x < 0 && EqualRect(&c.barBounds,&closeBox) && c.sleeping;
+				return c.barButtons[4].x < 0 && EqualRect(&c.barBounds,&closeBox) && c.sleeping && !c.barClockActive;
 			}); }), "close and settle the retry fixture before routed input",failures)) return 1;
 			const auto initialInk = ProductRuntimeSnapshot().pen.strokeId;
 			if (!Check(waitForState(adoptStyle) && click(false, 1) && waitForState([] {

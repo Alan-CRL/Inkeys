@@ -20,6 +20,7 @@ import :Layout;
 import :Theme;
 import Inkeys.UI.UI3;
 import Inkeys.UI.UI3.Material;
+import Inkeys.UI.UI3.AnimationRange;
 import Inkeys.UI.Bar.BottomDock;
 
 using namespace Inkeys::UI::UI3;
@@ -99,7 +100,7 @@ void BarConstructionPrompt::Initialize(UIRendering& renderer)
 }
 bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const ShapeUiSnapshot> snapshot,double dt,double speed,double zoom,RECT workArea,POINT origin,double rigidX,double rigidY,const UiTimelineClass* parentTimeline,bool settleAnimations)
 {
-	Initialize(owner.spec);changed_=false;
+	Initialize(owner.spec);changed_=false;motionBounds_={};
 	const bool open=snapshot&&snapshot->construction.active&&snapshot->construction.totalSteps!=1;
 	panel_.SetExternalState(open,opacity_.val,(std::clamp)(static_cast<double>(opacity_.val),0.,1.));
 	const bool hidden=opacity_.val<=.000001;const bool opening=open&&opacity_.tar==0;
@@ -200,6 +201,17 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 	next.panel={left_.val,top_.val,left_.val+panelWidth,top_.val+panelHeight};
 	const double cx=(next.panel.left+next.panel.right)/2,cy=(next.panel.top+next.panel.bottom)/2;
 	next.visualPanel={cx-panelWidth*next.scale/2,cy-panelHeight*next.scale/2,cx+panelWidth*next.scale/2,cy+panelHeight*next.scale/2};
+	// 文字换入与外壳动画可错峰。入场首帧同时覆盖目标文字、位置和缩放回弹。
+	if(!opacity_.IsSame()||!left_.IsSame()||!top_.IsSame()||!width_.IsSame()||!height_.IsSame()
+		||!textWidth_.IsSame()||textTransition_)
+	{
+		const auto x=UiPredictRange(left_),y=UiPredictRange(top_);
+		const double w=UiPredictRange(width_).maximum+(std::max)(UiPredictRange(textWidth_).maximum,desiredTextWidth);
+		const double h=UiPredictRange(height_).maximum;
+		const double peak=(std::max)(1.,UiPredictRange(opacity_).maximum);
+		const double dx=w*(peak-1)/2,dy=h*(peak-1)/2;
+		motionBounds_=PromptPixels({x.minimum-dx,y.minimum-dy,x.maximum+w+dx,y.maximum+h+dy},zoom,PromptOutset(zoom,peak));
+	}
 	next.input=open&&opacity_.IsSame()&&left_.IsSame()&&top_.IsSame()&&width_.IsSame()&&height_.IsSame()&&textWidth_.IsSame();
 	surface_.x.SetDirect(left_.val);surface_.y.SetDirect(top_.val);surface_.w.SetDirect(panelWidth);surface_.h.SetDirect(panelHeight);surface_.UpInh({left_.val,top_.val});surface_.lightMaterial=main->lightMaterial;
 	const auto join=[&](const auto& r){changed_|=r.changed;active|=r.active;};

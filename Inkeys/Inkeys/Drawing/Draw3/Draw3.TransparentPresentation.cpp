@@ -11,6 +11,7 @@
 #include "Draw3.HiddenWindowTest.h"
 #include "Draw3.EnvironmentTarget.h"
 #include "Draw3.PresentationLayers.h"
+#include "Draw3.WhiteboardControlsHost.h"
 #include "Draw3.ShapeInteraction.h"
 #include <memory>
 #include <chrono>
@@ -1532,9 +1533,12 @@ namespace Inkeys::Drawing::Draw3
 					constexpr auto limit = (std::numeric_limits<LONG>::max)();
 					if (width <= 0 || height <= 0 || width > limit || height > limit) return E_INVALIDARG;
 					// 层休眠与 UI3 策略同源：固定光标贴合，动态内容 1.25 倍扩、休眠或减半收，主栏按视口。
-					// 末帧即进入休眠：在这一轮就收回到贴合尺寸，收缩随末帧一起提交，之后不再单独唤醒。
+					// 预绘和提交可跨越回收时刻。只读宿主锁定的下限，设备上限只裁余量，真实内容仍走超限失败路径。
+					const auto floor = [maxExtent](LONG value) { return maxExtent > 0 ? (std::min)(value, maxExtent) : value; };
+					const SIZE required{(std::max)(LONG(width), floor(tile.capacityFloor.cx)),
+						(std::max)(LONG(height), floor(tile.capacityFloor.cy))};
 					const bool idle = slot->sleep.sleeping || tile.debug.finalFrame;
-					tile.capacity = ui::ResolveSurfaceCapacity({tile.capacity, {LONG(width), LONG(height)}, tile.capacityReserve,
+					tile.capacity = ui::ResolveSurfaceCapacity({tile.capacity, required, tile.capacityReserve,
 						static_cast<ui::SurfaceCapacityPolicy>(tile.capacityPolicy), idle, tile.capacityAnimating, maxExtent});
 				}
 			}
@@ -5809,6 +5813,41 @@ namespace Inkeys::Drawing::Draw3
 			return 1;
 		};
 		if (!CheckTileRasterPlans()) return fail("tile raster plans merge damage history only when complete");
+		{
+			// 面积恰好两倍不收，节省恰好 1 MiB 可以收。下限取设备允许的范围，翻页仍独立贴合。
+			Layers::LayerTable layers;
+			auto& tiles = layers.Ensure(LayerKind::Controls).tiles;
+			tiles.resize(2);
+			auto& bar = tiles.front();
+			auto& pager = tiles.back();
+			bar.capacityPolicy = Layers::CapacityPolicy::Viewport;
+			bar.bounds = {0,0,1024,256};
+			bar.capacity = {1024,512};
+			WhiteboardBarCapacity limit;
+			limit.Accept(bar, 1);
+			if (limit.deadline) return fail("whiteboard area threshold is strict");
+			bar.bounds.bottom = 128;
+			bar.capacity.cy = 383;
+			limit.Accept(bar, 2);
+			if (limit.deadline) return fail("whiteboard small savings keep the floor without waking");
+			bar.capacity.cy = 384;
+			limit.Accept(bar, 3);
+			if (limit.deadline != 5003.0) return fail("whiteboard savings threshold is inclusive");
+			bar.bounds.right = 256;
+			bar.debug = {{}, true, true};
+			pager.bounds = {20,0,40,20};
+			pager.capacity = {100,100};
+			pager.capacityPolicy = Layers::CapacityPolicy::Dynamic;
+			pager.debug.finalFrame = true;
+			limit.Prepare(5003);
+			limit.Apply(bar);
+			if (limit.deadline != 5003.0 || FAILED(ResolveTileCapacities(layers, 512)) || bar.capacity.cx != 512 ||
+				bar.capacity.cy != 384 || pager.capacity.cx != 20 || pager.capacity.cy != 20 ||
+				Layers::LayerDisplayBounds(bar).right != 512 || bar.bounds.right != 256)
+				return fail("whiteboard layout invalidation, device cap, debug bounds and pager independence");
+			limit.Accept(bar, 5003);
+			if (limit.deadline) return fail("accepted capped capacity is below the savings threshold");
+		}
 		struct HiddenWindow
 		{
 			HWND handle;
@@ -6320,6 +6359,145 @@ namespace Inkeys::Drawing::Draw3
 					presenter.UpdateLayerSleepFrames(true);
 					if (presenter.SubmitLayers() != SubmitResult::Accepted) return fail("release debug layer");
 					probe.inspect = {};
+				}
+				// 在同一个已建立底图的夹具跑两种后端。只放主栏块，物理创建数不会混入翻页或光标。
+				{
+					auto& layers = presenter.SceneTarget().upperLayers;
+					auto& controls = layers.Ensure(LayerKind::Controls);
+					auto& stats = layers.diagnostics;
+					constexpr auto index = size_t(LayerKind::Controls);
+					controls.tiles.resize(1);
+					auto& bar = controls.tiles.front();
+					bar.capacityPolicy = Layers::CapacityPolicy::Viewport;
+					bar.bounds = {8, 8, 72, 40};
+					bar.mainBarHitVersion = 7;
+					WhiteboardBarCapacity retention;
+					unsigned rasters = 0;
+					presenter.SetLayerPainter([&](LayerKind kind, size_t j, ID2D1DeviceContext* dc, std::uint64_t) {
+						if (kind != LayerKind::Controls || j) return E_FAIL;
+						++rasters;
+						dc->Clear(D2D1::ColorF(D2D1::ColorF::Red));
+						return S_OK;
+					});
+					const auto paint = [&](double now, bool moving, LONG height, bool prepaint = false) {
+						bar.bounds.bottom = bar.bounds.top + height;
+						bar.capacityAnimating = moving;
+						bar.capacityReserve = moving ? SIZE{640,512} : SIZE{};
+						bar.redraw = true;
+						retention.Prepare(now);
+						retention.Apply(bar);
+						if (prepaint)
+						{
+							presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+							if (!presenter.HasPreparedLayerWork(LayerKind::Controls)) return false;
+						}
+						if (presenter.SubmitLayers() != SubmitResult::Accepted) return false;
+						retention.Accept(bar, now);
+						return true;
+					};
+					const auto large = [&] { return bar.capacity.cx == 640 && bar.capacity.cy == 512; };
+					if (!paint(0, false, 32) || bar.capacity.cx != 64 || bar.capacity.cy != 32 || retention.deadline)
+						return fail("whiteboard compact toolbar allocation");
+					const auto created = stats.surfacesCreated;
+					const auto growths = stats.grown;
+					for (int cycle = 0; cycle < 10; ++cycle)
+					{
+						const double t = 100.0 + cycle * 300;
+						if (!paint(t, true, 32) || !large() || retention.deadline ||
+							!paint(t+50, true, 60) || !large() || !paint(t+100, false, 64) || !large() ||
+							!paint(t+150, true, 48) || !large() || !paint(t+200, false, 32) || !large() ||
+							retention.deadline != t+5200 || stats.grown != growths+1 ||
+							stats.surfacesCreated != created + (dcomp ? 1 : 2))
+							return fail("whiteboard ten toolbar cycles reuse a single growth on both backends");
+					}
+					// 同尺寸刷新不延期。预绘与提交之间跨过到期点，重复解析仍保持本批下限。
+					const auto due = *retention.deadline;
+					if (!paint(due-100, false, 32, true) || !paint(due-1, false, 32, true) ||
+						!large() || retention.deadline != due || stats.surfacesCreated != created+2)
+						return fail("whiteboard spare warm-up and 4999ms hold");
+					// 同刻候选更换布局后未受理，既有回收期限仍须有效。
+					retention.Prepare(due);
+					retention.Apply(bar, true);
+					if (retention.deadline != due || bar.capacityFloor.cy != 512)
+						return fail("whiteboard cancelled layout preserves accepted deadline");
+					if (!paint(due, true, 32) || !large() || retention.deadline ||
+						!paint(due+100, false, 32) || retention.deadline != due+5100)
+						return fail("whiteboard reopen wins at deadline");
+					const double expiry = *retention.deadline;
+					retention.Prepare(expiry-1);
+					retention.Apply(bar);
+					bar.redraw = true;
+					presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+					if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || !large() ||
+						presenter.SubmitLayers() != SubmitResult::Accepted || !large())
+						return fail("whiteboard prepaint keeps its capacity through commit");
+					retention.Accept(bar, expiry);
+					// 无业务损伤、无命中变化，只有容量差触发整块光栅。拒收不能消费期限或发布新规格。
+					bar.partial = true;
+					bar.damage = {};
+					bar.redraw = false;
+					const auto revision = controls.committedRevision;
+					const auto before = rasters;
+					retention.Prepare(expiry);
+					retention.Apply(bar);
+					presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+					if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || rasters != before+1 ||
+						bar.capacity.cx != 64 || bar.capacity.cy != 32) return fail("whiteboard no-damage maintenance raster");
+					probe.failCommits = 1;
+					if (presenter.SubmitLayers() != SubmitResult::Retry || controls.committedRevision != revision ||
+						layers.Committed(LayerKind::Controls).tiles.front().capacity.cy != 512 ||
+						retention.deadline != expiry || retention.accepted.cy != 512)
+						return fail("whiteboard rejected trim preserves accepted capacity");
+					retention.Apply(bar);
+					if (presenter.SubmitLayers() != SubmitResult::Accepted || controls.committedRevision <= revision ||
+						bar.capacity.cx != 64 || bar.capacity.cy != 32 || bar.mainBarHitVersion != 7)
+						return fail("whiteboard capacity retry");
+					retention.Accept(bar, expiry);
+					retention.Prepare(expiry+1);
+					if (retention.deadline || retention.due || presenter.SubmitLayers() != SubmitResult::Unchanged ||
+						(dcomp ? tree.upper[index].tiles.front().spare.Get() != nullptr :
+							!state.manualSpares[index].empty() && state.manualSpares[index].front().texture))
+						return fail("whiteboard 5001ms idle and retired texture release");
+					// 在正常回收路径读回像素，确认无业务计划时也执行整块回调，释放旧大资源后不多交一帧。
+					if (!paint(expiry+2, true, 32, true) || !paint(expiry+3, false, 32, true) ||
+						retention.deadline != expiry+5003 || !large()) return fail("whiteboard second retention period");
+					const auto trims = stats.surfacesCreated;
+					const auto drawn = rasters;
+					bool inspectedBar = false;
+					probe.inspect = [&](LayerKind kind, size_t j, IDXGISurface* surface, POINT offset, SIZE size, bool) {
+						ComPtr<IDXGISurface2> drawable;
+						ComPtr<ID3D11Texture2D> texture;
+						UINT subresource = 0;
+						if (kind != LayerKind::Controls || j || size.cx != 64 || size.cy != 32 ||
+							FAILED(surface->QueryInterface(IID_PPV_ARGS(&drawable))) ||
+							FAILED(drawable->GetResource(IID_PPV_ARGS(&texture), &subresource))) return E_FAIL;
+						std::vector<std::uint32_t> pixels;
+						inspectedBar = readPixels(texture.Get(), subresource,
+							{offset.x, offset.y, offset.x+64, offset.y+32}, pixels) &&
+							std::all_of(pixels.begin(), pixels.end(), [](auto pixel) { return pixel == 0xffff0000u; });
+						return inspectedBar ? S_OK : E_FAIL;
+					};
+					retention.Prepare(expiry+5003);
+					retention.Apply(bar);
+					presenter.PrepareLayerWork(QpcMilliseconds()+1000.0, 0.0, false);
+					if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || presenter.SubmitLayers() != SubmitResult::Accepted ||
+						stats.surfacesCreated != trims+1 || rasters != drawn+1) return fail("whiteboard single idle trim");
+					probe.inspect = {};
+					if (!dcomp)
+					{
+						std::vector<std::uint32_t> pixels;
+						inspectedBar = readPixels(state.manualTiles[index].front().texture.Get(), 0, {0,0,64,32}, pixels) &&
+							std::all_of(pixels.begin(), pixels.end(), [](auto pixel) { return pixel == 0xffff0000u; });
+					}
+					retention.Accept(bar, expiry+5003);
+					if (!inspectedBar || retention.deadline || presenter.SubmitLayers() != SubmitResult::Unchanged ||
+						(dcomp ? tree.LayerBytes() != 64*32*4 : state.manualSpares[index].front().texture.Get() != nullptr))
+						return fail("whiteboard compact pixels and released spare after idle maintenance");
+					std::fprintf(stderr, "[Draw3Layers] whiteboard %s cycles=10 growth=1 surfaces=%llu retry=1 compact=%ldx%ld\n",
+						TransparentPresentModeName(mode), static_cast<unsigned long long>(stats.surfacesCreated-created),
+						bar.capacity.cx, bar.capacity.cy);
+					controls.tiles.clear();
+					if (presenter.SubmitLayers() != SubmitResult::Accepted) return fail("release whiteboard capacity fixture");
 				}
 				presenter.SetLayerPainter({});
 				tree.probe = nullptr;

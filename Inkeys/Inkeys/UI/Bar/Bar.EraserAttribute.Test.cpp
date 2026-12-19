@@ -831,6 +831,12 @@ namespace Inkeys::UI::Bar
 			"P11 layout entries of the removed plugin are kept");
 	}
 
+	static bool PanelCapacityContains(RECT reserved, RECT actual)
+	{
+		return IsRectEmpty(&actual) || (reserved.left<=actual.left && reserved.top<=actual.top
+			&& reserved.right>=actual.right && reserved.bottom>=actual.bottom);
+	}
+
 	static void TestEraserPanelReorder(const std::function<void(bool, const char*)>& expect)
 	{
 		using namespace Inkeys::Drawing::Draw3::SpeedEraser;
@@ -858,15 +864,41 @@ namespace Inkeys::UI::Bar
 		owner.barState.eraserAttribute = true;
 		const bool savedAnimation = UiAnimationEnabled;
 		UiAnimationEnabled = true;
+		RECT orderReservation{};
 		const auto tick = [&](int frames, double dt = 1.0 / 60, bool dragLocked = false, POINT origin = {})
 		{
 			for (int i = 0; i < frames; ++i)
 			{
 				owner.eraserAttribute.Advance(owner, dt, 1, 1, 96, {0,0,1400,900}, origin, 0, 0, nullptr, dragLocked, true);
+				if(!IsRectEmpty(&orderReservation))
+					expect(PanelCapacityContains(orderReservation,owner.eraserAttribute.Bounds()),"first reorder frame covers panel and moving menu");
 				owner.eraserAttribute.CommitPresented();
 			}
 			return owner.eraserAttribute.PresentationSnapshot();
 		};
+		// 父面板贴上沿回弹时再打开菜单，工作区迫使菜单向下翻转。
+		{
+			BarEraserAttributePanel edge;
+			const auto sample=[&](double dt){
+				edge.Advance(owner,dt,1,2,192,{0,714,1420,1600},{0,0},0,0,nullptr,false,true);
+			};
+			owner.barState.eraserSensitivityOpen=false;
+			sample(UiDefaultOperationDur/4);
+			const auto panelOnly=edge.CapacityBounds();
+			owner.barState.eraserSensitivityOpen=true;
+			sample(0);
+			const auto both=edge.CapacityBounds();
+			expect(!IsRectEmpty(&panelOnly) && both.bottom>panelOnly.bottom,"only the requested child adds space below the panel");
+			for(int i=0;i<90;++i)
+			{
+				sample(1.0/60);
+				expect(PanelCapacityContains(both,edge.Bounds()),"staggered menu stays in the first fitted reservation");
+			}
+			edge.CommitPresented();
+			const auto placed=edge.PresentationSnapshot();
+			expect(placed.menuVisible && !placed.geometry.below && placed.geometry.menuBelow,"edge fixture flips the child independently");
+			owner.barState.eraserSensitivityOpen=false;
+		}
 		const auto pointer = [&](EraserAttributeRect rect, USHORT message, bool down)
 		{
 			ExMessage m{};
@@ -905,6 +937,8 @@ namespace Inkeys::UI::Bar
 				"commit valid eraser permutations while open");
 			current = next;
 			const auto start = tick(1, 0);
+			orderReservation=owner.eraserAttribute.CapacityBounds();
+			expect(!IsRectEmpty(&orderReservation),"zero-time reorder reserves the complete segment");
 			expect(start.geometry.items == before.geometry.items, "eraser reorder starts at current item positions");
 			const auto moving = tick(1);
 			if (!second)
@@ -926,6 +960,7 @@ namespace Inkeys::UI::Bar
 				expect(foundOverlap, "reorder samples Palm crossing Clear");
 			}
 			const auto settled = tick(90);
+			orderReservation={};
 			const auto& g = settled.geometry;
 			if (second)
 				expect(!pointer(g.items[8], WM_LBUTTONUP, false),
@@ -1014,7 +1049,10 @@ namespace Inkeys::UI::Bar
 			"side switch starts by collapsing the old side");
 		expectGeometry(liveStep.geometry, switchStart.geometry, 0,
 			"side switch starts at the current interpolated eraser geometry");
+		orderReservation=owner.eraserAttribute.CapacityBounds();
+		expect(!IsRectEmpty(&orderReservation),"switch during reorder reserves both sides");
 		const auto reopened = tick(90);
+		orderReservation={};
 		expect(reopened.panelVisible && reopened.geometry.below && reopened.panelPose.scale == 1 &&
 			reopened.geometry.items[1].right < reopened.geometry.items[2].left &&
 			reopened.geometry.items[2].right < reopened.geometry.items[3].left &&
@@ -2247,8 +2285,27 @@ namespace Inkeys::UI::Bar
 					&& !owner.RecallChromeView().popupOpen && !anchor->IsVisible(),
 					"fixture publishes a newer global history view after capturing an open frame and its anchor gate");
 				BarRecallAttributePanel framePanel;
-				for(int tick=0;tick<90;++tick)
-					framePanel.Advance(owner,frameChrome,anchorVisible,1.0/60,1,1,96,{0,0,1000,1000},{0,0},0,0);
+				const bool previousAnimation=UiAnimationEnabled;
+				const bool previousSide=owner.barState.widgetPosition.primaryBar;
+				UiAnimationEnabled=true;
+				const auto checkSegment=[&]{
+					framePanel.Advance(owner,frameChrome,anchorVisible,0,1,1.5,144,{0,0,1500,1500},{0,0},0,0);
+					const auto reserved=framePanel.CapacityBounds();
+					expect(!IsRectEmpty(&reserved),"history reserves at zero elapsed time");
+					for(int tick=0;tick<90;++tick)
+					{
+						framePanel.Advance(owner,frameChrome,anchorVisible,1.0/60,1,1.5,144,{0,0,1500,1500},{0,0},0,0);
+						expect(PanelCapacityContains(reserved,framePanel.Bounds()),"history reservation covers the fitted frame");
+					}
+					const auto idle=framePanel.CapacityBounds();
+					expect(IsRectEmpty(&idle),"stable history popup has no extra reservation");
+				};
+				checkSegment();
+				owner.barState.widgetPosition.primaryBar=!previousSide;
+				checkSegment();
+				owner.barState.widgetPosition.primaryBar=previousSide;
+				checkSegment();
+				UiAnimationEnabled=previousAnimation;
 				framePanel.CommitPresented();
 				expect(framePanel.PresentationSnapshot().panelVisible,
 					"real history Advance preserves the captured frame popup despite newer global compact visibility");
@@ -2783,6 +2840,7 @@ namespace Inkeys::UI::Bar
 			owner.spec.SetFrameZoom(1);auto* dc=owner.specTarget.DeviceContext();
 			std::filesystem::create_directories(L"Build/eraser-b/frames");
 			std::ofstream trace("Build/eraser-b/frames.csv");trace<<"case,frame,panel_scale,menu_scale,panel_alpha,menu_alpha,panel_x,panel_y,panel_w,panel_h,menu_x,menu_y,menu_w,menu_h,bounds_l,bounds_t,bounds_r,bounds_b\n";
+			RECT reserved{};
 			auto tick=[&](const std::string& name,int f,double dt=1.0/60,bool save=false,
 				RECT workArea={0,0,1000,620},POINT origin={0,0},bool dragPlacementLocked=false,
 				const UiTimelineClass* parentTimeline=nullptr)
@@ -2804,6 +2862,11 @@ namespace Inkeys::UI::Bar
 				expect(SUCCEEDED(dc->EndDraw()),"animation frame draws without D2D error");owner.eraserAttribute.CommitPresented();
 				const auto s=owner.eraserAttribute.PresentationSnapshot();const auto b=owner.eraserAttribute.Bounds();
 				const auto p=s.geometry.panel,m=s.geometry.menu;
+				if(f==0)reserved=owner.eraserAttribute.CapacityBounds();
+				if(name=="panel-open" || name=="menu-open" || name=="both-close" || name=="drag-release" || name=="drag-reset")
+					expect(!IsRectEmpty(&reserved) && PanelCapacityContains(reserved,b),"first frame covers padded panel and menu through the segment");
+				if(name=="closed-idle" || name=="disabled-open" || name=="disabled-close")
+					expect(IsRectEmpty(&reserved),"idle and immediate geometry do not reserve animated space");
 				trace<<name<<','<<f<<','<<s.panelPose.scale<<','<<s.menuPose.scale<<','<<s.panelOpacity<<','<<s.menuOpacity<<','<<p.left<<','<<p.top<<','<<p.Width()<<','<<p.Height()<<','<<m.left<<','<<m.top<<','<<m.Width()<<','<<m.Height()<<','<<b.left<<','<<b.top<<','<<b.right<<','<<b.bottom<<'\n';
 				auto covered=[&](EraserAttributeRect r){return b.left<=r.left && b.top<=r.top && b.right>=r.right && b.bottom>=r.bottom;};
 				if(s.panelVisible)expect(covered(p),"Bounds covers presented shell including geometric overshoot");

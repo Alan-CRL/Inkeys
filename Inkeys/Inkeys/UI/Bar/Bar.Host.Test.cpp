@@ -4512,6 +4512,81 @@ namespace Inkeys::UI::Bar
 				"bar=" + std::to_string(redraws[0]) + " left=" + std::to_string(redraws[1]) + " right=" + std::to_string(redraws[2]));
 		}
 
+		// 走白板真实托管布局，检查打开首帧给出的局部纹理尺寸能否容纳后续回弹。
+		void CheckHostedMoreCapacity(Report& report)
+		{
+			struct RestoreAnimation
+			{
+				bool enabled = UiAnimationEnabled;
+				~RestoreAnimation() { UiAnimationEnabled = enabled; }
+			} restore;
+			UiAnimationEnabled = true;
+			auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			owner->barButtonSet.PresetInitialization();
+			owner->barButtonSet.RegisterBuiltInComponents();
+			owner->barButtonSet.Load();
+			owner->barState.fold = false;
+			owner->barState.widgetPosition.mainBar = true;
+			owner->PublishExternalRenderSnapshot();
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			const auto interval = std::chrono::milliseconds(16);
+			auto time = std::chrono::steady_clock::now();
+			FrameTarget target(FrameTargetKind::PlainBitmap);
+			SIZE reserved{};
+			LONG closedHeight = 0, peak = 0;
+			bool covered = true, settled = false;
+			constexpr int opening = 48;
+			for (int i = 0; i < opening + 64; ++i)
+			{
+				if (i == opening)
+				{
+					owner->barState.moreExpanded = true;
+					owner->PublishExternalRenderSnapshot();
+				}
+				HostedBarFrame hosted;
+				time += interval;
+				Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
+				if (owner->RenderExternalFrame(context, {0,0,3840,2160}, interval, &hosted) != Pipeline::FrameResult::Continue)
+				{
+					report.Check(false, "bar.hosted.more.prepare");
+					return;
+				}
+				const LONG width = hosted.bounds.right - hosted.bounds.left;
+				const LONG height = hosted.bounds.bottom - hosted.bounds.top;
+				if (i == opening - 1) closedHeight = height;
+				if (i == opening)
+				{
+					reserved = {hosted.reserve.right - hosted.reserve.left, hosted.reserve.bottom - hosted.reserve.top};
+					covered = hosted.animating;
+				}
+				if (i >= opening)
+				{
+					peak = (std::max)(peak, height);
+					covered &= width <= reserved.cx && height <= reserved.cy;
+					settled = !hosted.animating && EqualRect(&hosted.bounds, &hosted.reserve);
+				}
+				HRESULT hr = target.Ensure(epoch, width, height);
+				if (SUCCEEDED(hr))
+				{
+					auto* dc = target.DeviceContext();
+					dc->BeginDraw();
+					dc->Clear(D2D1::ColorF(0,0.f));
+					hr = hosted.paint(dc,epoch.generation);
+					const HRESULT end = dc->EndDraw();
+					if (SUCCEEDED(hr)) hr = end;
+				}
+				owner->CompleteExternalFrame(hr,false);
+				if (FAILED(hr))
+				{
+					report.Check(false, "bar.hosted.more.paint");
+					return;
+				}
+			}
+			report.Check(covered && settled && peak > closedHeight, "bar.hosted.more.reserve",
+				"closed=" + std::to_string(closedHeight) + " reserve=" + std::to_string(reserved.cy)
+				+ " peak=" + std::to_string(peak) + " settled=" + std::to_string(settled));
+		}
+
 		void CheckHostedFrameHandoff(Report& report)
 		{
 			auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
@@ -6425,6 +6500,7 @@ namespace Inkeys::UI::Bar
 				{
 					CheckExternalFrames(report);
 					CheckHostedFrameHandoff(report);
+					CheckHostedMoreCapacity(report);
 					CheckHostedPartialDamage(report);
 					CheckHostedRepublish(report);
 					try { CheckHostedHoverFeedback(report); }

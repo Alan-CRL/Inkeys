@@ -487,6 +487,121 @@ int RunStatusIndicatorTests()
 		check(overflowSeen, "fan geometry reported as overflow");
 	}
 
+	// 紧凑主按钮下一帧才加宽，零时间的透明首帧就应该按实际文字宽度预约。
+	for (const double sign : { -1.0, 1.0 })
+	{
+		auto input = FoldedInput();
+		input.compact = true;
+		input.compactBaseCenterX = input.mainCenterX;
+		input.mainWidth = input.mainHeight = input.compactBaseWidth;
+		input.compactWidenSign = sign;
+		StatusIndicatorModel model;
+		model.Publish(Spec(1, Kind::Debug), 0);
+		model.SetTextWidth(1, 56);
+		model.Advance(0, 0, 1, true);
+		const auto motion = ResolveStatusIndicatorMotionBounds(model, input, false);
+		model.Advance(1, 1, 1, false);
+		const auto settled = ResolveStatusIndicatorLayout(model, input);
+		check(settled.compactExtraWidth > 0 && std::abs(motion.Width() - input.mainWidth - settled.compactExtraWidth) < 1e-6
+			&& (sign < 0 ? motion.right == input.mainCenterX + input.mainWidth/2 : motion.left == input.mainCenterX - input.mainWidth/2),
+			"Motion: compact entry widens on the requested side from the transparent first frame");
+		check(ResolveStatusIndicatorMotionBounds(model, input, false).Empty(),
+			"Motion: compact entry drops its reservation after settling");
+	}
+
+	// 固定首帧容量，再与整段真实越界及窗口预约比较，避免每帧拿自己的预约自证。
+	for (const double below : { 0.0, 1.0 })
+	{
+		auto input = FoldedInput();
+		input.below = below;
+		const auto window = [](const StatusIndicatorLayout& layout)
+		{
+			return UnionStatusIndicatorRect(layout.reserveBounds, layout.overflowBounds);
+		};
+		auto sample = [&](StatusIndicatorModel& model, double& now, bool turn, bool expectGap, const char* label)
+		{
+			const auto first = ResolveStatusIndicatorLayout(model, input);
+			const auto original = window(first);
+			const auto extra = ResolveStatusIndicatorCapacityBounds(model, input, first, turn);
+			const auto motion = ResolveStatusIndicatorMotionBounds(model, input, turn);
+			const auto trajectory = UnionStatusIndicatorRect(first.overflowBounds, motion);
+			bool inWindow = !motion.Empty();
+			const auto capacity = UnionStatusIndicatorRect(original, extra);
+			bool gap = false, covered = true;
+			for (int i = 1; i <= 120; ++i)
+			{
+				Run(model, now, now + SpringStep);
+				if (turn) input.below = StatusIndicatorCurve::Lerp(below, 1 - below, i / 120.0);
+				const auto current = ResolveStatusIndicatorLayout(model, input);
+				inWindow &= StatusIndicatorRectContains(trajectory, current.overflowBounds);
+				const auto frame = window(current);
+				gap |= !StatusIndicatorRectContains(original, frame);
+				covered &= StatusIndicatorRectContains(capacity, frame);
+			}
+			check(gap == expectGap && covered && extra.Empty() == !expectGap, label);
+			check(inWindow, "Motion: first frame covers subsequent visible overflow");
+			const auto last = ResolveStatusIndicatorLayout(model, input);
+			check(ResolveStatusIndicatorCapacityBounds(model, input, last, false).Empty(),
+				"Capacity: stationary indicators release the additional reservation");
+			check(ResolveStatusIndicatorMotionBounds(model, input, false).Empty(),
+				"Motion: settled geometry releases the window prediction");
+		};
+
+		StatusIndicatorModel stack;
+		double now = 0;
+		for (std::uint64_t key = 1; key <= 4; ++key)
+		{
+			stack.Publish(Spec(key, Kind::Debug), now);
+			stack.SetTextWidth(key, key * 30.0);
+		}
+		stack.Advance(now, 0, 1, true);
+		sample(stack, now, false, false, "Capacity: existing reservation covers stack entry");
+		stack.Publish(Spec(1, Kind::Debug), now);
+		stack.SetTextWidth(1, 175);
+		sample(stack, now, true, true, "Capacity: stack crosses to the opposite edge");
+		input.below = below;
+
+		for (const bool compact : { false, true })
+		{
+			if (compact)
+			{
+				input.compact = true;
+				input.mainWidth = input.mainHeight = input.compactBaseWidth;
+				input.compactBaseCenterX = input.mainCenterX;
+				input.mainN = 10;
+				input.baseBounds = { 472.75, 472.75, 527.25, 527.25 };
+			}
+			StatusIndicatorModel model;
+			model.Publish(Spec(1, Kind::Debug), now);
+			model.SetTextWidth(1, 52);
+			model.Advance(now, 0, 1, false);
+			model.ClickExpanded(1, now);
+			sample(model, now, false, compact, "Capacity: collapse and landing bounce");
+			model.ClickDocked(1, now);
+			sample(model, now, false, false, "Capacity: reverse flight from the dock");
+			model.ClickOutside(now);
+			model.Advance(now, 0, 1, false);
+
+			for (std::uint64_t key = 2; key <= (compact ? 19u : 25u); ++key)
+			{
+				model.Publish(Spec(key, Kind::Debug), now);
+				model.ClickExpanded(key, now);
+			}
+			model.Advance(now, 0, 1, false);
+			model.ClickDocked(1, now);
+			sample(model, now, false, true, "Capacity: multi-layer fan overshoot");
+			model.ClickOutside(now);
+			model.Advance(now, 0, 1, false);
+			if (below == 0) input.work.top = 450;
+			else input.work.bottom = 550;
+			model.ClickDocked(1, now);
+			sample(model, now, false, true, "Capacity: mirrored fan overshoot");
+			model.ClickOutside(now);
+			sample(model, now, false, true, "Capacity: mirrored fan returns to the dock");
+			input.work = FoldedInput().work;
+		}
+	}
+
 	// Compact fan: layers fill inward first, symmetric about straight up, newest at right, mirrored when inverted.
 	{
 		const double r0 = StatusIndicatorFanLayerRadius(80, 80, 3, 0), r1 = StatusIndicatorFanLayerRadius(80, 80, 3, 1);

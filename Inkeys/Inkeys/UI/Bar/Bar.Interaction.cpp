@@ -319,6 +319,7 @@ struct BarInteractionState
 	Inkeys::UI::Bar::PptIdleInputSnapshot pptIdleInput;
 	Inkeys::UI::UI3::UiDeadline pptIdleDeadline;
 	Inkeys::UI::UI3::UiDeadline hoverHintDeadline;
+	Inkeys::UI::UI3::UiDeadline capacityDeadline;
 	std::atomic_uint BarCanvasDrawingActivityCount = 0;
 	// 每次 0→1 落笔递增；窗口线程按序号消费，短笔画在消息到达前结束也不会被丢弃。
 	std::atomic_uint64_t BarCanvasDrawingStartSerial{ 0 };
@@ -542,6 +543,10 @@ void Inkeys::UI::Bar::ResetPptIdleInput(BarUISetClass& barOwner) noexcept { Upda
 void Inkeys::UI::Bar::PublishPptIdleDeadline(BarUISetClass& barOwner, std::chrono::steady_clock::time_point time) noexcept
 {
 	if (barOwner.interaction->pptIdleDeadline.Publish(time)) WakeInteractionWorker();
+}
+void Inkeys::UI::Bar::PublishBarCapacityDeadline(BarUISetClass& barOwner, std::chrono::steady_clock::time_point time) noexcept
+{
+	if (barOwner.interaction->capacityDeadline.Publish(time)) WakeInteractionWorker();
 }
 void Inkeys::UI::Bar::PublishBarHoverHintDeadline(BarUISetClass& barOwner, std::chrono::steady_clock::time_point time) noexcept
 {
@@ -2009,6 +2014,10 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		bool hoverHintDue = false;
 		deadline = UiEarliest(deadline, barOwner.interaction->hoverHintDeadline.Consume(now, hoverHintDue));
 		if (hoverHintDue) wake();
+		// 只唤醒，位图是否仍可缩小由渲染线程按本帧布局复核。
+		bool capacityDue = false;
+		deadline = UiEarliest(deadline, barOwner.interaction->capacityDeadline.Consume(now, capacityDue));
+		if (capacityDue) wake();
 		bool carouselDue = false;
 		deadline = UiEarliest(deadline, barOwner.geometryAttribute.ConsumeCarouselWake(now,carouselDue));
 		if (carouselDue) wake();
@@ -2322,6 +2331,17 @@ namespace Inkeys::UI::Bar
 	}
 
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	bool PumpBarCapacityDeadlineForTest(BarUISetClass& owner, InteractionClock::time_point now)
+	{
+		if (InteractionWorkerRunning()) return false;
+		MainInteractionHandlerScope mainInput(owner);
+		MainInteractionAwaitContext context{ &owner };
+		auto& deadline = owner.interaction->capacityDeadline;
+		if (!deadline.ticks.load()) return false;
+		(void)PumpSharedInteraction(context, now);
+		return deadline.ticks.load() == 0;
+	}
+
 	bool RunUi3BottomDockInteractionSequence(BarUISetClass& owner,
 		const std::function<bool(const char*, POINT)>& render,
 		double downNormalizedY,
@@ -2967,6 +2987,16 @@ namespace Inkeys::UI::Bar
 			check(PumpSharedInteraction(idleContext,due)==InteractionClock::time_point::max()
 				&&inputState.pptIdleDeadline.ticks.load()==0,"main idle expiry is consumed once without a busy wake loop");
 			{std::scoped_lock lock(inputState.pptIdleInputMutex);inputState.pptIdleInput=savedInput;}
+			PublishBarCapacityDeadline(desktop, due);
+			check(PumpSharedInteraction(idleContext,now)==due, "capacity deadline participates in worker wait");
+			PublishBarCapacityDeadline(desktop, due + std::chrono::seconds(1));
+			check(PumpSharedInteraction(idleContext,due)==due + std::chrono::seconds(1),
+				"old capacity deadline cannot consume a new reservation");
+			check(PumpSharedInteraction(idleContext,due + std::chrono::seconds(1))==UiNoDeadline
+				&& inputState.capacityDeadline.ticks.load()==0, "capacity wakes only once");
+			PublishBarCapacityDeadline(desktop, due);
+			PublishBarCapacityDeadline(desktop, UiNoDeadline);
+			check(PumpSharedInteraction(idleContext,now)==UiNoDeadline, "cancelled capacity cannot wake");
 			inputState.pptIdleDeadline.ticks.store(savedDeadline);
 		}
 		struct Probe

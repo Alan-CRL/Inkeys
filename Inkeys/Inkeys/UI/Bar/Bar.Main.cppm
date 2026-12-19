@@ -166,6 +166,8 @@ public:
 	std::chrono::steady_clock::time_point PollDeadline(BarUISetClass& owner, std::chrono::steady_clock::time_point);
 	RECT Bounds() const;
 	RECT OverflowBounds() const;
+	RECT CapacityBounds() const;
+	RECT MotionBounds() const noexcept;
 	// 小尺寸：最近一次布局要求主按钮变宽的量（DIP），渲染线程在下一帧按此绘制加宽主按钮。
 	double CompactExtraWidth() const noexcept { return layout_.compactExtraWidth; }
 	// 主按钮手势判定为点击时调用：小尺寸状态文字展示中则排队收起并返回 true。
@@ -178,6 +180,7 @@ public:
 	bool Changed() const noexcept { return changed_; }
 	int RunOffscreenTest(BarUISetClass&);
 private:
+	RECT motionBounds_{};
 	Inkeys::UI::Bar::StatusIndicatorModel model_;
 	Inkeys::UI::Bar::StatusIndicatorLayout layout_;
 	Inkeys::UI::Bar::StatusIndicatorLayoutInput input_;
@@ -342,6 +345,8 @@ public:
 	bool ResetPointerFeedback();
 	void Close(BarUISetClass& owner);
 	RECT Bounds() const;
+	RECT CapacityBounds() const;
+	RECT MotionBounds() const noexcept;
 	std::array<RECT,3> PresentedRegions() const;
 	Inkeys::UI::Bar::EraserAttributePresentation PresentationSnapshot() const;
 	bool Changed() const noexcept { return changed_; }
@@ -356,6 +361,7 @@ private:
 	bool Execute(BarUISetClass& owner, int item, std::uint64_t generation);
 	void UpdatePanelFrame();
 	Inkeys::UI::Bar::EraserVisualParts parts_;
+	RECT capacityBounds_{}, motionBounds_{};
 	Inkeys::UI::Bar::EraserVisualMotion motion_;
 	mutable std::mutex presentationMutex_;
 	bool reorderBlocksItems_ = false; // 与成功呈现的命中范围共享 presentationMutex_。
@@ -390,6 +396,8 @@ public:
 	bool ResetPointerFeedback();
 	void Close(BarUISetClass& owner);
 	RECT Bounds() const;
+	RECT CapacityBounds() const;
+	RECT MotionBounds() const noexcept;
 	std::array<RECT,3> PresentedRegions() const;
 	Inkeys::UI::Bar::RecallAttributePresentation PresentationSnapshot() const;
 	bool Changed() const noexcept { return changed_; }
@@ -402,6 +410,7 @@ private:
 	void UpdatePanelFrame(bool open);
 	Panel panel_{"RecallAttribute"};
 	mutable std::mutex presentationMutex_;
+	RECT capacityBounds_{}, motionBounds_{};
 	Inkeys::UI::Bar::RecallAttributeLayout layout_;
 	Inkeys::UI::Bar::RecallAttributePresentation frame_, presented_;
 	Inkeys::UI::Bar::RecallAttributeLayoutInput stableLayoutInput_, dragLayoutInput_;
@@ -647,6 +656,8 @@ public:
 	bool Pointer(BarUISetClass&, const ExMessage&, bool cancelled = false, bool* accepted = nullptr);
 	void ResetPointerFeedback() noexcept { hovered_ = pressed_ = -1; }
 	bool Visible() const noexcept { return visible_.load(); }
+	bool LayoutActive() const noexcept { return layoutTimeline_.IsActive(); }
+	RECT MotionBounds() const noexcept { return motionBounds_; }
 	bool Changed() const noexcept { return changed_; }
 	RECT Bounds() const;
 	std::array<RECT,1> PresentedRegions() const;
@@ -663,6 +674,7 @@ private:
 		bool visible = false, input = false, ring = false;
 	};
 	Frame frame_, presented_;
+	RECT motionBounds_{};
 	void UpdatePanelFrame(bool open);
 	Panel panel_{"ConstructionPrompt"};
 	// 离屏 fixture 可替换意图出口，以核对一次触摸只提交一次；产品走 SubmitShapeUiIntent。
@@ -714,6 +726,8 @@ public:
 		std::chrono::steady_clock::time_point now);
 	RECT Bounds() const;
 	std::array<RECT,2> PresentedRegions() const;
+	RECT CapacityBounds() const noexcept;
+	RECT MotionBounds() const noexcept;
 	Inkeys::UI::Bar::GeometryAttributePresentation PresentationSnapshot() const;
 	bool IdleFadeProtected() const noexcept { return motion_.Visible(); }
 	// 形状面板打开的取色器锚定到“自定义”色块，展开方向随形状面板；仅渲染线程调用。
@@ -733,6 +747,7 @@ private:
 	void UpdatePanelFrame(bool open);
 	bool CancelHold();
 	mutable std::mutex presentationMutex_, carouselMutex_, holdMutex_;
+	RECT capacityBounds_{}, motionBounds_{};
 	Inkeys::UI::Bar::GeometryAttributePresentation presented_;
 	IdtAtomic<int> categoryRequest_ = 0;
 	// 长按：输入 worker 写入，render 只读取进度；holdMutex_ 保护。
@@ -2233,6 +2248,8 @@ namespace Inkeys::UI::Bar
 	export void SetBarVisualShadowTestHook(BarUISetClass& owner, std::function<void(const BarVisualShadowFrame&)> observe);
 	export int RunUi3AttributeDirtyTest();
 	bool RunConstructionPromptTouchRouteTest(POINT screen);
+	int RunBarPanelCapacityOffscreenTest();
+	bool PumpBarCapacityDeadlineForTest(BarUISetClass&, std::chrono::steady_clock::time_point);
 	export int RunIdleBackingResourceLifecycleTest() noexcept;
 	export int RunUi3WorkspaceCenteringTest();
 	export int RunUi3BottomDockTransitionTest();
@@ -2318,6 +2335,7 @@ namespace Inkeys::UI::Bar
 	export PptIdleInputSnapshot SnapshotPptIdleInput(BarUISetClass&) noexcept;
 	export void ResetPptIdleInput(BarUISetClass&) noexcept;
 	export void PublishPptIdleDeadline(BarUISetClass&, std::chrono::steady_clock::time_point) noexcept;
+	void PublishBarCapacityDeadline(BarUISetClass&, std::chrono::steady_clock::time_point) noexcept;
 	// 小尺寸悬停提示 500 ms 到点唤醒：交互 worker 到点后请求一帧 Bar 渲染。
 	export void PublishBarHoverHintDeadline(BarUISetClass&, std::chrono::steady_clock::time_point) noexcept;
 	export void SetPptPresentationActive(bool active) noexcept;

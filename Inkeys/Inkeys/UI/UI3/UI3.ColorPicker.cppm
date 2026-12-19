@@ -114,6 +114,7 @@ export namespace Inkeys::UI::UI3
   ButtonPointerResult ButtonInput(ButtonPointerEvent event, ColorPickerPart part);
   [[nodiscard]] std::wstring HoldLabel() const { return holdWord_.content.GetTar(); }
   [[nodiscard]] double Geometry() const noexcept { return progress.val; }
+  [[nodiscard]] const UiValueClass& GeometryTrack() const noexcept { return progress; }
   [[nodiscard]] double TargetGeometry() const noexcept { return progress.tar; }
   [[nodiscard]] double Opacity() const noexcept;
   [[nodiscard]] bool Active() const noexcept { return progress.val != progress.tar; }

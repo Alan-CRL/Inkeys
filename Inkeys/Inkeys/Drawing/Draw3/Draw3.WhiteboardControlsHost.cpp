@@ -37,6 +37,44 @@ namespace Inkeys::Drawing::Draw3
 	using Clock = std::chrono::steady_clock;
 	constexpr double NoControlsDeadline = std::numeric_limits<double>::infinity();
 
+	static SIZE BarTileSize(const Layers::LayerTile& bar) noexcept
+	{
+		return {bar.bounds.right - bar.bounds.left, bar.bounds.bottom - bar.bounds.top};
+	}
+
+	static bool CanTrimBarTile(SIZE capacity, SIZE required) noexcept
+	{
+		if (required.cx <= 0 || required.cy <= 0 || capacity.cx < required.cx || capacity.cy < required.cy) return false;
+		const auto pixels = std::int64_t(capacity.cx) * capacity.cy;
+		const auto used = std::int64_t(required.cx) * required.cy;
+		return pixels > 2 * used && pixels - used >= 1024 * 1024 / 4;
+	}
+
+	void WhiteboardBarCapacity::Prepare(double nowMs) noexcept
+	{
+		due = deadline && nowMs >= *deadline;
+	}
+
+	void WhiteboardBarCapacity::Apply(Layers::LayerTile& bar, bool layoutChanged) noexcept
+	{
+		// 准入后才能看到本帧真实几何。到期同帧重开、切换布局时仍复用旧容量。
+		const auto size = BarTileSize(bar);
+		// 候选批次可能被拒收，已受理的期限只能在 Accept 中撤销。
+		candidateChanged = layoutChanged || bar.capacityAnimating || size.cx != required.cx || size.cy != required.cy;
+		// 被拒收的候选可能已改写 capacity，重试必须从最后一次成功受理的规格出发。
+		bar.capacity = accepted;
+		bar.capacityFloor = due && !candidateChanged && deadline && CanTrimBarTile(accepted, size) ? SIZE{} : accepted;
+	}
+
+	void WhiteboardBarCapacity::Accept(const Layers::LayerTile& bar, double nowMs) noexcept
+	{
+		accepted = bar.capacity;
+		required = BarTileSize(bar);
+		due = false;
+		if (bar.capacityAnimating || !CanTrimBarTile(accepted, required)) deadline.reset();
+		else if (candidateChanged || !deadline) deadline = nowMs + 5000.0;
+	}
+
 	static double WhiteboardUiScale(double dpi, BarSizeMode sizeMode)
 	{
 		const auto mode = static_cast<Inkeys::Display::UiScaleBaseMode>(Inkeys::config.UI.Bar.UseTaskbarHeightAsScaleBase.load());
@@ -102,6 +140,9 @@ namespace Inkeys::Drawing::Draw3
 		double intervalMs = 1000.0 / 60.0;
 		double animationDueMs = NoControlsDeadline, businessDueMs = NoControlsDeadline;
 
+		WhiteboardBarCapacity barCapacity;
+		std::uint64_t barLayout = 0;
+
 		void UpdateInterval()
 		{
 			const double interval = 1000.0 / (Inkeys::config.UI.FrameRate.load() == 30 ? 30 : 60);
@@ -113,6 +154,7 @@ namespace Inkeys::Drawing::Draw3
 		void ResetDeadlines()
 		{
 			animationDueMs = businessDueMs = NoControlsDeadline;
+			barCapacity = {};
 		}
 		PresentationTarget* target = nullptr;
 		std::function<bool(POINT)> lastHit;
@@ -488,6 +530,12 @@ namespace Inkeys::Drawing::Draw3
 			|| s.pageRevision != s.pages.Revision() || s.owner->ExternalNextDue() == Clock::time_point::min();
 	}
 
+	std::optional<double> WhiteboardControlsHost::CapacityDeadline() const noexcept
+	{
+		// 已登记的批次由现有预绘、提交和重试调度接管，不能反复发布已过期的等待。
+		return state_->frozen || state_->staged ? std::nullopt : state_->barCapacity.deadline;
+	}
+
 	void WhiteboardControlsHost::Prepare(Layers::PresentationLayer& layer, SIZE client, double dpi,
 		int current, int total, bool switching, std::uint32_t rgb, int pattern, bool unsaved,
 		std::uint64_t generation, double nowMs, POINT clientOrigin)
@@ -524,17 +572,24 @@ namespace Inkeys::Drawing::Draw3
 			s.UpdateInterval();
 			layer.clock.nextDue = (std::min)(s.animationDueMs, s.businessDueMs);
 		}
-		if (!changed && (s.staged || !layer.clock.active || !layer.clock.Due(nowMs))) return;
+		const auto deadline = CapacityDeadline();
+		const bool maintenance = deadline && nowMs >= *deadline;
+		if (!changed && !maintenance && (s.staged || !layer.clock.active || !layer.clock.Due(nowMs))) return;
+		const double zoom = WhiteboardUiScale(dpi, s.frame.sizeMode);
+		if (s.dpi != dpi || s.zoom != zoom) s.barCapacity = {};
+		else if (client.cx != s.client.cx || client.cy != s.client.cy) s.barCapacity.deadline.reset();
+		s.barCapacity.Prepare(nowMs);
 		auto* pacing = s.target ? &s.target->upperLayers.whiteboardPacing : nullptr;
 		if (pacing && pacing->enabled && !s.frozen && !pacing->pending.dueMs)
 		{
 			if (!layer.clock.active) pacing->previousUiMs = 0;
 			pacing->pending = {};
-			pacing->pending.dueMs = !changed && layer.clock.active ? layer.clock.nextDue : nowMs;
+			pacing->pending.dueMs = !changed && maintenance ? (std::min)(*deadline, layer.clock.nextDue) :
+				!changed && layer.clock.active ? layer.clock.nextDue : nowMs;
 		}
 		s.client = client;
 		s.dpi = dpi;
-		s.zoom = WhiteboardUiScale(dpi, s.frame.sizeMode);
+		s.zoom = zoom;
 		s.debug = Bar::DebugModeEnabled();
 		std::tie(s.current,s.total,s.switching,s.rgb,s.pattern,s.unsaved,s.generation)
 			= std::tie(current,total,switching,rgb,pattern,unsaved,generation);
@@ -542,7 +597,7 @@ namespace Inkeys::Drawing::Draw3
 		s.pageRevision = s.pages.Revision();
 		s.staged = true;
 		s.dirty = false;
-		if (changed || !layer.clock.active) layer.clock.nextDue = nowMs;
+		if (changed || maintenance || !layer.clock.active) layer.clock.nextDue = nowMs;
 		layer.clock.active = true;
 		if (s.frozen)
 		{
@@ -672,6 +727,7 @@ namespace Inkeys::Drawing::Draw3
 			probe->hoverTimerStarts += s.frame.hoverTimerStarted;
 			probe->hoverDeadlineWakes += s.frame.hoverDeadlineReached;
 		}
+		if (s.zoom != s.frame.uiScale) s.barCapacity = {};
 		s.zoom = s.frame.uiScale;
 		Inkeys::UI::UI3::ScopedThemeStyle batchStyle(s.frame.style);
 		s.hits = s.owner->PendingExternalFrameHits();
@@ -721,11 +777,23 @@ namespace Inkeys::Drawing::Draw3
 			tile.debug = {tile.redraw ? tile.damage : Inkeys::UI::UI3::IntersectDirtyRect(committedFrames[index], extent),
 				final, s.debug};
 		}
-		// 主栏块按桌面主栏视口规则：动画中按预测包络只扩，末帧收回到内容。包络只取尺寸，原点随 bounds 平移。
+		// 只取宿主局部包络的尺寸。静止时独立保留容量，不改变块位置、损伤和动画状态。
 		auto& bar = layer.tiles[0];
 		bar.capacityPolicy = Layers::CapacityPolicy::Viewport;
 		bar.capacityReserve = {s.frame.reserve.right-s.frame.reserve.left, s.frame.reserve.bottom-s.frame.reserve.top};
 		bar.capacityAnimating = s.frame.animating;
+		s.barCapacity.Apply(bar, s.hits && s.hits->layoutGeneration != s.barLayout);
+		if (probe)
+		{
+			std::scoped_lock lock(probe->mutex);
+			probe->barDamageRevision = s.frame.damage.revision;
+			// 小 DPI 下绘图面板可能达不到回收门槛。只在指定测试批次模拟已有大纹理，仍走真实光栅和提交。
+			if (probe->primeBarCapacity.exchange(false))
+			{
+				bar.capacityFloor.cx = (std::max)(bar.capacityFloor.cx, 1024L);
+				bar.capacityFloor.cy = (std::max)(bar.capacityFloor.cy, 1024L);
+			}
+		}
 		return true;
 	}
 
@@ -787,6 +855,7 @@ namespace Inkeys::Drawing::Draw3
 		if (s.hits)
 		{
 			s.accepted = s.hits->version;
+			s.barLayout = s.hits->layoutGeneration;
 			s.acceptedPanels = s.frame.panelMask;
 			s.acceptedMenu = s.pages.State().menu;
 			s.acceptedRight = s.showRight;
@@ -827,6 +896,7 @@ namespace Inkeys::Drawing::Draw3
 		s.settleAnimations = false;
 
 		const double acceptedMs = GetQpcTimeMilliseconds();
+		s.barCapacity.Accept(layer.tiles.front(), acceptedMs);
 		s.UpdateInterval();
 		if (!continuous) s.animationDueMs = NoControlsDeadline;
 		else

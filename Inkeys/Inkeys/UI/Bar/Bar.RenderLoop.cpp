@@ -58,6 +58,7 @@ import :Theme;
 
 import Inkeys.Window;
 import Inkeys.UI.UI3.FramePacing;
+import Inkeys.UI.UI3.PanelMotion;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.UI.StartupPreview;
 import Inkeys.UI.PageControl;
@@ -110,6 +111,32 @@ namespace
 		return currentPixels > requiredPixels * 2
 			&& currentPixels - requiredPixels >= 1024ull * 1024ull / 4;
 	}
+
+	// 仅在休眠末帧成功后计时，后续同尺寸刷新不推迟回收。
+	struct BarCapacityRetention
+	{
+		SIZE compact{};
+		UiWakeTime due = UiNoDeadline;
+
+		bool Matches(SIZE required) const noexcept
+		{
+			return due != UiNoDeadline && compact.cx == required.cx && compact.cy == required.cy;
+		}
+		bool Expired(UiWakeTime now) const noexcept { return due != UiNoDeadline && now >= due; }
+		bool Arm(SIZE required, UiWakeTime now) noexcept
+		{
+			if (Matches(required)) return false;
+			compact = required;
+			due = now + std::chrono::seconds(5);
+			return true;
+		}
+		void Cancel(BarUISetClass& owner) noexcept
+		{
+			if (due == UiNoDeadline) return;
+			due = UiNoDeadline;
+			Inkeys::UI::Bar::PublishBarCapacityDeadline(owner, due);
+		}
+	};
 
 	static_assert(static_cast<std::uint32_t>(BarUISetSvgEnum::GeometryAttributeBar_Close) == Inkeys::UI::UI3::Ui3SvgMapOrdinalMax);
 
@@ -1028,6 +1055,7 @@ struct BarRenderLoopState
 	unsigned long long releasedSurfaceAttemptedSession = 0;
 	POINT capacityOrigin{};
 	SIZE capacitySize{};
+	BarCapacityRetention retention;
 	double capacityZoom = 0.0;
 	bool capacityOriginInitialized = false;
 		POINT monitorOrigin{};
@@ -1080,6 +1108,7 @@ struct BarRenderLoopState
 	double bottomDockObservedCaptureBottomOffsetDip =
 		std::numeric_limits<double>::infinity();
 	bool bottomDockVisualActive = false;
+	bool bottomDockElasticActive = false;
 	bool bottomDockRootLayoutChanged = false;
 	// 本帧推进阶段是否实际按居中吸底摆放了根节点（预测包络只在此时用同姿态收紧）。
 	bool bottomDockCenteredRootApplied = false;
@@ -1147,6 +1176,9 @@ struct BarRenderLoopState
 	// 本帧推进时按活动标签累计的“是否在动”；收集可见外框与预测包络按掩码读取，不再各列一份属性清单。
 	UiActivityAccumulator animationActivity;
 	Inkeys::UI::Bar::MoreLayoutMotion moreLayout;
+	UiRectD moreCapacity{}, moreMotion{};
+	RECT drawPopupMotion{};
+	bool moreSettled = false;
 	UiAnimationAdvanceResultClass moreLayoutActivity;
 	UiValueClass morePanelProgress{ 0.0 };
 	UiValueClass morePanelOpacity{ 0.0 };
@@ -2558,13 +2590,14 @@ public:
 	UlwWindowSink(BarUISetClass& owner, BarRenderLoopState& state, const BarRenderFrameSnapshot& frame,
 		const WindowPresent& present, const RECT& presentDirty, const RECT& candidateViewport,
 		POINT candidateSource, bool protectBottomEdge, bool fixedReleaseGeometry,
-		bool fullReplacement, BYTE alpha)
+		bool fullReplacement, BYTE alpha, Inkeys::Window::SurfacePresentationLease reservedLease)
 		: owner_(owner), present_(present), target_(state.specTarget), fullReplacement_(fullReplacement), alpha_(alpha)
 	{
 		auto* diagnostics = Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics();
 		// owner 直移/回滚与 ULW 共享 try-only 租约；忙时保留本帧而不等待窗口线程。
-		nativeLease = !present_ ? Inkeys::Window::GetService().TryAcquirePresentationLease(Inkeys::Window::WindowRole::Bar)
-			: Inkeys::Window::SurfacePresentationLease{};
+		nativeLease = std::move(reservedLease);
+		if (!present_ && !nativeLease)
+			nativeLease = Inkeys::Window::GetService().TryAcquirePresentationLease(Inkeys::Window::WindowRole::Bar);
 		nativeSurface = nativeLease ? Inkeys::Window::GetService().SurfaceSnapshot(Inkeys::Window::WindowRole::Bar)
 			: std::optional<Inkeys::Window::WindowSurfaceState>{};
 		const bool nativeLeaseBusy = !present_ && (!nativeLease || !nativeSurface || !nativeSurface->known || nativeSurface->hwnd != floating_window);
@@ -2770,6 +2803,7 @@ struct BarAnimationEnvelope
 	bool active = false;
 	RECT predicted{};
 	POINT anchorMin{}, anchorMax{};
+	bool thicknessActive = false;
 };
 // 只属于桌面主栏窗口的包络输入：吸附目标指示器、底栏弹性外扩与固定拖动／松手表面。
 struct BarDesktopEnvelopeExtras
@@ -2858,6 +2892,7 @@ private:
 	BarRenderLoopStageResult CalculateDirtyAndDrawPresent(
 		BarRenderLoopState& state, const BarRenderFrameSnapshot& frame,
 		const Inkeys::UI::RenderPipeline::FrameContext& context);
+	RECT PanelAnimationBounds(BarRenderLoopState& state, double zoom, bool forCapacity);
 	BarAnimationEnvelope PredictMainBarAnimationEnvelope(
 		BarRenderLoopState& state, const BarRenderFrameSnapshot& frame, double frameZoom, POINT frameAnchor,
 		const RECT& currentContentBounds, const RECT& layoutBounds, const BarDesktopEnvelopeExtras* desktop);
@@ -3146,6 +3181,7 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 	if (!mainButton) return;
 	const auto targetDisplay = owner_.PendingDisplaySnapshot();
 	const auto serial = targetDisplay.serial;
+	if (serial != state.observedDisplaySerial) state.retention.Cancel(owner_);
 	const bool dragging = frame.bottomDockDragActive;
 		const RECT targetBounds = targetDisplay.bounds;
 		const RECT targetWorkArea = targetDisplay.workArea;
@@ -4925,12 +4961,25 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 			const double half = state.mainButtonBaseSize / 2.0;
 			limit = { mainButton->x.val - half, mainButton->x.val + half, static_cast<bool>(state.barState.widgetPosition.mainBar) };
 		}
+		// 直移吸收后先同步入口位置。否则面板沿用松手前的坐标，再叠加新主栏的整段位移。
+		if (moreButton && (open || state.morePanelProgress.val > 0))
+		{
+			const auto body = state.shapeMap[BarUISetShapeEnum::MainBar];
+			const auto root = state.superellipseMap[BarUISetSuperellipseEnum::MainButton];
+			root->UpInh(UiInheritClass(root->x.val - root->w.val / 2.0, root->y.val - root->h.val / 2.0));
+			body->Inherit(UiInheritEnum::Center, *root);
+			moreButton->button.Inherit(UiInheritEnum::CenterFromTopLeft, *body);
+		}
+		const bool hadMoreMotion = state.moreCapacity.Width() > 0;
 		state.moreLayoutActivity = Inkeys::UI::Bar::PositionContentMore(
-			{ panel.get(), divider.get(), close.get(), closeSvg.get(), state.moreClosePressScale },
+			{ panel.get(), divider.get(), close.get(), closeSvg.get(), state.moreClosePressScale,
+				&state.moreCapacity, &state.moreMotion },
 			moreButton, *state.shapeMap[BarUISetShapeEnum::MainBar], snapshot, state.sizeMode, state.moreLayout,
 			UiAnimationAdvanceContextClass::ForFrame(animationDtSeconds, currentAnimationSpeedRate, frame.settleAnimations),
 			state.morePanelProgress, state.morePanelOpacity, open, side, state.barWindow.w, state.barWindow.h,
 			frameZoom, limit, state.barStyle.darkStyle, state.barState.moreClosePress, state.moreCloseHoverStage, state.spec);
+		// More 先布局再推进。到位后的下一帧才首次绘制最终尺寸，持续刷新时也要更新外框缓存。
+		state.moreSettled = hadMoreMotion && state.moreCapacity.Width() <= 0;
 	}
 
 }
@@ -5751,6 +5800,33 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			state.overflowPopupSize,
 			state.drawAttributeOverflowPopupProgress.val, panelExpandedProgress, previewSide, panelScale, tooltipWindow);
 
+		// 派生浮窗用进度直接布局。复用实际排版与工作区夹取，透明首帧就计算回弹最远点。
+		state.drawPopupMotion = {};
+		const auto reservePopup = [&](Inkeys::UI::Bar::DrawAttributeBox box)
+		{
+			if (box.w <= 0 || box.h <= 0) return;
+			const LONG pad = static_cast<LONG>(ceil(frameZoom * max(ThemeMaterial::SurfaceShadowOutsetDip,
+				RenderingAttribute::pointLightDiffuseExtraWidth + 2.0))) + RenderingAttribute::dirtyAntialiasPadding;
+			UnionBarWindowRect(state.drawPopupMotion, RECT{ static_cast<LONG>(floor(box.x * frameZoom)) - pad,
+				static_cast<LONG>(floor(box.y * frameZoom)) - pad, static_cast<LONG>(ceil((box.x + box.w) * frameZoom)) + pad,
+				static_cast<LONG>(ceil((box.y + box.h) * frameZoom)) + pad });
+		};
+		const auto reserveHelp = [&](auto layout, UiValueClass& progress)
+		{
+			if (progress.IsSame()) return;
+			layout.progress = UiPredictRange(progress).maximum * panelExpandedProgress;
+			reservePopup(Inkeys::UI::Bar::DrawAttributeHelpBounds(layout));
+		};
+		reserveHelp(annotationPopupLayout, state.drawAttributeAnnotationPopupProgress);
+		reserveHelp(overflowPopupLayout, state.drawAttributeOverflowPopupProgress);
+		if (!state.drawAttributePenTypeMenuProgress.IsSame())
+		{
+			const double x = menuAnchorShape ? menuAnchorShape->x.val + BarDrawAttributePenTypeExtensionDividerX * panelScale : triggerX;
+			const double y = menuAnchorShape ? static_cast<double>(menuAnchorShape->y.val) : triggerY;
+			reservePopup(Inkeys::UI::Bar::ResolveDrawAttributeMenuLayout(panel->inhX + x, panel->inhY + y,
+				panelScale, menuOpenBelow, UiPredictRange(state.drawAttributePenTypeMenuProgress).maximum * panelExpandedProgress));
+		}
+
 		auto KeepCloseVisibleThroughCollapse =
 			[](bool pinned, const Inkeys::UI::Bar::DrawAttributeHelpLayout& layout,
 				bool& closeVisible)
@@ -6358,7 +6434,7 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 					baseTopDip, baseBottomDip,
 					state.bottomDockSpring.positionDip,
 					state.bottomDockCaptureBottomSpring.positionDip, true, true);
-		state.bottomDockVisualActive = springActive
+		state.bottomDockElasticActive = springActive
 			|| captureBottomSpringActive
 			|| abs(state.bottomDockSpring.positionDip) > 0.000001
 			|| abs(state.bottomDockCaptureBottomSpring.positionDip) > 0.000001
@@ -6366,8 +6442,8 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			|| centerCaptureFarEdgeActive
 			|| abs(state.bottomDockCenterSpring.positionDip) > 0.000001
 			|| abs(state.bottomDockHorizontalMapping.visualLeftDip - mainBarLeftDip) > 0.000001
-			|| abs(state.bottomDockHorizontalMapping.visualRightDip - mainBarRightDip) > 0.000001
-			|| state.bottomDockRootLayoutChanged;
+			|| abs(state.bottomDockHorizontalMapping.visualRightDip - mainBarRightDip) > 0.000001;
+		state.bottomDockVisualActive = state.bottomDockElasticActive || state.bottomDockRootLayoutChanged;
 		const bool mappingChanged = abs(previousVerticalMapping.visualTopDip
 			- state.bottomDockMapping.visualTopDip) > 0.000001
 			|| abs(previousVerticalMapping.visualBottomDip - state.bottomDockMapping.visualBottomDip) > 0.000001
@@ -7412,11 +7488,10 @@ void BarRenderLoopCoordinator::DrawMainBarContent(
 
 
 void DrawBarDebugFrames(BarRenderLoopState& state, ID2D1DeviceContext* barDeviceContext,
-	const Inkeys::UI::UI3::DebugFrameRect& debugFrame, const RECT& candidateViewport)
+	const Inkeys::UI::UI3::DebugFrameRect& debugFrame, const RECT& candidateViewport, bool finalFrame)
 {
 	// 红框标记本帧最终刷新范围（业务、保活与整窗兜底）与调试文字；几何已按窗口裁剪并保证最小可见尺寸。
-	COLORREF frame = ResolveDebugFrameColor(
-		state.surface.debug.sleepLatch.IsPending());
+	COLORREF frame = ResolveDebugFrameColor(finalFrame);
 	// 脏区框比 HWND 框再内缩 2px，最终全脏帧仍能同时辨认绿框与蓝框。
 	// 帧画刷缓存按颜色取用时会改写同一支画刷：取一支、画一支，不能先取齐再画。
 	Inkeys::UI::UI3::ObserveUi3SvgUnknownWrite(barDeviceContext);
@@ -7924,9 +7999,14 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			// 与桌面主栏同一份活动判定与预测包络；宿主不吸附、不拖动，没有桌面专用输入。
 			const RECT layout{ 0, 0, static_cast<LONG>(state.barWindow.w), static_cast<LONG>(state.barWindow.h) };
 			const auto envelope = PredictMainBarAnimationEnvelope(state, frame, frame.zoom, {}, bounds, layout, nullptr);
-			hosted->animating = envelope.active && !frame.settleAnimations;
+			const RECT panels = PanelAnimationBounds(state, frame.zoom, true);
+			hosted->animating = !frame.settleAnimations && (envelope.active || !IsBarWindowRectEmpty(panels));
 			hosted->reserve = bounds;
-			if (hosted->animating) UnionBarWindowRect(hosted->reserve, envelope.predicted);
+			if (hosted->animating)
+			{
+				UnionBarWindowRect(hosted->reserve, envelope.predicted);
+				UnionBarWindowRect(hosted->reserve, panels);
+			}
 		}
 		// 开计划后到置在途标志之前若抛异常（如观察段或绘制回调构造时分配失败），Draw3 的拒收回调因未在途而不会收尾：
 		// 由守卫保留整块并作废本次计划，不留无人收尾的计划（§7.1 失败终态）。
@@ -8149,6 +8229,38 @@ void BarRenderLoopCoordinator::ReplayMainBarContent(BarRenderLoopState& state,
 	contentReplay_(replay);
 }
 
+// 窗口只覆盖本段轨迹。位图与白板纹理另外保留反向余量，避免连点时再次分配。
+RECT BarRenderLoopCoordinator::PanelAnimationBounds(BarRenderLoopState& state, double zoom, bool forCapacity)
+{
+	RECT result{};
+	const auto include = [&](RECT bounds, BottomDockBoundsTransform transform)
+	{
+		if (IsBarWindowRectEmpty(bounds)) return;
+		if (!externalGraph_) bounds = TransformBarBottomDockBoundsAt(state, zoom, bounds, transform);
+		UnionBarWindowRect(result, bounds);
+	};
+	const auto& more = forCapacity ? state.moreCapacity : state.moreMotion;
+	if (more.Width() > 0 && more.Height() > 0)
+	{
+		const LONG pad = static_cast<LONG>(ceil(zoom * max(ThemeMaterial::SurfaceShadowOutsetDip,
+			RenderingAttribute::pointLightDiffuseExtraWidth + 2.0))) + RenderingAttribute::dirtyAntialiasPadding;
+		include({ static_cast<LONG>(floor(more.left * zoom)) - pad,
+			static_cast<LONG>(floor(more.top * zoom)) - pad,
+			static_cast<LONG>(ceil(more.right * zoom)) + pad,
+			static_cast<LONG>(ceil(more.bottom * zoom)) + pad }, BottomDockBoundsTransform::Rigid);
+	}
+	const auto addPanel = [&](const auto& panel, BottomDockBoundsTransform transform)
+	{
+		include(forCapacity ? panel.CapacityBounds() : panel.MotionBounds(), transform);
+	};
+	addPanel(owner_.eraserAttribute, BottomDockBoundsTransform::Rigid);
+	addPanel(owner_.recallAttribute, BottomDockBoundsTransform::Rigid);
+	addPanel(owner_.geometryAttribute, BottomDockBoundsTransform::Rigid);
+	addPanel(owner_.statusIndicator, BottomDockBoundsTransform::Grip);
+	include(owner_.constructionPrompt.MotionBounds(), BottomDockBoundsTransform::Rigid);
+	return result;
+}
+
 // 主栏活动判定与动画包络预测：桌面与白板宿主共用一份元素清单。桌面专用的吸附、指示器与拖动表面由 desktop 给出，宿主传空。
 BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 	BarRenderLoopState& state, const BarRenderFrameSnapshot& frame, double frameZoom, POINT frameAnchor,
@@ -8181,11 +8293,10 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 		state.displayTransitionActive || state.taskbarDockAnimationActive || state.whiteboardDockAnimationActive
 		|| state.mainBarBatch.timeline.IsActive()
 		|| state.drawAttributeTimeline.IsActive()
-		|| owner_.constructionPrompt.Changed()
-		|| owner_.geometryAttribute.Changed()
-		|| owner_.eraserAttribute.Changed()
-		|| owner_.recallAttribute.Changed()
-		|| owner_.statusIndicator.Changed()
+		|| owner_.constructionPrompt.LayoutActive()
+		// 白板按几何运动控制纹理保留，悬停或进度颜色刷新不应阻止到期回收。
+		|| (desktop && (owner_.constructionPrompt.Changed() || owner_.geometryAttribute.Changed()
+			|| owner_.eraserAttribute.Changed() || owner_.recallAttribute.Changed() || owner_.statusIndicator.Changed()))
 		|| state.animationActivity.AnyActive(UiActivityTag::OuterFrame | UiActivityTag::DockIndicator)
 		|| owner_.colorPicker.Active()
 		|| reserveThicknessInteractionEnvelope
@@ -8380,7 +8491,33 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 			? BarWindowScalarRange{ centeredPoseRange.barCenterMinimumDip, centeredPoseRange.barCenterMaximumDip }
 			: AddRanges(mainButtonX, mainBarOffsetX);
 		const auto mainBarY = AddRanges(mainButtonY, ValueRange(mainBar->y));
-		AddRoot(mainBarX, mainBarY, mainBar);
+		// 开合和换边的偏移、宽度共用同一批次。分别预测左右边缘，避免把折叠中心和展开宽度拼成一个不存在的姿态。
+		const auto& offset = mainBar->x;
+		const auto& width = mainBar->w;
+		if (!centeredPoseRange.valid && offset.hasMiddleV == width.hasMiddleV
+			&& offset.activeCurve == width.activeCurve && offset.activeMiddleCurve == width.activeMiddleCurve
+			&& offset.progress == width.progress && offset.dur == width.dur
+			&& offset.timelineStartProgress == width.timelineStartProgress
+			&& offset.continueTimelinePhase == width.continueTimelinePhase
+			&& (offset.val != offset.tar || offset.hasMiddleV) && (width.val != width.tar || width.hasMiddleV))
+		{
+			const auto edge = [&](double sign)
+			{
+				const auto first = UiGetCurveExtrema(offset.activeCurve);
+				const auto second = UiGetCurveExtrema(offset.activeMiddleCurve);
+				return ResolveBarWindowAnimationRange(offset.val + sign * width.val, offset.startV + sign * width.startV,
+					offset.tar + sign * width.tar, offset.hasMiddleV, offset.middleV + sign * width.middleV,
+					{ first.minimum, first.maximum }, { second.minimum, second.maximum });
+			};
+			const auto left = edge(-0.5), right = edge(0.5);
+			const auto extent = VisualExtent(mainBar);
+			if (extent.visible)
+				UnionBarWindowRect(predictedEnvelope, ResolveBarWindowAnimatedRect(
+					{ mainButtonX.minimum + min(left.minimum, right.minimum),
+						mainButtonX.maximum + max(left.maximum, right.maximum) },
+					mainBarY, {}, ValueRange(mainBar->h), frameZoom, extent.outset));
+		}
+		else AddRoot(mainBarX, mainBarY, mainBar);
 
 		const auto mainBarLeft = centeredPoseRange.valid
 			? BarWindowScalarRange{ centeredPoseRange.barLeftMinimumDip, centeredPoseRange.barLeftMaximumDip }
@@ -8446,8 +8583,36 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 			AddInheritedVisual(state.shapeMap[visual],
 				drawAttributeCenterX, drawAttributeCenterY,
 				drawAttributeCurrentCenterX, drawAttributeCurrentCenterY);
-		for (auto part : {ColorPickerPart::Panel, ColorPickerPart::Preview, ColorPickerPart::HoldHint})
-			AddInheritedVisual(owner_.colorPicker.Shape(part), drawAttributeCenterX, drawAttributeCenterY, drawAttributeCurrentCenterX, drawAttributeCurrentCenterY);
+		UnionBarWindowRect(predictedEnvelope, state.drawPopupMotion);
+		// 取色器每帧按进度直接布局，形状自身没有目标尺寸。固定近端边，沿展开侧覆盖整段回弹。
+		if (owner_.colorPicker.Visible())
+		{
+			const auto panel = owner_.colorPicker.Shape(ColorPickerPart::Panel);
+			const double peak = ValueRange(owner_.colorPicker.GeometryTrack()).maximum;
+			const double w = max(1.0, BarColorPickerCompactWidth + (ColorPickerPanelWidth - BarColorPickerCompactWidth) * peak);
+			const double h = max(1.0, BarColorPickerCompactHeight + (ColorPickerPanelHeight - BarColorPickerCompactHeight) * peak);
+			const bool shapePicker = state.barState.drawAttributeBar.colorPickerForGeometry;
+			const bool below = shapePicker ? owner_.geometryAttribute.OpensBelow() : state.barState.widgetPosition.primaryBar.load();
+			const double cx = panel->inhX + panel->w.val / 2.0;
+			const double cy = panel->inhY + (below ? h / 2.0 : panel->h.val - h / 2.0);
+			BarWindowScalarRange x{ cx, cx }, y{ cy, cy };
+			if (!shapePicker)
+			{
+				// 父面板收缩时色块也在移动。直接组合各自的轨道，避免用当前色块反推整段偏移。
+				const auto swatch = state.shapeMap[BarUISetShapeEnum::DrawAttributeBar_ColorSelect12];
+				const auto left = SubtractHalfRange(drawAttributeCenterX, ValueRange(drawAttribute->w));
+				const auto top = SubtractHalfRange(drawAttributeCenterY, ValueRange(drawAttribute->h));
+				const auto sw = ValueRange(swatch->w), sh = ValueRange(swatch->h);
+				x = AddRanges(AddRanges(left, ValueRange(swatch->x)), { sw.minimum / 2, sw.maximum / 2 });
+				const double distance = BarColorPickerPanelGap + h / 2;
+				y = AddRanges(AddRanges(top, ValueRange(swatch->y)), below
+					? BarWindowScalarRange{ sh.minimum + distance, sh.maximum + distance }
+					: BarWindowScalarRange{ -distance, -distance });
+			}
+			const LONG pad = static_cast<LONG>(ceil(frameZoom * max(ThemeMaterial::SurfaceShadowOutsetDip,
+				RenderingAttribute::pointLightDiffuseExtraWidth + 2.0))) + RenderingAttribute::dirtyAntialiasPadding;
+			UnionBarWindowRect(predictedEnvelope, ResolveBarWindowAnimatedRect(x, y, { w,w }, { h,h }, frameZoom, pad));
+		}
 		if (thicknessReservationMode
 			!= BarThicknessPreviewReservationMode::None)
 		{
@@ -8636,8 +8801,15 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 			morePanelParentX.minimum -= halfWidthTravel;
 			morePanelParentX.maximum += halfWidthTravel;
 		}
-		AddInheritedVisual(state.shapeMap[BarUISetShapeEnum::MorePanel],
-			morePanelParentX, mainBarY, mainBar->inhX + mainBar->w.val / 2.0,
+		const auto more = state.shapeMap[BarUISetShapeEnum::MorePanel];
+		if (mainBar->x.hasMiddleV && more && more->pct.val > 0)
+		{
+			// 换向时入口随栏端穿越中点，以主栏两端为界，不能把栏端相对中心的旧偏移叠加到新侧。
+			const double half = mainBarWidth.maximum / 2;
+			AddRoot({ mainBarX.minimum - half, mainBarX.maximum + half },
+				{ more->y.val, more->y.val }, more);
+		}
+		else AddInheritedVisual(more, morePanelParentX, mainBarY, mainBar->inhX + mainBar->w.val / 2.0,
 			mainBar->inhY + mainBar->h.val / 2.0);
 		if (desktop && desktop->maximumIndicatorScale > 0.000001)
 		{
@@ -8658,7 +8830,8 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 		if (desktop && !frame.bottomDockDragActive && !desktop->fixedReleaseGeometry)
 			predictedEnvelope = IntersectBarWindowRect(predictedEnvelope, layoutBounds);
 	}
-	return { reserveAnimationEnvelope, predictedEnvelope, minimumCapacityAnchor, maximumCapacityAnchor };
+	return { reserveAnimationEnvelope, predictedEnvelope, minimumCapacityAnchor, maximumCapacityAnchor,
+		reserveThicknessInteractionEnvelope || reserveThicknessTargetEnvelope };
 }
 
 // 绘制属性与图形属性面板的继承在绘制阶段才更新；测量与包络预测前先同步到本帧坐标。
@@ -9228,6 +9401,14 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 	const bool alphaOnlyDemand = alphaAttempt.required
 		&& !state.presentDecision.HasPendingVisual()
 		&& !state.presentDecision.HasPendingLighting();
+	// 期限可在主栏完全静止时到达。仅唤醒调度器不会自动产生绘制需求。
+	auto& retention = state.retention;
+	if (frame.bottomDockDragActive || frame.bottomDockReleaseInputFlush || frame.bottomDockRecoveryActive
+		|| state.bottomDockVisualActive || state.displayTransitionActive || state.sizeScaleBlendActive
+		|| context.epoch.generation != state.specTarget.DeviceGeneration())
+		retention.Cancel(owner_);
+	const bool maintenance = retention.Expired(frame.frameTime) && !state.presentDecision.ShouldPresent();
+	if (maintenance) state.presentDecision.RequireVisualRetry();
 	if (state.presentDecision.ShouldPresent())
 	{
 
@@ -9596,6 +9777,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		const bool collectVisibleContentBoundsForWindowSizing =
 			capacityEpochChanged
 			|| state.displayTransitionActive
+			|| state.moreSettled
 			|| IsBarWindowRectEmpty(state.cachedVisibleContentBounds)
 			|| true == owner_.frameSignals.sustainFlag
 			|| state.mainBarBatch.timeline.IsActive()
@@ -9920,6 +10102,25 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			|| frame.bottomDockRecoveryActive
 			|| state.bottomDockVisualActive;
 		RECT capacityContentBounds = currentContentBounds;
+		const RECT panelReserve = fixedSurfaceGeometry ? RECT{} : PanelAnimationBounds(state, frameZoom, true);
+		UnionBarWindowRect(capacityContentBounds, panelReserve);
+		// 首帧就为 Back 峰值预留 target，避免动画顶端先越过 capacity 再扩容。
+		UnionBarWindowRect(capacityContentBounds,
+			dockTargetIndicatorEnvelopeBounds);
+		if (reserveBottomDockCapacity)
+			UnionBarWindowRect(capacityContentBounds,
+				ResolveBarBottomDockCapacityEnvelope(
+					bottomDockElasticBaseBounds, frameZoom, horizontalDockOutsetDip, verticalDockOutsetDip));
+		// 紧凑指示器引起的居中平移只跟随锚点，无需再为拖动弹簧扩窗。
+		const bool reserveBottomDockVisualEnvelope = frame.bottomDockDragActive || frame.bottomDockRecoveryActive
+			|| state.bottomDockElasticActive || (state.bottomDockRootLayoutChanged && !state.compactIndicatorExtraChanged);
+		constexpr LONG viewportPadding = 2;
+		// 活动判定与预测包络与白板宿主共用；吸附指示器、底栏弹性与拖动表面只属于桌面。
+		const BarDesktopEnvelopeExtras desktopEnvelope{ dockTargetIndicatorEnvelopeBounds, maximumIndicatorScale,
+			reserveBottomDockVisualEnvelope, horizontalDockOutsetDip, verticalDockOutsetDip, fixedReleaseGeometry };
+		const auto envelope = PredictMainBarAnimationEnvelope(state, frame, frameZoom, frameAnchor,
+			currentContentBounds, layoutBounds, &desktopEnvelope);
+		RECT predictedEnvelope = envelope.predicted;
 		if (state.sizeMode == BarSizeMode::Compact && !IsBarWindowRectEmpty(visibleContentBounds))
 		{
 			// 小尺寸常驻预留悬停提示可能伸出内容外的范围，首次显示提示不触发容量扩张。
@@ -9932,28 +10133,12 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 				+ Inkeys::UI::Bar::BarHoverHintMaxHeightDip + ThemeMaterial::SurfaceShadowOutsetDip) * hintScale));
 			// 以加入提示之前的可见内容为基准，提示本身不再被二次外扩。
 			RECT reserve = visibleContentBounds;
+			UnionBarWindowRect(reserve, panelReserve);
+			// 提示跟随可见内容，紧凑主栏回弹时也必须一次预留其最大可达范围。
+			UnionBarWindowRect(reserve, predictedEnvelope);
 			InflateRect(&reserve, reserveX, reserveY);
 			UnionBarWindowRect(capacityContentBounds, IntersectBarWindowRect(reserve, layoutBounds));
 		}
-		// 首帧就为 Back 峰值预留 target，避免动画顶端先越过 capacity 再扩容。
-		UnionBarWindowRect(capacityContentBounds,
-			dockTargetIndicatorEnvelopeBounds);
-		if (reserveBottomDockCapacity)
-			UnionBarWindowRect(capacityContentBounds,
-				ResolveBarBottomDockCapacityEnvelope(
-					bottomDockElasticBaseBounds, frameZoom, horizontalDockOutsetDip, verticalDockOutsetDip));
-		const bool reserveBottomDockVisualEnvelope =
-			frame.bottomDockDragActive
-			|| frame.bottomDockRecoveryActive
-			|| state.bottomDockVisualActive;
-		constexpr LONG viewportPadding = 2;
-		// 活动判定与预测包络与白板宿主共用；吸附指示器、底栏弹性与拖动表面只属于桌面。
-		const BarDesktopEnvelopeExtras desktopEnvelope{ dockTargetIndicatorEnvelopeBounds, maximumIndicatorScale,
-			reserveBottomDockVisualEnvelope, horizontalDockOutsetDip, verticalDockOutsetDip, fixedReleaseGeometry };
-		const auto envelope = PredictMainBarAnimationEnvelope(state, frame, frameZoom, frameAnchor,
-			currentContentBounds, layoutBounds, &desktopEnvelope);
-		const bool reserveAnimationEnvelope = envelope.active;
-		RECT predictedEnvelope = envelope.predicted;
 		const POINT minimumCapacityAnchor = envelope.anchorMin, maximumCapacityAnchor = envelope.anchorMax;
 		POINT viewportTranslation{};
 		if (state.committedAnchorInitialized)
@@ -9961,6 +10146,14 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			viewportTranslation.x = frameAnchor.x - state.committedAnchor.x;
 			viewportTranslation.y = frameAnchor.y - state.committedAnchor.y;
 		}
+		const bool geometrySettled = !fixedSurfaceGeometry && IsBarWindowRectEmpty(panelReserve)
+			&& !state.mainBarBatch.timeline.IsActive() && !state.drawAttributeTimeline.IsActive()
+			&& !state.displayTransitionActive && !state.taskbarDockAnimationActive && !state.whiteboardDockAnimationActive
+			&& !reserveBottomDockCapacity && !frame.bottomDockReleaseInputFlush && !state.sizeScaleBlendActive
+			&& !owner_.geometryAttribute.HoverHintMotionActive() && !owner_.colorPicker.Active()
+			&& !owner_.constructionPrompt.LayoutActive() && !envelope.thicknessActive
+			&& !state.animationActivity.AnyActive(UiActivityTag::OuterFrame | UiActivityTag::DockIndicator | UiActivityTag::ThicknessTarget);
+		// 只有进入休眠的末帧才能按实际内容收窗，持续刷新期间保持已提交的窗口。
 		const bool settleViewport = ShouldSettleBarWindowViewport(
 			state.surface.debug.sleepLatch.IsPending(), frame.bottomDockDragActive);
 		RECT candidateViewport{};
@@ -9984,10 +10177,22 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 				verticalDockOutsetDip + Inkeys::UI::Bar::BarBottomDockThresholdDip * captureScale,
 				viewportPadding);
 		}
+		else if (maintenance && geometrySettled && state.viewportController.Initialized()
+			&& !viewportTranslation.x && !viewportTranslation.y
+			&& Inkeys::UI::Bar::SameBarWindowRect(state.lastPresentedContentBounds, currentContentBounds))
+		{
+			// 纯回收只改变位图及 source，复用已经过任务栏保护的成功窗口。
+			candidateViewport = state.viewportController.Committed();
+		}
 		else
+		{
+			// 拖动捕获只使用原有安全范围，普通窗口在首帧纳入当前段的实际回弹峰值。
+			if (!settleViewport)
+				UnionBarWindowRect(predictedEnvelope, PanelAnimationBounds(state, frameZoom, false));
 			candidateViewport = state.viewportController.Resolve(
 				currentContentBounds, predictedEnvelope, layoutBounds,
 				viewportPadding, settleViewport, viewportTranslation).viewport;
+		}
 		const bool protectBottomEdge = !frame.bottomDockDragActive && !fixedReleaseGeometry && state.activeProtectBottomEdge
 			&& Inkeys::UI::Bar::SceneBottomDockInsetDip(state.barState.fold) <= 0.0;
 		candidateViewport = Inkeys::UI::Bar::ClipBarViewportForTaskbarEdge(
@@ -10038,6 +10243,10 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			state.animationClock.SuspendForIdle();
 			return BarRenderLoopStageResult::Idle;
 		}
+		Inkeys::Window::SurfacePresentationLease shrinkLease;
+		SIZE compactSize{};
+		bool eligible = false;
+		if (fixedSurfaceGeometry) retention.Cancel(owner_);
 		if (!fixedSurfaceGeometry)
 		{
 			RECT storageBounds = layoutBounds;
@@ -10059,11 +10268,26 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			const LONG paddedHeight = plannedHeight <= (numeric_limits<LONG>::max)() - viewportPadding * 2
 				? plannedHeight + viewportPadding * 2 : plannedHeight;
 			// 紧凑宽度不得低于本帧预约宽度，否则下一帧会重新扩宽并反复触发 capacityEpochChanged。
-			const SIZE compactSize{
+			compactSize = SIZE{
 				max(requestedWidth, static_cast<LONG>(ceil(requiredCapacity.size.cx * capacityZoomRatio))), paddedHeight };
-			const bool shrinkBacking = CanShrinkIdleBarBacking(state.capacitySize, compactSize,
-				!reserveAnimationEnvelope && !state.surface.debug.sleepLatch.IsPending()
-					&& !frame.bottomDockReleaseInputFlush);
+			eligible = CanShrinkIdleBarBacking({static_cast<LONG>(previousTargetSize.width),
+				static_cast<LONG>(previousTargetSize.height)}, compactSize, geometrySettled);
+			if (retention.due != UiNoDeadline && (!eligible || !retention.Matches(compactSize))) retention.Cancel(owner_);
+			const bool shrinkBacking = eligible && retention.Expired(frame.frameTime)
+				&& !hadFailureBackoff && !deviceGenerationChanged;
+			if (shrinkBacking && !present_)
+			{
+				// 回收需要重建真实目标。窗口正忙时保留原位图，下一帧再试，成功取得的租约沿用到提交。
+				shrinkLease = Inkeys::Window::GetService().TryAcquirePresentationLease(Inkeys::Window::WindowRole::Bar);
+				if (!shrinkLease)
+				{
+					state.presentationAlpha.CompleteAttempt(false);
+					state.surface.Retain();
+					state.presentDecision.RequireFullDirtyRetry();
+					state.barMedia.formatCache->Clean();
+					return BarRenderLoopStageResult::Continue;
+				}
+			}
 			const SIZE reservedSize{
 				shrinkBacking ? compactSize.cx : max(state.capacitySize.cx, compactSize.cx),
 				shrinkBacking ? compactSize.cy : plannedHeight > state.capacitySize.cy ? paddedHeight : state.capacitySize.cy };
@@ -10229,7 +10453,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		const auto frameDamage = state.surface.ResolvePresent({ businessDirty, candidateViewport,
 			mappingFullWindowReplacement, alphaAttempt.fullWindow, alphaOnlyDemand,
 			state.visualPanelsPrepared && state.visualPanelsAttempt.HasDamage(), debugModeEnabled });
-		const bool debugFinalIdleFrame = frameDamage.debugFinalIdleFrame;
+		const bool debugFinalIdleFrame = frameDamage.debugFinalIdleFrame || maintenance;
 		const bool registryOnlyNoDamage = frameDamage.registryOnlyNoDamage;
 		businessDirty = frameDamage.business;
 		RECT framePresent = frameDamage.present;
@@ -10342,7 +10566,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			// 3. 创建画刷
 			ID2D1SolidColorBrush* pBrush =
 				state.spec.GetFrameSolidColorBrush(barDeviceContext,
-					ResolveDebugFrameColor(state.surface.debug.sleepLatch.IsPending()), 1.0);
+					ResolveDebugFrameColor(debugFinalIdleFrame), 1.0);
 
 			RenderingAttribute::UnionRectInPlace(state.current, currentDebugTextBounds);
 
@@ -10373,7 +10597,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			}
 		}
 
-		if (debugModeEnabled) DrawBarDebugFrames(state, barDeviceContext, debugFrame, candidateViewport);
+		if (debugModeEnabled) DrawBarDebugFrames(state, barDeviceContext, debugFrame, candidateViewport, debugFinalIdleFrame);
 
 		// Windows 7 Platform Update 要求 GetDC 时 Clip/Layer 栈为空。
 		transaction.FinishDrawCommands();
@@ -10381,7 +10605,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			state.finiteCandidate = state.finiteObserver->FinalizeResources(state.finiteCandidate, state.finiteSvgProbe->FinishDrawing());
 		drawTimer.Stop();
 		UlwWindowSink window(owner_, state, frame, present_, presentDirty, candidateViewport,
-			candidateSource, protectBottomEdge, fixedReleaseGeometry, forceFullWindowReplacement, alphaAttempt.alpha);
+			candidateSource, protectBottomEdge, fixedReleaseGeometry, forceFullWindowReplacement, alphaAttempt.alpha, std::move(shrinkLease));
 		const auto submitted = window.Submit(transaction);
 		state.presentLog.Report("main-bar", submitted);
 		const auto getDcHr = submitted.getDc, releaseDcHr = submitted.releaseDc, endDrawHr = submitted.endDraw;
@@ -10515,8 +10739,17 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			owner_.candidateInstanceHits_.clip = candidateViewport;
 			// D2D/GDI/ULW 四阶段全部成功后，才推进业务与调试覆盖层快照。
 			// 跟踪器、本帧登记表候选与调试覆盖层范围在同一次受理里确认（UI3 表面帧管线）。
-			(void)state.surface.Accept(frameDamage.revision, { debugModeEnabled, currentDebugTextBounds,
-				currentDebugFrameBounds, candidateViewport });
+			bool finalCommitted = false;
+			const bool accepted = state.surface.Accept(frameDamage.revision, { debugModeEnabled, currentDebugTextBounds,
+				currentDebugFrameBounds, candidateViewport }, &finalCommitted);
+			// 首次成功收窗才开始保留期。失败重试沿用已有事务，不由 worker 修改资源。
+			if (accepted && eligible)
+			{
+				if (targetSizeChanged) retention.Cancel(owner_);
+				else if (finalCommitted
+					&& retention.Arm(compactSize, frame.frameTime))
+					Inkeys::UI::Bar::PublishBarCapacityDeadline(owner_, retention.due);
+			}
 			if (state.visualPanelsPrepared)
 			{
 				if (owner_.visualShadowObserver)
@@ -10898,6 +11131,7 @@ void BarRenderLoopCoordinator::Unregister() noexcept
 		Inkeys::UI::RenderPipeline::Client::Bar);
 	Inkeys::Fatal::ClearFailure(Inkeys::Fatal::FailureSlot::UiBar);
 	// 同步Unregister保证该render producer已静止；不在这里碰Interaction普通ledger。
+	if (state_) state_->retention.Cancel(owner_);
 	if (state_ && state_->finiteObserver) state_->finiteObserver->SealAfterRenderStopped();
 	Inkeys::Log::TryFormat(Inkeys::Log::Level::Info, Inkeys::Log::Module::Bar,
 		"{} frame target unbound: role=main-bar, kind=GDI-compatible", owner_.LogPrefix().data());
@@ -10928,11 +11162,13 @@ BarRenderLoopCoordinator::RenderFrame(
 	if (owner_.policy.workspaceTrim == Inkeys::UI::Bar::BarWorkspaceTrim::Workspace
 		&& Inkeys::UI::Bar::WhiteboardActive())
 	{
+		state.retention.Cancel(owner_);
 		state.animationClock.SuspendForIdle(context.frameTime);
 		return FrameResult::Idle;
 	}
 	if (state.barButtonSet.ConsumeLayoutReload())
 	{
+		state.retention.Cancel(owner_);
 		owner_.hoverHintSource.main.reset();
 		// 仅 More 的顺序改变时主栏尺寸可以不变，仍需提交新的内容。
 		state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
@@ -11410,7 +11646,8 @@ BarRenderLoopCoordinator::RenderFrame(
 		// 主栏、显示过渡、拖动与换边都不受影响；变宽量取自上一帧指示器布局。
 		double compactExtra = state.sizeMode == BarSizeMode::Compact
 			? max(0.0, owner_.statusIndicator.CompactExtraWidth()) : 0.0;
-		if (compactExtra > 0.000001)
+		// 指示器发布首帧就要知道向哪一侧预约。此时上一帧的实际加宽量仍可能为零。
+		if (state.sizeMode == BarSizeMode::Compact)
 		{
 			// 工作区内可用空间：主按钮外缘到工作区左右边界（DIP）。
 			const auto main = state.superellipseMap[BarUISetSuperellipseEnum::MainButton];
@@ -11593,6 +11830,18 @@ namespace Inkeys::UI::Bar
 		check(!CanShrinkIdleBarBacking({192, 128}, compact, true), "small common backing stays resident");
 		check(!CanShrinkIdleBarBacking(large, {2048, 96}, true), "growing geometry does not compact another axis");
 		check(CanShrinkIdleBarBacking(large, compact, true), "settled large historical backing is eligible");
+		check(!CanShrinkIdleBarBacking({1024, 512}, {1024, 256}, true), "exactly twice the area stays resident");
+		check(!CanShrinkIdleBarBacking({513, 512}, {513, 1}, true), "one pixel below the saving threshold stays resident");
+		check(CanShrinkIdleBarBacking({512, 513}, {512, 1}, true), "exactly one MiB saved is eligible");
+		BarCapacityRetention keep;
+		const UiWakeTime start{};
+		check(keep.Arm(compact, start), "successful settle arms once");
+		for (int ms : {304, 356, 1530, 4999})
+		{
+			const auto now = start + std::chrono::milliseconds(ms);
+			check(!keep.Arm(compact, now) && !keep.Expired(now), "same-size redraw preserves grace interval");
+		}
+		check(keep.Expired(start + std::chrono::seconds(5)) && !keep.Matches(large), "expiry requires matching geometry");
 		check(target.TargetBitmap() == largeBitmap, "eligibility checks do not mutate the live target");
 		check(SUCCEEDED(target.Ensure(epoch, compact.cx, compact.cy)), "production renderer rebuilds the compact target");
 		const auto size = target.PixelSize();
@@ -11630,6 +11879,7 @@ namespace Inkeys::UI::Bar
 		check(!target.TargetBitmap() && !target.DeviceContext(), "client target can fully retire");
 		Pipeline::Shutdown();
 		CoUninitialize();
+		if (RunBarPanelCapacityOffscreenTest() != 0) ++failures;
 		std::fprintf(stderr, "[BarIdleBacking] failures=%d resource_bytes_large=%llu resource_bytes_compact=%llu\n",
 			failures, static_cast<unsigned long long>(large.cx) * large.cy * 4,
 			static_cast<unsigned long long>(compact.cx) * compact.cy * 4);

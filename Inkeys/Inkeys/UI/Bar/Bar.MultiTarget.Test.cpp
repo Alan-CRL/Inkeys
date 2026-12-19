@@ -41,6 +41,9 @@ import Inkeys.Text.Font;
 import Inkeys.UI.UI3.PresentationProbe;
 import Inkeys.UI.StartupPlacement;
 import Inkeys.UI.Bar.BottomDock;
+import Inkeys.UI.Bar.EraserAttributeLayout;
+import Inkeys.UI.Bar.EraserAttributeMotion;
+import Inkeys.UI.Bar.RecallAttributeMotion;
 import Inkeys.UI.Bar.WindowGeometry;
 import Inkeys.UI.UI3.Interaction;
 
@@ -48,6 +51,9 @@ using namespace Inkeys::UI::UI3;
 
 namespace Inkeys::UI::Bar
 {
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	void SetStatusIndicatorTestTime(const std::chrono::steady_clock::time_point* time);
+#endif
 	const BarUISetClass* ExternalBarGraphForBenchmark(const BarUISetClass&) noexcept;
 
 	namespace
@@ -708,6 +714,557 @@ namespace Inkeys::UI::Bar
 						+ (left ? "left-" : "right-")
 						+ std::to_string(static_cast<unsigned>(scale * 100.0)))
 			{
+			}
+
+			bool RunPanelCapacity(const char* panel, bool compact)
+			{
+				using namespace std::chrono_literals;
+				caseName_ += std::string(compact ? "-compact-" : "-large-") + panel;
+				const bool geometry = std::string_view(panel) == "Geometry";
+				const bool more = std::string_view(panel) == "More";
+				const bool recall = std::string_view(panel) == "Recall";
+				const bool eraser = std::string_view(panel) == "Eraser";
+				const bool body = std::string_view(panel) == "Body";
+				if (!more && !recall && !eraser && !geometry && !body) return Fail("unknown panel");
+				const auto mode = compact ? BarSizeMode::Compact : BarSizeMode::Large;
+				auto& bar = DesktopBarInstance();
+				bar.barStyle.requestedSizeMode = static_cast<int>(mode);
+				if (!Initialize(scale_ == 1.25 ? 1 : 2)) return false;
+				const auto initial = bar.BottomDockPresentedSnapshot();
+				if (bar.AppliedSizeMode() != mode || !EqualRect(&initial.monitorBounds, &monitor_.bounds)
+					|| bar.PendingDisplaySnapshot().dpi != monitor_.effectiveDpiX)
+					return Fail("unexpected panel size mode or display");
+				if (eraser)
+				{
+					(void)ChangeStateModeToEraser();
+					bar.UpdateRendering(false);
+					if (!Settle()) return false;
+				}
+
+				// 先让启动动画的预约过期。之后逐帧观察真实位图，避免仅比较首末尺寸漏掉中途重建。
+				frameTime_ += 6s;
+				if (!Settle()) return false;
+				const auto baseline = bar.specTarget.PixelSize();
+				auto target = baseline;
+				unsigned grows = 0, shrinks = 0;
+				auto window = lastWindow_;
+				const auto generation = bar.specTarget.DeviceGeneration();
+				unsigned windowGrows = 0, windowShrinks = 0, fullPresents = 0;
+				bool segmentPresented = false, lateGrowth = false;
+				LONG firstHeight = 0;
+				Clock::time_point committed{};
+				const auto step = [&](const char* phase, unsigned frame, bool rejectMaintenance = false)
+				{
+					if (frame == 0) segmentPresented = false;
+					const auto prior = window.size;
+					const auto before = bar.BottomDockPresentedSnapshot().serial;
+					const auto failuresBefore = injectedPresentFailures_;
+					const auto now = frameTime_;
+					if (rejectMaintenance) failNextPresent_ = true;
+					if (!Step(phase, nullptr, frame, false)) return false;
+					const auto snapshot = bar.BottomDockPresentedSnapshot();
+					const bool accepted = snapshot.serial != before;
+					const auto size = bar.specTarget.PixelSize();
+					const bool injected = injectedPresentFailures_ != failuresBefore;
+					if ((!injected && lastResult_ == Pipeline::FrameResult::Retry) || accepted != presentedUlw_.has_value()
+						|| bar.specTarget.DeviceGeneration() != generation)
+						return Fail("panel frame failed to commit");
+					if (accepted)
+					{
+						window = *presentedUlw_;
+						committed = now;
+						if (window.fullReplacement) ++fullPresents;
+					}
+					const bool windowGrew = window.size.cx > prior.cx || window.size.cy > prior.cy;
+					const bool backingGrew = size.width > target.width || size.height > target.height;
+					if (windowGrew) ++windowGrows;
+					if (accepted && !segmentPresented) firstHeight = window.size.cy;
+					if (window.size.cx < prior.cx || window.size.cy < prior.cy) ++windowShrinks;
+					if (size.width != target.width || size.height != target.height)
+					{
+						// 仅维护拒收用例允许真实位图先缩小，成功窗口仍由上一次受理的提交决定。
+						if (rejectMaintenance)
+						{
+							if (!injected || !attemptedUlw_ || !attemptedUlw_->fullReplacement || backingGrew)
+								return Fail("maintenance did not reject a full replacement after shrinking");
+						}
+						else if (!accepted || !window.fullReplacement)
+							return Fail("target change without a full successful replacement");
+						if (backingGrew) ++grows;
+						if (size.width < target.width || size.height < target.height) ++shrinks;
+						target = size;
+					}
+					const auto shape = bar.geometryAttribute.PresentationSnapshot();
+					const auto eraserFrame = bar.eraserAttribute.PresentationSnapshot();
+					const auto recallFrame = bar.recallAttribute.PresentationSnapshot();
+					const auto motion = body && bar.barState.eraserAttribute ? bar.eraserAttribute.MotionBounds()
+						: geometry ? bar.geometryAttribute.MotionBounds()
+						: eraser ? bar.eraserAttribute.MotionBounds() : recall ? bar.recallAttribute.MotionBounds() : RECT{};
+					const auto reserve = body && bar.barState.eraserAttribute ? bar.eraserAttribute.CapacityBounds()
+						: geometry ? bar.geometryAttribute.CapacityBounds()
+						: eraser ? bar.eraserAttribute.CapacityBounds() : recall ? bar.recallAttribute.CapacityBounds() : RECT{};
+					samples_ << caseName_ << ',' << phase << ',' << frame << ','
+						<< std::chrono::duration_cast<std::chrono::milliseconds>(now - frameOrigin_).count()
+						<< ',' << snapshot.serial << ',' << accepted << ',' << snapshot.zoom
+						<< ',' << window.destination.x << ',' << window.destination.y
+						<< ',' << window.source.x << ',' << window.source.y
+						<< ',' << window.size.cx << ',' << window.size.cy
+						<< ',' << target.width << ',' << target.height << ',' << (accepted && window.fullReplacement)
+						<< ',' << grows << ',' << shrinks << ',' << windowGrows << ',' << windowShrinks
+						<< ',' << fullPresents << ',' << generation << ',' << snapshot.mainCenterScreenX << ',' << snapshot.mainCenterScreenY
+						<< ',' << (geometry ? bar.barState.geometryAttribute.load() : eraser ? bar.barState.eraserAttribute.load()
+							: recall ? bar.barState.recallAttribute.load() : bar.barState.moreExpanded.load())
+						<< ',' << (geometry ? shape.pose.scale : eraser ? eraserFrame.panelPose.scale
+							: recall ? recallFrame.panelPose.scale : bar.morePanel.Geometry())
+						<< ',' << shape.visible << ',' << shape.below << ',' << shape.opacity
+						<< ',' << shape.panel.left << ',' << shape.panel.top << ',' << shape.panel.right << ',' << shape.panel.bottom
+						<< ',' << shape.paletteVisible << ',' << shape.palette.left << ',' << shape.palette.top
+						<< ',' << shape.palette.right << ',' << shape.palette.bottom
+						<< ',' << motion.left << ',' << motion.top << ',' << motion.right << ',' << motion.bottom
+						<< ',' << reserve.left << ',' << reserve.top << ',' << reserve.right << ',' << reserve.bottom
+						<< ',' << injected << ',' << (attemptedUlw_ ? attemptedUlw_->size.cx : 0)
+						<< ',' << (attemptedUlw_ ? attemptedUlw_->size.cy : 0) << '\n';
+					// 每个真实目标只允许首个成功提交扩大窗口或位图。移动、空帧和拒收不计作增长。
+					if (segmentPresented && (windowGrew || backingGrew))
+					{
+						std::fprintf(stderr, "[BarPanelCapacity] phase=%s frame=%u windowGrew=%d backingGrew=%d\n",
+							phase, frame, windowGrew, backingGrew);
+						if (!body) return Fail("growth after first committed frame of fixed segment");
+						lateGrowth = true;
+					}
+					segmentPresented |= accepted;
+					return true;
+				};
+				if (body)
+				{
+					// 以业务目标为界。换向中的收拢、重新展开和落地回弹仍属于同一次操作。
+					const auto run = [&](const char* phase, unsigned frames = 0)
+					{
+						bar.UpdateRendering(false);
+						for (unsigned i = 0; i < (frames ? frames : 240u); ++i)
+						{
+							if (!step(phase, i)) return false;
+							if (!frames && i && lastResult_ == Pipeline::FrameResult::Idle) break;
+						}
+						if (!segmentPresented || (!frames && lastResult_ != Pipeline::FrameResult::Idle))
+							return Fail("body transition missing or did not settle");
+						return true;
+					};
+					const auto fold = [&](bool folded, const char* phase, unsigned frames = 0)
+					{
+						bar.barState.fold = folded;
+						if (folded) bar.ClearBottomDockCenterForFold();
+						else bar.RequestBottomDockCenterAfterExpand();
+						return run(phase, frames);
+					};
+					if (!fold(true, "Fold")) return false;
+					const auto foldedWidth = window.size.cx;
+					if (!fold(false, "Expand") || window.size.cx <= foldedWidth)
+						return Fail("main bar failed to expand");
+					if (!fold(true, "FoldPartial", 7) || !fold(false, "ExpandReverse", 6)
+						|| !fold(true, "FoldReverse") || !fold(false, "ExpandAgain")) return false;
+					// 让三秒自动停靠与渲染使用同一帧时钟，避免 WARP 耗时让换向随机撞上新的目标。
+					struct ResetTime { ~ResetTime() { SetStatusIndicatorTestTime(nullptr); } } resetTime;
+					SetStatusIndicatorTestTime(&frameTime_);
+					StatusIndicatorSpec indicator;
+					indicator.key = 0xDA00000000000043ULL;
+					indicator.text = L"状态切换";
+					PublishStatusIndicator(indicator);
+					if (!run("StatusShow") || IsBarWindowRectEmpty(bar.statusIndicator.Bounds()))
+						return Fail("indicator did not appear");
+					const auto move = [&](bool right, bool below, const char* phase)
+					{
+						Access::MoveFloating(bar, right, below);
+						if (!run(phase)) return false;
+						return (bar.barState.widgetPosition.mainBar == right && bar.barState.widgetPosition.primaryBar == below)
+							|| Fail("direction change did not reach the requested side");
+					};
+					if (!move(left_, true, "TurnWithStatus")) return false;
+					frameTime_ += 3s;
+					if (!run("StatusDock") || !move(!left_, false, "TurnDocked")) return false;
+					RetireStatusIndicator(indicator.key);
+					if (!run("StatusHide") || !IsBarWindowRectEmpty(bar.statusIndicator.Bounds()))
+						return Fail("indicator did not retire");
+					PublishStatusIndicator(indicator);
+					if (!run("StatusAgain")) return false;
+					frameTime_ += 3s;
+					if (!move(left_, true, "TurnAndDock")) return false;
+					RetireStatusIndicator(indicator.key);
+					if (!run("RetireDocked") || !move(!left_, false, "TurnBack")) return false;
+					bar.barState.drawAttribute = true;
+					if (!run("DrawOpen") || !move(!left_, true, "DrawFlip")) return false;
+					bar.barState.drawAttributeBar.penTypeMenuAnchorMode = static_cast<int>(GetStateModeSnapshot().Pen.ModeSelect);
+					bar.barState.drawAttributeBar.penTypeMenuOpen = true;
+					if (!run("PenMenu") || !bar.barState.drawAttributeBar.penTypeMenuOpen)
+						return Fail("pen menu did not open");
+					bar.barState.drawAttributeBar.penTypeMenuOpen = false;
+					if (!run("PenMenuClose")) return false;
+					bar.barState.drawAttributeBar.colorPickerOpen = true;
+					if (!run("PickerOpen") || !move(!left_, false, "PickerFlip")) return false;
+					bar.barState.drawAttributeBar.colorPickerOpen = false;
+					bar.barState.drawAttribute = false;
+					if (!run("DrawClose")) return false;
+					bar.barState.moreExpanded = true;
+					if (!run("MoreOpen") || !move(!left_, true, "MoreFlip")) return false;
+					const auto beforeTurn = target.width;
+					if (!move(left_, true, "MoreTurn")) return false;
+					if (target.width > beforeTurn) return Fail("More turn exceeded existing backing width");
+					bar.barState.moreExpanded = false;
+					if (!run("MoreClose")) return false;
+					(void)ChangeStateModeToEraser();
+					if (!run("SelectEraser")) return false;
+					bar.barState.eraserAttribute = bar.barState.eraserSensitivityOpen = true;
+					if (!run("EraserOpen") || !move(left_, false, "EraserFlip")
+						|| !move(!left_, false, "EraserTurn")) return false;
+					bar.barState.eraserAttribute = bar.barState.eraserSensitivityOpen = false;
+					if (!run("EraserClose")) return false;
+					(void)ChangeStateModeToShape();
+					if (!run("SelectShape")) return false;
+					bar.barState.geometryAttribute = true;
+					if (!run("ShapeOpen") || !move(!left_, true, "ShapeFlip")
+						|| !move(left_, true, "ShapeTurn")) return false;
+					bar.barState.geometryAttribute = false;
+					if (!run("ShapeClose")) return false;
+					std::fprintf(stderr,"[BarPanelCapacity] case=%s grows=%u shrinks=%u lateGrowth=%d\n",
+						caseName_.c_str(), grows, shrinks, lateGrowth);
+					return !lateGrowth || Fail("growth after first committed frame of fixed segment");
+				}
+				// 图形走已呈现命中和生产按钮回调。按帧时钟还原上一次有效切换距今多久，
+				// 避免 WARP 实际耗时改变双击合并结果，也不向下一组夹具遗留合并状态。
+				Clock::time_point lastToggle{};
+				const auto clickGeometry = [&]()
+				{
+					const auto* button = bar.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Geometry)];
+					if (!button) return Fail("geometry button missing");
+					const double zoom = bar.BottomDockPresentedSnapshot().zoom;
+					const auto& box = button->button;
+					const auto bounds = bar.BottomDockBodyVisualBounds({
+						static_cast<LONG>(std::lround(box.inhX * zoom)), static_cast<LONG>(std::lround(box.inhY * zoom)),
+						static_cast<LONG>(std::lround((box.inhX + box.w.val) * zoom)),
+						static_cast<LONG>(std::lround((box.inhY + box.h.val) * zoom)) });
+					const auto hit = HitPresentedLayoutButtonForTest({
+						(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2 });
+					if (hit.get() != button) return Fail("geometry button center missed presented layout");
+					const bool wasOpen = bar.barState.geometryAttribute;
+					auto& toggles = Access::Toggles(bar);
+					const auto saved = std::exchange(toggles, BarToggleClickCoalescer{});
+					if (lastToggle != Clock::time_point{})
+						(void)toggles.TryBegin(BarToggleChannel::GeometryAttribute, Clock::now() - (frameTime_ - lastToggle));
+					const bool dispatched = bar.DispatchButtonAction(*hit);
+					toggles = saved;
+					if (!dispatched || GetStateModeSnapshot().StateModeSelect != StateModeSelectEnum::IdtShape)
+						return Fail("geometry button did not select shape tool");
+					if (bar.barState.geometryAttribute != wasOpen) lastToggle = frameTime_;
+					bar.UpdateRendering(true);
+					return true;
+				};
+				if (geometry)
+				{
+					const auto select = frameTime_;
+					if (!clickGeometry()) return false;
+					for (unsigned i = 0; frameTime_ < select + 221ms; ++i)
+					{
+						if (!step("SelectGeometry", i)) return false;
+						if (bar.barState.geometryAttribute || bar.geometryAttribute.PresentationSnapshot().visible
+							|| !IsBarWindowRectEmpty(bar.geometryAttribute.CapacityBounds()) || grows || shrinks)
+							return Fail("tool selection reserved hidden geometry panel");
+					}
+					frameTime_ = select + 221ms;
+				}
+				const auto transition = [&](const char* phase, bool open, bool menu)
+				{
+					const auto previous = committed;
+					if (recall)
+					{
+						// 无画布历史时只注入已受理的撤回事件，避免真实命令和墙钟自动关窗干扰帧时间。
+						std::scoped_lock lock(bar.recallChromeMutex);
+						bar.recallChrome = ApplyRecallChromeEvent(bar.recallChrome,
+							open ? RecallChromeEvent::UndoClick : RecallChromeEvent::IdleElapsed);
+					}
+					else if (eraser)
+					{
+						bar.barState.eraserAttribute = open;
+						bar.barState.eraserSensitivityOpen = menu;
+					}
+					else if (geometry)
+					{
+						if (!clickGeometry() || bar.barState.geometryAttribute != open)
+							return Fail("geometry toggle did not change the target");
+					}
+					else bar.barState.moreExpanded = open;
+					if (!geometry) bar.UpdateRendering(false);
+					for (unsigned i = 0; i < 180; ++i)
+					{
+						if (!step(phase, i)) return false;
+						if (i == 0 && geometry && open && (IsBarWindowRectEmpty(bar.geometryAttribute.MotionBounds())
+							|| IsBarWindowRectEmpty(bar.geometryAttribute.CapacityBounds())))
+							return Fail("first geometry frame omitted the opening motion");
+						if (i == 0 || lastResult_ != Pipeline::FrameResult::Idle) continue;
+						const auto eraserFrame = bar.eraserAttribute.PresentationSnapshot();
+						const bool visible = eraser ? eraserFrame.panelVisible
+							: recall ? bar.recallAttribute.PresentationSnapshot().panelVisible
+							: geometry ? bar.geometryAttribute.PresentationSnapshot().visible
+							: bar.shapeMap[BarUISetShapeEnum::MorePanel]->pct.val > .01;
+						if (previous == committed || visible != open || (eraser && eraserFrame.menuVisible != menu))
+							return Fail("requested panel state was not presented");
+						if (geometry && (!IsBarWindowRectEmpty(bar.geometryAttribute.MotionBounds())
+							|| !IsBarWindowRectEmpty(bar.geometryAttribute.CapacityBounds())))
+							return Fail("settled geometry retained motion bounds");
+						return true;
+					}
+					return Fail("panel animation did not settle");
+				};
+				const auto initialWindowGrows = windowGrows;
+				if (!transition("Open", true, false)) return false;
+				if (windowGrows != initialWindowGrows + 1) return Fail("cold open did not expand window once");
+				const unsigned parentGrows = grows;
+				if (eraser && !transition("Menu", true, true)) return false;
+				const auto peak = target;
+				const auto expandedHeight = window.size.cy;
+				const unsigned coldGrows = grows;
+				if (parentGrows > 1 || coldGrows - parentGrows > 1 || shrinks)
+					return Fail("repeated target changes within a fixed opening segment");
+				if (!transition("Close", false, false)) return false;
+				const auto closed = window.size;
+				if (closed.cy >= expandedHeight) return Fail("closing panel did not reduce the viewport");
+
+				// 以最后成功收窗帧计时，保留上次的旧期限，验证再次开合后它不会提前回收。
+				Clock::time_point firstClose{};
+				// 4K 更多面板连续开合十轮，覆盖多个已失效的回收期限。
+				const unsigned repeats = !compact && more && scale_ == 2.0 ? 9 : 1;
+				for (unsigned cycle = 0; cycle < repeats; ++cycle)
+				{
+					firstClose = committed;
+					// 最后一轮在旧期限恰好到达时重开，业务几何应优先于回收。
+					frameTime_ = firstClose + (cycle == 8 ? 5000ms : recall ? 1530ms : eraser ? 356ms : 304ms);
+					const auto beforeReopen = windowGrows;
+					if (!transition("Reopen", true, false)) return false;
+					if (windowGrows != beforeReopen + 1) return Fail("warm open did not expand window once");
+					if ((eraser && !transition("ReopenMenu", true, true))
+						|| !transition("Reclose", false, false)) return false;
+					if (grows != coldGrows || shrinks) return Fail("repeated opening changed capacity");
+				}
+				const auto lastClose = committed;
+				if (repeats == 1)
+				{
+					frameTime_ = firstClose + 5s;
+					if (!step("StaleDeadline", 0)) return false;
+				}
+				else
+				{
+					// 同尺寸刷新必须真实提交，且不能滚动延长首次成功收窗的保留期。
+					for (unsigned i = 1; i < 50; ++i)
+					{
+						frameTime_ = lastClose + i * 100ms;
+						bar.frameSignals.renderOnceFlag.store(true);
+						if (!step("Refresh", i) || !presentedUlw_) return Fail("missing same-size refresh");
+					}
+				}
+				frameTime_ = lastClose + 4999ms;
+				if (!step("BeforeDeadline", 0)) return false;
+				if (grows != coldGrows || shrinks) return Fail("warm cycle did not reuse the backing");
+
+				// 真实主栏交互泵先消费渲染端发布的期限，再用同一时刻驱动离屏提交。
+				frameTime_ = lastClose + 5s;
+				if (!compact && !PumpBarCapacityDeadlineForTest(bar, frameTime_))
+					return Fail("worker missed the published capacity deadline");
+				if (!step("Deadline", 0)) return false;
+				std::fprintf(stderr,
+					"[BarPanelCapacity] case=%s initial=%ux%u peak=%ux%u closedWindow=%ldx%ld final=%ux%u grows=%u shrinks=%u\n",
+					caseName_.c_str(), baseline.width, baseline.height, peak.width, peak.height,
+					closed.cx, closed.cy, target.width, target.height, grows, shrinks);
+				// 启动基线可能含取整或动画余量。按基线已达门槛则必须回收，实际回收也要满足收益条件。
+				const auto worthwhile = [&](D2D1_SIZE_U size)
+				{
+					const auto large = static_cast<std::uint64_t>(peak.width) * peak.height;
+					const auto capacityPixelCount = static_cast<std::uint64_t>(size.width) * size.height;
+					return large > capacityPixelCount * 2 && large - capacityPixelCount >= 262144;
+				};
+				const bool requireShrink = !compact || worthwhile(baseline);
+				if (!coldGrows || grows != coldGrows || (requireShrink && shrinks != 1)
+					|| (shrinks && !worthwhile(target))
+					|| window.size.cx != closed.cx || window.size.cy != closed.cy)
+					return Fail("unexpected delayed shrink or closed viewport");
+				frameTime_ = lastClose + 5001ms;
+				if (!step("AfterDeadline", 0)) return false;
+				if (presentedUlw_ || lastResult_ != Pipeline::FrameResult::Idle)
+					return Fail("capacity maintenance did not return to idle");
+				if (geometry && !compact && scale_ == 1.25)
+				{
+					// 160–220 ms 的手测节奏中，合并掉的点击仍属于原段。按真实目标改向重置段号。
+					if (!clickGeometry() || !bar.barState.geometryAttribute) return Fail("rapid open failed");
+					unsigned frame = 0, changes = 0;
+					double peakScale = 0;
+					for (const auto interval : { 160ms, 176ms, 208ms, 192ms, 220ms, 160ms, 192ms, 176ms })
+					{
+						const auto next = frameTime_ + interval;
+						while (frameTime_ < next)
+						{
+							if (!step("RapidGeometry", frame++)) return false;
+							const auto shape = bar.geometryAttribute.PresentationSnapshot();
+							if (shape.visible) peakScale = (std::max)(peakScale, shape.pose.scale);
+						}
+						frameTime_ = next;
+						const bool wasOpen = bar.barState.geometryAttribute;
+						if (!clickGeometry()) return false;
+						if (bar.barState.geometryAttribute != wasOpen) { ++changes; frame = 0; }
+					}
+					if (changes != 4 || !bar.barState.geometryAttribute || peakScale <= 1.0)
+						return Fail("rapid geometry input did not exercise coalescing and reversal");
+					for (unsigned i = 0; i < 180; ++i)
+					{
+						if (!step("RapidSettle", frame++)) return false;
+						if (lastResult_ == Pipeline::FrameResult::Idle) break;
+					}
+					const auto shape = bar.geometryAttribute.PresentationSnapshot();
+					if (lastResult_ != Pipeline::FrameResult::Idle || !shape.visible || !shape.acceptsInput || shape.paletteVisible)
+						return Fail("geometry panel not ready for palette input");
+					const auto swatch = shape.items[GeometryColorButton];
+					ExMessage message{};
+					message.x = static_cast<short>(std::lround(EraserRectCenterX(swatch) * shape.zoom));
+					message.y = static_cast<short>(std::lround(EraserRectCenterY(swatch) * shape.zoom));
+					bool accepted = false;
+					for (const auto type : { WM_LBUTTONDOWN, WM_LBUTTONUP })
+					{
+						message.message = static_cast<USHORT>(type);
+						message.lbutton = type == WM_LBUTTONDOWN;
+						if (!bar.geometryAttribute.Pointer(bar, message, false, false, &accepted))
+							return Fail("palette trigger missed presented geometry");
+					}
+					if (!accepted) return Fail("palette trigger rejected");
+					for (unsigned i = 0; i < 180; ++i)
+					{
+						if (!step("Palette", i)) return false;
+						if (i == 0 && (IsBarWindowRectEmpty(bar.geometryAttribute.MotionBounds())
+							|| IsBarWindowRectEmpty(bar.geometryAttribute.CapacityBounds())))
+							return Fail("first palette frame omitted the opening motion");
+						if (lastResult_ == Pipeline::FrameResult::Idle) break;
+					}
+					const auto palette = bar.geometryAttribute.PresentationSnapshot();
+					if (lastResult_ != Pipeline::FrameResult::Idle || !palette.paletteVisible || !palette.hits[GeometrySwatchBegin].enabled
+						|| !IsBarWindowRectEmpty(bar.geometryAttribute.CapacityBounds()))
+						return Fail("geometry palette did not settle");
+					if (!transition("CloseWithPalette", false, false)
+						|| bar.geometryAttribute.PresentationSnapshot().paletteVisible)
+						return Fail("closing geometry left the palette visible");
+				}
+				if (repeats > 1)
+				{
+					// 开场只预约本段的回弹，峰值处实际反向才扩大窗口，位图已经包含一次反向余量。
+					bar.barState.moreExpanded = true;
+					bar.UpdateRendering(false);
+					double peakProgress = 0;
+					for (unsigned i = 0; i < 60; ++i)
+					{
+						if (!step("ReverseOpen", i)) return false;
+						const auto progress = bar.morePanel.Geometry();
+						if (progress < peakProgress) break;
+						peakProgress = progress;
+					}
+					const auto openPeak = window.size.cy;
+					if (peakProgress <= 1 || !transition("ReverseClose", false, false)
+						|| firstHeight <= openPeak || grows != coldGrows + 1
+						|| !transition("BusyOpen", true, false)) return Fail("missing More reversal at overshoot");
+					bar.barState.moreExpanded = false;
+					bar.UpdateRendering(false);
+					const auto start = frameTime_;
+					const auto beforeBusy = windowShrinks;
+					for (unsigned i = 0; i <= 65; ++i)
+					{
+						frameTime_ = start + i * 100ms;
+						bar.frameSignals.renderOnceFlag.store(true);
+						if (!step("BusyClose", i) || !presentedUlw_) return Fail("missing busy close frame");
+						if (windowShrinks != beforeBusy || window.size.cy < expandedHeight || shrinks != 1
+							|| grows != coldGrows + 1 || PumpBarCapacityDeadlineForTest(bar, committed))
+							return Fail("continuous redraw settled window or reclaimed backing before idle");
+					}
+					// 拒收首次休眠末帧，成功快照与回收期限都必须等完整重试后才能推进。
+					failNextPresent_ = true;
+					if (!step("BusyReject", 0) || failNextPresent_ || !attemptedUlw_ || presentedUlw_
+						|| attemptedUlw_->size.cy != closed.cy || observedFailureSerialHolds_ != 1
+						|| PumpBarCapacityDeadlineForTest(bar, frameTime_ + 5s))
+						return Fail("rejected final frame advanced busy close");
+					Clock::time_point settled{};
+					for (unsigned i = 0; i < 180; ++i)
+					{
+						if (!step("BusySettle", i)) return false;
+						if (settled == Clock::time_point{} && windowShrinks != beforeBusy) settled = committed;
+						if (windowShrinks != beforeBusy && lastResult_ == Pipeline::FrameResult::Idle) break;
+					}
+					if (windowShrinks != beforeBusy + 1 || window.size.cy != closed.cy || window.size.cx != closed.cx
+						|| shrinks != 1 || verifyFullReplacementRetry_ || lastResult_ != Pipeline::FrameResult::Idle)
+						return Fail("busy close did not settle once on idle retry");
+					frameTime_ = settled + 4999ms;
+					if (PumpBarCapacityDeadlineForTest(bar, frameTime_) || !step("BusyBeforeDeadline", 0)
+						|| shrinks != 1 || presentedUlw_) return Fail("busy close deadline started before acceptance");
+					frameTime_ = settled + 5s;
+					if (!PumpBarCapacityDeadlineForTest(bar, frameTime_) || !step("BusyDeadline", 0)
+						|| shrinks != 2 || grows != coldGrows + 1 || windowShrinks != beforeBusy + 1
+						|| window.size.cx != closed.cx || window.size.cy != closed.cy)
+						return Fail("busy close did not reclaim only the backing after five seconds");
+					frameTime_ = settled + 5001ms;
+					if (!step("BusyAfterDeadline", 0) || presentedUlw_ || lastResult_ != Pipeline::FrameResult::Idle)
+						return Fail("busy close maintenance did not return to idle");
+
+					// 另开合一次，在到期维护已切换位图后拒收，复用上轮正常回收的实际尺寸作对照。
+					const auto compactTarget = target;
+					if (!transition("MaintenanceOpen", true, false) || !transition("MaintenanceClose", false, false))
+						return false;
+					const auto priorWindow = window;
+					const auto priorShrinks = shrinks;
+					const auto priorSnapshot = bar.BottomDockPresentedSnapshot();
+					const auto* draw = bar.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+					if (!draw || target.height <= compactTarget.height || window.size.cx != closed.cx || window.size.cy != closed.cy)
+						return Fail("maintenance rejection needs a closed window with retained backing");
+					const double hitX = draw->button.inhX + draw->button.w.val / 2.0;
+					const double hitY = draw->button.inhY + draw->button.h.val / 2.0;
+					if (!bar.HitTestPresentedButton(*draw, hitX, hitY)) return Fail("missing pre-maintenance hit");
+					const auto sameWindow = [&](const WorkspaceCenteringUlw& sample)
+					{
+						return sample.destination.x == priorWindow.destination.x && sample.destination.y == priorWindow.destination.y
+							&& sample.size.cx == priorWindow.size.cx && sample.size.cy == priorWindow.size.cy;
+					};
+					frameTime_ = committed + 5s;
+					if (!PumpBarCapacityDeadlineForTest(bar, frameTime_) || !step("MaintenanceReject", 0, true)
+						|| failNextPresent_ || !attemptedUlw_ || presentedUlw_ || lastResult_ != Pipeline::FrameResult::Retry
+						|| !verifyFullReplacementRetry_ || bar.BottomDockPresentedSnapshot().serial != priorSnapshot.serial)
+						return Fail("rejected maintenance advanced the successful snapshot or skipped retry");
+					if (target.width != compactTarget.width || target.height != compactTarget.height || shrinks != priorShrinks + 1)
+						return Fail("rejected maintenance did not retain the new compact backing");
+					if (!sameWindow(*attemptedUlw_) || !bar.HitTestPresentedButton(*draw, hitX, hitY))
+						return Fail("rejected maintenance moved or resized the window or lost the hit");
+					const auto retrySource = attemptedUlw_->source;
+					if (!step("MaintenanceRetry", 0) || !presentedUlw_ || !window.fullReplacement
+						|| verifyFullReplacementRetry_ || bar.BottomDockPresentedSnapshot().serial <= priorSnapshot.serial)
+						return Fail("maintenance retry did not commit a full replacement");
+					if (target.width != compactTarget.width || target.height != compactTarget.height || shrinks != priorShrinks + 1
+						|| window.source.x != retrySource.x || window.source.y != retrySource.y)
+						return Fail("maintenance retry changed the compact backing or source");
+					if (!sameWindow(window) || !bar.HitTestPresentedButton(*draw, hitX, hitY))
+						return Fail("maintenance retry moved or resized the window or lost the hit");
+					// 全脏恢复会重新武装休眠末帧。该帧可以提交，但不能再次换图、调整窗口或启动回收。
+					if (!step("MaintenanceSettle", 0) || !sameWindow(window) || target.width != compactTarget.width
+						|| target.height != compactTarget.height || shrinks != priorShrinks + 1
+						|| PumpBarCapacityDeadlineForTest(bar, frameTime_ + 5s))
+						return Fail("maintenance recovery changed the surface or armed another deadline");
+					if (!step("MaintenanceIdle", 0) || attemptedUlw_ || lastResult_ != Pipeline::FrameResult::Idle)
+						return Fail("maintenance retry did not return to idle");
+				}
+				if (repeats > 1 || (compact && more))
+				{
+					StatusIndicatorSpec indicator;
+					indicator.key = 0xDA00000000000042ULL;
+					indicator.text = L"状态";
+					const auto before = grows;
+					PublishStatusIndicator(indicator);
+					for (unsigned i = 0; i < 60; ++i)
+						if (!step("Indicator", i)) return false;
+					if (!StatusIndicatorCount() || IsBarWindowRectEmpty(bar.statusIndicator.Bounds())
+						|| grows > before + 1) return Fail("indicator missing or repeated growth");
+					RetireStatusIndicator(indicator.key);
+					if (!Settle()) return false;
+				}
+				return true;
 			}
 
 			int Run()
@@ -1595,6 +2152,23 @@ namespace Inkeys::UI::Bar
 		private:
 			struct Access : BarUISetClass
 			{
+				static void MoveFloating(BarUISetClass& bar, bool right, bool below)
+				{
+					// 从松手吸收入口移动主按钮，让生产位置策略判定左右与上下方向。
+					(bar.*&Access::BeginBottomDockTransition)();
+					(bar.*&Access::bottomDockMode) = BarBottomDockMode::Floating;
+					(bar.*&Access::bottomDockCenterMode) = BarBottomDockCenterMode::Free;
+					(void)(bar.*&Access::FinishBottomDockTransition)(true);
+					const auto root = bar.superellipseMap[BarUISetSuperellipseEnum::MainButton];
+					(bar.*&Access::directWindowDragTranslationX) = static_cast<LONG>(std::lround(
+						(right ? 0.12 : 0.88) * bar.barWindow.w - root->x.val * bar.barStyle.zoom));
+					(bar.*&Access::directWindowDragTranslationY) = static_cast<LONG>(std::lround(
+						(below ? 0.32 : 0.64) * bar.barWindow.h - root->y.val * bar.barStyle.zoom));
+				}
+				static BarToggleClickCoalescer& Toggles(BarUISetClass& bar)
+				{
+					return bar.*&Access::toggleClickCoalescer;
+				}
 				static WorkspaceReleaseWindow ReleaseWindow(BarUISetClass& bar)
 				{
 					std::lock_guard lock(bar.*&Access::directWindowDragMutex);
@@ -1797,7 +2371,7 @@ namespace Inkeys::UI::Bar
 				return true;
 			}
 
-			bool Initialize()
+			bool Initialize(LONG screenFactor = 0)
 			{
 				owner_ = &DesktopBarInstance();
 				workspaceScope_.reset();
@@ -1807,17 +2381,18 @@ namespace Inkeys::UI::Bar
 				PublishPptSession(1, false, nullptr);
 				UpdateSceneMonitor(nullptr);
 				const auto actualDisplay = Inkeys::Display::GetSnapshot();
-				const bool syntheticDisplay = !actualDisplay || !actualDisplay->Primary();
+				const bool syntheticDisplay = screenFactor || !actualDisplay || !actualDisplay->Primary();
 				if (!syntheticDisplay) monitor_ = *actualDisplay->Primary();
 				else
 				{
 					// 无显示服务的严格无窗口环境使用确定的单屏；场景查询不到快照时不会覆盖它。
 					const LONG left = negativeOrigin_ ? -1920 : 0;
 					const LONG top = negativeOrigin_ ? -240 : 0;
-					monitor_.bounds = { left, top, left + 1920, top + 1080 };
-					monitor_.workArea = { left, top, left + 1920, top + 1040 };
-					monitor_.pixelWidth = 1920;
-					monitor_.pixelHeight = 1080;
+					const LONG factor = screenFactor ? screenFactor : 1;
+					monitor_.bounds = { left, top, left + 1920 * factor, top + 1080 * factor };
+					monitor_.workArea = { left, top, monitor_.bounds.right, top + 1040 * factor };
+					monitor_.pixelWidth = 1920 * factor;
+					monitor_.pixelHeight = 1080 * factor;
 					monitor_.effectiveDpiX = monitor_.effectiveDpiY = static_cast<UINT>(
 						std::lround(USER_DEFAULT_SCREEN_DPI * scale_));
 					monitor_.primary = monitor_.fallback = true;
@@ -1904,6 +2479,7 @@ namespace Inkeys::UI::Bar
 							if (!SaveTransitionPixels(path / (caseName_ + "-" + pixelPhase_ + "-" + std::to_string(pixelFrame_) + ".bgra"), info))
 								++rejectedMappingAttempts_;
 						}
+						lastWindow_ = sample;
 						presentedUlw_ = sample;
 						return TRUE;
 					});
@@ -2531,6 +3107,7 @@ namespace Inkeys::UI::Bar
 			std::optional<Inkeys::Testing::WorkspaceSceneScope> workspaceScope_;
 			Inkeys::Display::MonitorInfo monitor_{};
 			std::function<Pipeline::FrameResult(const Pipeline::FrameContext&)> mainFrame_;
+			WorkspaceCenteringUlw lastWindow_{};
 			std::optional<WorkspaceCenteringUlw> presentedUlw_, attemptedUlw_;
 			Clock::time_point frameTime_{};
 			Clock::time_point frameOrigin_{};
@@ -2557,7 +3134,7 @@ namespace Inkeys::UI::Bar
 		};
 	}
 
-	static int RunUi3GeometryTests(bool bottomDock)
+	static int RunUi3GeometryTests(bool bottomDock, bool panelCapacity = false)
 	{
 		SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 		_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
@@ -2570,14 +3147,18 @@ namespace Inkeys::UI::Bar
 		const std::array<UINT, 8> fonts{ IDR_TTF1, IDR_TTF7, IDR_TTF3, IDR_TTF8, IDR_NOTO_JP_REGULAR, IDR_NOTO_JP_BOLD, IDR_NOTO_KR_REGULAR, IDR_NOTO_KR_BOLD };
 		const HRESULT fontResult = Pipeline::InitializeFontCollection(
 			IdtFontFileLoader::GetLoader(), IdtFontCollectionLoader::GetLoader(), fonts);
-		const std::filesystem::path directory = bottomDock
+		const std::filesystem::path directory = panelCapacity ? L"TestResults/ui3-panel-capacity" : bottomDock
 			? L"TestResults/ui3-bottom-dock" : L"TestResults/ui3-workspace-centering";
 		std::filesystem::create_directories(directory);
 		const auto originalGlobalPath = globalPath;
 		globalPath = (std::filesystem::absolute(directory) / L"runtime-config").wstring() + L"\\";
 		std::filesystem::create_directories(std::filesystem::path(globalPath) / L"Inkeys/Config");
 		std::ofstream samples(directory / L"samples.csv");
-		if (bottomDock) samples << "case,phase,serial,transition_serial,successful,mode,center_mode,elastic,top,bottom,height_error,pointer_x,pointer_y,direct_x,direct_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,dest_x,dest_y,dirty_left,dirty_top,dirty_right,dirty_bottom,present_attempted,dock_phase,center_phase,frame_time_ms,main_bar_width,animations_enabled,grab_ratio,expected_top,top_error,transition_top_error,transition_bottom_error\n";
+		if (panelCapacity) samples << "case,phase,frame,time_ms,serial,accepted,zoom,dest_x,dest_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,grows,shrinks,"
+			"window_grows,window_shrinks,full_presents,generation,main_x,main_y,open,panel_scale_or_progress,"
+			"shape_visible,below,opacity,panel_left,panel_top,panel_right,panel_bottom,palette_visible,palette_left,palette_top,palette_right,palette_bottom,"
+			"motion_left,motion_top,motion_right,motion_bottom,reserve_left,reserve_top,reserve_right,reserve_bottom,injected_failure,attempt_w,attempt_h\n";
+		else if (bottomDock) samples << "case,phase,serial,transition_serial,successful,mode,center_mode,elastic,top,bottom,height_error,pointer_x,pointer_y,direct_x,direct_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,dest_x,dest_y,dirty_left,dirty_top,dirty_right,dirty_bottom,present_attempted,dock_phase,center_phase,frame_time_ms,main_bar_width,animations_enabled,grab_ratio,expected_top,top_error,transition_top_error,transition_bottom_error\n";
 		else samples << "case,phase,phase_frame,attempt,frame_time_ms,animation_dt_s,presented_serial,transition_serial,display_serial,mode,center_mode,center_phase,center_error_px,visual_center_px,expected_center_px,main_center_x,main_center_y,main_button_x,main_bar_x,main_bar_width,zoom,direct_x,direct_y,dest_x,dest_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,dirty_left,dirty_top,dirty_right,dirty_bottom\n";
 		UiAnimationEnabled = true;
 		UiAnimationSpeedRate = 1.0;
@@ -2593,7 +3174,28 @@ namespace Inkeys::UI::Bar
 			failures += fixture.RunFoldedClickRelease();
 			UiAnimationEnabled = true;
 		}
-		if (!failures)
+		if (panelCapacity && !failures)
+		{
+			for (const bool compact : { false, true })
+			{
+				WorkspaceCenteringFixture fixture(2.0, compact, presetsInitialized, samples);
+				if (!fixture.RunPanelCapacity("Body", compact)) ++failures;
+			}
+			for (const double scale : { 1.25, 1.5, 2.0 })
+			{
+				for (const char* panel : { "More", "Recall", "Eraser", "Geometry" })
+				{
+					WorkspaceCenteringFixture fixture(scale, false, presetsInitialized, samples);
+					if (!fixture.RunPanelCapacity(panel, false)) ++failures;
+				}
+			}
+			for (const char* panel : { "More", "Geometry" })
+			{
+				WorkspaceCenteringFixture compact(2.0, false, presetsInitialized, samples);
+				if (!compact.RunPanelCapacity(panel, true)) ++failures;
+			}
+		}
+		else if (!failures)
 			for (const double scale : { 1.0, 1.5 })
 				for (const bool left : { false, true })
 				{
@@ -2608,7 +3210,7 @@ namespace Inkeys::UI::Bar
 					}
 					else failures += fixture.Run();
 				}
-		if (!failures)
+		if (!panelCapacity && !failures)
 			for (const bool left : { false, true })
 			{
 				WorkspaceCenteringFixture fixture(1.0, left, presetsInitialized, samples, true);
@@ -2637,6 +3239,7 @@ namespace Inkeys::UI::Bar
 			failures, failures ? "FAIL" : "PASS");
 		return failures ? 1 : 0;
 	}
+	int RunBarPanelCapacityOffscreenTest() { return RunUi3GeometryTests(false, true); }
 	int RunUi3WorkspaceCenteringTest()
 	{
 		// 性能模式仍复用生产协调器与现有离屏入口；不创建产品窗口。

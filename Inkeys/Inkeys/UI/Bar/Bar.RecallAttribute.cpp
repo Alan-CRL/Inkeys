@@ -12,6 +12,7 @@
 module Inkeys.UI.Bar;
 import :Main;
 import :Theme;
+import Inkeys.UI.UI3.AnimationRange;
 
 using namespace Inkeys::UI::UI3;
 
@@ -28,6 +29,22 @@ namespace
 		if (r.Width() <= 0 || r.Height() <= 0) return {};
 		return { static_cast<LONG>(floor(r.left * zoom)) - outset, static_cast<LONG>(floor(r.top * zoom)) - outset,
 			static_cast<LONG>(ceil(r.right * zoom)) + outset, static_cast<LONG>(ceil(r.bottom * zoom)) + outset };
+	}
+	RECT RecallSurfaceBounds(RecallAttributeRect r, double zoom, double scale)
+	{
+		const int padding = static_cast<int>(ceil((ButtonFrameThicknessDip * scale + RenderingAttribute::pointLightDiffuseExtraWidth) * zoom)) + RenderingAttribute::dirtyAntialiasPadding;
+		return IntegerRect(r, zoom, padding);
+	}
+	RECT RecallCapacityBounds(const RecallAttributeLayout& layout, double zoom, UiScalarRange progress)
+	{
+		const auto& p = layout.panel;
+		const auto& a = layout.anchor;
+		const auto& w = layout.work;
+		const auto scale = ResolveRecallSurfacePose(p, a, progress.maximum, BarDrawAttributeCompactWidth).scale;
+		const auto raw = UiSurfaceEnvelope({p.left,p.top,p.right,p.bottom}, {a.left,a.top,a.right,a.bottom},
+			BarDrawAttributeCompactWidth, progress);
+		const auto fitted = UiFitSurfaceEnvelope(raw, {w.left,w.top,w.right,w.bottom}, p.Width()*scale, p.Height()*scale);
+		return RecallSurfaceBounds({fitted.left,fitted.top,fitted.right,fitted.bottom}, zoom, scale);
 	}
 	void Place(UiShapeClass& shape, RecallAttributeRect r)
 	{
@@ -87,7 +104,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	RECT workArea, POINT origin, double rigidX, double rigidY, const UiTimelineClass* parentTimeline,
 	bool dragPlacementLocked, bool settleAnimations)
 {
-	Initialize(); changed_ = false; active_ = false;
+	Initialize(); changed_ = false; active_ = false; capacityBounds_ = {}; motionBounds_ = {};
 	// 同一份布局快照决定锚点、可见性与弹窗身份；Redo 展开时不能再检查已隐藏的 Undo。
 	auto anchor = owner.barButtonSet.preset[static_cast<int>(
 		chrome.redoExpanded ? BarButtonPresetEnum::Redo : BarButtonPresetEnum::Recall)];
@@ -172,6 +189,20 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 		stableLayoutInput_ = input; hasStableLayoutInput_ = true;
 	}
 	layout_ = ResolveRecallAttributeLayout(input);
+	if (panelMotion_.Active())
+	{
+		motionBounds_ = RecallCapacityBounds(layout_, zoom, panelMotion_.MotionRange());
+		capacityBounds_ = RecallCapacityBounds(layout_, zoom, panelMotion_.ReservationRange());
+		if (switching && open)
+		{
+			// 旧侧仍按拖动工作区收起，透明中点后的展开使用当前工作区。
+			currentInput.below = targetBelow;
+			const auto target = ResolveRecallAttributeLayout(currentInput);
+			RenderingAttribute::UnionRectInPlace(motionBounds_, RecallCapacityBounds(target, zoom, UiPanelOpenProgressRange()));
+			RenderingAttribute::UnionRectInPlace(capacityBounds_, RecallCapacityBounds(
+				target, zoom, {UiPanelBounceProgressRange().minimum, UiPanelReversalPeak()}));
+		}
+	}
 	RecallAttributePresentation next; next.zoom = zoom;
 	const auto panelFrame=UiResolvePanelFrame(panelMotion_,
 		{layout_.panel.left,layout_.panel.top,layout_.panel.right,layout_.panel.bottom},
@@ -274,11 +305,12 @@ bool BarRecallAttributePanel::RegisterVisuals(VisualDirtyRegistry& registry, con
 void BarRecallAttributePanel::UpdatePanelFrame(bool open)
 {
 	panel_.SetExternalState(open, panelMotion_.Geometry(), frame_.panelOpacity);
-	const int padding = static_cast<int>(ceil((ButtonFrameThicknessDip * frame_.panelPose.scale + RenderingAttribute::pointLightDiffuseExtraWidth) * zoom_)) + RenderingAttribute::dirtyAntialiasPadding;
 	const auto& r = frame_.geometry.panel; const double radius = BarMainBarCornerRadiusDip * frame_.panelPose.scale;
-	panel_.SetCandidate(IntegerRect(r, zoom_, padding), {{r.left, r.top, r.right, r.bottom}, radius, radius,
+	panel_.SetCandidate(RecallSurfaceBounds(r, zoom_, frame_.panelPose.scale), {{r.left, r.top, r.right, r.bottom}, radius, radius,
 		PanelHitGeometry::RoundedWithPixelTolerance, frame_.zoom}, frame_.panelVisible);
 }
+RECT BarRecallAttributePanel::MotionBounds() const noexcept { return motionBounds_; }
+RECT BarRecallAttributePanel::CapacityBounds() const { return capacityBounds_; }
 RECT BarRecallAttributePanel::Bounds() const { return panel_.CandidateBounds(); }
 void BarRecallAttributePanel::CommitPresented()
 {

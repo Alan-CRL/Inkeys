@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <vector>
 #include <string>
@@ -66,6 +67,8 @@ public:
 	static auto CarouselDeadline(const BarGeometryAttributePanel& p) { return p.carouselDeadline_; }
 	static auto Attributes(const BarGeometryAttributePanel& p) { return p.attributeList_.Snapshot(); }
 	static auto Candidate(const BarGeometryAttributePanel& p) { return p.frame_; }
+	static void RequestPalette(BarGeometryAttributePanel& p) { p.paletteOpen_ = true; }
+	static void RequestCategory(BarGeometryAttributePanel& p, ShapeToolbarCategory category) { p.categoryRequest_ = static_cast<int>(category); }
 	static auto PromptFrame(const BarConstructionPrompt& p) { return p.presented_; }
 	static auto PromptCandidate(const BarConstructionPrompt& p) { return p.frame_; }
 	static void PromptSubmit(BarConstructionPrompt& p, std::function<bool(const Inkeys::Drawing::Draw3::ShapeUiAction&)> submit) { p.submit_=std::move(submit); }
@@ -75,6 +78,7 @@ public:
 	static auto PromptContentPhase(const BarConstructionPrompt& p) { return p.contentPhase_; }
 	static const UiShapeClass& PromptSurface(const BarConstructionPrompt& p) { return p.surface_; }
 	static const BarButtonClass& PromptButton(const BarConstructionPrompt& p,int i) { return *p.buttons_[i]; }
+	static auto SetDockMode(BarUISetClass& p, BarBottomDockMode mode) { return p.bottomDockMode.exchange(mode); }
 	static bool DockIndicatorVisible(const BarUISetClass& p) { return p.BottomDockPresentedSnapshot().indicatorVisible; }
 	static void Execute(BarGeometryAttributePanel& p, BarUISetClass& owner, int item, std::uint64_t revision)
 	{
@@ -298,6 +302,126 @@ namespace Inkeys::UI::Bar
 			expect(std::abs(button.name.fontTargetSize-button.name.size.val)<.000001,"first parameter expansion freezes final option font target");
 		}
 		expect(!owner.geometryAttribute.Active(), "stable panel sleeps between carousel deadlines");
+		// 独立面板读取真实布局。锁定段首预测，逐帧检查实际描边、光影和调色层，避免用后续预约掩盖漏算。
+		const int savedSize = owner.barStyle.appliedSizeMode.load();
+		for (int scenario : {0, 1, 2})
+		{
+			owner.barStyle.appliedSizeMode = scenario == 1 ? 1 : 0;
+			auto state = GetStateModeSnapshot();
+			auto panel = std::make_unique<BarGeometryAttributePanel>();
+			const double scale = scenario == 0 ? 1.25 : scenario == 1 ? 2.0 : 1.5;
+			// 普通、紧凑贴边，以及调色层展开后超过工作区宽度的分支。
+			const RECT area = scenario == 0 ? RECT{0, 0, 1500, 1500}
+				: scenario == 1 ? RECT{560, 0, 1580, 2400} : RECT{300, 0, 660, 1800};
+			const auto advance = [&](double dt, bool locked = false, bool settle = false)
+			{
+				panel->Advance(owner, state, dt, 1, scale, area, {}, 0, 0, nullptr, locked, std::chrono::steady_clock::now(), settle);
+			};
+			const auto empty = [](RECT r) { return r.left >= r.right || r.top >= r.bottom; };
+			const auto covers = [&](RECT outer, RECT r)
+			{
+				return empty(r) || (outer.left <= r.left && outer.top <= r.top && outer.right >= r.right && outer.bottom >= r.bottom);
+			};
+			const auto clear = [&] { return empty(panel->MotionBounds()) && empty(panel->CapacityBounds()); };
+			const auto segment = [&](const char* name, int samples = 60)
+			{
+				caseContext = std::string(scenario == 0 ? "large " : scenario == 1 ? "compact " : "narrow ") + name;
+				advance(0);
+				const auto path = panel->MotionBounds(), capacity = panel->CapacityBounds();
+				expect(!empty(path) && covers(capacity, path), "first frame predicts motion within reserved capacity");
+				for (int sample = 0; sample <= samples; ++sample)
+				{
+					if (sample) advance(1.0 / 120);
+					const auto drawn = panel->Bounds();
+					expect(covers(path, drawn) && covers(capacity, drawn), "segment start covers every visible frame");
+				}
+				if (samples == 60) expect(clear(), "settled layout releases both projections");
+				return capacity;
+			};
+
+			owner.barState.geometryAttribute = false;
+			advance(0);
+			expect(clear(), "selecting shape alone reserves no panel");
+			owner.barState.geometryAttribute = true;
+			advance(0);
+			const auto first = panel->MotionBounds();
+			expect(empty(panel->Bounds()) && !empty(first) && panel->CapacityBounds().top < first.top,
+				"transparent opening predicts rebound and keeps reversal allowance out of window");
+			const auto initial = segment("open to rebound", 31);
+			expect(BarGeometryAttributeTestAccess::Candidate(*panel).pose.scale > 1, "reversal starts at overshoot");
+			owner.barState.geometryAttribute = false;
+			segment("first reversal", 17);
+			expect(covers(initial, panel->Bounds()), "opening capacity absorbs the first reversal peak");
+			owner.barState.geometryAttribute = true;
+			segment("reopen", 24);
+			owner.barState.geometryAttribute = false;
+			segment("repeat reversal", 20);
+			owner.barState.geometryAttribute = true;
+			segment("reopen and settle");
+
+			BarGeometryAttributeTestAccess::RequestPalette(*panel);
+			segment("palette");
+			expect(BarGeometryAttributeTestAccess::Candidate(*panel).paletteVisible, "palette lands with panel open");
+			state.Shape.ModeSelect = ShapeModeSelectEnum::IdtShapeCircle1;
+			segment("add circle parameters");
+			BarGeometryAttributeTestAccess::RequestCategory(*panel, ShapeToolbarCategory::Solid);
+			segment("change page and remove parameters");
+			owner.barState.widgetPosition.primaryBar = true;
+			segment("switch sides with palette");
+			expect(panel->OpensBelow(), "second side opens after collapse");
+			owner.barState.geometryAttribute = false;
+			segment("staggered parent and palette close");
+			expect(empty(panel->Bounds()), "both layers retire");
+			owner.barState.widgetPosition.primaryBar = false;
+			owner.barState.geometryAttribute = true;
+			advance(.05);
+			advance(.01, true);
+			expect(clear(), "fixed drag drops prior prediction");
+			advance(0, false, true);
+			expect(clear() && !empty(panel->Bounds()), "disabled animation uses actual geometry immediately");
+		}
+		{
+			// 换边时按钮还在旧侧。调色层缩到工作区等宽时贴满整轴，更小时不能沿用夹取前的左边界。
+			caseContext = "palette crossing work width";
+			const auto savedDock = BarGeometryAttributeTestAccess::SetDockMode(owner, BarBottomDockMode::Floating);
+			const bool savedSide = owner.barState.widgetPosition.mainBar;
+			const double savedMainX = main->x.val, savedAnchorX = anchor->button.x.val;
+			main->x.SetDirect(-330); anchor->button.x.SetDirect(430);
+			owner.barState.widgetPosition.mainBar = true;
+			const RECT area{-121, 0, 119, 1200};
+			auto panel = std::make_unique<BarGeometryAttributePanel>();
+			const auto advance = [&](double dt, bool settle = false)
+			{
+				panel->Advance(owner, GetStateModeSnapshot(), dt, 1, 1, area, {}, 0, 0, nullptr, false, std::chrono::steady_clock::now(), settle);
+			};
+			advance(0, true);
+			BarGeometryAttributeTestAccess::RequestPalette(*panel);
+			advance(0, true);
+			const auto opened = BarGeometryAttributeTestAccess::Candidate(*panel);
+			expect(opened.paletteVisible && opened.palette.Width() > area.right - area.left && opened.palette.left > area.left,
+				"oversized palette starts unclamped on the new side");
+			owner.barState.widgetPosition.primaryBar = true;
+			advance(0);
+			const auto path = panel->MotionBounds(), capacity = panel->CapacityBounds();
+			// 1 倍缩放下回弹帧的描边、光影和抗锯齿共 11 px，另容许贴边浮点取整 1 px。
+			expect(path.left >= area.left - 12 && path.left <= area.left - 11 && path.right >= area.right + 11,
+				"work-width crossing keeps the full fitted axis without the discarded raw overhang");
+			expect(capacity.left <= path.left && capacity.right >= path.right, "capacity contains the fitted motion");
+			for (int i = 0; i < 60; ++i)
+			{
+				advance(1.0 / 120);
+				const auto r = panel->Bounds();
+				expect(r.left >= r.right || (path.left <= r.left && path.right >= r.right),
+					"side switch fits the first frame prediction on both sides of the threshold");
+			}
+			main->x.SetDirect(savedMainX); anchor->button.x.SetDirect(savedAnchorX);
+			owner.barState.widgetPosition.mainBar = savedSide;
+			BarGeometryAttributeTestAccess::SetDockMode(owner, savedDock);
+			owner.barState.widgetPosition.primaryBar = false;
+		}
+		owner.barStyle.appliedSizeMode = savedSize;
+		caseContext.clear();
+
 		auto f = owner.geometryAttribute.PresentationSnapshot();
 		expect(f.visible && f.acceptsInput && f.items[GeometryStyleBegin].Width() == 0 && f.items[GeometryPatternBegin].Width() > 0, "line hides fill style and keeps stroke controls");
 		{

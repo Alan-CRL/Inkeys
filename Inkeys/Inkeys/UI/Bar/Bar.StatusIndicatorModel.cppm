@@ -66,6 +66,9 @@ export namespace Inkeys::UI::Bar
         // 小尺寸：不显示胶囊，主按钮向远离主栏一侧变宽显示文字；停靠方块缩小，与大尺寸一样压在主按钮右上边框上。
         // 变宽量 = 图标后间距 + 文字（上限同胶囊文字区）+ 靠主栏侧内边距。
         inline constexpr double CompactTextGap=4,CompactTextPadding=10;
+        inline constexpr double CompactFlightLift=4,FlightMaximum=1.15;
+        inline constexpr int FlightSamples=32,FlightExtraSamples=2;
+        inline constexpr double FlightReserveExtension=static_cast<double>(FlightExtraSamples)/FlightSamples;
         inline constexpr double CompactDockSize=12,CompactDockRadius=3,CompactDockIcon=8,CompactDockStep=4,CompactDockInset=9,CompactDockHitMin=18;
         inline constexpr double SpringStep=1.0/120,SpringMaxDt=.5;
         inline constexpr double Pi=3.14159265358979323846;
@@ -1050,6 +1053,29 @@ export namespace Inkeys::UI::Bar
         struct Point { double x=0,y=0; };
         inline Point LerpPoint(Point a,Point b,double t) noexcept { return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t}; }
         inline StatusIndicatorRect Box(Point c,double w,double h) noexcept { return {c.x-w/2,c.y-h/2,c.x+w/2,c.y+h/2}; }
+        inline auto DockPoints(const StatusIndicatorLayoutInput& input) noexcept
+        {
+            using namespace StatusIndicatorStyle;
+            using namespace StatusIndicatorCurve;
+            const double cx=input.mainCenterX,a=input.mainWidth/2,b=input.mainHeight/2,n=input.mainN>0?input.mainN:3;
+            const bool compact=input.compact;
+            const auto& base=input.baseBounds;
+            // 停靠位：竖直中心落在超椭圆边框上、靠右端；旧的向左错开，夹入原窗口。
+            // 小尺寸沿用同一逻辑（可越出主按钮边框），只是方块更小、离右端的内收更短。
+            const double dockSize=compact?CompactDockSize:DockSize;
+            const double dockX0=compact?cx+a-CompactDockInset:cx+a-DockInset;
+            const double dockY0=input.mainCenterY+Lerp(-1.0,1.0,Clamp01(input.below))*StatusIndicatorSuperHalfHeight(dockX0-cx,a,b,n);
+            return [=](double slot)
+            {
+                Point p{dockX0-(std::max)(0.0,slot)*(compact?CompactDockStep:DockStep),dockY0};
+                if(!base.Empty())
+                {
+                    p.x=std::clamp(p.x,base.left+dockSize/2,(std::max)(base.left+dockSize/2,base.right-dockSize/2));
+                    p.y=std::clamp(p.y,base.top+dockSize/2,(std::max)(base.top+dockSize/2,base.bottom-dockSize/2));
+                }
+                return p;
+            };
+        }
         // 收起/重新展开飞行路径：起点竖直向内离开胶囊，内侧横移，再竖直回到停靠槽。
         struct FlightPath
         {
@@ -1115,26 +1141,12 @@ export namespace Inkeys::UI::Bar
         StatusIndicatorLayout out;
         const auto& base=input.baseBounds;
         const bool baseValid=!base.Empty();
-        const double cx=input.mainCenterX,a=input.mainWidth/2,b=input.mainHeight/2,n=input.mainN>0?input.mainN:3;
+        const double cx=input.mainCenterX,a=input.mainWidth/2,b=input.mainHeight/2;
         const double dir=StatusIndicatorDirection(input),edgeY=StatusIndicatorEdgeY(input);
         const double now=model.Now();
 
         const bool compact=input.compact;
-        // 停靠位：竖直中心落在超椭圆边框上、靠右端；旧的向左错开，夹入原窗口。
-        // 小尺寸沿用同一逻辑（可越出主按钮边框），只是方块更小、离右端的内收更短。
-        const double dockSize=compact?CompactDockSize:DockSize;
-        const double dockX0=compact?cx+a-CompactDockInset:cx+a-DockInset;
-        const double dockY0=input.mainCenterY+Lerp(-1.0,1.0,Clamp01(input.below))*StatusIndicatorSuperHalfHeight(dockX0-cx,a,b,n);
-        auto dockPoint=[&](double slot)
-        {
-            Point p{dockX0-(std::max)(0.0,slot)*(compact?CompactDockStep:DockStep),dockY0};
-            if(baseValid)
-            {
-                p.x=std::clamp(p.x,base.left+dockSize/2,(std::max)(base.left+dockSize/2,base.right-dockSize/2));
-                p.y=std::clamp(p.y,base.top+dockSize/2,(std::max)(base.top+dockSize/2,base.bottom-dockSize/2));
-            }
-            return p;
-        };
+        const auto dockPoint=DockPoints(input);
         // 小尺寸文字区：外侧端保留主按钮静止宽度给主图标，其余为文字，文字靠近主栏一侧。
         const StatusIndicatorRect mainRect{cx-a,input.mainCenterY-b,cx+a,input.mainCenterY+b};
         auto compactText=[&](StatusIndicatorEntryLayout& l,const StatusIndicatorEntry& e,double textOpacity,double scroll)
@@ -1215,9 +1227,9 @@ export namespace Inkeys::UI::Bar
                 }
                 const Point start{(mainRect.left+mainRect.right)/2,input.mainCenterY};
                 const Point end=dockPoint(e.landed?e.dock.position:0);
-                const double t=std::clamp(f,-0.15,1.15);
+                const double t=std::clamp(f,-0.15,FlightMaximum);
                 // 轻微弧线：中段向外（正常向上、倒转向下）抬起 4 DIP。
-                const Point at{Lerp(start.x,end.x,t),Lerp(start.y,end.y,t)+dir*4*std::sin(Pi*Clamp01(t))};
+                const Point at{Lerp(start.x,end.x,t),Lerp(start.y,end.y,t)+dir*CompactFlightLift*std::sin(Pi*Clamp01(t))};
                 const double size=CompactDockSize*(std::max)(0.0,e.bump.position);
                 if(size<=0||f<=.01)continue;
                 l.shape=StatusIndicatorShape::Tile;l.bounds=Box(at,size,size);l.radius=CompactDockRadius*(std::max)(0.0,e.bump.position);
@@ -1256,7 +1268,7 @@ export namespace Inkeys::UI::Bar
                 const Point start{left0+CapsuleHeight/2,edgeY};
                 const Point end=dockPoint(e.landed?e.dock.position:0);
                 const auto path=ResolveFlightPath(start,end,dir,edgeY);
-                const Point at=path.At(std::clamp(f,-0.15,1.15));
+                const Point at=path.At(std::clamp(f,-0.15,FlightMaximum));
                 const double size=FlightSize(f)*(std::max)(0.0,e.bump.position);
                 const double width=(std::max)(size,Lerp(morphWidth,size,SmoothRange(0,.3,f)));
                 StatusIndicatorRect rect{at.x-size/2,at.y-size/2,at.x-size/2+width,at.y+size/2};
@@ -1348,9 +1360,9 @@ export namespace Inkeys::UI::Bar
             const auto rect=Box({cx,edgeY+dir*layer*StackStep},fullWidth,CapsuleHeight);
             out.reserveBounds=UnionStatusIndicatorRect(out.reserveBounds,ScaleRect(rect,EnterPeakScale,{cx,edgeY}));
             const auto path=ResolveFlightPath({rect.left+CapsuleHeight/2,edgeY},dockPoint(0),dir,edgeY);
-            for(int i=-2;i<=34;++i)
+            for(int i=-FlightExtraSamples;i<=FlightSamples+FlightExtraSamples;++i)
             {
-                const double t=static_cast<double>(i)/32;
+                const double t=static_cast<double>(i)/FlightSamples;
                 out.reserveBounds=UnionStatusIndicatorRect(out.reserveBounds,
                     OutsetStatusIndicatorRect(Box(path.At(t),CapsuleHeight,CapsuleHeight),2));
             }
@@ -1384,5 +1396,198 @@ export namespace Inkeys::UI::Bar
             r.opacity=model.RingOpacity(layer);
         }
         return out;
+    }
+
+    // 仅为当前几何变化求界。进度环、文字滚动和持续悬停不占用额外空间。
+    inline StatusIndicatorRect ResolveStatusIndicatorMotionBounds(const StatusIndicatorModel& model,
+        const StatusIndicatorLayoutInput& input,bool switchingSide) noexcept
+    {
+        using namespace StatusIndicatorStyle;
+        using namespace StatusIndicatorLayoutDetail;
+        using namespace StatusIndicatorCurve;
+        const auto* front=model.Front();
+        const double frontWidth=front?StatusIndicatorCapsuleWidth(front->textWidth):CapsuleHeight;
+        const double peak=Inkeys::UI::UI3::UiGetCurveExtrema(Inkeys::UI::UI3::UiCurveEnum::EaseOutBack).maximum;
+        const bool fanMoving=model.FanProgress()!=(model.FanOpen()?1.0:0.0);
+        std::size_t count=model.FrozenFanCount();
+        if(!count)for(const auto& e:model.Entries())if(e.InDock())++count;
+        StatusIndicatorRect bounds;
+        const auto include=[&](StatusIndicatorRect r){bounds=UnionStatusIndicatorRect(bounds,r);};
+        const double cx=input.mainCenterX,cy=input.mainCenterY;
+        for(const auto& e:model.Entries())
+        {
+            if(!e.visible&&e.presence<=0)continue;
+            const bool entering=e.visible&&e.phase==StatusIndicatorPhase::Expanded;
+            const bool flight=e.phase==StatusIndicatorPhase::Collapsing||!e.flight.Settled(e.flightTarget)
+                ||!e.morph.Settled(e.morphTarget)||!e.bump.Settled(1);
+            const bool selected=model.FanOpen()&&model.Selected()==e.spec.key;
+            const bool selecting=e.select!=(selected?1.0:0.0);
+            const bool moving=flight||switchingSide||e.Leaving()||e.presence!=(e.visible?1.0:0.0)
+                ||(entering&&(e.appear<1||e.snapStack||!e.stack.Settled(e.stackTarget)||!e.width.Settled(frontWidth,.05)))
+                ||(e.InDock()&&(fanMoving||selecting||!e.dock.Settled(e.dockTarget)));
+            if(!moving)continue;
+            const double width=StatusIndicatorCapsuleWidth(e.textWidth);
+            const bool capsule=entering||(e.Leaving()&&!e.dockSerial);
+            if(input.compact&&((entering&&front==&e)||(flight&&e.morphTarget==0)))
+            {
+                // 加宽由下一帧主按钮消费，使用未加宽的基准和实际文字目标，贴边按工作区截断。
+                const double extra=StatusIndicatorCompactExtraWidth(e.textWidth);
+                auto rect=Box({input.compactBaseCenterX,cy},input.compactBaseWidth,input.mainHeight);
+                if(input.compactWidenSign<0)rect.left-=extra;else rect.right+=extra;
+                if(!input.work.Empty())
+                {
+                    rect.left=(std::max)(rect.left,input.work.left);
+                    rect.right=(std::min)(rect.right,input.work.right);
+                }
+                include(rect);
+            }
+            for(double below:{0.0,1.0})
+            {
+                if(!switchingSide&&(below>0)!=(input.below>=.5))continue;
+                auto side=input;side.below=below;
+                const double dir=StatusIndicatorDirection(side),edge=StatusIndicatorEdgeY(side);
+                if(capsule&&!input.compact)
+                {
+                    const double layer=std::clamp((std::max)(e.stack.position,e.stackTarget),0.0,StackLayers);
+                    const double scale=(e.appear<1?Lerp(EnterScale,1,peak):1)
+                        *(e.phase==StatusIndicatorPhase::Dismissing?peak:1);
+                    // 队列共用队首宽度。宽度弹簧变化时沿用原来验证过的过冲上界。
+                    const double w=entering?(std::max)(frontWidth,e.width.position):width;
+                    const double span=entering&&!e.width.Settled(frontWidth,.05)?w*EnterPeakScale:w*scale;
+                    include(Box({cx,edge+dir*StackStep*layer*scale},span,CapsuleHeight*scale));
+                    include(Box({cx,edge},span,CapsuleHeight*scale));
+                }
+                const auto dock=DockPoints(side);
+                if(flight||(switchingSide&&e.Morphing()&&!capsule))
+                {
+                    const auto end=dock(e.landed?e.dock.position:0);
+                    if(input.compact)
+                    {
+                        const double size=CompactDockSize*EnterPeakScale;
+                        const double reach=(std::max)(CompactFlightLift*Pi,std::abs(end.y-cy)*FlightMaximum);
+                        include(Box({cx,cy},size,size));
+                        include(Box({Lerp(cx,end.x,FlightMaximum),cy+dir*reach},size,size));
+                    }
+                    else
+                    {
+                        // 只在飞行段包含弧线与着陆回弹，普通入场不提前预约收起路径。
+                        include(Box({cx,edge},width*EnterPeakScale,CapsuleHeight));
+                        const auto path=ResolveFlightPath({cx-width/2+CapsuleHeight/2,edge},end,dir,edge);
+                        for(int i=-FlightExtraSamples;i<=FlightSamples+FlightExtraSamples;++i)
+                        {
+                            const double t=static_cast<double>(i)/FlightSamples;
+                            const double size=FlightSize(t)*EnterPeakScale;
+                            include(Box(path.At(t),size,size));
+                        }
+                    }
+                }
+                if(!e.InDock()||!count)continue;
+                const double rest=input.compact?CompactDockSize:DockSize;
+                const auto start=dock(e.dock.position);
+                include(Box(start,rest,rest));
+                include(Box(dock(e.dockTarget),rest,rest));
+                if(!model.FanOpen()&&model.FanProgress()==0)continue;
+                auto fan=side;
+                if(input.compact){fan.mainCenterX=input.compactBaseCenterX;fan.mainWidth=input.compactBaseWidth;}
+                const double slot=std::clamp(model.FrozenFanCount()?e.frozenFanSlot:e.dock.position,0.0,static_cast<double>(count-1));
+                const auto p=ResolveStatusIndicatorFanPlacement(static_cast<std::size_t>(std::floor(slot)),count,fan);
+                const auto q=ResolveStatusIndicatorFanPlacement(static_cast<std::size_t>(std::ceil(slot)),count,fan);
+                const auto target=LerpPoint({p.x,p.y},{q.x,q.y},slot-std::floor(slot));
+                // 只为已选中或正在收起的胶囊加宽，普通扇形用方块回弹尺寸。
+                const double g=fanMoving?peak:OutBack(Clamp01(model.FanProgress()*1.15-slot*.012));
+                const double size=Lerp(rest,FanSize,g);
+                const auto at=LerpPoint(start,target,g);
+                auto rect=Box(at,size,size);
+                if(selected||e.select>0)
+                {
+                    rect=Box(at,Lerp(size,width,selecting?peak:OutBack(e.select)),CapsuleHeight);
+                    if(!input.work.Empty())
+                    {
+                        const double dx=rect.left<input.work.left?input.work.left-rect.left:rect.right>input.work.right?input.work.right-rect.right:0;
+                        rect.left+=dx;rect.right+=dx;
+                    }
+                }
+                include(rect);
+            }
+        }
+        return bounds;
+    }
+
+    // 资源另行保留原有的飞行、选中与换边余量。
+    inline StatusIndicatorRect ResolveStatusIndicatorCapacityBounds(const StatusIndicatorModel& model,
+        const StatusIndicatorLayoutInput& input,const StatusIndicatorLayout& layout,bool switchingSide)
+    {
+        using namespace StatusIndicatorStyle;
+        using namespace StatusIndicatorLayoutDetail;
+        const bool fanMoving=model.FanProgress()!=(model.FanOpen()?1.0:0.0);
+        const bool fanActive=model.FanOpen()||model.FanProgress()>0;
+        if(model.Entries().empty()||(!switchingSide&&!fanMoving&&!input.compact))return {};
+        const auto reserved=UnionStatusIndicatorRect(layout.reserveBounds,layout.overflowBounds);
+        StatusIndicatorRect extra;
+        const double cy=input.mainCenterY,b=input.mainHeight/2;
+        const auto& base=input.baseBounds;
+        std::size_t count=0;
+        for(const auto& e:model.Entries())
+        {
+            if(e.InDock())++count;
+            if(e.presence<=0)continue;
+            if(input.compact)
+            {
+                // 紧凑模式的文字由主按钮负责。方块飞向停靠槽时，即使只探出一点也会带出整圈光晕。
+                const bool landing=e.flightTarget==1&&(e.flight.position!=1||e.flight.velocity!=0);
+                if(base.Empty()||(!landing&&e.bump.Settled(1)))continue;
+                const double size=CompactDockSize*EnterPeakScale;
+                for(double below:{0.0,1.0})
+                {
+                    if(!switchingSide&&(below>0)!=(input.below>=.5))continue;
+                    auto side=input;side.below=below;
+                    const auto end=DockPoints(side)(e.landed?e.dock.position:0);
+                    // t∈[0,1] 时 sin(πt)≤π(1−t)，过冲段沿终点方向直线外推。
+                    const double reach=(std::max)(CompactFlightLift*Pi,std::abs(end.y-cy)*FlightMaximum);
+                    const double x=StatusIndicatorCurve::Lerp(input.mainCenterX,end.x,FlightMaximum);
+                    const double y=cy+StatusIndicatorDirection(side)*reach;
+                    const auto tile=UnionStatusIndicatorRect(Box({input.mainCenterX,cy},size,size),Box({x,y},size,size));
+                    if(!StatusIndicatorRectContains(base,tile))extra=UnionStatusIndicatorRect(extra,tile);
+                }
+            }
+            else if(switchingSide&&(e.phase==StatusIndicatorPhase::Expanded||e.Morphing()))
+            {
+                // 换边时胶囊中心跨过主按钮，原预约只取当前一侧。堆叠层数由实际槽位决定。
+                const double layer=std::clamp((std::max)(e.stack.position,e.stackTarget),0.0,StackLayers);
+                const double reach=b+(std::max)((CapsuleHeight/2+StackStep*layer)*EnterPeakScale,
+                    CapsuleHeight/2+2+3*FlightSink*FlightReserveExtension);
+                extra=UnionStatusIndicatorRect(extra,Box({input.mainCenterX,cy},
+                    StatusIndicatorCapsuleWidth(e.textWidth)*EnterPeakScale,reach*2));
+            }
+        }
+        if(fanActive&&(fanMoving||switchingSide))
+        {
+            auto fan=input;
+            if(input.compact){fan.mainCenterX=input.compactBaseCenterX;fan.mainWidth=input.compactBaseWidth;}
+            if(model.FrozenFanCount())count=model.FrozenFanCount();
+            const double peak=Inkeys::UI::UI3::UiGetCurveExtrema(Inkeys::UI::UI3::UiCurveEnum::EaseOutBack).maximum;
+            const double rest=input.compact?CompactDockSize:DockSize;
+            const double size=(std::max)(StatusIndicatorCurve::Lerp(rest,FanSize,peak),model.Selected()?CapsuleHeight:0.0);
+            for(double below:{0.0,1.0})
+            {
+                if(!switchingSide&&(below>0)!=(input.below>=.5))continue;
+                fan.below=below;
+                auto side=input;side.below=below;
+                const auto dockPoint=DockPoints(side);
+                for(std::size_t i=0;i<count;++i)
+                {
+                    const auto p=ResolveStatusIndicatorFanPlacement(i,count,fan);
+                    // 回弹同时作用于中心位移和边长，镜像后圆弧与停靠槽分处两侧。
+                    auto start=dockPoint(static_cast<double>(i));
+                    extra=UnionStatusIndicatorRect(extra,Box(start,rest,rest));
+                    if(switchingSide&&!p.mirrored)start.y=cy;
+                    const auto end=LerpPoint(start,{p.x,p.y},peak);
+                    extra=UnionStatusIndicatorRect(extra,Box(end,size,size));
+                    if(switchingSide)extra=UnionStatusIndicatorRect(extra,Box({p.x,p.y},
+                        CapsuleMaxWidth*EnterPeakScale+4,FanSize*EnterPeakScale+4));
+                }
+            }
+        }
+        return StatusIndicatorRectContains(reserved,extra)?StatusIndicatorRect{}:extra;
     }
 }

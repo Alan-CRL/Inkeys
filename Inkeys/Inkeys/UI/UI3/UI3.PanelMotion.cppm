@@ -70,6 +70,25 @@ export namespace Inkeys::UI::UI3
 		return UiGetCurveExtrema(UiCurveEnum::EaseOutBack).maximum
 			* (1.0 - UiGetCurveExtrema(UiCurveEnum::EaseInBack).minimum);
 	}
+	// 窗口只跟随已开始的这一段。反向后 startV 已是改向时的实际位置。
+	[[nodiscard]] inline UiScalarRange UiPanelMotionRange(const UiValueClass& value) noexcept
+	{
+		auto range=UiPredictRange(value);
+		if(value.val==value.tar && !value.hasMiddleV && value.dur>0)
+		{
+			// Back 曲线中途可能经过目标，此时 UiPredictRange 的稳定单点不足以覆盖余段。
+			const auto curve=UiGetCurveExtrema(value.activeCurve);
+			range=UiResolveSegmentRange(value.startV,value.tar,curve.minimum,curve.maximum);
+		}
+		return range;
+	}
+	// 首次开合预留一次峰值反向；连续反向时还要从真实段起点求极值，不能逐帧放大当前值。
+	[[nodiscard]] inline UiScalarRange UiPanelReservationRange(const UiValueClass& value) noexcept
+	{
+		const auto range=UiPanelMotionRange(value);
+		return {(std::min)(range.minimum,UiPanelBounceProgressRange().minimum),
+			(std::max)(range.maximum,UiPanelReversalPeak())};
+	}
 	// 面板从锚点展开的静态包络：宽、高各自从紧凑尺寸线性插值到面板尺寸，中心从锚点中心线性移到面板中心。
 	// 各边都是进度的仿射函数，只需取进度区间两端；区间由调用方按语义给出（完整开段、单次反向等）。
 	[[nodiscard]] inline UiRectD UiPanelEnvelope(UiRectD panel, double anchorX, double anchorY,
@@ -92,6 +111,12 @@ export namespace Inkeys::UI::UI3
 		const double compact=(std::clamp)(compactWidth/(std::max)(1.0,panel.Width()),0.01,1.0);
 		return UiPanelEnvelope(panel,(anchor.left+anchor.right)/2,(anchor.top+anchor.bottom)/2,
 			panel.Width()*compact,panel.Height()*compact,progress);
+	}
+	// UiFitSurfacePose 可能在段内才触边。保留原包络（超宽或超高时不夹取），再覆盖两端贴边的最大尺寸。
+	[[nodiscard]] inline UiRectD UiFitSurfaceEnvelope(UiRectD bounds,UiRectD work,double width,double height) noexcept
+	{
+		return {(std::min)(bounds.left,work.right-width),(std::min)(bounds.top,work.bottom-height),
+			(std::max)(bounds.right,work.left+width),(std::max)(bounds.bottom,work.top+height)};
 	}
 	class UiPanelMotion
 	{
@@ -124,6 +149,10 @@ export namespace Inkeys::UI::UI3
 		bool Active() const noexcept { return timeline_.IsActive(); }
 		bool Visible() const noexcept { return requested_ || timeline_.IsActive() || static_cast<double>(opacity_.val)>0; }
 		double Geometry() const noexcept { return geometry_.val; }
+		UiScalarRange MotionRange() const noexcept
+		{ return Active()?UiPanelMotionRange(geometry_):UiScalarRange{Geometry(),Geometry()}; }
+		UiScalarRange ReservationRange() const noexcept
+		{ return Active()?UiPanelReservationRange(geometry_):UiScalarRange{Geometry(),Geometry()}; }
 		double TargetGeometry() const noexcept { return geometry_.tar; }
 		double Opacity() const noexcept { return (std::clamp)(static_cast<double>(opacity_.val),0.0,1.0); }
 		const UiTimelineClass& Timeline() const noexcept { return timeline_; }

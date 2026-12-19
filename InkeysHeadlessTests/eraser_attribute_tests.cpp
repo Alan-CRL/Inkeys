@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <optional>
 #include <utility>
 
 import Inkeys.UI.Bar.EraserAttributeMotion;
@@ -354,6 +355,43 @@ int RunEraserAttributeTests()
 	expect(ResolveEraserAttributeRelease(4,5,true,true)==-1 && ResolveEraserAttributeRelease(4,-1,false,false)==-1,"cancel and external release produce no action");
 	// 直接推进生产surface motion：Back过冲、关闭可见性、反向连续、父子锚点与禁用动画。
 	{
+		// 每次都在改向当帧记录预约；峰值反向一次沿用首段，连续改向则按新起点补足。
+		EraserSurfaceMotion reversing;
+		reversing.Retarget(true,1);
+		const auto first=reversing.ReservationRange();
+		const auto openingMotion=reversing.MotionRange();
+		expect(openingMotion.minimum==0 && openingMotion.maximum>1 && openingMotion.maximum<first.maximum,
+			"transparent first frame covers opening bounce without a future reversal");
+		for(int segment=0;segment<6;++segment)
+		{
+			const bool opening=(segment%2)==0;
+			reversing.Retarget(opening,1);
+			const auto range=reversing.ReservationRange();
+			const auto motionRange=reversing.MotionRange();
+			if(segment==1)expect(motionRange.maximum>openingMotion.maximum,"actual reversal extends window motion");
+			if(segment==1)expect(range.maximum<=first.maximum+1e-9,"first reservation includes peak reversal");
+			if(segment==3)expect(range.maximum>first.maximum,"repeated reversal includes the new peak");
+			// 在关闭峰值处同帧先打开再关闭，让下一段从超过 1 的当前位置继续回弹。
+			constexpr std::array<int,6> sampleCounts{65,35,0,35,0,100};
+			const int ticks=sampleCounts[segment];
+			for(int f=0;f<ticks;++f)
+			{
+				reversing.Advance({0.01,1,true,false});
+				expect(reversing.Geometry()>=range.minimum-1e-9 && reversing.Geometry()<=range.maximum+1e-9,
+					"segment reservation covers every sample after reversal");
+				expect(reversing.Geometry()>=motionRange.minimum-1e-9 && reversing.Geometry()<=motionRange.maximum+1e-9,
+					"window motion covers the actual reversal segment");
+			}
+		}
+		expect(!reversing.Active() && reversing.ReservationRange().maximum==0,"settled motion drops its peak");
+		const auto centered = UiFitSurfaceEnvelope({400,400,500,500},{0,0,1000,1000},150,150);
+		expect(centered.left==400 && centered.right==500 && centered.top==400 && centered.bottom==500,
+			"an unclipped center trajectory stays local");
+		UiValueClass crossing{1.3};
+		crossing.SetTar(0,1,std::nullopt,false,{UiCurveEnum::EaseInBack,UiCurveEnum::EaseInBack,0,false});
+		crossing.val=0;
+		expect(UiPanelReservationRange(crossing).maximum>1.3,"a target-valued sample keeps the active segment");
+		expect(UiPanelMotionRange(crossing).maximum>1.3,"target crossing retains the current bounce");
 		EraserSurfaceMotion motion;
 		UiAnimationAdvanceContextClass context{1.0/60,1,true,false};
 		motion.Retarget(true,0.4);double openingPeak=0,closingPeak=0;

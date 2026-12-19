@@ -80,6 +80,12 @@ namespace Inkeys::Drawing::Draw3
 		std::mutex mutex;
 		std::uint64_t registration = 0, target = 0, device = 0, hits = 0;
 		std::atomic_int panelRequest{-1}, pageRequest{0};
+		std::atomic_bool primeBarCapacity{false};
+		SIZE barCapacity{};
+		double barDeadline = 0, barAcceptedMs = 0;
+		std::uint64_t barDamageRevision = 0;
+		unsigned barRasters = 0;
+		bool barClockActive = false;
 		std::atomic_uint pageCalls{0};
 		std::atomic_bool measure{false}, rejectNext{false}, loseDevice{false};
 		std::uint64_t beforeReject = 0, afterReject = 0;

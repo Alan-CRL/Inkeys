@@ -55,8 +55,16 @@ namespace
 	std::mutex commandsMutex;
 	std::deque<Command> commands;
 	std::atomic_size_t countSnapshot{0},debugCountSnapshot{0};
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	thread_local const std::chrono::steady_clock::time_point* indicatorTestTime = nullptr;
+#endif
 	double Now() noexcept
-	{ return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+	{
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+		if (indicatorTestTime) return std::chrono::duration<double>(indicatorTestTime->time_since_epoch()).count();
+#endif
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
 	void Queue(Command command)
 	{
 		{ std::lock_guard lock(commandsMutex);commands.push_back(std::move(command)); }
@@ -104,6 +112,9 @@ namespace
 }
 namespace Inkeys::UI::Bar
 {
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	void SetStatusIndicatorTestTime(const std::chrono::steady_clock::time_point* time) { indicatorTestTime = time; }
+#endif
 	void PublishStatusIndicator(const StatusIndicatorSpec& spec) { Command c;c.spec=spec;Queue(std::move(c)); }
 	void RetireStatusIndicator(std::uint64_t key) { Command c;c.kind=CommandKind::Retire;c.key=key;Queue(std::move(c)); }
 	void PublishStatusIndicatorProgress(std::uint64_t key,float progress,bool complete)
@@ -243,6 +254,17 @@ void BarStatusIndicatorPanel::Layout(StatusIndicatorLayoutInput input,double zoo
 		||input_.below!=input.below||zoom_!=zoom
 		||!sameRect(input_.baseBounds,input.baseBounds)||!sameRect(input_.work,input.work);
 	input_=input;zoom_=zoom;layout_=ResolveStatusIndicatorLayout(model_,input);
+	const bool switchingSide=orientation_.position!=(belowTarget_?1.0:0.0)||orientation_.velocity!=0;
+	auto motion=ResolveStatusIndicatorMotionBounds(model_,input_,switchingSide);
+	if(input_.compact && !motion.Empty() && input_.mainWidth!=input_.compactBaseWidth)
+	{
+		// 飞行时文字同步收回，超椭圆上的停靠点随之升高，首帧同时覆盖收窄后的终点。
+		auto rest=input_;
+		rest.mainWidth=input_.compactBaseWidth;
+		rest.mainCenterX=input_.compactBaseCenterX;
+		motion=UnionStatusIndicatorRect(motion,ResolveStatusIndicatorMotionBounds(model_,rest,switchingSide));
+	}
+	motionBounds_=BoundsPixels(motion,zoom_,GlowOutsetDip()*zoom_);
 }
 RECT BarStatusIndicatorPanel::Bounds() const
 {
@@ -255,9 +277,17 @@ RECT BarStatusIndicatorPanel::Bounds() const
 }
 RECT BarStatusIndicatorPanel::OverflowBounds() const
 {
-	// 胶囊出现、飞行与同心弧从首帧即预留完整回弹包络，避免边播放边扩窗裁切。
-	const auto reserve=UnionStatusIndicatorRect(layout_.reserveBounds,layout_.overflowBounds);
-	return BoundsPixels(reserve,zoom_,GlowOutsetDip()*zoom_);
+	return BoundsPixels(layout_.overflowBounds,zoom_,GlowOutsetDip()*zoom_);
+}
+RECT BarStatusIndicatorPanel::MotionBounds() const noexcept { return motionBounds_; }
+RECT BarStatusIndicatorPanel::CapacityBounds() const
+{
+	if(IsRectEmpty(&motionBounds_))return {};
+	const bool switchingSide=orientation_.position!=(belowTarget_?1.0:0.0)||orientation_.velocity!=0;
+	const auto extra=ResolveStatusIndicatorCapacityBounds(model_,input_,layout_,switchingSide);
+	auto result=motionBounds_;
+	Union(result,BoundsPixels(UnionStatusIndicatorRect(layout_.reserveBounds,extra),zoom_,GlowOutsetDip()*zoom_));
+	return result;
 }
 void BarStatusIndicatorPanel::CommitPresented()
 {

@@ -10,6 +10,18 @@ namespace Inkeys::Drawing::Draw3
 {
 	namespace Haptics { struct ClickSource; }
 	struct WhiteboardControlsTestProbe;
+	// 仅绘制线程访问。保留期从稳定批次受理开始，预绘、检查与提交共用本批决定。
+	struct WhiteboardBarCapacity
+	{
+		SIZE accepted{}, required{};
+		std::optional<double> deadline;
+		bool due = false, candidateChanged = false;
+
+		void Prepare(double nowMs) noexcept;
+		void Apply(Layers::LayerTile& bar, bool layoutChanged = false) noexcept;
+		void Accept(const Layers::LayerTile& bar, double nowMs) noexcept;
+	};
+
 	class WhiteboardControlsHost
 	{
 	public:
@@ -30,6 +42,7 @@ namespace Inkeys::Drawing::Draw3
 		void Withdraw();
 		bool Changed(SIZE client, double dpiScale, int currentPage, int totalPage, bool switching,
 			std::uint32_t rgb, int pattern, bool unsaved, std::uint64_t generation) const;
+		std::optional<double> CapacityDeadline() const noexcept;
 		void Prepare(Layers::PresentationLayer&, SIZE client, double dpiScale, int currentPage, int totalPage,
 			bool switching, std::uint32_t rgb, int pattern, bool unsaved, std::uint64_t generation, double nowMs, POINT clientOrigin = {});
 		bool BeginBatch(Layers::PresentationLayer&, WhiteboardControlsTestProbe* probe = nullptr);

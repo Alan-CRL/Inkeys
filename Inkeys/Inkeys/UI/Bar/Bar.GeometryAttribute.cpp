@@ -23,6 +23,7 @@ import :Main;
 import :Layout;
 import :Theme;
 import Inkeys.UI.Bar.PanelLayoutModel;
+import Inkeys.UI.UI3.AnimationRange;
 import Inkeys.UI.UI3.Material;
 import Inkeys.UI.UI3.FrameRing;
 import Inkeys.UI.UI3.LoadingIndicator;
@@ -505,6 +506,180 @@ namespace
 		return {left, top, left + width, top + height};
 	}
 
+	int GeometryPadding(double scale, double zoom)
+	{
+		return static_cast<int>(ceil((ButtonFrameThicknessDip * scale + RenderingAttribute::pointLightDiffuseExtraWidth) * zoom))
+			+ RenderingAttribute::dirtyAntialiasPadding;
+	}
+
+	bool GeometryPanelBelow(const GeometryAttributeVisualInput& input, double fullHeight)
+	{
+		const double gap = ResolveBarSizeMetrics(input.sizeMode).attachedGap;
+		const auto& main = input.main;
+		const auto& work = input.work;
+		const double aboveSpace = (std::max)(0.0, (std::min)(main.top - gap, work.bottom) - work.top);
+		const double belowSpace = (std::max)(0.0, work.bottom - (std::max)(main.bottom + gap, work.top));
+		bool below = input.below;
+		if (!input.lockSide && fullHeight > (below ? belowSpace : aboveSpace) && (below ? aboveSpace : belowSpace) > (below ? belowSpace : aboveSpace)) below = !below;
+		return below;
+	}
+
+	constexpr double GeometryCompactWidth = 60;
+
+	UiRectD GeometryAttributeSlot(UiRectD panel, double offset)
+	{
+		const double x = panel.left + offset - ButtonOneSideDip / 2;
+		const double y = panel.bottom - ButtonGapDip - ButtonOneSideDip;
+		return {x, y, x + ButtonOneSideDip, y + ButtonOneSideDip};
+	}
+
+	UiRectD GeometryPaletteRect(UiRectD color)
+	{
+		const double left = EraserRectCenterX(color) - PaletteWidth / 2;
+		const double bottom = color.top - ButtonGapDip;
+		return {left, bottom - PaletteHeight, left + PaletteWidth, bottom};
+	}
+
+	UiRectD GeometryHull(UiRectD a, UiRectD b)
+	{
+		return {(std::min)(a.left, b.left), (std::min)(a.top, b.top),
+			(std::max)(a.right, b.right), (std::max)(a.bottom, b.bottom)};
+	}
+
+	// 固定布局时，合成后的各边可写成 a + b·父倍率 + c·父倍率·子倍率。
+	// 等宽或等高的分界线上倍率乘积固定，极值只在分界与进度区间四边的交点或超限角点。
+	UiRectD OversizedPaletteBounds(UiRectD rect, UiSurfacePose start, UiSurfacePose end,
+		UiSurfacePose childStart, UiSurfacePose childEnd, double limit)
+	{
+		const auto a = UiComposeSurfacePose(start, childStart), b = UiComposeSurfacePose(start, childEnd);
+		const auto c = UiComposeSurfacePose(end, childStart), d = UiComposeSurfacePose(end, childEnd);
+		auto bounds = d.Apply(rect);
+		const auto edge = [&](UiSurfacePose from, UiSurfacePose to)
+		{
+			if (to.scale < limit) return;
+			if (from.scale < limit)
+			{
+				const double t = (limit - from.scale) / (to.scale - from.scale);
+				from = {limit, std::lerp(from.x, to.x, t), std::lerp(from.y, to.y, t)};
+			}
+			bounds = GeometryHull(bounds, from.Apply(rect));
+		};
+		edge(a, b); edge(a, c); edge(b, d); edge(c, d);
+		return bounds;
+	}
+
+	// 合成后的调色层按轴贴边。尺寸跨过工作区时，过大的一段不夹取，等大时覆盖整轴。
+	UiRectD FitGeometryPalette(UiRectD raw, UiRectD work, double minScale, double maxScale)
+	{
+		const auto fit = [](double& low, double& high, double first, double last, double smallest, double largest)
+		{
+			constexpr double epsilon = 1e-6; // 与 UiFitSurfacePose 的超宽判断一致。
+			if (smallest > last - first + epsilon) return;
+			if (largest > last - first + epsilon)
+			{
+				low = (std::min)(low, first - epsilon);
+				high = (std::max)(high, last + epsilon);
+				return;
+			}
+			low = (std::clamp)(low, first, (std::max)(first, last - largest));
+			high = (std::clamp)(high, first + largest, (std::max)(first + largest, last));
+			// 贴边后再次应用缩放和平移时可能跨过整数像素，保留浮点尾差。
+			if (low == first) low -= epsilon;
+			if (high >= last) high += epsilon;
+		};
+		fit(raw.left, raw.right, work.left, work.right, PaletteWidth * minScale, PaletteWidth * maxScale);
+		fit(raw.top, raw.bottom, work.top, work.bottom, PaletteHeight * minScale, PaletteHeight * maxScale);
+		return raw;
+	}
+
+	RECT GeometryEnvelope(const GeometryAttributeVisualInput& input, bool below, UiScalarRange widths,
+		UiScalarRange heights, UiScalarRange progress, UiScalarRange colorX, const std::optional<UiScalarRange>& palette)
+	{
+		RECT bounds{};
+		UiRectD paletteBounds{};
+		double minScale = 0, maxScale = 0, paddingScale = 0;
+		const auto addLayout = [&](double narrow, double wide, double height)
+		{
+			const auto panel = PositionGeometryPanel(input, below, wide, height);
+			// 同一限位分支内，窄面板始终落在宽面板内，中心最多偏移宽差的一半。
+			// 宽度同时影响紧凑倍率，分开取两端以覆盖布局和开合错峰。
+			const double delta = wide - narrow;
+			const auto addScale = [&](double compact)
+			{
+				const auto pose = [&](double p) { return UiResolveSurfacePose(panel, input.anchor, p, compact); };
+				const auto start = pose(progress.minimum), end = pose(progress.maximum);
+				const double drift = delta * (std::max)(std::abs(progress.minimum - start.scale),
+					std::abs(progress.maximum - end.scale)) / 2;
+				// x' = (1-p)·锚点 + (p-scale)·面板中心 + scale·x。
+				auto shell = UiSurfaceEnvelope(panel, input.anchor, compact, progress);
+				if (start.scale == .001) shell = GeometryHull(shell, start.Apply(panel));
+				shell.left -= drift; shell.right += drift;
+				const int padding = GeometryPadding(end.scale, input.zoom);
+				RenderingAttribute::UnionRectInPlace(bounds, IntegerRect(shell, input.zoom, padding));
+				if (!palette) return;
+
+				// 色块在属性行最左。先取调色层本地包络，再分别套用父级两端，等价于父子进度四角组合。
+				const auto color = GeometryAttributeSlot(panel, colorX.minimum);
+				const auto rect = GeometryPaletteRect(color);
+				auto local = UiSurfaceEnvelope(rect, color, GeometryCompactWidth, *palette);
+				const auto childStart = UiResolveSurfacePose(rect, color, palette->minimum, GeometryCompactWidth);
+				const auto childEnd = UiResolveSurfacePose(rect, color, palette->maximum, GeometryCompactWidth);
+				if (childStart.scale == .001) local = GeometryHull(local, childStart.Apply(rect));
+				local.right += colorX.maximum - colorX.minimum + delta;
+				auto world = GeometryHull(start.Apply(local), end.Apply(local));
+				if (start.scale == .001)
+				{
+					const double c = pose(0).scale;
+					if (c < 1) world = GeometryHull(world, pose((.001 - c) / (1 - c)).Apply(local));
+				}
+				world.left -= drift; world.right += drift;
+				const double smallest = start.scale * childStart.scale;
+				const double largest = end.scale * childEnd.scale;
+				// 只保留超限姿态的原始越界部分。布局变化或触及倍率下限时仍沿用保守包络。
+				if (widths.minimum == widths.maximum && heights.minimum == heights.maximum
+					&& colorX.minimum == colorX.maximum && start.scale > .001 && childStart.scale > .001)
+				{
+					const double xLimit = input.work.Width() / PaletteWidth, yLimit = input.work.Height() / PaletteHeight;
+					if (smallest <= xLimit && largest > xLimit)
+					{
+						const auto excess = OversizedPaletteBounds(rect, start, end, childStart, childEnd, xLimit);
+						world.left = excess.left; world.right = excess.right;
+					}
+					if (smallest <= yLimit && largest > yLimit)
+					{
+						const auto excess = OversizedPaletteBounds(rect, start, end, childStart, childEnd, yLimit);
+						world.top = excess.top; world.bottom = excess.bottom;
+					}
+				}
+				paletteBounds = maxScale > 0 ? GeometryHull(paletteBounds, world) : world;
+				minScale = maxScale > 0 ? (std::min)(minScale, smallest) : smallest;
+				maxScale = (std::max)(maxScale, largest);
+				paddingScale = (std::max)(paddingScale, end.scale);
+			};
+			addScale(GeometryCompactWidth);
+			if (delta > 0) addScale(GeometryCompactWidth * wide / narrow);
+		};
+		const auto addHeight = [&](double height)
+		{
+			// 面板过宽时不再夹取，跨越阈值要同时覆盖贴边与未夹取两支。
+			const double workWidth = input.work.Width();
+			if (widths.minimum <= workWidth && widths.maximum > workWidth)
+			{
+				addLayout(widths.minimum, workWidth, height);
+				addLayout(workWidth, widths.maximum, height);
+			}
+			else addLayout(widths.minimum, widths.maximum, height);
+		};
+		addHeight(heights.minimum);
+		if (heights.maximum != heights.minimum) addHeight(heights.maximum);
+		if (palette)
+		{
+			const auto fitted = FitGeometryPalette(paletteBounds, input.work, minScale, maxScale);
+			RenderingAttribute::UnionRectInPlace(bounds, IntegerRect(fitted, input.zoom, GeometryPadding(paddingScale, input.zoom)));
+		}
+		return bounds;
+	}
+
 	struct GeometryGridCell
 	{
 		double x = 0, y = 0, width = 0, height = 0;
@@ -605,14 +780,10 @@ namespace
 		for (size_t index = 0; index < AttributeItems.size(); ++index)
 		{
 			if (const int item = AttributeItems[index]; item >= 0)
-			{
-				const double x = left + attributeSlots[index].val - buttonSide / 2;
-				slots[item] = {x, attributeTop, x + buttonSide, attributeTop + buttonSide};
-			}
+				slots[item] = GeometryAttributeSlot(panel, attributeSlots[index].val);
 		}
 		// 调色层浮在属性行上方，覆盖网格；色块排布与浮条调色层相同。
-		const double paletteLeft = EraserRectCenterX(slots[ColorButton]) - PaletteWidth / 2;
-		palette = {paletteLeft, attributeTop - g - PaletteHeight, paletteLeft + PaletteWidth, attributeTop - g};
+		palette = GeometryPaletteRect(slots[ColorButton]);
 		const auto paletteSlot = [&](double x, double y)
 		{
 			const double half = PaletteSwatchSide / 2;
@@ -648,6 +819,7 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	double dt, double speed, double zoom, RECT workArea, POINT origin, double rigidX, double rigidY,
 	const UiTimelineClass* parentTimeline, bool dragPlacementLocked, std::chrono::steady_clock::time_point frameTime, bool settleAnimations)
 {
+	capacityBounds_ = {}; motionBounds_ = {};
 	Initialize(); changed_ = false; active_ = false;
 	const bool shouldClose = owner.barState.fold || state.StateModeSelect != StateModeSelectEnum::IdtShape
 		|| owner.barState.drawAttribute || owner.barState.eraserAttribute || owner.barState.recallAttribute || owner.barState.moreExpanded;
@@ -778,6 +950,29 @@ bool BarGeometryAttributePanel::Advance(BarUISetClass& owner, const StateModeCla
 	AdvanceVisuals(input, owner.spec, input.dark, context, parentTimeline, scrollRequest_, hovered_, pressed_, pressCancelled_, scrollDragging_,
 		[&] { scrollRequest_ = 0; ResetPointerFeedback(); }, sampleFeedback);
 	UpdatePanelFrame(open);
+	// 只读取真实布局已推进的段。透明首帧也要预约，稳定后的悬停、轮播和滚动不影响范围。
+	static_assert(AttributeItems.front() == ColorButton);
+	const bool palette = paletteMotion_.Visible();
+	if (!dragPlacementLocked && motion_.Visible() && (motion_.Active() || sideSwitch_ || !width_.IsSame()
+		|| !height_.IsSame() || (palette && (paletteMotion_.Active() || !attributeX_.front().IsSame()))))
+	{
+		const auto widths = UiPredictRange(width_), heights = UiPredictRange(height_);
+		const auto colorX = UiPredictRange(attributeX_.front());
+		const auto predict = [&](UiScalarRange parent, UiScalarRange child, UiScalarRange openingRange)
+		{
+			const auto layer = palette ? std::optional{child} : std::nullopt;
+			auto bounds = GeometryEnvelope(input, previousBelow_, widths, heights, parent, colorX, layer);
+			if (sideSwitch_ && open)
+			{
+				const bool targetBelow = GeometryPanelBelow(input, height_.tar);
+				RenderingAttribute::UnionRectInPlace(bounds, GeometryEnvelope(input, targetBelow, widths, heights, openingRange, colorX, layer));
+			}
+			return bounds;
+		};
+		motionBounds_ = predict(motion_.MotionRange(), paletteMotion_.MotionRange(), UiPanelOpenProgressRange());
+		capacityBounds_ = predict(motion_.ReservationRange(), paletteMotion_.ReservationRange(),
+			{UiPanelBounceProgressRange().minimum, UiPanelReversalPeak()});
+	}
 	UpdateCarousel(open && frame_.acceptsInput && rowsAcceptInput_
 		&& frame_.categoriesAcceptInput && category_ == ShapeToolbarCategory::Regular && context.animationEnabled
 		&& tool.preset != PresetKind::RegularPolygon && pressed_ < 0, frameTime);
@@ -792,7 +987,6 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	const std::function<unsigned()>& sampleFeedback, int lifted, int joining)
 {
 	const auto& trigger = input.anchor;
-	const auto& main = input.main;
 	const auto& work = input.work;
 	const auto& tool = input.tool;
 	const auto requestedCategory = input.category;
@@ -869,15 +1063,11 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	const auto rows = ResolveGeometryRows(input, categoryLayout_, attributeMaxWidth_, optionTextWidths_, renderer);
 	const bool circle = rows.circle, polygon = rows.polygon, hasAuxiliary = rows.hasAuxiliary;
 	const bool showStyle = rows.showStyle, showStroke = rows.showStroke;
-	const double gap = rows.gap, fixedHeight = rows.fixedHeight;
+	const double fixedHeight = rows.fixedHeight;
 	const double targetWidth = rows.targetWidth, parameterHeight = rows.parameterHeight;
 	const int sidesCount = rows.sidesCount;
 	const double buttonSide = ButtonOneSideDip;
-	const double aboveSpace = (std::max)(0.0, (std::min)(main.top - gap, work.bottom) - work.top);
-	const double belowSpace = (std::max)(0.0, work.bottom - (std::max)(main.bottom + gap, work.top));
-	bool below = input.below;
-	const double fullHeight = (categoryLayout_.height + fixedHeight + parameterHeight);
-	if (!input.lockSide && fullHeight > (below ? belowSpace : aboveSpace) && (below ? aboveSpace : belowSpace) > (below ? belowSpace : aboveSpace)) below = !below;
+	bool below = GeometryPanelBelow(input, categoryLayout_.height + fixedHeight + parameterHeight);
 	if (input.freezePosition && hadOpen_) below = previousBelow_;
 	// 不足一整行才沿用极小工作区fit；正常分类保留标准文字和属性尺寸。
 	// 屏幕不足只换向，不压缩内容；设置预览固定为三个页签中最大的网格高度。
@@ -930,7 +1120,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		panel = {moved.left,moved.top,moved.left+width,moved.top+height};
 	}
 	previousPanel_ = panel; previousAnchor_ = trigger;
-	auto pf = UiResolvePanelFrame(motion_, panel, trigger, 60);
+	auto pf = UiResolvePanelFrame(motion_, panel, trigger, GeometryCompactWidth);
 	const double fontTargetScale = pf.expandedPose.scale;
 	const double viewport = (std::clamp)(static_cast<double>(viewportHeight_.val), 1.0, (std::max)(1.0,height - fixedHeight));
 	const double scrollMaximum = (std::max)(0.0, categoryLayout_.height - viewport);
@@ -1011,7 +1201,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 		pf.pose, grid, categoryAnchors_, parameterAnchors_, categoryTabSlots_, attributeX_, optionTextWidths_);
 	const auto& [slots, lines, posedPanel, categoryClip, categoryPaintClip, parameterClip, scrollTrack, scrollThumb, attributeTop, parameterOpacity, paletteRect] = layout;
 	// 色面、图标和命中共用从颜色按钮展开的姿态，允许跨出属性面板，仅在工作区边缘贴边。
-	const auto paletteFrame = UiResolvePanelFrame(paletteMotion_, paletteRect, slots[ColorButton], 60);
+	const auto paletteFrame = UiResolvePanelFrame(paletteMotion_, paletteRect, slots[ColorButton], GeometryCompactWidth);
 	const auto palettePose = UiFitSurfacePose(UiComposeSurfacePose(pf.pose, paletteFrame.pose), paletteRect, work);
 	std::copy_n(slots.begin(), CategoryCount, categoryAnchors_.begin());
 	next.panel = posedPanel;
@@ -1638,12 +1828,14 @@ PanelRegion GeometryAttributePresentation::HitRegion() const
 void BarGeometryAttributePanel::UpdatePanelFrame(bool open)
 {
 	panel_.SetExternalState(open, motion_.Geometry(), frame_.opacity);
-	const int padding = static_cast<int>(ceil((ButtonFrameThicknessDip * frame_.pose.scale + RenderingAttribute::pointLightDiffuseExtraWidth) * frame_.zoom)) + RenderingAttribute::dirtyAntialiasPadding;
+	const int padding = GeometryPadding(frame_.pose.scale, frame_.zoom);
 	RECT bounds = IntegerRect(frame_.panel, frame_.zoom, padding);
 	if (frame_.paletteVisible) RenderingAttribute::UnionRectInPlace(bounds, IntegerRect(frame_.palette, frame_.zoom, padding));
 	panel_.SetCandidate(bounds, frame_.HitRegion(), frame_.visible);
 }
 RECT BarGeometryAttributePanel::Bounds() const { return panel_.CandidateBounds(); }
+RECT BarGeometryAttributePanel::CapacityBounds() const noexcept { return capacityBounds_; }
+RECT BarGeometryAttributePanel::MotionBounds() const noexcept { return motionBounds_; }
 void BarGeometryAttributePanel::CommitPresented() { std::lock_guard lock(presentationMutex_); presented_ = frame_; panel_.CommitPresented(); }
 GeometryAttributePresentation BarGeometryAttributePanel::PresentationSnapshot() const { std::lock_guard lock(presentationMutex_); return presented_; }
 std::array<RECT,2> BarGeometryAttributePanel::PresentedRegions() const

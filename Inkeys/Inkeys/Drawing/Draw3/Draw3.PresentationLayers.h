@@ -43,6 +43,7 @@ namespace Inkeys::Drawing::Draw3::Layers
 		bool alignPixelQuads = false; // 使用 fwidth 的图元需要与画布相同的 2×2 像素组起点。
 		std::uint64_t mainBarHitVersion = 0; // 新目标首批受理前不能借用旧目标的命中。
 		RECT mainBarBody{}; // 已提交主栏本体的客户区范围，弹出面板不参与形状编辑避让。
+		SIZE capacityFloor{}; // 白板主栏本批保留的纹理下限，不参与绘制、命中和损伤。
 	};
 	// 蓝框沿实际分配的纹理边界绘制；命中与业务绘制仍使用 bounds。
 	inline RECT LayerDisplayBounds(const LayerTile& tile) noexcept

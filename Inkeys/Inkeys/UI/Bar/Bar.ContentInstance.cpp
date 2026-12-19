@@ -38,6 +38,8 @@ import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.UI.Bar.MainLayoutPolicy;
 import Inkeys.UI.Bar.A2;
 import Inkeys.UI.UI3.FramePacing;
+import Inkeys.UI.UI3.AnimationRange;
+import Inkeys.UI.UI3.PanelMotion;
 import Inkeys.UI.UI3.Material;
 import Inkeys.Other.Config;
 
@@ -163,7 +165,7 @@ namespace Inkeys::UI::Bar
 		bool dark, bool closePressed, IdtAtomic<ButtonHoverStageEnum>& closeHover, UIRendering& labelRenderer,
 		std::optional<double> viewportMargin, std::optional<double> surfaceOpacity)
 	{
-		auto [panel, divider, close, closeSvg, pressScale] = chrome;
+		auto [panel, divider, close, closeSvg, pressScale, capacity, moreMotion] = chrome;
 		const auto& sizeMetrics = ResolveBarSizeMetrics(sizeMode);
 		const auto& placements = packed.placements;
 		constexpr double one = ButtonOneSideDip;
@@ -196,25 +198,61 @@ namespace Inkeys::UI::Bar
 		double anchorY = moreButton
 			? moreButton->button.inhY + moreButton->button.h.val / 2.0
 			: logicalWindowHeight / 2.0;
-		// 非居中底栏：面板不越过主按钮外侧边，未越过时仍以 More 按钮居中；窗口夹取在其后。
-		double expandedAnchorX = anchorX;
-		if (limit)
-			expandedAnchorX = ClampBarAttributePanelLeft(anchorX - panelWidth / 2.0, panelWidth,
-				limit->left, limit->right, limit->side) + panelWidth / 2.0;
-		double expandedCenterX = clamp(expandedAnchorX,
-			BarMorePanelPadding + panelWidth / 2.0,
-			max(BarMorePanelPadding + panelWidth / 2.0,
-				logicalWindowWidth - BarMorePanelPadding - panelWidth / 2.0));
-		double direction = side ? 1.0 : -1.0;
-		// 大尺寸相对 More 按钮边缘留 12；小尺寸与其他属性窗一致，相对主栏边缘留同一间隙。
-		double expandedCenterY = anchorY + direction * (compactMore
-			? body.h.val / 2.0 + sizeMetrics.attachedGap + panelHeight / 2.0
-			: (moreButton ? moreButton->button.h.val / 2.0 : 35.0)
-				+ BarMorePanelAnchorGap + panelHeight / 2.0);
-		expandedCenterY = clamp(expandedCenterY,
-			BarMorePanelPadding + panelHeight / 2.0,
-			max(BarMorePanelPadding + panelHeight / 2.0,
-				logicalWindowHeight - BarMorePanelPadding - panelHeight / 2.0));
+		const auto expandedCenter = [&](double width, double height)
+		{
+			// 非居中底栏：面板不越过主按钮外侧边，未越过时仍以 More 按钮居中；窗口夹取在其后。
+			double expandedAnchorX = anchorX;
+			if (limit)
+				expandedAnchorX = ClampBarAttributePanelLeft(anchorX - width / 2.0, width,
+					limit->left, limit->right, limit->side) + width / 2.0;
+			double expandedCenterX = clamp(expandedAnchorX,
+				BarMorePanelPadding + width / 2.0,
+				max(BarMorePanelPadding + width / 2.0,
+					logicalWindowWidth - BarMorePanelPadding - width / 2.0));
+			double direction = side ? 1.0 : -1.0;
+			// 大尺寸相对 More 按钮边缘留 12；小尺寸与其他属性窗一致，相对主栏边缘留同一间隙。
+			double expandedCenterY = anchorY + direction * (compactMore
+				? body.h.val / 2.0 + sizeMetrics.attachedGap + height / 2.0
+				: (moreButton ? moreButton->button.h.val / 2.0 : 35.0)
+					+ BarMorePanelAnchorGap + height / 2.0);
+			expandedCenterY = clamp(expandedCenterY,
+				BarMorePanelPadding + height / 2.0,
+				max(BarMorePanelPadding + height / 2.0,
+					logicalWindowHeight - BarMorePanelPadding - height / 2.0));
+			return std::pair{expandedCenterX, expandedCenterY};
+		};
+		const auto [expandedCenterX, expandedCenterY] = expandedCenter(panelWidth, panelHeight);
+		if (capacity) *capacity = {};
+		if (moreMotion) *moreMotion = {};
+		// SetDirect 只留下当前采样。透明首帧也从真实开合轨迹和网格目标求界。
+		// 同帧撤回请求可能仍留有时长。进度恰好穿过目标时，用同段透明度区分仍在播放和已落定。
+		const bool moving = !progress.IsSame() || (progress.dur > 0 && !opacity.IsSame());
+		if ((capacity || moreMotion) && (moving
+			|| (open && (layout.width.val != layout.width.tar || layout.height.val != layout.height.tar))))
+		{
+			const auto width = UiPredictRange(layout.width);
+			const auto height = UiPredictRange(layout.height);
+			if (moreMotion)
+			{
+				// 各轴展开尺寸越大，限位后的两边只向外移动。用最大尺寸重新求中心，避免在固定边补出空白。
+				const auto [x, y] = expandedCenter(width.maximum, height.maximum);
+				*moreMotion = UiPanelEnvelope({x - width.maximum/2, y - height.maximum/2,
+					x + width.maximum/2, y + height.maximum/2}, anchorX, anchorY,
+					compactWidth, compactHeight, UiPanelMotionRange(progress));
+			}
+			if (capacity)
+			{
+				const auto range = UiPanelReservationRange(progress);
+				const double dx = width.maximum - width.minimum, dy = height.maximum - height.minimum;
+				const auto bounds = UiPanelEnvelope({expandedCenterX - panelWidth/2, expandedCenterY - panelHeight/2,
+					expandedCenterX + panelWidth/2, expandedCenterY + panelHeight/2}, anchorX, anchorY,
+					compactWidth, compactHeight, range);
+				// 网格变化时中心也会随贴边限位移动，按全段尺寸差覆盖两侧。
+				const double peak = max(abs(range.minimum), abs(range.maximum));
+				*capacity = {bounds.left - dx*peak, bounds.top - dy*peak,
+					bounds.right + dx*peak, bounds.bottom + dy*peak};
+			}
+		}
 		double panelCenterX = anchorX
 			+ (expandedCenterX - anchorX) * rawProgress;
 		double panelCenterY = anchorY
@@ -408,7 +446,7 @@ namespace Inkeys::UI::Bar
 	void DrawContentMore(UIRendering& renderer, ID2D1DeviceContext* dc, Panel& panel, MoreChrome chrome,
 		UiShapeClass& body, const BarMoreButtonSnapshotClass& buttons, RECT* bounds)
 	{
-		auto [morePanel, moreDivider, moreClose, moreCloseSvg, press] = chrome;
+		auto [morePanel, moreDivider, moreClose, moreCloseSvg, press, capacity, moreMotion] = chrome;
 		panel.BindFrame(*morePanel);
 		panel.DrawFrame(renderer, dc,
 			UiInheritClass(morePanel->inhX, morePanel->inhY),
