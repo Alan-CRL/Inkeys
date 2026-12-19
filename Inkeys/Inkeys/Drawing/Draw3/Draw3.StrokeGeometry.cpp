@@ -1874,7 +1874,7 @@ namespace Inkeys::Drawing::Draw3
 							: DirectX::XMFLOAT2{ float(1000 + travelled), 1200.0f };
 						stroke.logicalInputTime = stroke.lastMovementInputTime = time;
 						RecordPenTailRawInput(stroke, position, time);
-						const double modelTime = i ? ResolvePenModelInputTime(stroke, time, lastModelTime, frame) : time;
+						const double modelTime = i ? ResolvePenModelInputTime(stroke, time, lastModelTime, config.timingProfile) : time;
 						lastModelTime = modelTime;
 						check(stroke.modeler.Update(Input{ .event_type = i ? Input::EventType::kMove : Input::EventType::kDown,
 							.position = { position.x, position.y }, .time = Time(modelTime), .pressure = 1, .tilt = 1.5707963f, .orientation = 0 },
@@ -1885,7 +1885,7 @@ namespace Inkeys::Drawing::Draw3
 					{
 						stroke.logicalInputTime = time + i / 120.0;
 						BeginEndpointAdmission(stroke, position);
-						lastModelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, lastModelTime, frame);
+						lastModelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, lastModelTime, config.timingProfile);
 						stroke.modelScratch.clear();
 						check(stroke.modeler.Update(Input{ .event_type = Input::EventType::kMove, .position = { position.x, position.y },
 							.time = Time(lastModelTime), .pressure = 1, .tilt = 1.5707963f, .orientation = 0 }, stroke.modelScratch).ok(), "terminal fixture dwell");
@@ -1896,7 +1896,7 @@ namespace Inkeys::Drawing::Draw3
 					stroke.logicalInputTime = time + dwell + 0.004;
 					LockPenTerminalState(stroke, stroke.logicalInputTime, position, position);
 					RecordPenTailRawInput(stroke, position, stroke.logicalInputTime);
-					lastModelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, lastModelTime, frame);
+					lastModelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, lastModelTime, config.timingProfile);
 					const Input upMove{ .event_type = Input::EventType::kMove, .position = { position.x, position.y },
 						.time = Time(lastModelTime), .pressure = 1, .tilt = 1.5707963f, .orientation = 0 };
 					stroke.modelScratch.clear();
@@ -2095,7 +2095,7 @@ namespace Inkeys::Drawing::Draw3
 							endpoint = {float(1200+radius*std::sin(angle)), float(1200-radius*std::cos(angle))};
 							stroke.logicalInputTime = stroke.lastMovementInputTime = time;
 							RecordPenTailRawInput(stroke, endpoint, time);
-							const double modelTime = i ? ResolvePenModelInputTime(stroke,time,lastModelTime,1.0/config.timingProfile.target_fps) : time;
+							const double modelTime = i ? ResolvePenModelInputTime(stroke,time,lastModelTime,config.timingProfile) : time;
 							lastModelTime = modelTime;
 							check(stroke.modeler.Update(Input{.event_type=i ? Input::EventType::kMove : Input::EventType::kDown,
 								.position={endpoint.x,endpoint.y},.time=Time(modelTime),.pressure=1,.tilt=1.5707963f,.orientation=0},stroke.modeledResults).ok(), "arc actual move");
@@ -2105,7 +2105,7 @@ namespace Inkeys::Drawing::Draw3
 						for (int i = 1; i <= int(dwell * 120); ++i) {
 							stroke.logicalInputTime = duration + i/120.0;
 							BeginEndpointAdmission(stroke,endpoint);
-							lastModelTime = ResolvePenModelInputTime(stroke,stroke.logicalInputTime,lastModelTime,1.0/config.timingProfile.target_fps);
+							lastModelTime = ResolvePenModelInputTime(stroke,stroke.logicalInputTime,lastModelTime,config.timingProfile);
 							stroke.modelScratch.clear();
 							check(stroke.modeler.Update(Input{.event_type=Input::EventType::kMove,.position={endpoint.x,endpoint.y},
 								.time=Time(lastModelTime),.pressure=1,.tilt=1.5707963f,.orientation=0},stroke.modelScratch).ok(),"arc actual dwell");
@@ -2114,7 +2114,7 @@ namespace Inkeys::Drawing::Draw3
 						stroke.logicalInputTime = duration+dwell+0.0001;
 						LockPenTerminalState(stroke,stroke.logicalInputTime,endpoint,endpoint);
 						RecordPenTailRawInput(stroke,endpoint,stroke.logicalInputTime);
-						lastModelTime = ResolvePenModelInputTime(stroke,stroke.logicalInputTime,lastModelTime,1.0/config.timingProfile.target_fps);
+						lastModelTime = ResolvePenModelInputTime(stroke,stroke.logicalInputTime,lastModelTime,config.timingProfile);
 						stroke.modelScratch.clear();
 						check(stroke.modeler.Update(Input{.event_type=Input::EventType::kUp,.position={endpoint.x,endpoint.y},
 							.time=Time(lastModelTime),.pressure=1,.tilt=1.5707963f,.orientation=0},stroke.modelScratch).ok(),"arc actual up");
@@ -2248,19 +2248,20 @@ namespace Inkeys::Drawing::Draw3
 								if (!stroke.idleFrozen && ShouldStartEndpointSettling(stroke.logicalInputTime - stopTime, frame,
 									ResolveEndpointSettlingHoldSeconds(stroke, frame)))
 								{
-									BeginEndpointAdmission(stroke, endpoint);
+									BeginPenSettlingPreview(stroke, endpoint, modelTime, frame);
 									bool settled = IsModeledTipSettled(LatestModeledTip(stroke), endpoint, frame);
 									stroke.modelScratch.clear();
 									if (!settled)
 									{
-										modelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, modelTime, frame);
-										update(ink::stroke_model::Input::EventType::kMove, modelTime, stroke.modelScratch);
+										stroke.settlingPreview.modelTime = stroke.logicalInputTime;
+										update(ink::stroke_model::Input::EventType::kMove, stroke.settlingPreview.modelTime, stroke.modelScratch);
 									}
 									AppendEndpointBoundedModeledPoints(stroke, stroke.modelScratch, -1, stopTime, settled);
 									settled = IsModeledTipSettled(LatestModeledTip(stroke), endpoint, frame);
-									if (settled) { stroke.modelClockStopped = true; if (settleAge < 0) settleAge = i * frame; }
-									const float distance = std::hypot(stroke.realPoints.back().x - endpoint.x, stroke.realPoints.back().y - endpoint.y);
-									check(distance <= previousDistance + 0.0001f && stroke.realPoints.back().x <= endpoint.x + 0.05f, "catchup endpoint is monotone and never crosses raw plane");
+									if (settled && settleAge < 0) settleAge = i * frame;
+									const auto& tip = stroke.settlingPreview.points.empty() ? stroke.realPoints.back() : stroke.settlingPreview.points.back();
+									const float distance = std::hypot(tip.x - endpoint.x, tip.y - endpoint.y);
+									check(distance <= previousDistance + 0.0001f && tip.x <= endpoint.x + 0.05f, "catchup endpoint is monotone and never crosses raw plane");
 									previousDistance = distance;
 								}
 								stroke.predictedResults.clear();
@@ -2279,7 +2280,8 @@ namespace Inkeys::Drawing::Draw3
 									check(stroke.l0DrawPoints.back().x <= endpoint.x + 0.05f,
 										"settling prediction keeps the visible tail behind the raw stop plane");
 									check(*stroke.liveTipLength <= previousLength + 0.0001, "frame-driven dwell length never rebounds");
-									const float scale = stroke.l0DrawPoints.back().r / stroke.realPoints.back().r;
+									const float radius = stroke.settlingPreview.points.empty() ? stroke.realPoints.back().r : stroke.settlingPreview.points.back().r;
+									const float scale = stroke.l0DrawPoints.back().r / radius;
 									check(scale + 0.0001f >= previousScale, "frame-driven tip thickens continuously to body");
 									previousScale = scale;
 								}
@@ -2295,6 +2297,10 @@ namespace Inkeys::Drawing::Draw3
 							// 一半用真实模型续画，覆盖同向、直角、反向；其余保留停稳后真实 kUp。
 							// 新增硬件压感复用同组模拟笔的场景，保留原有各档的续画/停稳 Up 覆盖。
 							const bool resumed = (baselineCases / 2) % 2 != 0;
+							check(stroke.settlingPreview.active && stroke.settlingPreview.settled &&
+								!ResolvePenSettlingPreview(stroke, resumed ? DirectX::XMFLOAT2{ endpoint.x + 1, endpoint.y } : endpoint,
+									stroke.logicalInputTime, !resumed, modelTime) && stroke.modelClockStopped &&
+								close(stroke.realPoints.back().x, endpoint.x), "long stop accepts a single bounded endpoint and compresses idle time");
 							if (resumed)
 							{
 								++resumeCases;
@@ -2315,7 +2321,7 @@ namespace Inkeys::Drawing::Draw3
 										: DirectX::XMFLOAT2{origin.x + distance, origin.y};
 									stroke.lastMovementInputTime = stroke.logicalInputTime = resumeTime + i * frame;
 									stroke.liveTipLength.reset(); stroke.idleFrozen = false; // 与生产真实位置变化分支一致。
-									modelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, modelTime, frame);
+									modelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, modelTime, config.timingProfile);
 									if (stroke.endpointAdmission.active)
 									{
 										stroke.modelScratch.clear();
@@ -2352,7 +2358,7 @@ namespace Inkeys::Drawing::Draw3
 									"real long-stop resume unlocks model geometry and taper without hard raw pinning");
 							}
 							LockPenTerminalState(stroke, stroke.logicalInputTime, endpoint, endpoint);
-							stroke.modelScratch.clear(); modelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, modelTime, frame);
+							stroke.modelScratch.clear(); modelTime = ResolvePenModelInputTime(stroke, stroke.logicalInputTime, modelTime, config.timingProfile);
 							update(ink::stroke_model::Input::EventType::kUp, modelTime, stroke.modelScratch);
 							BeginEndpointAdmission(stroke, endpoint); // 与实际终态分支相同，恢复后也重新建立 Up 接纳边界。
 							const auto terminal = AppendEndpointBoundedModeledPoints(stroke, stroke.modelScratch, -1, stroke.lastMovementInputTime, true);
@@ -2432,7 +2438,7 @@ namespace Inkeys::Drawing::Draw3
 							RecordPenMovementInterval(stroke, packetTime - stroke.lastMovementInputTime);
 							stroke.lastMovementInputTime = packetTime;
 							stroke.liveTipLength.reset();
-							modelTime = ResolvePenModelInputTime(stroke, packetTime, modelTime, frame);
+							modelTime = ResolvePenModelInputTime(stroke, packetTime, modelTime, config.timingProfile);
 							check(stroke.modeler.Update(modelInput(ink::stroke_model::Input::EventType::kMove, position, modelTime),
 								stroke.modeledResults).ok(), "jitter Move");
 							AppendNewModeledPoints(stroke, 1200.0f);
@@ -2461,6 +2467,318 @@ namespace Inkeys::Drawing::Draw3
 					check(!settlingStarted && !stroke.endpointAdmission.active,
 						"a single missing or repeated 120Hz packet in a tight curve stays Tracking without pinning");
 					check(predictionGaps == 0, "prediction stays continuous across a single missing packet");
+				}
+			}
+			{
+				// 同一串被画布消费的真实包，一路正常经历空帧，另一路只推进真实输入。
+				// 两路比较到最终入库，避免只检查“进入过收敛”却漏掉留在弯道上的尖角。
+				using namespace ink::stroke_model;
+				int cases = 0, restored = 0, afterFreeze = 0, pinned = 0;
+				for (auto profile : { StrokeTimingProfileId::Fps30, StrokeTimingProfileId::Fps60,
+					StrokeTimingProfileId::Fps120, StrokeTimingProfileId::Fps240 })
+				for (auto prediction : { InkPredictionMode::Disabled, InkPredictionMode::StrokeEnd, InkPredictionMode::Kalman })
+				for (auto width : { StrokeWidthMode::Fixed, StrokeWidthMode::HardwarePressure, StrokeWidthMode::SimulatedPressure })
+				for (int intervalMs : { 1, 8, 16, 33, 50, 80, 120, 200 })
+				{
+					auto config = CreateStrokeModelConfiguration(96, profile);
+					ApplyPredictionMode(config.modelParams, config.kalmanPredictorParams, prediction);
+					const double frame = 1.0 / config.timingProfile.target_fps;
+					ActiveStroke live(6, config.expectedSpeed, width), reference(6, config.expectedSpeed, width);
+					double modelTime = 0, lastTime = 0;
+					const double taper = width == StrokeWidthMode::Fixed ? 0.0 : 0.055;
+					auto position = [&](double time) {
+						return DirectX::XMFLOAT2{ static_cast<float>(500 + 60 * std::cos(time * 20)),
+							static_cast<float>(500 + (intervalMs % 2 ? -60 : 60) * std::sin(time * 20)) };
+					};
+					auto input = [](double time, DirectX::XMFLOAT2 point, float pressure) {
+						return Input{ .event_type = time == 0 ? Input::EventType::kDown : Input::EventType::kMove,
+							.position = Vec2(point.x, point.y), .time = Time(time), .pressure = pressure, .tilt = 1.2f, .orientation = 0.1f };
+					};
+					auto predict = [&](ActiveStroke& stroke) {
+						stroke.predictedResults.clear();
+						if (prediction != InkPredictionMode::Disabled && !stroke.endpointAdmission.visualPinned)
+						{
+							check(stroke.modeler.Predict(stroke.predictedResults).ok(), "preview prediction");
+							FilterSettlingPredictedResults(stroke, position(lastTime));
+						}
+						RebuildPredictedPoints(stroke);
+					};
+					auto real = [&](double time, bool terminal) {
+						const auto point = position(time);
+						if (live.settlingPreview.active)
+						{
+							++restored;
+							afterFreeze += live.idleFrozen;
+							pinned += live.endpointAdmission.visualPinned;
+							check(ResolvePenSettlingPreview(live, point, time, terminal, modelTime),
+								"moving packet restores the model even after visual freeze");
+							check(modelTime == lastTime && !live.modelClockStopped && !live.endpointAdmission.active,
+								"preview preserves the physical model clock");
+						}
+						const Input sample = input(time, point, static_cast<float>(.5 + .3 * std::cos(time * 7)));
+						for (auto* stroke : { &live, &reference })
+						{
+							if (time == 0)
+							{
+								stroke->useDisplayTime = true;
+								stroke->predictionMode = prediction;
+								check(stroke->modeler.Reset(config.modelParams).ok(), "preview real model reset");
+								BeginMotionCapture(*stroke, true);
+							}
+							if (terminal) LockPenTerminalState(*stroke, time, position(lastTime), point);
+							else RecordPenMovementInterval(*stroke, time - lastTime);
+							stroke->lastMovementInputTime = stroke->logicalInputTime = time;
+							stroke->liveTipLength.reset();
+							RecordPenTailRawInput(*stroke, point, time);
+							auto& results = terminal ? stroke->modelScratch : stroke->modeledResults;
+							if (terminal) results.clear();
+							const size_t before = results.size();
+							check(stroke->modeler.Update(sample, results).ok(), "preview real input");
+							CaptureModelOutputs(*stroke, std::span(results).subspan(before), terminal ?
+								MotionCapturePhase::Terminal : MotionCapturePhase::Move);
+							if (terminal)
+							{
+								AppendPenTerminalMovePoints(*stroke, results, point, sample, 1200, frame, 1.0f);
+								CommitPenTerminalContinuation(*stroke);
+							}
+							else AppendNewModeledPoints(*stroke, 1200);
+						}
+						modelTime = lastTime = time;
+						if (!terminal)
+						{
+							predict(live);
+							predict(reference);
+							check(live.predictedResults == reference.predictedResults, "restored prediction matches real inputs");
+							rebuild(live, taper);
+							UpdateIdleFreezeState(live, true, false, taper);
+						}
+						check(samePoints(live.realPoints, reference.realPoints) && live.modeledResults == reference.modeledResults &&
+							live.motionCapture.size() == reference.motionCapture.size() && live.tailModelBoundaryCount == reference.tailModelBoundaryCount,
+							"real centerline, radii, times and captures survive empty frames");
+					};
+					real(0, false);
+					int packet = 0;
+					const auto next = [&]() {
+						constexpr int jitter[] = { 0, 7, -3, 0, 12, -2 };
+						return (intervalMs + (intervalMs >= 16 ? jitter[packet++ % 6] : 0)) * .001;
+					};
+					double arrival = next();
+					for (int i = 1; i <= static_cast<int>(config.timingProfile.target_fps * 1.5); ++i)
+					{
+						const double now = i * frame;
+						double newest = lastTime;
+						while (arrival <= now) { newest = arrival; arrival += next(); }
+						if (newest > lastTime) { real(newest, false); continue; }
+						if (live.idleFrozen) continue;
+						const auto point = position(lastTime);
+						live.logicalInputTime = now;
+						if (!ShouldStartEndpointSettling(now - lastTime, frame, ResolveEndpointSettlingHoldSeconds(live, frame))) continue;
+						BeginPenSettlingPreview(live, point, modelTime, frame);
+						auto& preview = live.settlingPreview;
+						const auto previous = preview.visibleTail.empty() ? std::optional<InkPoint>{} :
+							std::optional<InkPoint>{ preview.visibleTail.back() };
+						const bool settled = IsModeledTipSettled(LatestModeledTip(live), point, frame);
+						live.modelScratch.clear();
+						if (!settled)
+						{
+							preview.modelTime = now;
+							check(live.modeler.Update(input(now, point, static_cast<float>(.5 + .3 * std::cos(lastTime * 7))),
+								live.modelScratch).ok(), "preview stationary input");
+						}
+						AppendEndpointBoundedModeledPoints(live, live.modelScratch, -1, lastTime, settled);
+						predict(live);
+						rebuild(live, taper);
+						const auto& visible = live.l0DrawPoints.back();
+						const auto axis = live.endpointAdmission.approachDirection;
+						const auto distance = [&](const InkPoint& p) { return std::hypot(p.x - point.x, p.y - point.y); };
+						check((visible.x - point.x) * axis.x + (visible.y - point.y) * axis.y <= .05f &&
+							(!previous || (distance(visible) <= distance(*previous) + .0001f &&
+							(visible.x - previous->x) * axis.x + (visible.y - previous->y) * axis.y >= -.05f)),
+							"visible preview never overshoots or recedes between frames");
+						check(samePoints(live.realPoints, reference.realPoints) && live.motionCapture.size() == reference.motionCapture.size() &&
+							live.widthEstimator.lastTime == reference.widthEstimator.lastTime, "preview is isolated from permanent data");
+						UpdateIdleFreezeState(live, false, IsModeledTipSettled(LatestModeledTip(live), point, frame), taper);
+					}
+					real(lastTime + .018, true);
+					std::vector<InkPoint> a, b;
+					const auto actual = FinalizeStoredStroke(live, {}, taper, a);
+					const auto expected = FinalizeStoredStroke(reference, {}, taper, b);
+					check(actual && expected && samePoints(a, b) && storedMatches(*actual, {}, b),
+						"stored arc matches the no-empty-frame control including moving Up");
+					++cases;
+				}
+				check(restored > 0 && pinned > 0 && afterFreeze > 0, "replay exercised pinning and frozen restarts");
+				std::fprintf(stderr, "[Draw3PenTaper] arcCases=%d restores=%d pinned=%d afterFreeze=%d\n",
+					cases, restored, pinned, afterFreeze);
+			}
+			{
+				using namespace ink::stroke_model;
+				// 预测变短/消失时，上一帧已显示的弧线不能被一条折返直线替代。
+				ActiveStroke visual(6, 500, StrokeWidthMode::Fixed);
+				visual.realPoints = { { 100, 100, 3, 0 } };
+				auto config = CreateStrokeModelConfiguration(96, StrokeTimingProfileId::Fps120);
+				ApplyPredictionMode(config.modelParams, config.kalmanPredictorParams, InkPredictionMode::Kalman);
+				const double frame = 1.0 / 120;
+				check(visual.modeler.Reset(config.modelParams).ok(), "tracking handoff fixture reset");
+				visual.predictedPoints = { {104, 101, 3, .01f}, {108, 101, 3, .02f} };
+				rebuild(visual, 0);
+				const auto previous = visual.l0DrawPoints;
+				BeginPenSettlingPreview(visual, { 110, 100 }, 0, frame);
+				visual.settlingPreview.points = { {103, 100, 3, .01f} };
+				rebuild(visual, 0);
+				check(samePoints(previous, visual.l0DrawPoints), "a missing prediction preserves the entire visible settling tail");
+				// 带横向误差的预测也不能略过停点平面，否则下一帧钉点会倒走。
+				Result beyond = {};
+				beyond.position = Vec2(110.04f, 100.2f);
+				visual.predictedResults = { beyond };
+				FilterSettlingPredictedResults(visual, { 110, 100 });
+				check(visual.predictedResults.empty(), "even a subpixel overshoot is rejected before pinning");
+				AppendEndpointBoundedModeledPoints(visual, { &beyond, 1 }, -1, .02, true);
+				rebuild(visual, 0);
+				check(visual.l0DrawPoints.back().x == 110 && visual.l0DrawPoints.back().y == 100 &&
+					std::ranges::all_of(visual.l0DrawPoints, [](const InkPoint& p) { return p.x <= 110; }),
+					"the pinning frame stops at the target without crossing and returning");
+
+				ActiveStroke ahead(6, 500, StrokeWidthMode::Fixed);
+				check(ahead.modeler.Reset(config.modelParams).ok(), "overshoot handoff fixture reset");
+				ahead.realPoints = visual.realPoints;
+				ahead.predictedPoints = { {108, 100, 3, .01f}, {112, 100, 3, .02f} };
+				rebuild(ahead, 0);
+				BeginPenSettlingPreview(ahead, { 110, 100 }, 0, frame);
+				for (const float x : { 104.f, 106.f, 109.f })
+				{
+					ahead.settlingPreview.points.push_back({ x, 100, 3, .02f });
+					rebuild(ahead, 0);
+					check(ahead.l0DrawPoints.back().x == 110 && ahead.realPoints.size() == 1,
+						"tracking overshoot corrects to the endpoint once without bouncing");
+				}
+				const DirectX::XMFLOAT2 stop{ 300, 200 };
+				const auto packet = [&](double time, float x, float pressure) {
+					return Input{ .event_type = time == 0 ? Input::EventType::kDown : Input::EventType::kMove,
+						.position = Vec2(x, stop.y), .time = Time(time), .pressure = pressure, .tilt = 1.2f, .orientation = .1f };
+				};
+				const auto prepare = [&](ActiveStroke& stroke) {
+					check(stroke.modeler.Reset(config.modelParams).ok(), "restart fixture reset");
+					stroke.useDisplayTime = true;
+					BeginMotionCapture(stroke, true);
+					for (int i = 0; i <= 24; ++i)
+					{
+						const double t = i * frame;
+						stroke.lastMovementInputTime = t;
+						check(stroke.modeler.Update(packet(t, static_cast<float>(100 + 1000 * t), .6f), stroke.modeledResults).ok(),
+							"restart fixture motion");
+						AppendNewModeledPoints(stroke, 1000);
+					}
+				};
+				const auto advance = [&](ActiveStroke& stroke, double age) {
+					auto& preview = stroke.settlingPreview;
+					preview.modelTime = stroke.lastMovementInputTime + age;
+					stroke.modelScratch.clear();
+					check(stroke.modeler.Update(packet(preview.modelTime, stop.x, .6f), stroke.modelScratch).ok(), "restart fixture settling");
+					AppendEndpointBoundedModeledPoints(stroke, stroke.modelScratch, -1, stroke.lastMovementInputTime);
+					rebuild(stroke);
+				};
+				// 整个画布暂停时没有中间帧可用于收敛。恢复时必须仍能接收真实包和紧随的下一包。
+				for (const auto id : { StrokeTimingProfileId::Fps30, StrokeTimingProfileId::Fps60,
+					StrokeTimingProfileId::Fps120, StrokeTimingProfileId::Fps240 })
+				{
+					const auto suspended = CreateStrokeModelConfiguration(96, id);
+					const auto& profile = suspended.timingProfile;
+					ActiveStroke stroke(6, suspended.expectedSpeed);
+					check(stroke.modeler.Reset(suspended.modelParams).ok() &&
+						stroke.modeler.Update(packet(0, 100, .6f), stroke.modeledResults).ok() &&
+						stroke.modeler.Update(packet(.01, 110, .6f), stroke.modeledResults).ok(), "suspended frame fixture");
+					AppendNewModeledPoints(stroke, 1000);
+					double clock = .01;
+					BeginPenSettlingPreview(stroke, { 110, 200 }, clock, 1.0 / profile.target_fps);
+					const double late = BoundPenModelTime(15, clock, profile);
+					check(stroke.modeler.Update(packet(late, 110, .6f), stroke.modelScratch).ok() &&
+						stroke.modelScratch.size() <= static_cast<size_t>(profile.max_outputs_per_call), "late empty frame fits model budget");
+					// 同一快照也覆盖没有任何空帧、直接恢复移动的路径。
+					check(ResolvePenSettlingPreview(stroke, { 122, 200 }, 15, false, clock), "elapsed time alone cannot commit an unsettled preview");
+					const double resumed = ResolvePenModelInputTime(stroke, 15, clock, profile);
+					const double second = ResolvePenModelInputTime(stroke, 15.01, resumed, profile);
+					check(stroke.modeler.Update(packet(resumed, 122, .7f), stroke.modeledResults).ok() &&
+						stroke.modeler.Update(packet(second, 124, .7f), stroke.modeledResults).ok() &&
+						std::abs(second - resumed - .01) < 1e-9 && std::abs(second + stroke.modelTimeOffset - 15.01) < 1e-9,
+						"long frame stall preserves real input and the next real interval");
+				}
+				// 同批消费和隔一帧消费真实压感与续画，停顿归类必须相同。
+				for (const bool extraFrame : { false, true })
+				{
+					ActiveStroke stroke(6, 500, StrokeWidthMode::HardwarePressure);
+					prepare(stroke);
+					double clock = stroke.lastMovementInputTime;
+					BeginPenSettlingPreview(stroke, stop, clock, frame);
+					for (int i = 3; i <= 28 && !stroke.settlingPreview.settled; ++i) advance(stroke, i * frame);
+					const auto pressure = packet(clock + .249, stop.x, .8f);
+					check(UpdatePenSettlingStylus(stroke, pressure) &&
+						IsModeledTipSettled(LatestModeledTip(stroke), stop, frame), "late pressure sample keeps the model at rest");
+					if (extraFrame) AppendEndpointBoundedModeledPoints(stroke, {}, -1, clock, true);
+					check(!ResolvePenSettlingPreview(stroke, { 320, 220 }, clock + .251, false, clock) &&
+						stroke.modelClockStopped && stroke.realPoints.back().x == stop.x, "long stop survives a late pressure sample");
+					check(stroke.tailRawCount == 1 && stroke.tailRawSamples[0].physicalTime == pressure.time.Value(),
+						"long stop remembers the real pressure input once");
+				}
+				for (const double gap : { .249, .250, .251 })
+				{
+					ActiveStroke stroke(6, 500);
+					prepare(stroke);
+					double clock = stroke.lastMovementInputTime;
+					const size_t count = stroke.realPoints.size();
+					BeginPenSettlingPreview(stroke, stop, clock, frame);
+					for (int i = 3; i <= 28 && !stroke.settlingPreview.settled; ++i) advance(stroke, i * frame);
+					check(stroke.settlingPreview.settled && stroke.realPoints.size() == count, "a settled preview still owns its geometry");
+					const bool restored = ResolvePenSettlingPreview(stroke, { 320, 220 }, clock + gap, false, clock);
+					check(restored == (gap < kPenLongStopSeconds) && (restored ? stroke.realPoints.size() == count :
+						stroke.modelClockStopped && stroke.realPoints.back().x == stop.x), "long stop boundary requires elapsed time and settled state");
+				}
+				for (const bool sameUp : { false, true })
+				{
+					ActiveStroke stroke(6, 500, StrokeWidthMode::HardwarePressure);
+					prepare(stroke);
+					double clock = stroke.lastMovementInputTime;
+					BeginPenSettlingPreview(stroke, stop, clock, frame);
+					advance(stroke, .025);
+					const auto stylus = packet(.237, stop.x, .9f);
+					check(UpdatePenSettlingStylus(stroke, stylus), "still pen receives a pressure sample");
+					// 先显示到 255 ms，再收到物理时间为 250 ms 的 Up。
+					stroke.modelScratch.clear();
+					stroke.settlingPreview.modelTime = .255;
+					check(stroke.modeler.Update(packet(.255, stop.x, .9f), stroke.modelScratch).ok(), "preview ahead of delayed release");
+					AppendEndpointBoundedModeledPoints(stroke, stroke.modelScratch, -1, stroke.lastMovementInputTime);
+					const DirectX::XMFLOAT2 up{ sameUp ? stop.x : 332.0f, stop.y };
+					const bool restored = ResolvePenSettlingPreview(stroke, up, .250, true, clock);
+					check(restored != sameUp && !stroke.settlingPreview.active, "resolve before terminal Save or reconnect");
+					check(stroke.tailRawCount == 1 && stroke.tailRawSamples[0].physicalTime == stylus.time.Value() &&
+						stroke.tailRawSamples[0].position.x == stop.x, "release remembers the real pressure input once");
+					if (restored)
+					{
+						ActiveStroke base(6, 500, StrokeWidthMode::HardwarePressure);
+						prepare(base);
+						check(base.modeler.Update(stylus, base.modeledResults).ok(), "reference pressure input");
+						AppendNewModeledPoints(base, -1);
+						check(stroke.modeledResults == base.modeledResults && samePoints(stroke.realPoints, base.realPoints) &&
+							clock == stylus.time.Value(), "restoring a gap replays actual pressure once and discards fake samples");
+					}
+					LockPenTerminalState(stroke, .250, stop, up);
+					const double upTime = ResolvePenModelInputTime(stroke, .250, clock, config.timingProfile);
+					RecordPenTailRawInput(stroke, up, .250);
+					check(stroke.tailRawCount == 2 && stroke.tailRawSamples[1].physicalTime == .250 && upTime > clock,
+						"late release keeps physical time while model time advances");
+					const auto upInput = packet(upTime, up.x, .9f);
+					stroke.modelScratch.clear();
+					check(stroke.modeler.Update(upInput, stroke.modelScratch).ok(), "terminal Move after preview");
+					const auto end = AppendPenTerminalMovePoints(stroke, stroke.modelScratch, up, upInput, -1, frame, 1);
+					check(end.decision == (sameUp ? PenTerminalDecision::Settled : PenTerminalDecision::Continued),
+						"same-point release stays pinned and moving release continues");
+					ClearPenTerminalState(stroke);
+					stroke.modelScratch.clear();
+					check(stroke.modeler.Update(packet(.266, up.x + 3, .7f), stroke.modelScratch).ok() &&
+						!stroke.modelScratch.empty() && stroke.terminalContinuation.empty(), "reconnect can advance after terminal preview");
+					stroke.Reset(6, 500, StrokeWidthMode::Fixed);
+					check(!stroke.settlingPreview.active && stroke.settlingPreview.points.empty() && stroke.settlingPreview.motion.empty() &&
+						stroke.settlingPreview.visibleTail.empty() && stroke.settlingPreview.stylusInputs.empty(), "contact reuse clears the preview");
 				}
 			}
 		}
@@ -2536,6 +2854,13 @@ namespace Inkeys::Drawing::Draw3
 		movementIntervalCount = 0;
 		movementIntervalNext = 0;
 		settlingTaperReferenceTime = 0.0;
+		settlingPreview.active = false;
+		settlingPreview.points.clear();
+		settlingPreview.motion.clear();
+		settlingPreview.visibleTail.clear();
+		settlingPreview.stylusInputs.clear();
+		settlingPreview.motionTruncated = false;
+		settlingPreview.settled = false;
 		settleEpisode = {};
 	}
 
@@ -2794,6 +3119,20 @@ namespace Inkeys::Drawing::Draw3
 			std::max(frameIntervalSeconds, kSettlingMaximumHoldSeconds));
 	}
 
+	// 上一帧预测、本帧预测和试算几何共用同一停止平面。只有正式终态保留原有的亚像素容差。
+	static bool AdvanceTowardEndpoint(const EndpointAdmissionState& gate, float x, float y,
+		float& previousDistance, bool preview) noexcept
+	{
+		const float dx = x - gate.endpoint.x, dy = y - gate.endpoint.y;
+		const float distance = std::hypot(dx, dy);
+		if (!std::isfinite(distance) || distance <= kVisualStablePositionEpsilonPx ||
+			distance + kEndpointDirectionEpsilonPx >= previousDistance) return false;
+		if (gate.hasApproachDirection && dx * gate.approachDirection.x + dy * gate.approachDirection.y >
+			(preview ? 0.0f : kVisualStablePositionEpsilonPx)) return false;
+		previousDistance = distance;
+		return true;
+	}
+
 	void FilterSettlingPredictedResults(ActiveStroke& stroke, DirectX::XMFLOAT2 rawEndpoint) noexcept
 	{
 		const EndpointAdmissionState& admission = stroke.endpointAdmission;
@@ -2828,15 +3167,8 @@ namespace Inkeys::Drawing::Draw3
 			float previousDistance = admission.previousDistance;
 			for (const auto& result : predicted)
 			{
-				const float deltaX = result.position.x - admission.endpoint.x;
-				const float deltaY = result.position.y - admission.endpoint.y;
-				const float distance = std::hypot(deltaX, deltaY);
-				const float forward = admission.hasApproachDirection
-					? deltaX * admission.approachDirection.x + deltaY * admission.approachDirection.y : 0.0f;
-				if (!std::isfinite(distance) || distance <= kVisualStablePositionEpsilonPx ||
-					(admission.hasApproachDirection && forward > kVisualStablePositionEpsilonPx) ||
-					distance + kEndpointDirectionEpsilonPx >= previousDistance) break;
-				previousDistance = distance;
+				if (!AdvanceTowardEndpoint(admission, result.position.x, result.position.y,
+					previousDistance, stroke.settlingPreview.active)) break;
 				++keep;
 			}
 		}
@@ -2855,6 +3187,7 @@ namespace Inkeys::Drawing::Draw3
 	std::span<const ink::stroke_model::Result> LatestModeledTip(
 		const ActiveStroke& stroke) noexcept
 	{
+		if (stroke.settlingPreview.active) return { &stroke.settlingPreview.latest, 1 };
 		return stroke.hasLatestModeledResult
 			? std::span<const ink::stroke_model::Result>(
 				&stroke.latestModeledResult, 1)
@@ -2903,30 +3236,32 @@ namespace Inkeys::Drawing::Draw3
 	{
 		InkPoint ConvertModeledResultToInkPoint(ActiveStroke& stroke,
 			const ink::stroke_model::Result& result, float inputSpeed,
-			const SpeedEraserWidthInterval* speedEraserWidth)
+			const SpeedEraserWidthInterval* speedEraserWidth,
+			StrokeWidthEstimator* previewWidth = nullptr)
 		{
+			auto& width = previewWidth ? *previewWidth : stroke.widthEstimator;
 			switch (stroke.widthMode)
 			{
 			case StrokeWidthMode::Fixed:
 				return { result.position.x, result.position.y,
-					stroke.widthEstimator.baseDiameter * 0.5f,
+					width.baseDiameter * 0.5f,
 					static_cast<float>(result.time.Value()) };
 			case StrokeWidthMode::HardwarePressure:
-				return stroke.widthEstimator.AppendHardwarePressure(result);
+				return width.AppendHardwarePressure(result);
 			case StrokeWidthMode::LaserPressure:
-				return stroke.widthEstimator.AppendLaserPressure(result);
+				return width.AppendLaserPressure(result);
 			case StrokeWidthMode::SpeedEraser:
 			{
 				const float diameter = speedEraserWidth
 					? InterpolateSpeedEraserDiameter(
 						*speedEraserWidth, result.time.Value())
-					: stroke.widthEstimator.baseDiameter;
+					: width.baseDiameter;
 				return { result.position.x, result.position.y, diameter * 0.5f,
 					static_cast<float>(result.time.Value()) };
 			}
 			case StrokeWidthMode::SimulatedPressure:
 			default:
-				return stroke.widthEstimator.Append(result, inputSpeed);
+				return width.Append(result, inputSpeed);
 			}
 		}
 
@@ -2935,43 +3270,47 @@ namespace Inkeys::Drawing::Draw3
 		{
 			EndpointAdmissionState& admission = stroke.endpointAdmission;
 			if (admission.visualPinned) return;
-			const float radius = !stroke.realPoints.empty()
-				? stroke.realPoints.back().r
+			auto& preview = stroke.settlingPreview;
+			auto& points = preview.active ? preview.points : stroke.realPoints;
+			auto& width = preview.active ? preview.width : stroke.widthEstimator;
+			const auto& tail = points.empty() ? stroke.realPoints : points;
+			const float radius = !tail.empty()
+				? tail.back().r
 				: stroke.hasInputStartPoint
 					? stroke.inputStartPoint.r
-					: stroke.widthEstimator.baseDiameter * 0.5f;
-			const float previousPointTime = !stroke.realPoints.empty()
-				? stroke.realPoints.back().time : 0.0f;
+					: width.baseDiameter * 0.5f;
+			const float previousPointTime = !tail.empty()
+				? tail.back().time : 0.0f;
 			const float pointTime = std::isfinite(endpointTime)
 				? std::max(static_cast<float>(endpointTime), previousPointTime)
 				: previousPointTime;
 			const InkPoint endpointPoint{
 				admission.endpoint.x, admission.endpoint.y, radius, pointTime };
-			const float tailDistance = stroke.realPoints.empty()
+			const float tailDistance = tail.empty()
 				? (std::numeric_limits<float>::infinity)()
-				: std::hypot(stroke.realPoints.back().x - admission.endpoint.x,
-					stroke.realPoints.back().y - admission.endpoint.y);
-			const bool tailMayChange = !stroke.hasCommittedGeometry ||
-				stroke.committedIndex + 1 < stroke.realPoints.size();
-			const bool canReplaceTail = !stroke.realPoints.empty() &&
-				(!stroke.terminalDisplayTime || stroke.realPoints.size() > stroke.terminalFirstPoint) &&
+				: std::hypot(tail.back().x - admission.endpoint.x,
+					tail.back().y - admission.endpoint.y);
+			const bool tailMayChange = preview.active || !stroke.hasCommittedGeometry ||
+				stroke.committedIndex + 1 < points.size();
+			const bool canReplaceTail = !points.empty() &&
+				(!stroke.terminalDisplayTime || points.size() > stroke.terminalFirstPoint) &&
 				tailDistance <= kVisualStablePositionEpsilonPx && tailMayChange;
 			if (canReplaceTail)
-				stroke.realPoints.back() = endpointPoint;
+				points.back() = endpointPoint;
 			else if (tailDistance > kEndpointDirectionEpsilonPx)
-				stroke.realPoints.push_back(endpointPoint);
+				points.push_back(endpointPoint);
 			if (stroke.settleEpisode.active && std::isfinite(tailDistance))
 			{
 				stroke.settleEpisode.pinned = true;
 				stroke.settleEpisode.pinJumpPx = std::max(stroke.settleEpisode.pinJumpPx, tailDistance);
 			}
 			// 已提交尾点若已精确命中 raw endpoint，不再追加第二个同位中心点。
-			stroke.widthEstimator.currentDiameter = radius * 2.0f;
-			stroke.widthEstimator.lastTime = stroke.hasLatestModeledResult
+			width.currentDiameter = radius * 2.0f;
+			width.lastTime = preview.active ? preview.modelTime : stroke.hasLatestModeledResult
 				? stroke.latestModeledResult.time.Value() : pointTime - stroke.modelTimeOffset;
-			stroke.widthEstimator.lastPositionX = admission.endpoint.x;
-			stroke.widthEstimator.lastPositionY = admission.endpoint.y;
-			stroke.widthEstimator.hasSample = true;
+			width.lastPositionX = admission.endpoint.x;
+			width.lastPositionY = admission.endpoint.y;
+			width.hasSample = true;
 			admission.previousDistance = 0.0f;
 			admission.visualPinned = true;
 			stroke.predictedResults.clear();
@@ -3042,7 +3381,27 @@ namespace Inkeys::Drawing::Draw3
 		float inputSpeed, double endpointTime, bool pinEndpointAtEnd)
 	{
 		EndpointAdmissionResult admissionResult;
-		CaptureLatestModeledResult(stroke, modeledResults);
+		auto& preview = stroke.settlingPreview;
+		if (preview.active)
+		{
+			if (!modeledResults.empty()) preview.latest = modeledResults.back();
+			// 同一帧可能接着收到续画包，不能等下一空帧才确认本次变压或推进是否仍停稳。
+			preview.settled = IsModeledTipSettled(LatestModeledTip(stroke),
+				stroke.endpointAdmission.endpoint, preview.frameIntervalSeconds);
+			if (stroke.settleEpisode.active) stroke.settleEpisode.settled = preview.settled;
+			pinEndpointAtEnd |= preview.settled;
+			if (stroke.motionCaptureEnabled && !stroke.motionCaptureTruncated && !preview.motionTruncated)
+			{
+				try
+				{
+					if (preview.motion.size() + stroke.motionCapture.size() + modeledResults.size() > kMotionCaptureLimit)
+						preview.motionTruncated = true;
+					else preview.motion.insert(preview.motion.end(), modeledResults.begin(), modeledResults.end());
+				}
+				catch (...) { preview.motionTruncated = true; }
+			}
+		}
+		else CaptureLatestModeledResult(stroke, modeledResults);
 		EndpointAdmissionState& admission = stroke.endpointAdmission;
 		if (!admission.active) return admissionResult;
 		if (admission.visualPinned)
@@ -3056,41 +3415,23 @@ namespace Inkeys::Drawing::Draw3
 		for (const ink::stroke_model::Result& modeledResult : modeledResults)
 		{
 			if (shouldPinEndpoint) break;
-			if (!std::isfinite(modeledResult.position.x) ||
-				!std::isfinite(modeledResult.position.y))
+			if (!AdvanceTowardEndpoint(admission, modeledResult.position.x, modeledResult.position.y,
+				admission.previousDistance, preview.active))
 			{
 				shouldPinEndpoint = true;
 				break;
 			}
-			const float endpointDeltaX = modeledResult.position.x - admission.endpoint.x;
-			const float endpointDeltaY = modeledResult.position.y - admission.endpoint.y;
-			const float endpointDistance = std::hypot(endpointDeltaX, endpointDeltaY);
-			const float forwardProjection = admission.hasApproachDirection
-				? endpointDeltaX * admission.approachDirection.x +
-					endpointDeltaY * admission.approachDirection.y
-				: 0.0f;
-			if (!std::isfinite(endpointDistance) ||
-				endpointDistance <= kVisualStablePositionEpsilonPx ||
-				(admission.hasApproachDirection &&
-					forwardProjection > kVisualStablePositionEpsilonPx) ||
-				endpointDistance + kEndpointDirectionEpsilonPx >=
-					admission.previousDistance)
-			{
-				shouldPinEndpoint = true;
-				break;
-			}
-			admission.previousDistance = endpointDistance;
 			++admissionResult.acceptedResultCount;
 		}
 
 		for (size_t index = 0; index < admissionResult.acceptedResultCount; ++index)
 		{
 			InkPoint point = ConvertModeledResultToInkPoint(
-				stroke, modeledResults[index], inputSpeed, nullptr);
+				stroke, modeledResults[index], inputSpeed, nullptr, preview.active ? &preview.width : nullptr);
 			if (stroke.useDisplayTime)
 				point.time = static_cast<float>(std::min(
 					modeledResults[index].time.Value() + stroke.modelTimeOffset, endpointTime));
-			stroke.realPoints.push_back(point);
+			(preview.active ? preview.points : stroke.realPoints).push_back(point);
 		}
 		admissionResult.geometryChanged = admissionResult.acceptedResultCount > 0;
 		if (shouldPinEndpoint || pinEndpointAtEnd)
@@ -3311,6 +3652,124 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
+	void BeginPenSettlingPreview(ActiveStroke& stroke, DirectX::XMFLOAT2 endpoint,
+		double lastModelTime, double frameIntervalSeconds)
+	{
+		auto& preview = stroke.settlingPreview;
+		if (stroke.endpointAdmission.active || !std::isfinite(endpoint.x) || !std::isfinite(endpoint.y)) return;
+		// 进入试算的第一帧也可能丢失预测。保留上一帧可安全显示的连续部分，不把已越线的末点带入。
+		preview.visibleTail = stroke.predictedPoints;
+		BeginEndpointAdmission(stroke, endpoint);
+		const auto& gate = stroke.endpointAdmission;
+		float distance = gate.previousDistance;
+		for (size_t i = 0; i < preview.visibleTail.size(); ++i)
+		{
+			auto& point = preview.visibleTail[i];
+			if (AdvanceTowardEndpoint(gate, point.x, point.y, distance, true)) continue;
+			const float dx = point.x - endpoint.x, dy = point.y - endpoint.y;
+			if (std::hypot(dx, dy) <= kVisualStablePositionEpsilonPx || (gate.hasApproachDirection &&
+				dx * gate.approachDirection.x + dy * gate.approachDirection.y > 0.0f))
+			{
+				// 运动预测已越线时直接回到停点，避免先缩到后方再弹回来。
+				point.x = endpoint.x;
+				point.y = endpoint.y;
+				++i;
+			}
+			preview.visibleTail.resize(i);
+			break;
+		}
+		stroke.modeler.Save();
+		preview.active = true;
+		preview.settled = false;
+		preview.modelTime = lastModelTime;
+		preview.frameIntervalSeconds = frameIntervalSeconds;
+		preview.width = stroke.widthEstimator;
+		preview.latest = stroke.latestModeledResult;
+		preview.motionTruncated = false;
+	}
+
+	bool UpdatePenSettlingStylus(ActiveStroke& stroke, ink::stroke_model::Input input)
+	{
+		auto& preview = stroke.settlingPreview;
+		// 间隔过长时交回长停分支压缩时钟。原地连续变压不会无限累积试算输入。
+		if (!preview.active || input.time.Value() >= stroke.lastMovementInputTime + kPenLongStopSeconds)
+			return false;
+		const auto sample = input;
+		input.time = ink::stroke_model::Time(std::max(input.time.Value() - stroke.modelTimeOffset,
+			preview.modelTime + .000001));
+		stroke.modelScratch.clear();
+		if (!stroke.modeler.Update(input, stroke.modelScratch).ok()) return false;
+		preview.stylusInputs.push_back(sample);
+		preview.modelTime = input.time.Value();
+		AppendEndpointBoundedModeledPoints(stroke, stroke.modelScratch, -1.0f, stroke.lastMovementInputTime);
+		stroke.idleFrozen = false;
+		stroke.visualStableFrameCount = 0;
+		return true;
+	}
+
+	bool ResolvePenSettlingPreview(ActiveStroke& stroke, DirectX::XMFLOAT2 position,
+		double realTime, bool terminal, double& lastModelTime)
+	{
+		auto& preview = stroke.settlingPreview;
+		if (!preview.active) return false;
+		const auto endpoint = stroke.endpointAdmission.endpoint;
+		const bool stoppedAtUp = terminal &&
+			std::hypot(position.x - endpoint.x, position.y - endpoint.y) <= kPenTerminalDistinctPx;
+		const bool longStop = preview.settled && realTime >= stroke.lastMovementInputTime + kPenLongStopSeconds;
+		const bool restore = !stoppedAtUp && !longStop;
+		// 必须先结束试算：抬笔收尾也会用到模型唯一的 Save 槽。
+		if (restore)
+		{
+			stroke.modeler.Restore();
+			stroke.settleEpisode.restored = true;
+			ClearEndpointAdmission(stroke);
+			// 试算用过的同点包中只重放真实笔状态，合成的静止输入一律丢弃。
+			for (auto sample : preview.stylusInputs)
+			{
+				const double physical = sample.time.Value();
+				sample.time = ink::stroke_model::Time(std::max(physical - stroke.modelTimeOffset, lastModelTime + .000001));
+				const size_t first = stroke.modeledResults.size();
+				if (!stroke.modeler.Update(sample, stroke.modeledResults).ok())
+				{
+					if (stroke.motionCaptureEnabled) stroke.motionCaptureTruncated = true;
+					continue;
+				}
+				RecordPenTailRawInput(stroke, { sample.position.x, sample.position.y }, physical);
+				CaptureModelOutputs(stroke, std::span(stroke.modeledResults).subspan(first), MotionCapturePhase::Move);
+				AppendNewModeledPoints(stroke, -1.0f);
+				lastModelTime = sample.time.Value();
+			}
+			stroke.idleFrozen = false;
+			stroke.visualStableFrameCount = 0;
+		}
+		else
+		{
+			// 确认停顿才把受限尾段交给正式几何；所有时间仍沿用该段对应的模型轴。
+			// 原地变压已进模型，只补记原始位置与物理时间，必须早于试算末端边界。
+			for (const auto& sample : preview.stylusInputs)
+				RecordPenTailRawInput(stroke, { sample.position.x, sample.position.y }, sample.time.Value());
+			// 迟到的抬笔包可能早于上一试算帧，边界不得把真实 Up 当成倒序样本挡掉。
+			RecordPenTailModelBoundary(stroke, std::min(realTime, preview.modelTime + stroke.modelTimeOffset));
+			stroke.realPoints.insert(stroke.realPoints.end(), preview.points.begin(), preview.points.end());
+			stroke.widthEstimator = preview.width;
+			stroke.latestModeledResult = preview.latest;
+			stroke.hasLatestModeledResult = true;
+			CaptureModelOutputs(stroke, preview.motion, MotionCapturePhase::Settle);
+			stroke.motionCaptureTruncated |= preview.motionTruncated;
+			lastModelTime = preview.modelTime;
+			stroke.modelClockStopped = preview.settled;
+		}
+		preview.active = false;
+		preview.motionTruncated = false;
+		preview.points.clear();
+		preview.motion.clear();
+		preview.visibleTail.clear();
+		preview.stylusInputs.clear();
+		stroke.predictedResults.clear();
+		stroke.predictedPoints.clear();
+		return restore;
+	}
+
 	PenTerminalResult AppendPenTerminalMovePoints(ActiveStroke& stroke,
 		std::span<const ink::stroke_model::Result> results, DirectX::XMFLOAT2 rawUp,
 		const ink::stroke_model::Input& upMoveInput, float inputSpeed,
@@ -3441,15 +3900,16 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	double ResolvePenModelInputTime(ActiveStroke& stroke, double realTime,
-		double lastModelTime, double frameIntervalSeconds) noexcept
+		double lastModelTime, const StrokeTimingProfile& profile) noexcept
 	{
-		if (stroke.modelClockStopped)
-		{
-			stroke.modelTimeOffset = std::max(stroke.modelTimeOffset,
-				realTime - lastModelTime - frameIntervalSeconds);
-			stroke.modelClockStopped = false;
-		}
-		return std::max(realTime - stroke.modelTimeOffset, lastModelTime + 0.000001);
+		const double requested = realTime - stroke.modelTimeOffset;
+		const double next = stroke.modelClockStopped
+			? std::min(requested, lastModelTime + 1.0 / profile.target_fps)
+			: BoundPenModelTime(requested, lastModelTime, profile);
+		// 只压缩模型时间。真实报点的 QPC 仍用于笔锋、速度和停顿判断。
+		if (next < requested) stroke.modelTimeOffset = realTime - next;
+		stroke.modelClockStopped = false;
+		return std::max(next, lastModelTime + 0.000001);
 	}
 
 	void AppendRecoveryModeledPoints(ActiveStroke& stroke,
@@ -3536,7 +3996,8 @@ namespace Inkeys::Drawing::Draw3
 	void RebuildPredictedPoints(ActiveStroke& stroke)
 	{
 		stroke.predictedPoints.clear();
-		const float predictedRadius = !stroke.realPoints.empty()
+		const auto& preview = stroke.settlingPreview;
+		const float predictedRadius = !preview.points.empty() ? preview.points.back().r : !stroke.realPoints.empty()
 			? stroke.realPoints.back().r : stroke.widthEstimator.baseDiameter * 0.5f;
 		// 停住阶段的预测只提供位置：时间夹到锁存的参考时间，笔锋回看窗口与年龄不随它前移。
 		// 恢复期已有真实移动，按正常 Tracking 时间处理。
@@ -3587,7 +4048,32 @@ namespace Inkeys::Drawing::Draw3
 			stroke.currentL0Rect = ClampRectToCanvas(stroke.l0HighlighterGeometry.bounds, width, height);
 			return;
 		}
+		auto& preview = stroke.settlingPreview;
+		const size_t start = stroke.l0DrawPoints.size();
+		if (preview.active)
+			stroke.l0DrawPoints.insert(stroke.l0DrawPoints.end(), preview.points.begin(), preview.points.end());
 		stroke.l0DrawPoints.insert(stroke.l0DrawPoints.end(), stroke.predictedPoints.begin(), stroke.predictedPoints.end()); // 预测点只放在 L0，便于下一帧擦除重画。
+		if (preview.active && !stroke.l0DrawPoints.empty())
+		{
+			// 试算与预测均不越过停点平面，钉到目标时不会后退。此前若预测缩短，复用整段未收尖的显示路径。
+			const auto& gate = stroke.endpointAdmission;
+			bool keepPrevious = false;
+			if (!preview.visibleTail.empty() && !gate.visualPinned)
+			{
+				const InkPoint& last = preview.visibleTail.back();
+				const InkPoint& tip = stroke.l0DrawPoints.back();
+				const float forward = (tip.x - last.x) * gate.approachDirection.x +
+					(tip.y - last.y) * gate.approachDirection.y;
+				keepPrevious = forward < 0.0f || std::hypot(tip.x - gate.endpoint.x, tip.y - gate.endpoint.y) >
+					std::hypot(last.x - gate.endpoint.x, last.y - gate.endpoint.y);
+			}
+			if (keepPrevious)
+			{
+				stroke.l0DrawPoints.resize(start);
+				stroke.l0DrawPoints.insert(stroke.l0DrawPoints.end(), preview.visibleTail.begin(), preview.visibleTail.end());
+			}
+			else preview.visibleTail.assign(stroke.l0DrawPoints.begin() + start, stroke.l0DrawPoints.end());
+		}
 		stroke.liveTipLength = ApplyLiveTipTaper(stroke.l0DrawPoints, liveTipDurationSeconds, stroke, true);
 		stroke.liveTipMovementTime = stroke.lastMovementInputTime;
 		stroke.liveTipDisplayTime = ResolvePenDisplayTime(stroke);

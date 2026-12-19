@@ -155,6 +155,9 @@ namespace Inkeys::Drawing::Draw3
 		{
 			stroke.liveTaperEnabled = liveTaperEnabled;
 			stroke.predictionMode = eraser ? InkPredictionMode::Disabled : options.predictionMode;
+			// 关闭预测时 Modeler 的 Reset/Save 仍保留旧预测器快照，下一笔试算前先隔离它。
+			if (stroke.useDisplayTime && stroke.predictionMode == InkPredictionMode::Disabled)
+				stroke.modeler = {};
 			auto params = configuration.modelParams;
 			ApplyPredictionMode(params, configuration.kalmanPredictorParams, stroke.predictionMode);
 			return params;
@@ -21124,6 +21127,22 @@ namespace Inkeys::Drawing::Draw3
 				else check(oldStroke.predictedResults.empty(), "disabled stroke does not request prediction");
 				check(oldStroke.modeler.Update(input(ink::stroke_model::Input::EventType::kUp, 40, .07), oldStroke.modeledResults).ok(),
 					"all prediction modes retain normal real Up completion");
+				if (nextMode == InkPredictionMode::Disabled)
+				{
+					// 同一个池对象先保存启用预测器的状态，再关闭预测并经历一次空帧恢复。
+					oldStroke.modeler.Save();
+					oldStroke.Reset(5, config.expectedSpeed);
+					oldStroke.useDisplayTime = true;
+					const auto reused = LatchStrokeDrawingOptions(oldStroke, config, false, DecodeGeneralDrawingOptions(desired), false);
+					check(oldStroke.modeler.Reset(reused).ok() &&
+						oldStroke.modeler.Update(input(ink::stroke_model::Input::EventType::kDown, 0, 0), oldStroke.modeledResults).ok(),
+						"pooled contact starts with disabled prediction");
+					AppendNewModeledPoints(oldStroke, -1);
+					double clock = 0;
+					BeginPenSettlingPreview(oldStroke, { 0, 0 }, clock, 1.0 / config.timingProfile.target_fps);
+					check(ResolvePenSettlingPreview(oldStroke, { 20, 0 }, .05, false, clock) &&
+						!oldStroke.modeler.Predict(oldStroke.predictedResults).ok(), "restore cannot revive the previous contact's predictor");
+				}
 				ActiveStroke eraser(5, config.expectedSpeed);
 				const auto eraserParams = LatchStrokeDrawingOptions(eraser, config, true, DecodeGeneralDrawingOptions(desired), false);
 				check(eraser.predictionMode == InkPredictionMode::Disabled && eraser.modeler.Reset(eraserParams).ok(),
@@ -25408,7 +25427,8 @@ namespace Inkeys::Drawing::Draw3
 			if (!observer_.penDiagnostics || !runtime.stroke.useDisplayTime) return;
 			const auto& stroke = runtime.stroke;
 			const InkPoint tip = visible.empty() ? stroke.inputStartPoint : visible.back();
-			const InkPoint realTip = stroke.realPoints.empty() ? stroke.inputStartPoint : stroke.realPoints.back();
+			const auto& tail = stroke.settlingPreview.points.empty() ? stroke.realPoints : stroke.settlingPreview.points;
+			const InkPoint realTip = tail.empty() ? stroke.inputStartPoint : tail.back();
 			PenRuntimeDiagnostics diagnostic;
 			diagnostic.strokeId = runtime.diagnosticStrokeId;
 			diagnostic.inputSequence = runtime.lastConsumedSequence;
@@ -26721,11 +26741,11 @@ namespace Inkeys::Drawing::Draw3
 			if (!episode.active) return;
 			if (runtime.handle.record && Inkeys::Log::ChannelEnabled(Inkeys::Log::Channel::InputTrace))
 				DiagnosticOutput::Printf({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::InputTrace,
-					Inkeys::Log::Module::Input }, "[StopSettle] tcid=%u cid=%u reason=%s age_ms=%.2f hold_ms=%.2f samples=%zu settled=%u pinned=%u pin_jump_px=%.2f recovery_dropped=%u frames=%u\n",
+					Inkeys::Log::Module::Input }, "[StopSettle] tcid=%u cid=%u reason=%s age_ms=%.2f hold_ms=%.2f samples=%zu settled=%u pinned=%u pin_jump_px=%.2f recovery_dropped=%u frames=%u restored=%u\n",
 					runtime.handle.record->TabletContextId(), runtime.handle.record->ContactId(), reason,
 					episode.ageSeconds * 1000.0, episode.holdSeconds * 1000.0, episode.samples,
 					episode.settled ? 1u : 0u, episode.pinned ? 1u : 0u, episode.pinJumpPx,
-					episode.recoveryDropped, episode.frames);
+					episode.recoveryDropped, episode.frames, episode.restored ? 1u : 0u);
 			episode = {};
 		};
 		auto updateContactModel = [&](RuntimeStroke& runtime, const Input& next,
@@ -27338,7 +27358,7 @@ namespace Inkeys::Drawing::Draw3
 						reconnectRuntime->stroke.logicalInputTime = std::max(
 							reconnectRuntime->stroke.logicalInputTime, inputTime);
 						inputTime = ResolvePenModelInputTime(reconnectRuntime->stroke, inputTime,
-							reconnectRuntime->lastModelInputTime, 1.0 / configuration_.timingProfile.target_fps);
+							reconnectRuntime->lastModelInputTime, configuration_.timingProfile);
 					}
 					else inputTime = std::max(inputTime, reconnectRuntime->lastModelInputTime + 0.000001);
 					if (reconnectRuntime->stroke.widthMode == StrokeWidthMode::SpeedEraser)
@@ -27929,12 +27949,14 @@ namespace Inkeys::Drawing::Draw3
 				double inputTime = QpcDeltaSeconds(snapshot.qpc, runtime.qpcOrigin, qpcFrequency);
 				if (runtime.stroke.useDisplayTime)
 				{
+					ResolvePenSettlingPreview(runtime.stroke, { snapshot.position.x, snapshot.position.y },
+						inputTime, true, runtime.lastModelInputTime);
 					LockPenTerminalState(runtime.stroke, inputTime,
 						{ runtime.lastSpeedSnapshot.position.x, runtime.lastSpeedSnapshot.position.y },
 						{ snapshot.position.x, snapshot.position.y });
 					runtime.stroke.logicalInputTime = std::max(runtime.stroke.logicalInputTime, inputTime);
 					inputTime = ResolvePenModelInputTime(runtime.stroke, inputTime,
-						runtime.lastModelInputTime, 1.0 / configuration_.timingProfile.target_fps);
+						runtime.lastModelInputTime, configuration_.timingProfile);
 				}
 				else inputTime = std::max(inputTime, runtime.lastModelInputTime + 0.000001);
 				runtime.lastModelInputTime = inputTime;
@@ -28219,9 +28241,29 @@ namespace Inkeys::Drawing::Draw3
 					inputSpeed = runtime.filteredInputSpeed; // 每个真实快照先滤速，再交给半径估算器。
 				}
 
+				const float pressure = KeepLastValidStylusValue(modelSnapshot.pressure, 1.0f,
+					runtime.lastPressure);
+				const float tilt = KeepLastValidStylusValue(modelSnapshot.tilt, kHalfPi,
+					runtime.lastTilt);
+				const float orientation = KeepLastValidOrientation(
+					modelSnapshot.orientation, runtime.lastOrientation);
 				double inputTime = QpcDeltaSeconds(snapshot.qpc, runtime.qpcOrigin, qpcFrequency);
 				if (endpointTool)
 				{
+					// 压力变化不等于重新移动。沿用停点保护，恢复时由模型重放这份真实样本。
+					if (!terminal && !positionMoved && runtime.stroke.settlingPreview.active &&
+						UpdatePenSettlingStylus(runtime.stroke, Input{ .event_type = Input::EventType::kMove,
+							.position = Vec2(snapshot.position.x, snapshot.position.y), .time = Time(inputTime),
+							.pressure = pressure, .tilt = tilt, .orientation = orientation }))
+					{
+						runtime.modelInputThisFrame = true;
+						runtime.lastModelSnapshot = modelSnapshot;
+						if (observer_.penDiagnostics) ++runtime.diagnosticModelUpdates;
+						return palmChanged;
+					}
+					if (ResolvePenSettlingPreview(runtime.stroke, { snapshot.position.x, snapshot.position.y },
+						inputTime, terminal, runtime.lastModelInputTime))
+						flushSettleEpisode(runtime, terminal ? "terminal" : "resumed");
 					if (terminal)
 						LockPenTerminalState(runtime.stroke, inputTime,
 							{ runtime.lastSpeedSnapshot.position.x, runtime.lastSpeedSnapshot.position.y },
@@ -28236,16 +28278,10 @@ namespace Inkeys::Drawing::Draw3
 						runtime.stroke.liveTipLength.reset(); // 真实位置已变，即使 QPC 相同也不能继承停笔封顶。
 					}
 					inputTime = ResolvePenModelInputTime(runtime.stroke, inputTime,
-						runtime.lastModelInputTime, 1.0 / configuration_.timingProfile.target_fps);
+						runtime.lastModelInputTime, configuration_.timingProfile);
 				}
 				else inputTime = std::max(inputTime, runtime.lastModelInputTime + 0.000001);
 				runtime.lastModelInputTime = inputTime;
-				const float pressure = KeepLastValidStylusValue(modelSnapshot.pressure, 1.0f,
-					runtime.lastPressure);
-				const float tilt = KeepLastValidStylusValue(modelSnapshot.tilt, kHalfPi,
-					runtime.lastTilt);
-				const float orientation = KeepLastValidOrientation(
-					modelSnapshot.orientation, runtime.lastOrientation);
 				const Input input{
 					// 普通笔抬笔一律只发 Move（C2.4）：modeler 的 Up 收尾会把带着速度的笔尖甩到弯道外侧。
 					.event_type = terminal && !deferUp && !endpointTool ? Input::EventType::kUp : Input::EventType::kMove,
@@ -29194,6 +29230,8 @@ namespace Inkeys::Drawing::Draw3
 				if (runtime.ended || runtime.awaitingReconnect || runtime.palmObservationOnly || runtime.shape.active ||
 					runtime.stroke.predictionMode == InkPredictionMode::Disabled) return std::nullopt;
 				const auto& stroke = runtime.stroke;
+				if (const auto& tail = stroke.settlingPreview.visibleTail; !tail.empty())
+					return DirectX::XMFLOAT2{ tail.back().x, tail.back().y };
 				if (!stroke.predictedPoints.empty()) return DirectX::XMFLOAT2{ stroke.predictedPoints.back().x, stroke.predictedPoints.back().y };
 				if (!stroke.realPoints.empty()) return DirectX::XMFLOAT2{ stroke.realPoints.back().x, stroke.realPoints.back().y };
 				return std::nullopt;
@@ -36855,7 +36893,6 @@ namespace Inkeys::Drawing::Draw3
 					runtime->lastModelSnapshot.position.y };
 				const double frameRealTime = QpcDeltaSeconds(
 					frameQpc.QuadPart, runtime->qpcOrigin, qpcFrequency);
-				const double frameInputTime = frameRealTime - runtime->stroke.modelTimeOffset;
 				// 保持门槛跟随本笔近期报点节奏：报点间隔的正常抖动仍属于 Tracking，不能误判为停笔。
 				const double settlingAge = frameRealTime - runtime->stroke.lastMovementInputTime;
 				const double settlingHold = ResolveEndpointSettlingHoldSeconds(
@@ -36866,7 +36903,8 @@ namespace Inkeys::Drawing::Draw3
 					continue; // 保持期内不补同点输入，Kalman prediction 照常。
 				if (!runtime->stroke.endpointAdmission.active)
 				{
-					BeginEndpointAdmission(runtime->stroke, rawEndpoint);
+					BeginPenSettlingPreview(runtime->stroke, rawEndpoint, runtime->lastModelInputTime,
+						modeledTipFrameIntervalSeconds);
 					auto& episode = runtime->stroke.settleEpisode;
 					episode = {};
 					episode.active = true;
@@ -36874,11 +36912,12 @@ namespace Inkeys::Drawing::Draw3
 					episode.holdSeconds = settlingHold;
 					episode.samples = runtime->stroke.movementIntervalCount;
 				}
+				auto& preview = runtime->stroke.settlingPreview;
 				if (runtime->stroke.settleEpisode.active) ++runtime->stroke.settleEpisode.frames;
 				if (IsModeledTipSettled(LatestModeledTip(runtime->stroke),
 					rawEndpoint, modeledTipFrameIntervalSeconds))
 				{
-					runtime->stroke.modelClockStopped = true;
+					if (!preview.active) runtime->stroke.modelClockStopped = true;
 					runtime->stroke.settleEpisode.settled = runtime->stroke.settleEpisode.active;
 					if (runtime->stroke.endpointAdmission.recovering)
 					{
@@ -36886,13 +36925,16 @@ namespace Inkeys::Drawing::Draw3
 						BeginEndpointAdmission(runtime->stroke, rawEndpoint);
 					}
 					runtime->stroke.modelScratch.clear();
-					RecordPenTailModelBoundary(runtime->stroke, frameRealTime);
+					if (!preview.active) RecordPenTailModelBoundary(runtime->stroke, frameRealTime);
 					AppendEndpointBoundedModeledPoints(runtime->stroke,
 						runtime->stroke.modelScratch, -1.0f,
 						runtime->stroke.lastMovementInputTime, true);
 					continue;
 				}
-				const double minimumInputTime = runtime->lastModelInputTime + 0.000001;
+				double& modelTime = preview.active ? preview.modelTime : runtime->lastModelInputTime;
+				const double frameInputTime = BoundPenModelTime(frameRealTime - runtime->stroke.modelTimeOffset,
+					modelTime, configuration_.timingProfile);
+				const double minimumInputTime = modelTime + 0.000001;
 				if (!std::isfinite(frameInputTime) || frameInputTime < minimumInputTime)
 					continue;
 				const Input stationaryInput{
@@ -36912,9 +36954,12 @@ namespace Inkeys::Drawing::Draw3
 					metricsState_ ? metricsState_->metricFrequency : 0, [&] { return runtime->stroke.modeler.Update(
 					stationaryInput, runtime->stroke.modelScratch); }); status.ok())
 				{
-					CaptureModelOutputs(runtime->stroke, runtime->stroke.modelScratch, MotionCapturePhase::Settle);
-					runtime->lastModelInputTime = frameInputTime;
-					RecordPenTailModelBoundary(runtime->stroke, frameRealTime);
+					modelTime = frameInputTime;
+					if (!preview.active)
+					{
+						CaptureModelOutputs(runtime->stroke, runtime->stroke.modelScratch, MotionCapturePhase::Settle);
+						RecordPenTailModelBoundary(runtime->stroke, frameRealTime);
+					}
 					if (runtime->stroke.endpointAdmission.recovering)
 					{
 						AppendRecoveryModeledPoints(runtime->stroke, runtime->stroke.modelScratch,
@@ -36930,6 +36975,8 @@ namespace Inkeys::Drawing::Draw3
 				}
 				else
 				{
+					if (ResolvePenSettlingPreview(runtime->stroke, rawEndpoint, frameRealTime, false, runtime->lastModelInputTime))
+						flushSettleEpisode(*runtime, "failed");
 					runtime->stationaryModelAdvanceBlocked = true;
 					// 同一次停笔不再逐帧重试失败输入；下一份成功真实输入会解除锁存。
 					DiagnosticOutput::Line(DiagnosticOutput::OutError) << "Error: " << status.message() << std::endl;

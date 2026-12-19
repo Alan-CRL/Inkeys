@@ -573,6 +573,23 @@ export namespace Inkeys::Drawing::Draw3
 		bool upFallback = false, upEndpointPinned = false;
 	};
 
+	// 空帧追赶只影响 L0，下一份真实输入决定丢弃还是接纳这段尾迹。
+	struct PenSettlingPreview
+	{
+		bool active = false;
+		bool settled = false;
+		bool motionTruncated = false;
+		double modelTime = 0.0;
+		double frameIntervalSeconds = 0.0;
+		StrokeWidthEstimator width;
+		ink::stroke_model::Result latest = {};
+		std::vector<InkPoint> points;
+		std::vector<ink::stroke_model::Result> motion;
+		std::vector<InkPoint> visibleTail;
+		// 同位变压等真实样本也要进入试算，撤回时按原输入时间重放。
+		std::vector<ink::stroke_model::Input> stylusInputs;
+	};
+
 	struct ActiveStroke
 	{
 		ink::stroke_model::StrokeModeler modeler;
@@ -656,6 +673,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool useDisplayTime = false;
 		ink::stroke_model::Result latestModeledResult = {};
 		EndpointAdmissionState endpointAdmission = {};
+		PenSettlingPreview settlingPreview;
 		bool hasLatestModeledResult = false;
 		// 本笔近期真实移动间隔（秒）：空帧超过其中位数的若干倍才算停笔，避免报点抖动误触发收敛。
 		std::array<double, 16> movementIntervals = {};
@@ -669,6 +687,7 @@ export namespace Inkeys::Drawing::Draw3
 			bool active = false;
 			bool settled = false;
 			bool pinned = false;
+			bool restored = false;
 			double ageSeconds = 0.0;
 			double holdSeconds = 0.0;
 			size_t samples = 0;
@@ -875,6 +894,12 @@ export namespace Inkeys::Drawing::Draw3
 	// 保持门槛 = clamp(2.5 × 近期移动间隔中位数, 目标帧, 40ms)；样本不足 4 个时取 min(2.5 × 目标帧, 40ms)。
 	double ResolveEndpointSettlingHoldSeconds(
 		const ActiveStroke& stroke, double frameIntervalSeconds) noexcept;
+	// 首次补送同点 Move 时保存模型。下一次移动或终态入模前决定是否撤回。
+	void BeginPenSettlingPreview(ActiveStroke& stroke, DirectX::XMFLOAT2 endpoint,
+		double lastModelTime, double frameIntervalSeconds);
+	bool UpdatePenSettlingStylus(ActiveStroke& stroke, ink::stroke_model::Input input);
+	bool ResolvePenSettlingPreview(ActiveStroke& stroke, DirectX::XMFLOAT2 position,
+		double realTime, bool terminal, double& lastModelTime);
 	// 收敛/恢复期过滤 prediction：收敛中按终点门禁只读副本截断，钉住后不预测，恢复中只留沿新方向前进的部分。
 	void FilterSettlingPredictedResults(ActiveStroke& stroke, DirectX::XMFLOAT2 rawEndpoint) noexcept;
 	// 保存最近一次成功 Update 的末端状态，scratch 清空后仍可判断内部收敛。
@@ -905,9 +930,16 @@ export namespace Inkeys::Drawing::Draw3
 	void AppendRecoveryModeledPoints(ActiveStroke& stroke,
 		std::span<const ink::stroke_model::Result> results,
 		DirectX::XMFLOAT2 rawEndpoint, float inputSpeed);
-	// 只压缩已收敛的静止段，保持送入模型的时间严格单调。
+	// 给低频远控留出跨多个报点的余量。只有届时模型也已停稳，才按长停衔接。
+	inline constexpr double kPenLongStopSeconds = 0.250;
+	// 画布长时间没有出帧时，单次 Update 仍须在当前采样预算内。试算不改正式时间轴。
+	inline double BoundPenModelTime(double requested, double previous, const StrokeTimingProfile& profile) noexcept
+	{
+		return (requested - previous) * profile.min_output_rate > profile.max_outputs_per_call
+			? previous + kPenLongStopSeconds : requested;
+	}
 	double ResolvePenModelInputTime(ActiveStroke& stroke, double realTime,
-		double lastModelTime, double frameIntervalSeconds) noexcept;
+		double lastModelTime, const StrokeTimingProfile& profile) noexcept;
 	// 模型与视觉均稳定后冻结停笔输入。
 	void UpdateIdleFreezeState(ActiveStroke& stroke, bool rawMoved,
 		bool modelSettled, double liveTipDurationSeconds);
