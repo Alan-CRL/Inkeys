@@ -1127,6 +1127,10 @@ export namespace Inkeys::UI::Bar
 		BarSizeMode sizeMode{};
 		ThemeStyleState style;
 		RECT body{}, bounds{};
+		// Draw3 按已受理的客户区绘制块稳定原点。内容外框独立用于命中、光照和损伤。
+		bool stableTile = false;
+		RECT previousTile{}, previousContent{}, content{};
+		POINT previousTranslation{};
 		// 与桌面主栏同一份预测：bounds ∪ 动画包络（布局坐标）；animating 期间纹理只扩不收。
 		RECT reserve{};
 		bool animating = false;
@@ -1195,6 +1199,11 @@ export namespace Inkeys::UI::Bar
 		virtual bool Deliver(const BarPointerInput&) = 0;
 		virtual void Freeze() = 0;
 		virtual void RequestDrawPanel(bool open) = 0;
+		// 每次注册独立排序。翻页必须等到同序号的主栏收起快照发布后才可展开。
+		virtual std::uint64_t RequestPageMenu() = 0;
+		virtual void CancelPageMenu(std::uint64_t request) = 0;
+		virtual std::uint64_t LatestMenuRequest() const = 0;
+		virtual bool PageMenuReady(std::uint64_t request) const = 0;
 		virtual void NotifyCanvasContactStarted() noexcept = 0;
 		virtual void NotifyHistoryChanged() noexcept = 0;
 		virtual bool InitialSnapshotPublished() const = 0;
@@ -1223,7 +1232,7 @@ export class BarUISetClass
 	using ExternalHits = Inkeys::UI::Bar::BarExternalHitSnapshot;
 	std::shared_ptr<const ExternalHits> CaptureExternalHits(std::uint64_t version, std::uint64_t layoutGeneration, const RECT& clip, double zoom,
 		const Inkeys::UI::Bar::BarBottomDockHorizontalMapping&, const Inkeys::UI::Bar::BarBottomDockVerticalMapping&);
-	static Inkeys::UI::Bar::BarHit HitTestExternal(const ExternalHits&, POINT);
+	static Inkeys::UI::Bar::BarHit HitTestExternal(const ExternalHits&, POINT, bool* auxiliary = nullptr);
 	std::shared_ptr<const ExternalHits> pendingExternalHits_, presentedExternalHits_;
 	POINT presentedExternalTranslation_{}, presentedExternalOrigin_{};
 	double presentedExternalDpi_ = 1;
@@ -1266,6 +1275,10 @@ public:
 	void VisitPanelLabelsForTest(const Inkeys::UI::Bar::HostedBarFrame&) const;
 	void WithdrawExternalHits();
 	std::uint32_t ExternalPanelMask() const;
+	static bool HasExternalMenu(std::uint32_t panels) noexcept
+	{
+		return (panels & ~BarPanelMask(BarPanelId::Main)) != 0;
+	}
 	// 诊断：最近一次推进后仍在动的活动标签位（UiActivityTag），由渲染协调器每帧写入（含离屏自检协调器），供自检核对标注。
 	std::uint32_t AnimationActivityMask() const noexcept { return animationActivityMask_.load(std::memory_order_relaxed); }
 	bool ExternalStyleChanged(const Inkeys::UI::Bar::HostedBarFrame& frame) const;
@@ -1289,7 +1302,7 @@ public:
 		std::shared_ptr<BarUISetClass> owner, MainContentKey key, std::function<void()> wakeHost, bool publishFrames = false);
 	unsigned TestExternalSliderState() const;
 	bool TestExternalButtonPoint(unsigned id, POINT& client) const;
-	Inkeys::UI::Bar::BarHit HitTestInstance(POINT layoutPoint) const;
+	Inkeys::UI::Bar::BarHit HitTestInstance(POINT layoutPoint, bool* auxiliary = nullptr) const;
 	std::function<bool(POINT)> ExternalNavigationHit() const;
 	Inkeys::UI::Bar::BarExternalInputFrame CaptureInputFrame() const;
 	void BindInputFrame(const Inkeys::UI::Bar::BarExternalInputFrame&);
@@ -1425,6 +1438,7 @@ public:
 	// 用墙钟期限，不累加动画 dt。主栏休眠时动画时钟会停，并且恢复后的第一帧 dt 为 0。
 	std::chrono::steady_clock::time_point recallChromeIdleDeadline{};
 	bool recallChromeIdleArmed = false;
+	std::uint64_t recallYieldPageEpoch = 0;
 
 	ankerl::unordered_dense::map<BarUISetShapeEnum, shared_ptr<UiShapeClass>> shapeMap;
 	ankerl::unordered_dense::map<BarUISetSuperellipseEnum, shared_ptr<UiSuperellipseClass>> superellipseMap;
@@ -1509,6 +1523,8 @@ public:
 	void UpdateRendering(bool updateState = true);
 	Inkeys::UI::UI3::Ui3FiniteSignature ReadFiniteSignature(const StateModeVersionedSnapshot& tool);
 	// 工具或白板工作区切换时收起所有属性浮层，主栏本体保持不变。
+	void PanelOpening(bool recall = false);
+	void YieldRecallToPanel();
 	void CollapseAuxiliaryPanels(bool cancelCapture = true);
 	// 尺寸档切换时收起附属面板（几何锁存来自旧尺寸）：桌面由渲染线程在换档帧调用（renderThreadOwnsTree=true，
 	// 笔型菜单当帧直接清阶段）；白板由交互 worker 在换档时调用（写清理请求，经快照到达渲染树）。

@@ -36,6 +36,7 @@ export namespace Inkeys::UI::Bar
 		Dismiss,
 		ReturnToDesktop,
 		SuppressPopup,
+		YieldToPanel,
 	};
 
 	struct RecallChromeState
@@ -49,6 +50,7 @@ export namespace Inkeys::UI::Bar
 		RecallChromeLayout pendingLayout = RecallChromeLayout::Undo;
 		bool settlePending = false;
 		unsigned long long idleResetSerial = 0;
+		bool yieldPending = false;
 	};
 
 	struct RecallChromeView
@@ -87,7 +89,21 @@ export namespace Inkeys::UI::Bar
 			}
 			state.popupSuppressed = false;
 			state.drawingStarted = false;
+			state.yieldPending = false;
 			state.settlePending = true;
+			++state.idleResetSerial;
+			break;
+		case RecallChromeEvent::YieldToPanel:
+			// 新面板接替弹窗，立即解除单键保护。普通关闭和落笔仍走各自的保护规则。
+			if (state.hold == RecallChromeHold::None || state.popupSuppressed) break;
+			state.hold = RecallChromeHold::None;
+			state.popupSuppressed = false;
+			state.drawingStarted = false;
+			state.availability = availability;
+			state.layout = RecallChromeLayout::Compact;
+			state.pendingLayout = RecallChromeRestingLayout(availability);
+			state.settlePending = state.layout != state.pendingLayout;
+			state.yieldPending = state.settlePending;
 			++state.idleResetSerial;
 			break;
 		case RecallChromeEvent::IdleElapsed:
@@ -96,6 +112,7 @@ export namespace Inkeys::UI::Bar
 			state.hold = RecallChromeHold::None;
 			state.popupSuppressed = false;
 			state.settlePending = false;
+			state.yieldPending = false;
 			break;
 		case RecallChromeEvent::Dismiss:
 		case RecallChromeEvent::ReturnToDesktop:
@@ -104,10 +121,14 @@ export namespace Inkeys::UI::Bar
 			break;
 		case RecallChromeEvent::SuppressPopup:
 			// 落笔只关闭浮窗，等新内容真正取代重做历史再解除连点保护。
+			if (state.yieldPending) ++state.idleResetSerial;
 			state.drawingStarted = true;
 			state.popupSuppressed = true;
 			break;
 		case RecallChromeEvent::Availability:
+			// 清空末步后仍可能以 Undo 为静止布局，不能沿用清空前的期限。
+			if (state.yieldPending && (state.availability.canUndo != availability.canUndo
+				|| state.availability.canRedo != availability.canRedo)) ++state.idleResetSerial;
 			state.availability = availability;
 			state.pendingLayout = RecallChromeRestingLayout(availability);
 			if (state.drawingStarted && availability.canUndo && !availability.canRedo)
@@ -117,6 +138,7 @@ export namespace Inkeys::UI::Bar
 			}
 			state.settlePending = state.hold != RecallChromeHold::None
 				|| state.layout != state.pendingLayout;
+			if (!state.settlePending) state.yieldPending = false;
 			break;
 		}
 		return state;

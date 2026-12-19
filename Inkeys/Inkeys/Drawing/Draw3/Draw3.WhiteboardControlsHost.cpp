@@ -16,6 +16,7 @@
 #include <optional>
 #include "../../Input/UiPointerInput.h"
 #include <tuple>
+#include <utility>
 
 import Inkeys.Drawing.Draw3.environments;
 import Inkeys.Drawing.Draw3.contact_input;
@@ -133,6 +134,33 @@ namespace Inkeys::Drawing::Draw3
 		bool showRight = false, acceptedRight = false, debug = false;
 		SIZE committedBody{};
 		int acceptedMenu = 0, acceptedPage = 0;
+		std::uint64_t menuRequest = 0;
+		int candidateMenu = 0;
+		void CancelMenuRequest()
+		{
+			if (input && menuRequest) input->CancelPageMenu(menuRequest);
+			menuRequest = 0;
+		}
+		void DismissMenu()
+		{
+			CancelMenuRequest();
+			pages.DismissMenu();
+		}
+		bool MenuSuperseded() const
+		{
+			return menuRequest && (!InputReady() || menuRequest != input->LatestMenuRequest());
+		}
+		bool MenuChanged() const
+		{
+			return MenuSuperseded() || (menuRequest && !pages.State().menu && input->PageMenuReady(menuRequest));
+		}
+		void ResolveMenu(std::uint32_t panels)
+		{
+			if (!menuRequest) return;
+			if (MenuSuperseded()) DismissMenu();
+			else if (input->PageMenuReady(menuRequest) && !BarUISetClass::HasExternalMenu(panels))
+				pages.OpenMenu();
+		}
 		std::uint64_t acceptedPageGeneration = 0;
 		std::uint32_t rgb = 0, acceptedPanels = 0, candidatePanels = 0;
 		std::uint64_t generation = 0;
@@ -154,7 +182,9 @@ namespace Inkeys::Drawing::Draw3
 		void ResetDeadlines()
 		{
 			animationDueMs = businessDueMs = NoControlsDeadline;
+			lightPending = false;
 			barCapacity = {};
+			committedTile = {};
 		}
 		PresentationTarget* target = nullptr;
 		std::function<bool(POINT)> lastHit;
@@ -165,16 +195,23 @@ namespace Inkeys::Drawing::Draw3
 			RoutedContactEvent down;
 			std::uint64_t pageGeneration;
 			int page;
+			bool barAuxiliary;
 		};
 		std::array<std::optional<Press>,3> presses;
 		unsigned hoverClaim = 0;
 		std::optional<POINT> lightClient;
-		RECT committedBarBounds{};
+		RECT committedBarBounds{}, committedTile{};
 		std::uint64_t lightSerial = 0;
 		// 主栏外部帧是否已收尾（三块的调试框与末帧由各自管线与已提交块给出，宿主不再自记）。
 		bool barCompleted = true;
 		Inkeys::UI::UI3::PointLightContactGate lightGate;
-		bool lightOver = false;
+		bool lightOver = false, lightPending = false;
+		struct ScheduleCounts
+		{
+			unsigned checks = 0, staged = 0, lights = 0, merged = 0, immediate = 0;
+			unsigned animation = 0, business = 0, maintenance = 0, changed = 0;
+		} schedule;
+		double scheduleStartMs = 0;
 		POINT cursorTranslation{}; // 本批点光样本换算到布局坐标时用的平移（上一批已受理的平移）
 
 		// 白板光照域：主栏光源（布局坐标）换算到屏幕（布局 → 客户区 → 屏幕）后发布，翻页与编辑器只订阅这一域。
@@ -260,15 +297,20 @@ namespace Inkeys::Drawing::Draw3
 		bool TryReserve(const RoutedContactEvent& event) override
 		{
 			if (event.source == InputDeviceType::MouseRight || presses[event.claim-1]) return false;
+			bool barAuxiliary = false;
 			if (event.claim == 1)
 			{
 				if (!input) return false;
+				// 按下时锁存归属，收起时不能用动画移动后的命中反推。
+				const auto hit = owner->HitTestInstance(Pixel(event.client), &barAuxiliary);
+				barAuxiliary |= hit == Bar::BarHit::Panel;
+				if (barAuxiliary && menuRequest && !MenuSuperseded()) return false;
 				const bool reserved = input->Deliver(BarEvent(event,Inkeys::Input::UiPointer::Kind::Down));
 				// 只观察真实的 Down 和终态预留结果；右键、已有按压和移动包不参与。
 				if (!retiringInput) ObserveRouteFault(mailboxLog, !reserved, "mailbox-reservation");
 				if (!reserved) return false;
 			}
-			presses[event.claim-1] = Press{event,acceptedPageGeneration,acceptedPage};
+			presses[event.claim-1] = Press{event,acceptedPageGeneration,acceptedPage,barAuxiliary};
 			return true;
 		}
 		void Deliver(const RoutedContactEvent& event) override
@@ -290,6 +332,8 @@ namespace Inkeys::Drawing::Draw3
 				// 翻页在绘制线程分派：绑定 Press 保存的本接触凭据，场景同命中 Up 由 ButtonPointerState 自动通知激活。
 				PageFeedback feedback{&press->down.click, &publishClick};
 				Inkeys::UI::UI3::ActivationFeedbackScope feedbackScope({&feedback, &PageActivated});
+				// 主栏可能在翻页按下与抬起之间打开，旧子页不能执行命令。
+				if (MenuSuperseded()) DismissMenu();
 				if (event.phase == ContactPhase::Down) pages.PointerDown(side,p);
 				else if (up) pages.PointerUp(side,p,callbacks,press->pageGeneration,press->page);
 				else pages.PointerMove(side,p);
@@ -321,7 +365,7 @@ namespace Inkeys::Drawing::Draw3
 		void ReclaimCancelled() override
 		{
 			// 迟到 worker 已失去执行权限。保留其邮箱直到确认，再发布后继注册。
-			if (input) { input->Freeze(); retiringInput = true; }
+			if (input) { DismissMenu(); input->Freeze(); retiringInput = true; }
 		}
 		void Hover(std::optional<PointF> clientPoint, std::uint64_t claim) override
 		{
@@ -346,6 +390,21 @@ namespace Inkeys::Drawing::Draw3
 		s.pages.SetWake(s.wake);
 		s.callbacks.previousPage = RequestWhiteboardPreviousPage;
 		s.callbacks.nextPage = RequestWhiteboardNextPage;
+		s.callbacks.cancelMenu = [&s] { s.CancelMenuRequest(); };
+		s.callbacks.requestMenu = [&s]
+		{
+			if (s.MenuSuperseded()) s.DismissMenu();
+			if (s.menuRequest) { s.DismissMenu(); return; } // 等待确认时再次点击，撤销待开意图。
+			if (!s.InputReady()) return;
+			// 另一指正在操作主栏属性时，通过原邮箱交付 Cancel，释放捕获并阻止迟到的 Up。
+			if (s.presses[0] && s.presses[0]->barAuxiliary)
+			{
+				const auto id = s.presses[0]->down.id;
+				s.CancelPress(id, false);
+			}
+			s.menuRequest = s.input->RequestPageMenu();
+			if (s.menuRequest) s.dirty = true;
+		};
 		s.owner->SyncHostedStyle();
 		s.owner->ConfigureLocalizedTypography();
 		Bar::InitializeUI(*s.owner);
@@ -370,22 +429,36 @@ namespace Inkeys::Drawing::Draw3
 	{
 		auto& s = *state_;
 		// 落笔后熄灭的点光只有指针进入主栏或翻页才恢复跟随（与桌面主栏同一规则）。
+		const bool wasOver = s.lightOver;
 		s.lightOver = client && s.InstanceHit(*client) != 0;
 		if (client && !s.lightGate.Sample(s.lightOver)) client.reset();
-		// 点光跟随范围：已提交的全部控件块（主栏与两侧翻页）外扩光半径，翻页远离主栏时也能被照亮。
+		// 第 0 块含动画预约留白。主栏只取已受理的实际内容，再合并可见翻页块。
 		RECT area = s.committedBarBounds;
 		if (s.target)
-			for (const auto& tile : s.target->upperLayers.Committed(Layers::LayerKind::Controls).tiles)
-				if (tile.visible) UnionRect(&area, &area, &tile.bounds);
+		{
+			const auto& tiles = s.target->upperLayers.Committed(Layers::LayerKind::Controls).tiles;
+			for (size_t i = 1; i < tiles.size(); ++i)
+				if (tiles[i].visible) UnionRect(&area, &area, &tiles[i].bounds);
+		}
 		const int radius = static_cast<int>(std::ceil(Inkeys::UI::UI3::BorderCursorLightRadius * s.zoom));
 		InflateRect(&area, radius, radius);
 		if (!s.Visible() || !Bar::GetBarCursorLightingEnabled() || (client && !PtInRect(&area,*client))) client.reset();
 		if (client.has_value() == s.lightClient.has_value() && (!client ||
 			(client->x == s.lightClient->x && client->y == s.lightClient->y))) return;
+		// 唯一调用点就在绘制线程 Prepare 之前，原地登记即可。命中内的子控件与捕获归属不能由层号推断，
+		// 只合并连续未命中、未捕获的纯追光。进入、离开、启灭与已有候选仍立即刷新，Hover 照常逐次路由。
+		const bool coalesce = client && s.lightClient && !wasOver && !s.lightOver &&
+			!s.staged && !s.dirty && !s.target->inputRouter.ActiveClaimedCount();
+		if (s.target && s.target->upperLayers.whiteboardPacing.enabled)
+		{
+			++s.schedule.lights;
+			if (coalesce && s.lightPending) ++s.schedule.merged;
+			if (!coalesce) ++s.schedule.immediate;
+		}
+		s.lightPending = coalesce;
 		s.lightClient = client;
 		++s.lightSerial;
-		s.dirty = true;
-		s.wake();
+		if (!coalesce) s.dirty = true;
 	}
 
 	void WhiteboardControlsHost::CanvasContactStarted()
@@ -397,6 +470,7 @@ namespace Inkeys::Drawing::Draw3
 		s.lightGate.ContactStarted(s.lightOver);
 		if (!s.lightClient) return;
 		s.lightClient.reset();
+		s.lightPending = false;
 		++s.lightSerial;
 		s.dirty = true;
 		s.wake();
@@ -462,10 +536,10 @@ namespace Inkeys::Drawing::Draw3
 		auto& s = *state_;
 		if (!s.frozen)
 		{
-			Discard();
-			s.pages.DismissMenu();
 			s.frozen = true;
 			s.ResetDeadlines();
+			Discard();
+			s.DismissMenu();
 			s.settleAnimations = true;
 			s.lightClient.reset();
 			s.dirty = true;
@@ -484,8 +558,8 @@ namespace Inkeys::Drawing::Draw3
 	{
 		auto& s = *state_;
 		// 光栅前取消、层表拒收或准备失败：打开的主栏计划按失败收尾（拒收；已收尾或过期修订不再生效）。
-		if (s.frame.paint && !s.barCompleted) s.owner->CompleteExternalFrame(E_FAIL, false);
-		s.barCompleted = true;
+		// RenderExternalFrame 可能已开计划但尚未来得及写入 paint。先标记收尾，避免重复拒收。
+		if (!std::exchange(s.barCompleted, true)) s.owner->CompleteExternalFrame(E_FAIL, false);
 		s.frame.paint = {};
 		s.hits.reset();
 		for (unsigned side = 0; side < 2; ++side) s.pages.Discard(side);
@@ -527,7 +601,7 @@ namespace Inkeys::Drawing::Draw3
 			|| s.zoom != WhiteboardUiScale(dpi, s.frame.sizeMode) || s.debug != Bar::DebugModeEnabled()
 			|| std::tie(current,total,switching,rgb,pattern,unsaved,generation)
 				!= std::tie(s.current,s.total,s.switching,s.rgb,s.pattern,s.unsaved,s.generation)
-			|| s.pageRevision != s.pages.Revision() || s.owner->ExternalNextDue() == Clock::time_point::min();
+			|| s.MenuChanged() || s.pageRevision != s.pages.Revision() || s.owner->ExternalNextDue() == Clock::time_point::min();
 	}
 
 	std::optional<double> WhiteboardControlsHost::CapacityDeadline() const noexcept
@@ -567,17 +641,51 @@ namespace Inkeys::Drawing::Draw3
 		const bool changed = Changed(client,dpi,current,total,switching,rgb,pattern,unsaved,generation)
 			|| s.clientOrigin.x != clientOrigin.x || s.clientOrigin.y != clientOrigin.y;
 		s.clientOrigin = clientOrigin;
-		if (!s.frozen && !s.staged && layer.clock.active)
+		if (!s.frozen && !s.staged && (layer.clock.active || s.lightPending))
 		{
 			s.UpdateInterval();
 			layer.clock.nextDue = (std::min)(s.animationDueMs, s.businessDueMs);
+			// 锚定上次实际开帧，不随新样本延期。提前到达的业务、动画或回收批次也会带走最新光标。
+			if (s.lightPending) layer.clock.nextDue = (std::min)(layer.clock.nextDue, s.nowMs + s.intervalMs);
+			layer.clock.active = layer.clock.nextDue != NoControlsDeadline;
 		}
 		const auto deadline = CapacityDeadline();
 		const bool maintenance = deadline && nowMs >= *deadline;
-		if (!changed && !maintenance && (s.staged || !layer.clock.active || !layer.clock.Due(nowMs))) return;
+		const bool stage = changed || maintenance || (!s.staged && layer.clock.active && layer.clock.Due(nowMs));
+		if (s.target && s.target->upperLayers.whiteboardPacing.enabled)
+		{
+			auto& counts = s.schedule;
+			++counts.checks;
+			if (stage)
+			{
+				++counts.staged;
+				counts.changed += changed;
+				counts.animation += nowMs >= s.animationDueMs;
+				counts.business += nowMs >= s.businessDueMs;
+				counts.maintenance += maintenance;
+			}
+			if (!s.scheduleStartMs) s.scheduleStartMs = nowMs;
+			if (nowMs - s.scheduleStartMs >= 1000.0)
+			{
+				// 同一批可有多个到期原因。与呈现侧 WhiteboardPacing 的光栅、受理分别统计。
+				DiagnosticOutput::Line(DiagnosticOutput::OutInfo)
+					<< "[WhiteboardControlsSchedule] layer=" << s.acceptedLayer << " hit=" << s.accepted
+					<< " checks=" << counts.checks << " staged=" << counts.staged << " changed=" << counts.changed
+					<< " animationDue=" << counts.animation << " businessDue=" << counts.business
+					<< " maintenanceDue=" << counts.maintenance << " lights=" << counts.lights
+					<< " immediateLights=" << counts.immediate << " mergedLights=" << counts.merged << std::endl;
+				counts = {};
+				s.scheduleStartMs = nowMs;
+			}
+		}
+		if (!stage) return;
+		// 未绘制的中间样本没有上屏像素。光照管线按上次绘制和最新光斑合并损伤，备用纹理另补历史。
+		s.lightPending = false;
 		const double zoom = WhiteboardUiScale(dpi, s.frame.sizeMode);
 		if (s.dpi != dpi || s.zoom != zoom) s.barCapacity = {};
 		else if (client.cx != s.client.cx || client.cy != s.client.cy) s.barCapacity.deadline.reset();
+		if (s.dpi != dpi || s.zoom != zoom || client.cx != s.client.cx || client.cy != s.client.cy)
+			s.committedTile = {};
 		s.barCapacity.Prepare(nowMs);
 		auto* pacing = s.target ? &s.target->upperLayers.whiteboardPacing : nullptr;
 		if (pacing && pacing->enabled && !s.frozen && !pacing->pending.dueMs)
@@ -593,8 +701,9 @@ namespace Inkeys::Drawing::Draw3
 		s.debug = Bar::DebugModeEnabled();
 		std::tie(s.current,s.total,s.switching,s.rgb,s.pattern,s.unsaved,s.generation)
 			= std::tie(current,total,switching,rgb,pattern,unsaved,generation);
+		if (s.menuRequest && (switching || current != s.pages.State().currentPage || generation != s.pages.State().generation))
+			s.DismissMenu();
 		s.pages.Update(current,total,switching,rgb,pattern,unsaved,generation);
-		s.pageRevision = s.pages.Revision();
 		s.staged = true;
 		s.dirty = false;
 		if (changed || maintenance || !layer.clock.active) layer.clock.nextDue = nowMs;
@@ -608,6 +717,8 @@ namespace Inkeys::Drawing::Draw3
 		}
 		// 旧布局可能有命中退出。先保留足够的预算索引，到准入后再推进并决定实际可见块。
 		s.candidatePanels = s.owner->ExternalPanelMask();
+		s.ResolveMenu(s.candidatePanels);
+		s.pageRevision = s.pages.Revision();
 		const bool hidesPager = s.acceptedRight && !Bar::ResolveWhiteboardControlsLayout(
 			client, s.committedBody, s.frame.sizeMode, dpi, s.zoom).showRightPager;
 		// 恢复首批是状态变化，沿用撤下命中批次的无预算延后准入。
@@ -698,6 +809,10 @@ namespace Inkeys::Drawing::Draw3
 			s.pendingLabels.clear();
 			s.frame.observeLabel = [&s](const std::wstring& text, RECT local) { s.pendingLabels.emplace_back(text, local); };
 		}
+		s.frame.stableTile = true;
+		s.frame.previousTile = s.committedTile;
+		s.frame.previousContent = s.committedBarBounds;
+		s.frame.previousTranslation = s.committedTranslation;
 		s.frame.dpiScale = s.dpi;
 		s.frame.cursorSerial = s.lightSerial;
 		s.cursorTranslation = s.committedTranslation;
@@ -731,11 +846,27 @@ namespace Inkeys::Drawing::Draw3
 		s.zoom = s.frame.uiScale;
 		Inkeys::UI::UI3::ScopedThemeStyle batchStyle(s.frame.style);
 		s.hits = s.owner->PendingExternalFrameHits();
+		// 准入可能晚于 Prepare。用本批实际读取的主栏快照再核对，之后才生成翻页候选。
+		// 开启已在 Prepare 确认。这里仅淘汰旧意图，不能把取帧后的确认用到旧帧上。
+		if (s.MenuSuperseded()) s.DismissMenu();
+		s.candidateMenu = s.pages.State().menu;
+		s.pageRevision = s.pages.Revision();
+		layer.withdrawingHit |= (s.acceptedPanels & ~s.frame.panelMask) != 0
+			|| (s.acceptedMenu && s.acceptedMenu != s.candidateMenu);
 		const RECT body = s.frame.body;
 		const auto layout = Bar::ResolveWhiteboardControlsLayout(s.client, {body.right-body.left, body.bottom-body.top},
 			s.frame.sizeMode, s.dpi, s.zoom);
 		s.frame.translation = {layout.mainBar.left-body.left, layout.mainBar.top-body.top};
 		OffsetRect(&s.frame.bounds, s.frame.translation.x, s.frame.translation.y);
+		// 控件局部状态未变时，宿主的平移也会移动像素。旧内容必须按上次受理位置清除。
+		if (!s.frame.damage.full && !IsRectEmpty(&s.frame.previousTile) &&
+			(s.frame.translation.x != s.frame.previousTranslation.x || s.frame.translation.y != s.frame.previousTranslation.y))
+		{
+			RECT moved{};
+			UnionRect(&moved, &s.frame.previousContent, &s.frame.content);
+			OffsetRect(&moved, -s.frame.bounds.left, -s.frame.bounds.top);
+			UnionRect(&s.frame.damage.local, &s.frame.damage.local, &moved);
+		}
 		// 极窄窗口中本体可完全越出客户区，保留非空包络，目标窗口负责裁剪。
 		s.showRight = layout.showRightPager;
 		layer.tiles.resize(s.showRight ? 3 : 2);
@@ -793,6 +924,14 @@ namespace Inkeys::Drawing::Draw3
 				bar.capacityFloor.cx = (std::max)(bar.capacityFloor.cx, 1024L);
 				bar.capacityFloor.cy = (std::max)(bar.capacityFloor.cy, 1024L);
 			}
+		}
+		if (s.candidateMenu && (s.MenuSuperseded() || BarUISetClass::HasExternalMenu(s.frame.panelMask)))
+		{
+			// 生成翻页候选期间主栏再次打开，拒收整批并沿原通道重试。
+			s.DismissMenu();
+			Discard();
+			layer.advanceRequested = true;
+			return false;
 		}
 		return true;
 	}
@@ -857,7 +996,7 @@ namespace Inkeys::Drawing::Draw3
 			s.accepted = s.hits->version;
 			s.barLayout = s.hits->layoutGeneration;
 			s.acceptedPanels = s.frame.panelMask;
-			s.acceptedMenu = s.pages.State().menu;
+			s.acceptedMenu = s.candidateMenu;
 			s.acceptedRight = s.showRight;
 			s.committedBody = {s.frame.body.right-s.frame.body.left,s.frame.body.bottom-s.frame.body.top};
 			s.owner->AcceptExternalHits(std::move(s.hits), s.frame.translation, s.clientOrigin, s.dpi);
@@ -871,7 +1010,8 @@ namespace Inkeys::Drawing::Draw3
 		s.acceptedPage = s.pages.State().currentPage;
 		s.committedOrigin = s.clientOrigin;
 		s.committedTranslation = s.frame.translation;
-		s.committedBarBounds = s.frame.bounds;
+		s.committedBarBounds = s.frame.content;
+		s.committedTile = s.frame.bounds;
 		// 只发布已受理批次的光照：拒收或取消的候选不会被翻页与编辑器读到。
 		s.PublishLighting();
 		s.suspended = false;
@@ -896,7 +1036,25 @@ namespace Inkeys::Drawing::Draw3
 		s.settleAnimations = false;
 
 		const double acceptedMs = GetQpcTimeMilliseconds();
+		const auto previous = s.barCapacity.accepted;
 		s.barCapacity.Accept(layer.tiles.front(), acceptedMs);
+		const auto& barTile = layer.tiles.front();
+		const auto capacity = barTile.capacity;
+		// 以受理为准，避免同批多次解析和拒收重试被误判为反复扩容。
+		if (previous.cx != capacity.cx || previous.cy != capacity.cy)
+		{
+			const char* event = !previous.cx ? "initial" :
+				capacity.cx > previous.cx || capacity.cy > previous.cy ? "grow" : "shrink";
+			DiagnosticOutput::Line(DiagnosticOutput::OutInfo)
+				<< "[WhiteboardBarCapacity] event=" << event << " revision=" << s.acceptedLayer
+				<< " hit=" << barTile.mainBarHitVersion << " panelMask=" << s.frame.panelMask
+				<< " old=" << previous.cx << 'x' << previous.cy << " new=" << capacity.cx << 'x' << capacity.cy
+				<< " required=" << s.barCapacity.required.cx << 'x' << s.barCapacity.required.cy
+				<< " content=" << s.frame.content.left << ',' << s.frame.content.top << ',' << s.frame.content.right << ',' << s.frame.content.bottom
+				<< " reserve=" << barTile.capacityReserve.cx << 'x' << barTile.capacityReserve.cy
+				<< " floor=" << barTile.capacityFloor.cx << 'x' << barTile.capacityFloor.cy
+				<< " animating=" << barTile.capacityAnimating << " final=" << s.frame.finalFrame << std::endl;
+		}
 		s.UpdateInterval();
 		if (!continuous) s.animationDueMs = NoControlsDeadline;
 		else
@@ -943,11 +1101,11 @@ namespace Inkeys::Drawing::Draw3
 		state_->publishClick = std::move(publish);
 	}
 
-	bool WhiteboardControlsHost::MenuVisible() const { return state_->pages.State().menu != 0; }
+	bool WhiteboardControlsHost::MenuVisible() const { return state_->menuRequest != 0 || state_->pages.State().menu != 0; }
 
 	void WhiteboardControlsHost::DismissPageMenu()
 	{
-		if (MenuVisible()) state_->pages.DismissMenu();
+		state_->DismissMenu();
 	}
 
 	void WhiteboardControlsHost::SetPageActionsForTest(std::function<void()> previous, std::function<void()> next)
@@ -969,6 +1127,7 @@ namespace Inkeys::Drawing::Draw3
 	void WhiteboardControlsHost::InvokePage(unsigned side, std::uint32_t button)
 	{
 		if (state_->frozen) return;
+		if (state_->MenuSuperseded()) state_->DismissMenu();
 		state_->pages.Invoke(side,button,state_->callbacks);
 		state_->wake();
 	}

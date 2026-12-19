@@ -24557,12 +24557,18 @@ namespace Inkeys::Drawing::Draw3
 		// 形状编辑层认领、按在画布控制点 / 主体上的笔接触与其 tablet cursor（触觉书写波形，实机 12-12）。
 		struct ShapeHapticDrag { RoutedContactId id{}; std::uint32_t cursor = 0; } shapeHapticDrag;
 		std::shared_ptr<WhiteboardControlsHost> controlsHost;
+		// 同一实例会停放后重用。每次绑定独立持有一份弱引用，解绑即令旧呈现会话的全部回调失效。
+		using ControlsBinding = std::weak_ptr<WhiteboardControlsHost>;
+		std::shared_ptr<ControlsBinding> controlsBinding;
 		std::uint64_t controlsRegistration = 0, controlsTargetGeneration = 0, controlsRevision = 0;
-		bool controlsFrozen = false, controlsTransitionPending = false;
+		bool controlsFrozen = false, controlsTransitionPending = false, controlsRetiring = false;
 		bool controlsParked = false, controlsResuming = false;
 		EnvironmentTarget frozenControlsTarget{};
 		bool controlsInputRegistered = false;
 		std::uint64_t controlsHoverSequence = 0;
+		// 只计样本进入邮箱至其后首个控件批次受理，不能代替 DWM 显示时刻。
+		Layers::WhiteboardPacingDiagnostics::TimingSamples hoverToAccept;
+		double hoverSampleMs = 0;
 		const auto refreshNavigationHits = [&] {
 			auto& target = presentation_.SceneTarget();
 			window_.SetControlNavigationHitTest(target.inputRouter.NavigationHitTest(target));
@@ -24572,6 +24578,8 @@ namespace Inkeys::Drawing::Draw3
 			controlsHost->UnregisterInput(&presentation_.SceneTarget(), &input_);
 			controlsInputRegistered = false;
 			controlsHoverSequence = 0;
+			hoverSampleMs = 0;
+			hoverToAccept = {};
 			refreshNavigationHits();
 		};
 		const auto registerControlsInput = [&] {
@@ -24586,23 +24594,29 @@ namespace Inkeys::Drawing::Draw3
 			return (controlsHost->InstanceHit(probe.testBarPoint) ? 1u : 0u) |
 				(controlsHost->InstanceHit(probe.testPagerPoint) ? 2u : 0u);
 		};
-		const auto invalidateControls = [&] {
+		const auto detachControls = [&] {
+			// 开批次、光栅、结算和环境切换串行运行在绘制线程。先关准入，撤掉候选后才允许释放绘制目标。
+			controlsBinding.reset();
+			controlsTargetGeneration = controlsRevision = 0;
+			presentation_.SetControlsPainter({});
 			removeControlsInput();
-			if (controlsHost) controlsHost->Invalidate();
 			window_.WatchCanvasContactDown(false);
 			(void)window_.ConsumeCanvasContactDown();
-			presentation_.CancelPreparedLayerWork(LayerKind::Controls);
-			controlsTargetGeneration = controlsRevision = 0;
+		};
+		const auto invalidateControls = [&] {
+			detachControls();
+			if (controlsHost) controlsHost->Invalidate();
 		};
 		const auto setControlsFrozen = [&](bool freeze, std::uint64_t tx = 0) {
 			// 还原候选在 T2/T3 只提交干净画布。失败回滚时实例仍停放。
 			if (!freeze && controlsParked && environmentInProgress()) return true;
 			if (!controlsHost || (controlsFrozen == freeze && !controlsTransitionPending)) return true;
 			controlsTransitionPending = true;
-			if (freeze) removeControlsInput();
+			if (freeze) detachControls();
 			if (freeze && !controlsHost->Freeze()) return false;
 			if (!freeze && !controlsHost->Resume(tx)) return false;
-			invalidateControls();
+			if (freeze) controlsHost->Invalidate();
+			else invalidateControls();
 			// 冻结本身不是撤下像素的回执；后续必须观察到该目标实际推进的提交版号。
 			controlsRevision = presentation_.CommittedLayerTiles(LayerKind::Controls).revision;
 			controlsFrozen = freeze;
@@ -24617,6 +24631,10 @@ namespace Inkeys::Drawing::Draw3
 				if (freeze)
 				{
 					++probe->freezes;
+					const auto& slot = presentation_.SceneTarget().upperLayers.layers[static_cast<size_t>(LayerKind::Controls)];
+					probe->barClockActive = (slot && (slot->clock.active || slot->sleep.finalFramePending ||
+						slot->advanceRequested)) || presentation_.HasPreparedLayerWork(LayerKind::Controls);
+					probe->barDeadline = controlsHost->CapacityDeadline().value_or(0.0);
 					const auto& tiles = presentation_.CommittedLayerTiles(LayerKind::Controls).tiles;
 					probe->frozenContent = tiles.empty() ? 0 : tiles.front().mainBarHitVersion;
 					probe->firstResumedBatch = 0;
@@ -35024,9 +35042,10 @@ namespace Inkeys::Drawing::Draw3
 			if (observer_.whiteboardControlsRegistration)
 			{
 				const auto registration = observer_.whiteboardControlsRegistration->load(std::memory_order_acquire);
-				if (registration != controlsRegistration)
+				if (controlsRetiring || registration != controlsRegistration)
 				{
-					removeControlsInput();
+					controlsRetiring = true;
+					detachControls();
 					if (controlsHost && !controlsHost->Unregister())
 					{
 						// 注销须等 worker 消费取消。退出也由宿主析构完成同一握手。
@@ -35043,9 +35062,10 @@ namespace Inkeys::Drawing::Draw3
 							probe->ClearAppearanceSamples();
 							probe->frozen = false;
 						}
+						if (controlsHost) controlsHost->Withdraw();
 						controlsHost.reset();
 						controlsTargetGeneration = controlsRevision = 0;
-						controlsFrozen = controlsTransitionPending = controlsParked = controlsResuming = false;
+						controlsRetiring = controlsFrozen = controlsTransitionPending = controlsParked = controlsResuming = false;
 						if (registration)
 						{
 							controlsHost = std::make_shared<WhiteboardControlsHost>([this] { input_.PublishLayerWake(); });
@@ -36216,7 +36236,7 @@ namespace Inkeys::Drawing::Draw3
 				processShapeUiAction(close,dirty);
 				addFrameDirty(dirty);
 			}
-			const bool boardControls = controlsHost && presentation_.Target().kind == TargetPresentationKind::OpaqueWindow &&
+			const bool boardControls = controlsHost && !controlsRetiring && presentation_.Target().kind == TargetPresentationKind::OpaqueWindow &&
 				activeWorkspace == Bridge::Workspace::Whiteboard;
 			auto& boardPacing = presentation_.SceneTarget().upperLayers.whiteboardPacing;
 			if (traceWhiteboardPacing && boardControls && !boardPacing.enabled)
@@ -36250,7 +36270,7 @@ namespace Inkeys::Drawing::Draw3
 						if (!committed.tiles.empty() && content <= probe->frozenContent) ++probe->staleVisibleCompositions;
 					}
 				}
-				if (controlsParked || (environmentInProgress() && !controlsFrozen)) return;
+				if (controlsParked || controlsTransitionPending || (environmentInProgress() && !controlsFrozen)) return;
 				const auto revision = committed.revision;
 				const bool newRevision = revision != controlsRevision;
 				// 第二种测试顺序将重试期间的同步留到提交之后，由真实提交版号开放。
@@ -36260,7 +36280,15 @@ namespace Inkeys::Drawing::Draw3
 				if (revision != controlsRevision)
 				{
 					if (traceWhiteboardPacing && boardPacing.enabled && !controlsFrozen && !committed.tiles.empty())
-						boardPacing.Accept(revision, GetQpcTimeMilliseconds(), canvasPresented && lastPresentSucceeded_);
+					{
+						const double acceptedMs = GetQpcTimeMilliseconds();
+						boardPacing.Accept(revision, acceptedMs, canvasPresented && lastPresentSucceeded_);
+						if (hoverSampleMs > 0)
+						{
+							hoverToAccept.Add(acceptedMs - hoverSampleMs);
+							hoverSampleMs = 0;
+						}
+					}
 					controlsHost->Accept(*layerSlot(LayerKind::Controls));
 					refreshNavigationHits();
 					window_.WatchCanvasContactDown(!controlsFrozen && controlsHost->MenuVisible());
@@ -36354,10 +36382,14 @@ namespace Inkeys::Drawing::Draw3
 				auto& layer = presentation_.SceneTarget().upperLayers.Ensure(LayerKind::Controls);
 				const auto& prior = presentation_.CommittedLayerTiles(LayerKind::Controls);
 				// 退出白板时只冻结输入，保留已呈现的控件，随原窗口一起消失。
-				if (controlsFrozen && environmentInProgress()) return;
+				if ((controlsFrozen || controlsTransitionPending) && environmentInProgress()) return;
 				if (controlsFrozen || IsIconic(presentation_.Target().primary))
 				{
-					presentation_.CancelPreparedLayerWork(LayerKind::Controls);
+					if (controlsBinding)
+					{
+						invalidateControls();
+						controlsRevision = prior.revision;
+					}
 					layer.withdrawingHit = !prior.tiles.empty();
 					layer.advanceRequested = false; // 冻结或最小化不开批次，推进需求作废。
 					layer.tiles.clear();
@@ -36371,14 +36403,17 @@ namespace Inkeys::Drawing::Draw3
 						invalidateControls();
 						controlsTargetGeneration = presentation_.Target().generation;
 						controlsRevision = prior.revision;
-						// presenter 可被事务停放。弱引用避免旧一代回调延长交互实例寿命。
-						std::weak_ptr<WhiteboardControlsHost> weak = controlsHost;
+						controlsBinding = std::make_shared<ControlsBinding>(controlsHost);
+						const auto acquireHost = [binding = std::weak_ptr<ControlsBinding>(controlsBinding)] {
+							const auto current = binding.lock();
+							return current ? current->lock() : std::shared_ptr<WhiteboardControlsHost>{};
+						};
 						presentation_.SetControlsCaptureForTest(observer_.hiddenTestControls);
-						presentation_.SetControlsPainter([weak](LayerKind, size_t index, ID2D1DeviceContext* dc, uint64_t generation) {
-							auto host = weak.lock();
+						presentation_.SetControlsPainter([acquireHost](LayerKind, size_t index, ID2D1DeviceContext* dc, uint64_t generation) {
+							auto host = acquireHost();
 							return host ? host->Paint(index, dc, generation) : E_ABORT;
-						}, [this, weak, probe = observer_.hiddenTestControls](PresentationLayer& candidate) {
-							auto host = weak.lock();
+						}, [this, acquireHost, probe = observer_.hiddenTestControls](PresentationLayer& candidate) {
+							auto host = acquireHost();
 							const double begin = probe ? GetQpcTimeMilliseconds() : 0;
 							if (!host || !host->BeginBatch(candidate, probe)) return false;
 							if (probe)
@@ -36394,7 +36429,9 @@ namespace Inkeys::Drawing::Draw3
 								}
 							}
 							return true;
-						}, [weak, probe = observer_.hiddenTestControls](size_t index, HRESULT hr) {
+						}, [acquireHost, probe = observer_.hiddenTestControls](size_t index, HRESULT hr) {
+							auto host = acquireHost();
+							if (!host) return;
 							if (probe && index == 0 && hr == S_OK)
 							{
 								std::scoped_lock lock(probe->mutex);
@@ -36406,9 +36443,9 @@ namespace Inkeys::Drawing::Draw3
 								std::scoped_lock lock(probe->mutex);
 								++probe->rasterCosts[cost];
 							}
-							if (auto host = weak.lock()) host->DrawEnded(index, hr);
-						}, [weak, probe = observer_.hiddenTestControls] {
-							if (auto host = weak.lock())
+							host->DrawEnded(index, hr);
+						}, [acquireHost, probe = observer_.hiddenTestControls] {
+							if (auto host = acquireHost())
 							{
 								host->Discard(false);
 								if (probe)
@@ -36461,6 +36498,8 @@ namespace Inkeys::Drawing::Draw3
 						controlsHost->AcceptedLayerRevision() == prior.revision)
 					{
 						controlsHoverSequence = hoverSample.sequence;
+						if (measureBoardPacing && !hoverSample.inContact && qpcFrequency > 0)
+							hoverSampleMs = hoverSample.qpc * 1000.0 / qpcFrequency;
 						// 鼠标按下保留主栏追光；画布落笔仍由 CanvasContactStarted 单独熄灯。
 						if (!hoverSample.inContact || !hoverSample.valid)
 							controlsHost->UpdateMouseLighting(hoverSample.valid ?
@@ -38613,7 +38652,16 @@ namespace Inkeys::Drawing::Draw3
 					boardPacing.uiFps = Inkeys::config.UI.FrameRate.load() == 30 ? 30 : 60;
 					if (presentSucceeded && lastPresentSucceeded_ && measuredWhiteboardContact)
 						boardPacing.CanvasSubmitted(presentation_.LastCommittedPresentMs());
-					presentation_.ReportWhiteboardPacing(GetQpcTimeMilliseconds());
+					const auto now = GetQpcTimeMilliseconds();
+					if (hoverToAccept.Count() && boardPacing.reportStartMs && now - boardPacing.reportStartMs >= 1000.0)
+					{
+						DiagnosticOutput::Line(DiagnosticOutput::OutInfo)
+							<< "[WhiteboardHover] target=" << controlsTargetGeneration << " sample=" << controlsHoverSequence
+							<< " layer=" << controlsRevision << " samples=" << hoverToAccept.Count()
+							<< " toNextAcceptP95Ms=" << hoverToAccept.PercentileMs(95) << std::endl;
+						hoverToAccept = {};
+					}
+					presentation_.ReportWhiteboardPacing(now);
 				}
 			}
 			if (dcompWhiteboard && hasLayerWork && presentSucceeded && lastPresentSucceeded_ &&
@@ -39128,7 +39176,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		catch (const std::bad_alloc&)
 		{
-			removeControlsInput();
+			detachControls();
 			clearLaserTrailOnException();
 			if (metricsState_) metricsState_->EndContacts(ContentMetricInvalidationReason::Fatal);
 			DiagnosticOutput::Text(DiagnosticOutput::ErrError, "[Draw3.DesktopInkSnapshots] action=run_exception result=not_queued reason=allocation\n");
@@ -39136,7 +39184,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		catch (const std::exception& error)
 		{
-			removeControlsInput();
+			detachControls();
 			clearLaserTrailOnException();
 			if (metricsState_) metricsState_->EndContacts(ContentMetricInvalidationReason::Fatal);
 			// 本次会话的 history 仍存活时尽力封口；随后原异常继续交 Host 受控退出。
@@ -39164,12 +39212,12 @@ namespace Inkeys::Drawing::Draw3
 		}
 		catch (...)
 		{
-			removeControlsInput();
+			detachControls();
 			clearLaserTrailOnException();
 			throw;
 		}
 
-		removeControlsInput();
+		detachControls();
 		clearLaserTrail();
 		if (metrics_) metrics_->EndIdle(GetQpcTimeMilliseconds());
 		if (panGesture) emitPanSummary(graphicsRecoveryPending_ ? "device-loss" : "exit", GetQpcTimeMilliseconds());

@@ -4137,9 +4137,19 @@ namespace Inkeys::UI::PageControl
 		if (const auto revision = std::exchange(item.plannedRevision, 0)) item.scene.Frame().Reject(revision);
 		item.plannedPixels = false;
 	}
+	void WhiteboardPages::OpenMenu()
+	{
+		if (!impl_->state.active || impl_->state.switching || impl_->state.menu) return;
+		impl_->state.menu = ResolveHostedPageMenu(0, MoreWidget, 0);
+		++impl_->revision;
+	}
 	void WhiteboardPages::DismissMenu()
 	{
-		if (impl_->state.menu) { impl_->state.menu = 0; ++impl_->revision; }
+		if (!impl_->state.menu) return;
+		// 收起时作废已按下的主题/菜单项，即使旧命中仍在等待新批次受理。
+		PointerCancel(0);
+		impl_->state.menu = 0;
+		++impl_->revision;
 	}
 
 	void WhiteboardPages::ReleaseDeviceResources()
@@ -4185,7 +4195,8 @@ namespace Inkeys::UI::PageControl
 			const bool enabled = button == NextWidget ? state.nextInteractive : state.previousInteractive;
 			if (enabled && callback && !impl_->delay.Pending())
 			{
-				if (state.menu) { state.menu = 0; ++impl_->revision; }
+				if (callbacks.cancelMenu) callbacks.cancelMenu();
+				DismissMenu();
 				if (Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations)
 				{
 					impl_->delay = {std::chrono::steady_clock::now() + std::chrono::seconds(10),
@@ -4198,13 +4209,21 @@ namespace Inkeys::UI::PageControl
 			return;
 		}
 		if (side != 0) return;
+		if (button == MoreWidget && !state.menu)
+		{
+			if (callbacks.requestMenu) callbacks.requestMenu();
+			else OpenMenu();
+			return;
+		}
 		if (button == MoreWidget || (button == 8 && state.menu))
 		{
+			if (button == MoreWidget && callbacks.cancelMenu) callbacks.cancelMenu();
 			state.menu = ResolveHostedPageMenu(side, button, state.menu);
 			++impl_->revision;
 		}
 		else if (state.menu && (button == 6 || button == 7))
 		{
+			if (callbacks.cancelMenu) callbacks.cancelMenu();
 			state.menu = ResolveHostedPageMenu(side, button, state.menu);
 			++impl_->revision;
 			if (button == 6) NotifyWhiteboardWindowCloseRequested();
@@ -4408,6 +4427,31 @@ namespace Inkeys::UI::PageControl
 				hardware ? "hardware" : "WARP", side, menu, maximum, opaque);
 			// 同适配器、独立设备的相同 BGRA8 几何，允许最后一次颜色量化相差一档。
 			if (!opaque || maximum > 1) return false;
+			if (!side)
+			{
+				// 只用拒收重试后已受理的命中，覆盖拖出取消、菜单待开、主题内跳转与按住时让位。
+				WhiteboardCallbacks actions;
+				unsigned requests = 0, changes = 0;
+				actions.requestMenu = [&] { ++requests; };
+				actions.changeTheme = [&](std::uint32_t, int, std::uint64_t, int) { ++changes; };
+				POINT point{};
+				if (!pages.ButtonPoint(0, menu == 2 ? 9 : menu == 1 ? 8 : MoreWidget, point)) return false;
+				pages.PointerDown(0, point);
+				pages.PointerMove(0, {-3000, -3000});
+				pages.PointerUp(0, {-3000, -3000}, actions, 7, 2);
+				if (requests || changes || pages.State().menu != menu) return false;
+				pages.PointerDown(0, point);
+				if (menu == 2) pages.DismissMenu();
+				pages.PointerUp(0, point, actions, 7, 2);
+				if (changes || requests != (menu == 0 ? 1u : 0u) || pages.State().menu != (menu == 1 ? 2 : 0)) return false;
+				if (!menu)
+				{
+					pages.OpenMenu();
+					if (pages.State().menu != 1) return false;
+					pages.Update(3, 4, false, 0x123B32, 1, true, 8);
+					if (pages.State().menu) return false;
+				}
+			}
 		}
 		return true;
 	}
@@ -4736,14 +4780,16 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 						Check(std::abs(int(swatch[2])-int((rgb>>16)&255))<3&&std::abs(int(swatch[1])-int((rgb>>8)&255))<3
 							&&std::abs(int(swatch[0])-int(rgb&255))<3,"all six rendered swatches match the shared click palette in row order");
 					}
-					for(const double y:{-69.0,-45.0,-21.0})for(const double x:{436.0,460.0,484.0}){
+					// 主题预览末行的 70 DIP 按钮贴着面板底部内边距，纹理以按钮中心为相位。
+					const double middle = -BarLargeSizeMetrics.attachedGap - ButtonGapDip - ButtonTwoSideDip / 2;
+					for(const double y:{middle-24,middle,middle+24})for(const double x:{436.0,460.0,484.0}){
 						const auto* dot=Pixel(x,y);Check(dot[1]>70,"full button preview contains its centered three by three dots, including the label row");
 					}
-					for(const double y:{-69.0,-45.0,-21.0}){
+					for(const double y:{middle-24,middle,middle+24}){
 						const auto* line=Pixel(505,y);Check(line[1]>70,"grid horizontal lines span the full preview width behind the label row");
 						for(const double x:{511.0,535.0,559.0})Check(Pixel(x,y)[1]>70,"grid preview has nine centered intersections");
 					}
-					const auto* a=Pixel(436,-45);const auto* b=Pixel(484,-45);Check(std::abs(int(a[2])-int(b[2]))<3,"dot texture is symmetric about content center");
+					const auto* a=Pixel(436,middle);const auto* b=Pixel(484,middle);Check(std::abs(int(a[2])-int(b[2]))<3,"dot texture is symmetric about content center");
 						const auto* green=Pixel(377,-231);Check(green[1]>160&&green[2]<60,"selection uses the original green SVG at double swatch size");
 						const auto* fill=Pixel(356,-260);Check(std::abs(int(fill[2])-18)<3&&std::abs(int(fill[1])-59)<3,"selected swatch has no extra outer highlight");
 				}

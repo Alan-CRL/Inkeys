@@ -54,6 +54,7 @@
 #include <tuple>
 
 module Inkeys.UI.Bar;
+import Inkeys.UI.Bar.SurfaceLayout;
 import :Main;
 import :Layout;
 import Inkeys.Drawing.Draw3.graphics_initialization;
@@ -4316,6 +4317,20 @@ namespace Inkeys::UI::Bar
 
 		void CheckWhiteboardStateDeadlines(Report& report)
 		{
+			const RECT previousTile{475, 600, 1445, 1087};
+			const auto empty = ResolveWhiteboardDrawRect(previousTile, {}, false);
+			report.Check(IsRectEmpty(&empty), "bar.hosted.empty.motion");
+			for (const RECT required : {RECT{379,664,1349,1087}, RECT{475,504,1445,991},
+				RECT{571,696,1541,1183}, RECT{540,800,1200,1024}})
+			{
+				const auto draw = ResolveWhiteboardDrawRect(previousTile, required, false);
+				const auto repeat = ResolveWhiteboardDrawRect(draw, required, false);
+				const auto settled = ResolveWhiteboardDrawRect(draw, required, true);
+				RECT overlap{};
+				report.Check(IntersectRect(&overlap, &draw, &required) && EqualRect(&overlap, &required)
+					&& draw.right - draw.left == 970 && draw.bottom - draw.top == 487
+					&& EqualRect(&draw, &repeat) && EqualRect(&settled, &required), "bar.hosted.stable.rectangle");
+			}
 			using namespace Inkeys::Drawing::Draw3;
 			using Clock = std::chrono::steady_clock;
 			auto worker = CreateOffscreenInteractionWorker();
@@ -4442,10 +4457,19 @@ namespace Inkeys::UI::Bar
 				host.Prepare(layer,wide,1,2,4,switching,0xffffff,0,false,1,now);
 			};
 			std::array<int,3> redraws{};
+			bool trackMotion = false;
+			RECT firstMotion{};
+			int motionFrames = 0, lateChanges = 0;
 			// 与生产同序：开批次后按块计划光栅；无需光栅的块以 S_FALSE 收尾，层表受理后宿主受理命中。
 			const auto present = [&] {
 				if (!host.BeginBatch(layer)) return false;
 				for (size_t i = 0; i < layer.tiles.size() && i < redraws.size(); ++i) redraws[i] += layer.tiles[i].redraw;
+				if (trackMotion && !layer.tiles.empty() && layer.tiles.front().capacityAnimating)
+				{
+					const auto& bar = layer.tiles.front();
+					if (!motionFrames++) firstMotion = bar.bounds;
+					else if (!EqualRect(&firstMotion, &bar.bounds)) ++lateChanges;
+				}
 				const auto result = table.Submit([&](const auto&, bool) {
 					for (size_t i = 0; i < layer.tiles.size(); ++i)
 					{
@@ -4505,14 +4529,208 @@ namespace Inkeys::UI::Bar
 			while (!(host.PublishedPanelMask() & BarPanelMask(BarPanelId::DrawAttribute)) && Clock::now() < opened)
 				std::this_thread::yield();
 			stage(false);
+			trackMotion = true;
 			const bool animated = (host.PublishedPanelMask() & BarPanelMask(BarPanelId::DrawAttribute))
 				&& run(std::chrono::milliseconds(600));
+			trackMotion = false;
+			report.Check(motionFrames > 1 && !lateChanges, "bar.hosted.stable.draw",
+				"frames=" + std::to_string(motionFrames) + " lateChanges=" + std::to_string(lateChanges));
 			report.Check(animated && redraws[0] > 0 && redraws[1] == 0 && redraws[2] == 0,
 				"bar.hosted.pager-independence.panel-skips-pagers",
 				"bar=" + std::to_string(redraws[0]) + " left=" + std::to_string(redraws[1]) + " right=" + std::to_string(redraws[2]));
 		}
 
 		// 走白板真实托管布局，检查打开首帧给出的局部纹理尺寸能否容纳后续回弹。
+		void CheckHostedDrawCapacity(Report& report)
+		{
+			// 同一个真实绘制按钮，分别重放普通展开与粗细溢出提示随父面板重开。
+			Inkeys::Testing::WorkspaceSceneScope workspace(WorkspaceScene::Whiteboard);
+			if (!workspace) { report.Check(false, "bar.hosted.draw.workspace"); return; }
+			struct RestoreAnimation
+			{
+				bool enabled = UiAnimationEnabled;
+				~RestoreAnimation() { UiAnimationEnabled = enabled; }
+			} restore;
+			UiAnimationEnabled = true;
+			(void)ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
+			if (!SetPenWidth(200, false)) { report.Check(false, "bar.hosted.draw.width"); return; }
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			const auto interval = std::chrono::milliseconds(16);
+			const RECT client{0,0,1920,1080};
+			FrameTarget target(FrameTargetKind::PlainBitmap);
+			LONG baseline = 0;
+			bool capturedPin = false;
+			for (bool pinned : {false, true})
+			{
+				auto owner = std::make_shared<BarUISetClass>(BarInstancePolicy::Whiteboard());
+				owner->ConfigureLocalizedTypography();
+				InitializeUI(*owner);
+				owner->barButtonSet.PresetInitialization();
+				owner->barButtonSet.RegisterBuiltInComponents();
+				owner->barButtonSet.Load();
+				owner->barButtonSet.StateUpdate(GetBarWorkspaceStateModeSnapshot(true));
+				owner->barState.fold = false;
+				owner->barState.widgetPosition.mainBar = true;
+				auto& draw = owner->barState.drawAttributeBar;
+				auto time = std::chrono::steady_clock::now();
+				RECT actual{};
+				bool popup = false, overflow = false, annotation = false;
+				std::shared_ptr<const BarExternalHitSnapshot> presented;
+				const auto run = [&](const std::string& name, int count, bool opening = false)
+				{
+					owner->PublishExternalRenderSnapshot();
+					RECT first{}, swept{};
+					int late = 0;
+					bool transparent = false;
+					const LONG closedTop = actual.top;
+					for (int i = 0; i < count; ++i)
+					{
+						HostedBarFrame hosted;
+						hosted.dpiScale = hosted.uiScale = 1.25;
+						time += interval;
+						Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
+						if (owner->RenderExternalFrame(context,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+						{
+							report.Check(false, name + ".prepare");
+							return false;
+						}
+						if (const auto hits = owner->PendingExternalFrameHits())
+						{
+							presented = hits;
+							popup = hits->popupVisible;
+							overflow = hits->panels[static_cast<PanelId>(BarPanelId::OverflowTooltip)].visible;
+							annotation = hits->panels[static_cast<PanelId>(BarPanelId::AnnotationTooltip)].visible;
+						}
+						actual = hosted.bounds;
+						if (!i)
+						{
+							first = hosted.reserve;
+							transparent = hosted.animating && actual.top == closedTop;
+						}
+						// 逐边核对布局坐标，避免旧的下方多留空间掩盖上边界追扩。
+						const auto inside = [&](const RECT& r) {
+							return first.left <= r.left && first.top <= r.top
+								&& first.right >= r.right && first.bottom >= r.bottom;
+						};
+						if (!inside(actual) || !inside(hosted.reserve)) ++late;
+						UnionRect(&swept, &swept, &actual);
+						// 只改变宿主平移，布局预测应保持不变。
+						if (i % 2 && i + 1 < count)
+						{
+							hosted.translation = {19,-7};
+							OffsetRect(&hosted.bounds, hosted.translation.x, hosted.translation.y);
+						}
+						HRESULT hr = target.Ensure(epoch,actual.right-actual.left,actual.bottom-actual.top);
+						if (SUCCEEDED(hr))
+						{
+							auto* dc = target.DeviceContext();
+							dc->BeginDraw();
+							dc->Clear(D2D1::ColorF(0,0.f));
+							hr = hosted.paint(dc,epoch.generation);
+							const HRESULT end = dc->EndDraw();
+							if (SUCCEEDED(hr)) hr = end;
+						}
+						owner->CompleteExternalFrame(hr,false);
+						if (FAILED(hr)) { report.Check(false, name + ".paint"); return false; }
+					}
+					if (opening && !pinned) baseline = swept.top;
+					if (closedTop != 0)
+					{
+						const std::string sample = "first=" + std::to_string(first.top) + ".." + std::to_string(first.bottom)
+							+ " swept=" + std::to_string(swept.top) + ".." + std::to_string(swept.bottom)
+							+ " extra=" + std::to_string(baseline - swept.top) + " late=" + std::to_string(late)
+							+ " hint=" + std::to_string(presented && presented->overflowHintPresent)
+							+ " overflow=" + std::to_string(overflow) + " sliderPopup=" + std::to_string(popup);
+						report.text << name << ' ' << sample << '\n';
+						report.Check(!late && (!opening || (transparent && swept.top < closedTop
+							&& presented && presented->overflowHintPresent && !popup
+							&& (pinned ? overflow && swept.top < baseline : !overflow))), name, sample);
+					}
+					return true;
+				};
+				if (!run("bar.hosted.draw.init", 48)) return;
+				auto* button = owner->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
+				// 当前 PanelOpening 会清除旧固定态，单独核对这条真实打开路径。
+				draw.thicknessOverflowPinned = capturedPin;
+				if (!button || !owner->DispatchButtonAction(*button) || !owner->barState.drawAttribute)
+				{
+					report.Check(false, "bar.hosted.draw.action");
+					return;
+				}
+				report.Check(!draw.thicknessOverflowPinned, "bar.hosted.draw.clear-old-pin");
+				// e7b289df 的绘制回调没有清除固定态。回调后重放旧版组合快照，验证父子同帧起动。
+				if (pinned) draw.thicknessOverflowPinned = capturedPin;
+				if (!run(pinned ? "bar.hosted.draw.overflow" : "bar.hosted.draw.open", 56, true)) return;
+				if (!pinned)
+				{
+					// 先由已呈现的粗细溢出入口实际接收按下和抬起，避免只靠写标志模拟固定成功。
+					if (!presented) { report.Check(false, "bar.hosted.draw.hits"); return; }
+					owner->AcceptExternalHits(presented, {}, {}, 1.25);
+					POINT point{};
+					const bool hit = owner->TestExternalButtonPoint(11, point);
+					auto worker = CreateOffscreenInteractionWorker();
+					auto input = worker ? BarUISetClass::RegisterRoutedInput(owner, {0xD8D8,1}, [] {}, true) : nullptr;
+					using Kind = Inkeys::Input::UiPointer::Kind;
+					const auto send = [&](Kind kind)
+					{
+						Inkeys::UI::Bar::Input::BarPointerInput event{};
+						event.layoutPoint = event.sample.screen = point;
+						event.sample.source = Inkeys::Input::UiPointer::Source::Mouse;
+						event.sample.generation = 1;
+						event.sample.kind = kind;
+						event.captureToken = 0xD8;
+						return input && input->Deliver(event);
+					};
+					const auto await = [](const auto& ready)
+					{
+						const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+						while (!ready())
+						{
+							if (std::chrono::steady_clock::now() >= limit) return false;
+							std::this_thread::sleep_for(std::chrono::milliseconds(1));
+						}
+						return true;
+					};
+					capturedPin = hit && send(Kind::Down) && send(Kind::Up)
+						&& await([&] { return draw.thicknessOverflowPinned.load(); });
+					if (input)
+					{
+						input->Freeze();
+						report.Check(await([&] { return input->Unregister(); }), "bar.hosted.draw.unregister");
+					}
+					report.Check(capturedPin, "bar.hosted.draw.pin-from-hit",
+						"hit=" + std::to_string(hit) + " at=" + std::to_string(point.x) + "," + std::to_string(point.y));
+					continue;
+				}
+				owner->barState.drawAttribute = false;
+				if (!run("bar.hosted.draw.hide", 48)) return;
+				owner->barState.drawAttribute = true;
+				if (!run("bar.hosted.draw.reopen", 48, true)) return;
+				draw.thicknessOverflowPinned = false;
+				owner->barState.drawAttribute = false;
+				if (!run("bar.hosted.draw.close", 9)) return;
+				owner->barState.drawAttribute = true;
+				if (!run("bar.hosted.draw.reverse", 48)) return;
+				draw.thicknessViewMode = ThicknessViewMode::Slider;
+				draw.thicknessSliderPinned = true;
+				if (!run("bar.hosted.draw.slider", 72)) return;
+				report.Check(popup, "bar.hosted.draw.slider.visible");
+				draw.thicknessViewMode = ThicknessViewMode::Preview;
+				draw.thicknessSliderPinned = false;
+				draw.penTypeMenuAnchorMode = static_cast<int>(GetBarWorkspaceStateModeSnapshot(true).Pen.ModeSelect);
+				draw.penTypeMenuOpen = true;
+				if (!run("bar.hosted.draw.menu", 48)) return;
+				draw.thicknessAnnotationPinned = true;
+				if (!run("bar.hosted.draw.annotation", 48)) return;
+				report.Check(annotation, "bar.hosted.draw.annotation.visible");
+				draw.thicknessAnnotationPinned = false;
+				draw.penTypeMenuOpen = false;
+				owner->barState.drawAttribute = false;
+				owner->barState.moreExpanded = true;
+				if (!run("bar.hosted.draw.to-more", 56)) return;
+			}
+		}
+
 		void CheckHostedMoreCapacity(Report& report)
 		{
 			struct RestoreAnimation
@@ -6501,6 +6719,7 @@ namespace Inkeys::UI::Bar
 					CheckExternalFrames(report);
 					CheckHostedFrameHandoff(report);
 					CheckHostedMoreCapacity(report);
+					CheckHostedDrawCapacity(report);
 					CheckHostedPartialDamage(report);
 					CheckHostedRepublish(report);
 					try { CheckHostedHoverFeedback(report); }

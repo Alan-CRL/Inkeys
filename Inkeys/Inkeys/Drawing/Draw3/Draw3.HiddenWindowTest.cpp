@@ -75,6 +75,7 @@ import draw3.uink_store;
 #include <wincodec.h>
 
 import Inkeys.UI.Bar;
+import Inkeys.UI.Bar.Metrics;
 import Inkeys.Other.Config;
 import Inkeys.UI.PageControl;
 
@@ -3869,9 +3870,11 @@ namespace Inkeys::Drawing::Draw3
 			if (menu)
 			{
 				// 先扣除闭合翻页自身的外扩，再按本档 UI 倍率还原 DIP。任务栏基准下两档倍率不同。
-				const double popupHeight = (closedPagerTop - probe.leftPager.top) / scale;
+				const auto mode = compact ? BarSizeMode::Compact : BarSizeMode::Large;
+				const double popupHeight = (closedPagerTop - probe.leftPager.top) / scale
+					- ResolveBarSizeMetrics(mode).attachedGap;
 				auto& reference = menu == 1 ? regularMenuHeight : regularThemeHeight;
-				// 两档弹层都是标准尺寸（1×4、2×2 按钮），小尺寸只水平平移；容差仅吸收像素取整。
+				// 两档间隙分别为 10 和 5 DIP，扣掉间隙后比较弹层本身。容差仅吸收像素取整。
 				if (compact && !Check(popupHeight>0 && std::abs(popupHeight-reference)<=1.0,
 					"compact pager popup keeps the regular popup size",failures)) return false;
 				if (!compact) reference=popupHeight;
@@ -4047,6 +4050,54 @@ namespace Inkeys::Drawing::Draw3
 			}, std::chrono::seconds(15)), "idle whiteboard wakes for one damage-free toolbar raster and republishes matching hits", failures))
 				return false;
 			std::fprintf(stderr, "[WhiteboardWindow] PASS idle toolbar capacity and wake\n");
+		}
+		// 真实鼠标邮箱连续移动，同一段中依次经过主栏、翻页和原主栏，再移到控件之外。
+		// 每次越界只等绘制线程取样，不等待当前动画结束，最后必须恢复休眠且原有命中保持有效。
+		{
+			using Phase = HiddenTestContactPhase;
+			const POINT barPoint = buttonPoint(false, 1), pagePoint = buttonPoint(true, 5);
+			if (!Check(barPoint.x >= 0 && pagePoint.x >= 0, "lighting replay has live bar and page targets", failures))
+				return false;
+			if (!Check(SetPropW(appearanceWindow, isolatedHoverProperty, &probe) != FALSE,
+				"isolate the whiteboard lighting replay", failures)) return false;
+			struct RestoreHover
+			{
+				HWND window;
+				~RestoreHover() { RemovePropW(window, isolatedHoverProperty); }
+			} restoreHover{appearanceWindow};
+			arm();
+			const auto sample = [&](POINT point) {
+				std::unique_lock lock(probe.mutex);
+				const auto before = probe.hoverSamples;
+				lock.unlock();
+				return sendContact(Phase::Hover, point, kHiddenTestMouseFlag) && WaitUntil([&] {
+					std::scoped_lock guard(probe.mutex);
+					return probe.hoverSamples > before;
+				});
+			};
+			if (!Check(sample(barPoint) && sample(pagePoint) && sample(barPoint),
+				"bar to pager to bar crosses the hover routing boundary", failures)) return false;
+			std::unique_lock lock(probe.mutex);
+			const auto before = probe.batches;
+			const auto samples = probe.hoverSamples;
+			const auto previousHit = probe.hits;
+			const POINT start{barPoint.x, probe.body.top - 4};
+			lock.unlock();
+			// 分组送达绘制线程，避免入口邮箱把整段合为单样本，掩盖控件层的合批行为。
+			for (LONG i = 0; i < 96; ++i)
+			{
+				const POINT point{start.x + i, start.y};
+				if (i % 4 == 3 ? !sample(point) : !sendContact(Phase::Hover, point, kHiddenTestMouseFlag)) return false;
+			}
+			if (!Check(sample({20,20}) && WaitUntil([&] {
+				std::scoped_lock guard(probe.mutex);
+				return probe.hoverSamples >= samples + 25 && probe.hits > previousHit && probe.sleeping && !probe.barClockActive &&
+					probe.displayedHitMask == 3 && !probe.appearanceHintShown;
+			}), "rapid lighting motion and leave settle with matching control hits", failures)) return false;
+			lock.lock();
+			probe.captureAppearance = false;
+			std::fprintf(stderr, "[WhiteboardWindow] lighting input=97 sampled=%u batches=%u active=%d\n",
+				probe.hoverSamples - samples, probe.batches - before, int(Bar::GetBarCursorLightingEnabled()));
 		}
 		arm(true); Bar::SetSizeMode(1);
 		if (!frame(L"dark-compact",true,true,false,0,true)) return false;
@@ -4553,8 +4604,8 @@ namespace Inkeys::Drawing::Draw3
 					return c.visibleParkedCompositions && !c.staleVisibleCompositions;
 				}), "restore shows an empty controls layer at T3 and never composes a frozen control version", failures)) return false;
 				if (!entering && !Check(waitForState([&] {
-					return readControls([&](const auto& c) { return minimize ? c.registration == oldRegistration && c.frozen :
-						!c.registration && c.retirements; });
+					return readControls([&](const auto& c) { return minimize ? c.registration == oldRegistration && c.frozen && !c.hits && !c.tileCount &&
+						!c.barClockActive && !c.barDeadline : !c.registration && c.retirements && !c.hits && !c.tileCount; });
 				}), "minimize retains the frozen host and close retires it after acknowledgement", failures)) return false;
 				if (entering)
 					return Check(board && board == active.environmentTarget.primary && (!oldBoard || board == oldBoard) &&
@@ -4752,6 +4803,10 @@ namespace Inkeys::Drawing::Draw3
 			if (!Check(waitForState(adoptStyle) && sendContact(Contact::Down, {30,25}, kHiddenTestExternalPenFlag) &&
 				waitForState([] { return ProductRuntimeSnapshot().pen.active; }),
 				"admit real ink before opening the toolbar panel", failures)) return 1;
+			// 起笔消息会收起旧面板，等此次输入被交互线程消费，再投递下一次独立点击。
+			if (!Check(waitForState([&] { return readControls([&](const auto& c) {
+				return c.sleeping && c.barButtons[4].x < 0 && EqualRect(&c.barBounds, &closeBox);
+			}); }), "settle pen-down before subsequent independent toolbar click", failures)) return 1;
 			const auto [closedHits, closedBounds] = readControls([](const auto& c) { return std::pair{c.hits, c.barBounds}; });
 			{
 				std::scoped_lock lock(controls.mutex);
@@ -4832,8 +4887,31 @@ namespace Inkeys::Drawing::Draw3
 			const auto initialColor = GetPenColor();
 			if (!Check(click(false, 5) && waitForState([&] { return GetPenColor() != initialColor; }),
 				"routed swatch changes the shared drawing color", failures)) return 1;
-			if (!Check(click(true, 5) && waitForState([&] { return buttonPoint(true, 7).x >= 0; }),
-				"open the committed More menu before the concurrent canvas Down", failures)) return 1;
+			// 先单独验证落笔撤下已打开的翻页菜单，再重开检查双向互斥。
+			if (!Check(click(true, 5) && waitForState([&] { return readControls([](const auto& c) {
+				return c.pageButtons[7].x >= 0 && c.barButtons[4].x < 0 && c.sleeping;
+			}); }) && waitForState(adoptStyle) && sendContact(Contact::Down, {42,82}, kHiddenTestExternalPenFlag) &&
+				waitForState([&] { return ProductRuntimeSnapshot().pen.active && buttonPoint(true, 7).x < 0; }) &&
+				sendContact(Contact::Up, {42,82}, kHiddenTestExternalPenFlag) &&
+				waitForState([&] { return !ProductRuntimeSnapshot().pen.active && readControls([](const auto& c) {
+					return !c.appearanceMenu && c.sleeping;
+				}); }), "canvas contact dismisses the open page menu", failures)) return 1;
+			// 只撤销新增的点，保留首笔供后面的跨环境还原和撤回校验。
+			const auto beforeMenuUndo = ProductRuntimeSnapshot().undoCommandCount;
+			if (!Check(PublishProductCommand(Bridge::CommandType::Undo) == Bridge::CommandResult::Accepted &&
+				waitForState([&] {
+					const auto runtime = ProductRuntimeSnapshot();
+					return runtime.undoCommandCount == beforeMenuUndo + 1 && runtime.canRedo && runtime.currentPageHasContent;
+				}), "remove the page menu fixture stroke", failures)) return 1;
+			if (!Check(click(false, 0) && waitForState([&] { return readControls([](const auto& c) {
+				return c.barButtons[4].x >= 0 && c.sleeping;
+			}); }), "reopen slider after canvas contact", failures)) return 1;
+			if (!Check(click(true, 5) && waitForState([&] { return readControls([](const auto& c) {
+				return c.pageButtons[7].x >= 0 && c.barButtons[4].x < 0 && c.sleeping;
+			}); }), "page More withdraws the toolbar slider", failures)) return 1;
+			if (!Check(click(false, 0) && waitForState([&] { return readControls([](const auto& c) {
+				return c.pageButtons[7].x < 0 && c.barButtons[4].x >= 0 && c.sleeping;
+			}); }), "toolbar slider withdraws page More", failures)) return 1;
 			const auto slider = inputPoint(false, 4);
 			const auto penState = GetStateModeSnapshot();
 			const auto priorWidth = GetPenWidthMetrics(penState).resolvedWidthDip;
@@ -4852,7 +4930,7 @@ namespace Inkeys::Drawing::Draw3
 				waitForState([&] { return readControls([](const auto& c) { return (c.sliderState & 8) != 0; }); }) &&
 				waitForState(adoptStyle) && sendContact(Contact::Down, {25,110}, secondFinger) && waitForState([&] {
 					const auto pen = ProductRuntimeSnapshot().pen;
-					return pen.active && pen.strokeId > priorStroke && buttonPoint(true, 7).x < 0;
+					return pen.active && pen.strokeId > priorStroke && readControls([](const auto& c) { return (c.sliderState & 3) == 3; });
 				}), "first touch drags a toolbar slider while the second starts a separate canvas stroke", failures)) return 1;
 			for (LONG x = 33; x <= 97; x += 8)
 			{
@@ -5170,17 +5248,18 @@ namespace Inkeys::Drawing::Draw3
 					const auto [closed, closedHits] = readControls([](const auto& c) { return std::pair{c.leftPager, c.hits}; });
 					if (action == 7) closedBeforeMinimize = closed;
 					std::uint64_t openHits = 0;
-					// 按住滑轨时主栏仍在绘制，只等左侧菜单自己的动画与命中一起落定。
+					// 翻页菜单接管时须撤销另一指的滑轨候选，并撤下对应命中。
 					if (!click(true, 5) || !waitForState([&] { return readControls([&](const auto& c) {
 						if (!sameBoard(c) || c.hits <= closedHits || c.appearanceMenu != 1 || c.leftPager.top >= closed.top ||
 							!c.leftPagerSettled || c.pageButtons.at(action).x < 0 ||
-							(action == 7 ? (c.sliderState & 3) != 3 : !c.sleeping)) return false;
+							!c.sleeping || (action == 7 && (c.sliderState || c.barButtons[4].x >= 0))) return false;
 						openHits = c.hits;
 						return true;
 					}); })) return false;
+					if (action == 7 && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip != widthBeforeMinimize) return false;
 					return click(true, action) && waitForState([&] { return readControls([&](const auto& c) {
 						return sameBoard(c) && c.hits > openHits && !c.appearanceMenu && c.pageButtons.at(action).x < 0 &&
-							(action != 7 || (c.sliderState & 3) == 3);
+							(action != 7 || (!c.sliderState && c.barButtons[4].x < 0));
 					}); });
 				}, minimize, presentation)) return failStep("consume hosted menu request");
 				// 目标和最小化标志取自真实非阻塞请求的消费结果；错投关闭与最小化会在此失败。

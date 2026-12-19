@@ -212,6 +212,7 @@ namespace Inkeys::UI::Bar
 
 	DrawAttributeBox ResolveDrawAttributeMenuLayout(double triggerX, double triggerY, double scale,
 		bool below, double progress);
+	DrawAttributePoint ResolveDrawAttributeAnnotationCenter(const DrawAttributeBox& box, double panelScale, double progress);
 	void DeriveDrawAttributeMenu(DrawAttributeParts, const DrawAttributeTargetStyle&, const UiShapeClass* anchor,
 		double triggerX, double triggerY, double panelScale, bool below, double progress,
 		double contentOpacity, bool interactive, double fontTargetScale);

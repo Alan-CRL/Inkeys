@@ -142,6 +142,32 @@ int RunRecallAttributeTests()
 	}
 	{
 		static_assert(RecallChromeIdleSeconds == 3.0);
+		for (bool redo : {false, true})
+		for (bool undoAvailable : {false, true})
+		for (bool redoAvailable : {false, true})
+		{
+			const RecallHistoryAvailability available{undoAvailable, redoAvailable};
+			const auto clicked = ApplyRecallChromeCommandResult({}, redo, {true, true}, true);
+			const auto yielded = ApplyRecallChromeEvent(clicked, RecallChromeEvent::YieldToPanel, available);
+			const auto both = ResolveRecallChrome(yielded);
+			expect(!both.popupOpen && both.mainUndoVisible && both.mainRedoVisible && !both.undoExpanded && !both.redoExpanded
+				&& both.undoEnabled == undoAvailable && both.redoEnabled == redoAvailable,
+				"panel takes the popup slot immediately and shows both half-height commands");
+			expect(yielded.hold == RecallChromeHold::None && yielded.idleResetSerial > clicked.idleResetSerial
+				&& RecallChromeNeedsIdleRestart(clicked, yielded) == !(undoAvailable && redoAvailable),
+				"yield replaces the old deadline only when a resting transition remains");
+			const auto selection = ResolveRecallChrome(yielded, true);
+			expect(!selection.mainUndoVisible && !selection.mainRedoVisible && !selection.popupOpen,
+				"empty selection still hides yielded buttons");
+			const auto rejected = ApplyRecallChromeCommandResult(yielded, redo, available, false);
+			const auto settled = ApplyRecallChromeEvent(rejected, RecallChromeEvent::IdleElapsed);
+			expect(!ResolveRecallChrome(rejected).popupOpen && !ResolveRecallChrome(settled).popupOpen
+				&& settled.layout == RecallChromeRestingLayout(available),
+				"rejection and idle cannot resurrect the old popup");
+			const auto suppressed = ApplyRecallChromeEvent(clicked, RecallChromeEvent::SuppressPopup);
+			expect(ApplyRecallChromeEvent(suppressed, RecallChromeEvent::YieldToPanel, available).hold == clicked.hold,
+				"drawing suppression retains the normal repeated-click protection");
+		}
 		RecallChromeState state;
 		state = ApplyRecallChromeEvent(state, RecallChromeEvent::Availability, { true, false });
 		auto view = ResolveRecallChrome(state);

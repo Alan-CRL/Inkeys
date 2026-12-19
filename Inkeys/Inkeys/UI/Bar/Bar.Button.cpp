@@ -646,11 +646,7 @@ void BarButtonSetClass::PresetInitialization()
 						Inkeys::UI::UI3::MarkCurrentUi3FiniteBusinessAccepted();
 						const auto decision = ResolveBarDrawButtonToggleDecision(
 							barOwner.barState.drawAttribute);
-						if (decision.openDrawAttribute)
-						{
-							barOwner.barState.moreExpanded = false;
-							barOwner.barState.geometryAttribute = false;
-						}
+						if (decision.openDrawAttribute) barOwner.PanelOpening();
 						barOwner.barState.drawAttribute =
 							decision.openDrawAttribute;
 					}
@@ -699,7 +695,8 @@ void BarButtonSetClass::PresetInitialization()
 					else if (barOwner.TryBeginToggle(BarToggleChannel::EraserAttribute))
 					{
 						const bool open = !barOwner.barState.eraserAttribute;
-						barOwner.CollapseAuxiliaryPanels();
+						if (open) barOwner.PanelOpening();
+						else barOwner.CollapseAuxiliaryPanels();
 						barOwner.barState.eraserAttribute = open;
 					}
 				};
@@ -752,12 +749,7 @@ void BarButtonSetClass::PresetInitialization()
 						if (!barOwner.TryBeginToggle(
 							BarToggleChannel::GeometryAttribute)) return;
 						bool open = !static_cast<bool>(barOwner.barState.geometryAttribute);
-						if (open)
-						{
-							barOwner.barState.moreExpanded = false;
-							barOwner.barState.drawAttribute = false;
-						}
-						if (open) barOwner.recallAttribute.Close(barOwner);
+						if (open) barOwner.PanelOpening();
 						barOwner.barState.geometryAttribute = open;
 					}
 				};
@@ -1926,12 +1918,9 @@ namespace
 			controls.hasContent, controls.laserHoldsBar);
 	}
 
-	void ApplyRecallAvailabilityLocked(BarUISetClass& owner,
-		Inkeys::UI::Bar::RecallHistoryAvailability availability)
+	void UpdateRecallDeadlineLocked(BarUISetClass& owner, Inkeys::UI::Bar::RecallChromeState before)
 	{
 		using namespace Inkeys::UI::Bar;
-		const auto before = owner.recallChrome;
-		owner.recallChrome = ApplyRecallChromeEvent(before, RecallChromeEvent::Availability, availability);
 		if (RecallChromeNeedsIdleRestart(before, owner.recallChrome))
 		{
 			owner.ArmRecallChromeIdleDeadline();
@@ -1942,6 +1931,15 @@ namespace
 			owner.recallChromeIdleArmed = false;
 			owner.DisarmRecallChromeIdleTimer();
 		}
+	}
+
+	void ApplyRecallAvailabilityLocked(BarUISetClass& owner,
+		Inkeys::UI::Bar::RecallHistoryAvailability availability)
+	{
+		using namespace Inkeys::UI::Bar;
+		const auto before = owner.recallChrome;
+		owner.recallChrome = ApplyRecallChromeEvent(before, RecallChromeEvent::Availability, availability);
+		UpdateRecallDeadlineLocked(owner, before);
 	}
 
 	void RefreshRecallAvailabilityLocked(BarUISetClass& owner)
@@ -1956,11 +1954,7 @@ namespace
 		using namespace Inkeys::UI::Bar;
 		const auto before = owner.recallChrome;
 		owner.recallChrome = ApplyRecallChromeCommandResult(before, redo, clickAvailability, accepted);
-		if (RecallChromeNeedsIdleRestart(before, owner.recallChrome))
-		{
-			owner.ArmRecallChromeIdleDeadline();
-			owner.ArmRecallChromeIdleTimer();
-		}
+		UpdateRecallDeadlineLocked(owner, before);
 	}
 
 	bool EngageRecallCommand(BarUISetClass& owner, bool redo, bool popupCommand = false)
@@ -1992,9 +1986,16 @@ namespace
 			owner.UpdateRendering(false);
 			return false;
 		}
-		// 弹窗点击保留现有身份；主栏只合并面板互斥，不合并 Undo/Redo 命令。
-		if (!popupCommand && owner.TryBeginToggle(BarToggleChannel::RecallAttribute))
-			owner.CollapseAuxiliaryPanels();
+		// 连点合并期间如果已让位，新的有效命令也必须先收起其他面板。
+		const bool toggle = !popupCommand && owner.TryBeginToggle(BarToggleChannel::RecallAttribute);
+		bool opening = false;
+		{
+			std::scoped_lock lock(owner.recallChromeMutex);
+			opening = !popupCommand && !IsCompactSizeBar(owner) && !IsCompactSelectionBar(owner)
+				&& !ResolveRecallChrome(owner.recallChrome).popupOpen;
+		}
+		if (opening) owner.PanelOpening(true);
+		else if (toggle) owner.CollapseAuxiliaryPanels();
 		{
 			std::scoped_lock lock(owner.recallChromeMutex);
 			ApplyRecallCommandResultLocked(owner, redo, clickAvailability, true);
@@ -2092,6 +2093,23 @@ bool BarUISetClass::ActivateRecallPopupCommand()
 	return EngageRecallCommand(*this, showsRedo, true);
 }
 
+void BarUISetClass::YieldRecallToPanel()
+{
+	using namespace Inkeys::UI::Bar;
+	{
+		std::scoped_lock lock(recallChromeMutex);
+		// barState 可能还没投影刚受理的命令，按交互所有者锁内的弹窗身份判断。
+		const auto before = recallChrome;
+		if (!ResolveRecallChrome(before).popupOpen || IsCompactSizeBar(*this) || IsCompactSelectionBar(*this)) return;
+		const auto& facts = ReadSceneFacts().facts;
+		recallChrome = ApplyRecallChromeEvent(before, RecallChromeEvent::YieldToPanel, {facts.canUndo, facts.canRedo});
+		recallYieldPageEpoch = facts.pageEpoch;
+		barState.recallAttribute = false;
+		UpdateRecallDeadlineLocked(*this, before);
+	}
+	recallAttribute.ResetPointerFeedback();
+}
+
 void BarUISetClass::NoteRecallPopupDismissed()
 {
 	{
@@ -2113,6 +2131,7 @@ bool BarUISetClass::ClearRecallForDrawing()
 		recallChrome = Inkeys::UI::Bar::ApplyRecallChromeEvent(
 			recallChrome, Inkeys::UI::Bar::RecallChromeEvent::SuppressPopup);
 		// 短笔画可能在交互线程处理起笔前就已提交。
+		if (before.yieldPending) UpdateRecallDeadlineLocked(*this, before);
 		RefreshRecallAvailabilityLocked(*this);
 		changed = oldAvailability.canUndo != recallChrome.availability.canUndo
 			|| oldAvailability.canRedo != recallChrome.availability.canRedo
@@ -2139,11 +2158,25 @@ bool BarUISetClass::AdvanceRecallChromeIdle(double)
 {
 	{
 		std::scoped_lock lock(recallChromeMutex);
-		// 只结算已发布的业务状态；本帧统一投影再读取一次最新历史事实。
 		if (!recallChrome.settlePending || !recallChromeIdleArmed)
 			return false;
 		if (std::chrono::steady_clock::now() < recallChromeIdleDeadline)
 			return false;
+		if (recallChrome.yieldPending)
+		{
+			// 旧定时消息可能在换页或清空历史后才被消费，锁内复核并按新一页重新计时。
+			const auto before = recallChrome;
+			const auto& facts = ReadSceneFacts().facts;
+			recallChrome = Inkeys::UI::Bar::ApplyRecallChromeEvent(before,
+				Inkeys::UI::Bar::RecallChromeEvent::Availability, {facts.canUndo, facts.canRedo});
+			if (recallYieldPageEpoch != facts.pageEpoch)
+			{
+				recallYieldPageEpoch = facts.pageEpoch;
+				++recallChrome.idleResetSerial;
+			}
+			UpdateRecallDeadlineLocked(*this, before);
+			if (!recallChrome.settlePending || recallChrome.idleResetSerial != before.idleResetSerial) return true;
+		}
 		recallChrome = Inkeys::UI::Bar::ApplyRecallChromeEvent(
 			recallChrome, Inkeys::UI::Bar::RecallChromeEvent::IdleElapsed);
 		recallChromeIdleArmed = false;
@@ -2495,7 +2528,7 @@ void BarUISetClass::BindInputFrame(const Inkeys::UI::Bar::BarExternalInputFrame&
 	barButtonSet.ReleaseRetiredLayoutInstances(hits->layoutGeneration);
 }
 
-Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits, POINT point)
+Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits, POINT point, bool* auxiliary)
 {
 	using namespace Inkeys::UI::Bar;
 	if (!PtInRect(&hits.clip, point)) return BarHit::None;
@@ -2532,6 +2565,7 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits,
 	}
 	const bool main = front == static_cast<PanelId>(BarPanelId::Main);
 	const bool more = front == static_cast<PanelId>(BarPanelId::More);
+	if (auxiliary) *auxiliary = front && !main;
 	if (front && !main && !more) return BarHit::Panel;
 	const auto contains = [zoom](const auto& list, POINT p)
 	{
@@ -2556,9 +2590,10 @@ std::function<bool(POINT)> BarUISetClass::ExternalNavigationHit() const
 	};
 }
 
-Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint) const
+Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint, bool* auxiliary) const
 {
 	using Inkeys::UI::Bar::BarHit;
+	if (auxiliary) *auxiliary = false;
 	if (!committedPresentationAlpha.load(std::memory_order_acquire)) return BarHit::None;
 	if (specTarget.Kind() == FrameTargetKind::ExternalContext)
 	{
@@ -2569,7 +2604,7 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint) const
 			layoutPoint.x -= presentedExternalTranslation_.x;
 			layoutPoint.y -= presentedExternalTranslation_.y;
 		}
-		if (hits) return HitTestExternal(*hits, layoutPoint);
+		if (hits) return HitTestExternal(*hits, layoutPoint, auxiliary);
 	}
 	for (;;)
 	{

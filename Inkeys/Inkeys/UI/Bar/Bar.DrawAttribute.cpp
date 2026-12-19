@@ -3837,6 +3837,14 @@ namespace Inkeys::UI::Bar
 		return {menuLeft, menuTop, menuDrawWidth, menuDrawHeight};
 	}
 
+	DrawAttributePoint ResolveDrawAttributeAnnotationCenter(const DrawAttributeBox& box, double panelScale, double progress)
+	{
+		const double padding = BarDrawAttributePenTypeMenuPadding * panelScale * progress;
+		const double row = BarDrawAttributePenTypeMenuRowHeight * panelScale * progress;
+		return {box.x + box.w - padding - (BarThicknessTooltipIconSize + 4.0 * panelScale) * progress
+			+ BarThicknessTooltipIconSize * panelScale * progress / 2.0, box.y + padding + 1.5 * row};
+	}
+
 	void DeriveDrawAttributeMenu(DrawAttributeParts parts, const DrawAttributeTargetStyle& style,
 		const UiShapeClass* anchor, double triggerX, double triggerY, double panelScale,
 		bool menuOpenBelow, double progress, double contentOpacity, bool interactive, double fontPanelTargetScale)
@@ -3985,11 +3993,10 @@ namespace Inkeys::UI::Bar
 				style.color(ThemeColorEnum::Surface), 0.35));
 		annotationLabel->Inherit(UiInheritEnum::TopLeft, *panel);
 
-		double annotationInfoX = menuLeft + menuDrawWidth - menuPadding
-			- (BarThicknessTooltipIconSize + 4.0 * panelScale) * menuProgress;
-		double annotationInfoY = menuTop + menuPadding + menuRowHeight
-			+ (menuRowHeight - BarThicknessTooltipIconSize * panelScale * menuProgress)
-				/ 2.0;
+		const auto infoCenter = ResolveDrawAttributeAnnotationCenter(box, panelScale, menuProgress);
+		const double infoRadius = BarThicknessTooltipIconSize * panelScale * menuProgress / 2.0;
+		const double annotationInfoX = infoCenter.x - infoRadius;
+		const double annotationInfoY = infoCenter.y - infoRadius;
 		auto annotationInfo = parts.svgs[
 			BarUISetSvgEnum::DrawAttributeBar_ThicknessAnnotationInfo];
 		annotationInfo->x.SetDirect(annotationInfoX);

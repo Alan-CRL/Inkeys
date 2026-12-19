@@ -2047,6 +2047,41 @@ namespace Inkeys::UI::Bar
 				target.barButtonSet.PrepareMainPanels(GetStateModeSnapshot());
 				expect(!target.barState.geometryAttribute,"Shape panel closes when its main button is invisible");
 				target.UpdateRendering();
+				if (scene != 1)
+				{
+					// 新实例排除前一组按钮的双击合并窗口，直接执行真实开合回调。
+					for (bool redo : {false,true})
+					for (auto preset : {BarButtonPresetEnum::Draw, BarButtonPresetEnum::Geometry, BarButtonPresetEnum::Eraser})
+					{
+						auto instance = std::make_unique<BarUISetClass>(target.policy, FrameTargetKind::ExternalContext);
+						InitializeUI(*instance);
+						instance->barStyle.appliedSizeMode.store(static_cast<int>(BarSizeMode::Large));
+						instance->barButtonSet.PresetInitialization();
+						instance->barButtonSet.RegisterBuiltInComponents();
+						instance->barButtonSet.Load();
+						instance->barState.fold = false;
+						instance->SetTestSceneContent(true, false);
+						switchTool(preset == BarButtonPresetEnum::Draw ? StateModeSelectEnum::IdtPen
+							: preset == BarButtonPresetEnum::Geometry ? StateModeSelectEnum::IdtShape : StateModeSelectEnum::IdtEraser);
+						instance->recallChrome = ApplyRecallChromeCommandResult({}, redo, {true,true}, true);
+						instance->ArmRecallChromeIdleDeadline();
+						instance->UpdateRendering();
+						expect(instance->barState.recallAttribute, "large undo or redo opens the opposite command");
+						instance->barButtonSet.preset[static_cast<int>(preset)]->clickFunc(*instance);
+						instance->UpdateRendering();
+						const auto undo = instance->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Recall)];
+						const auto redoButton = instance->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Redo)];
+						expect((instance->barState.drawAttribute || instance->barState.geometryAttribute || instance->barState.eraserAttribute)
+							&& !instance->barState.recallAttribute && undo->IsVisible() && redoButton->IsVisible()
+							&& undo->size == ButtonSizeEnum::twoOne && redoButton->size == ButtonSizeEnum::twoOne,
+							"desktop and whiteboard accepted panel toggles immediately share the recall column");
+						instance->CollapseAuxiliaryPanels();
+						instance->UpdateRendering();
+						expect(!instance->barState.recallAttribute && instance->recallChrome.hold == RecallChromeHold::None,
+							"closing the replacement does not revive the prior popup");
+					}
+					ChangeStateModeToShape();
+				}
 			}
 			report<<"[MainPresentation] componentMatrixCases="<<matrixCases<<'\n';
 			expect(WhiteboardActive() && !HideWhiteboardSnapIndicator()

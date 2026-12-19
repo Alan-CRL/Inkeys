@@ -1032,6 +1032,9 @@ export namespace Inkeys::UI::PageControl
 		std::function<void()> previousPage;
 		std::function<void()> nextPage;
 		std::function<void(std::uint32_t, int, std::uint64_t, int)> changeTheme;
+		// 宿主接管首次打开，收到主栏让位确认后再提交菜单。主题子页沿用同一请求。
+		std::function<void()> requestMenu;
+		std::function<void()> cancelMenu;
 	};
 
 
@@ -1061,6 +1064,7 @@ export namespace Inkeys::UI::PageControl
 		void PointerLeave(unsigned side);
 		void Withdraw(unsigned side);
 		[[nodiscard]] std::uint64_t AcceptedGeneration(unsigned side) const;
+		void OpenMenu();
 		void DismissMenu();
 		void ReleaseDeviceResources();
 		[[nodiscard]] Time NextDue(unsigned side, Time now, bool settleAnimations = false) const;

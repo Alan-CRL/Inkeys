@@ -1577,6 +1577,35 @@ namespace Inkeys::Drawing::Draw3
 			bool full = true;
 			RECT request{}, frame{}, mark{};
 		};
+		// 仅实机采样时记录实际绘制请求。预绘可能被拒收或轮换同尺寸备用纹理，不能据此统计已提交的扩容。
+		bool TraceBarRaster(LayerKind kind, size_t index, const LayerTile& tile) noexcept
+		{
+			if (kind != LayerKind::Controls || index || tile.capacityPolicy != Layers::CapacityPolicy::Viewport) return false;
+			static const bool enabled = [] {
+				wchar_t flag[2]{};
+				return GetEnvironmentVariableW(L"INKEYS_WHITEBOARD_PACING", flag, 2) == 1 && flag[0] == L'1';
+			}();
+			return enabled;
+		}
+
+		void ReportBarRaster(const LayerTile& tile, const RasterPlan& plan, const SurfaceContent* source,
+			const char* path, bool created, RECT request, double start, HRESULT hr) noexcept
+		{
+			const auto& b = tile.bounds;
+			const char* reason = !plan.full ? "partial" : created ? "new" : !source ? "inPlace" :
+				!source->revision ? "invalid" : !EqualRect(&source->bounds, &b) ? "bounds" :
+				!tile.partial ? "fullDamage" : source->debug != tile.debug.showCapacity ? "debug" : "history";
+			const double elapsed = QpcMilliseconds() - start;
+			DiagnosticOutput::Line(DiagnosticOutput::OutInfo)
+				<< "[WhiteboardBarRaster] path=" << path << " raster=" << plan.revision << " hit=" << tile.mainBarHitVersion
+				<< " created=" << created << " reason=" << reason << " full=" << plan.full
+				<< " bounds=" << b.left << ',' << b.top << ',' << b.right << ',' << b.bottom
+				<< " capacity=" << tile.capacity.cx << 'x' << tile.capacity.cy
+				<< " requested=" << request.right-request.left << 'x' << request.bottom-request.top
+				<< " damage=" << tile.damage.right-tile.damage.left << 'x' << tile.damage.bottom-tile.damage.top
+				<< " cpuMs=" << elapsed << " hr=" << hr << std::endl;
+		}
+
 		// 局部块有未受理的光栅（取消或拒收）：UI 侧可能已按光栅确认损伤，屏上仍是旧内容，
 		// 即使本批没有新损伤也必须重画（carry 只在光栅时读取）。整块块的生产者自己保留重画请求，隐藏块不光栅。
 		inline bool RasterCarryPending(const std::vector<TileRasterHistory>& histories, size_t index, const LayerTile& tile) noexcept
@@ -1754,6 +1783,8 @@ namespace Inkeys::Drawing::Draw3
 		{
 			const bool nativeCursor = kind == LayerKind::Cursor && cursorPaint;
 			if (!paint && !nativeCursor) return E_UNEXPECTED;
+			const bool traceBar = TraceBarRaster(kind, index, desired);
+			const double start = traceBar ? QpcMilliseconds() : 0;
 			ManualTile next;
 			HRESULT hr = S_OK;
 			// 备用纹理从未上屏（受理后换下或取消归还）；容量相同才复用，并整块清除重画。
@@ -1773,6 +1804,7 @@ namespace Inkeys::Drawing::Draw3
 				desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 				hr = graphics.device->CreateTexture2D(&desc, nullptr, next.texture.GetAddressOf());
 			}
+			const bool created = !reuse && SUCCEEDED(hr);
 			if (diagnostics.enabled && SUCCEEDED(hr)) ++(reuse ? diagnostics.surfacesReused : diagnostics.surfacesCreated);
 			const SIZE extent{desired.bounds.right - desired.bounds.left, desired.bounds.bottom - desired.bounds.top};
 			// 复用的备用纹理按历史只重画请求区；新纹理或历史不完整时整块。调试框在合成时画，不进纹理。
@@ -1791,6 +1823,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					return PaintLayerTile(dc, generation, {}, request, extent, kind, index, paint);
 				}, &next.target);
+			if (traceBar) ReportBarRaster(desired, plan, reuse ? &source : nullptr, "manual", created, request, start, hr);
 			if (SUCCEEDED(hr))
 			{
 				next.content = {plan.revision, desired.bounds, {}, desired.debug.showCapacity, plan.mark};
@@ -1842,6 +1875,7 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<LayerKind> tileAttachments;
 			std::vector<LayerKind> offsets;
 			std::function<HRESULT(LayerKind, size_t, IDXGISurface*, POINT, SIZE, bool)> inspect;
+			std::function<HRESULT(IDXGISurface*, POINT, RECT)> inspectUpdate;
 			bool forceAlignedScratch = false; // 偶数图集偏移也走对齐临时纹理，验证复用与像素一致。
 		};
 
@@ -1997,6 +2031,8 @@ namespace Inkeys::Drawing::Draw3
 					// 读回探针按整块校验；局部更新时图集只保证请求区，区外像素不属于这块 surface，不读回。
 					if (SUCCEEDED(hr) && !partial && probe && probe->inspect)
 						hr = probe->inspect(kind, index, surface.Get(), offset, request, first);
+					if (SUCCEEDED(hr) && probe && probe->inspectUpdate && kind == LayerKind::Controls && index == 0)
+						hr = probe->inspectUpdate(surface.Get(), offset, region);
 				}
 				catch (...) { hr = E_FAIL; }
 				surface.Reset();
@@ -2077,6 +2113,8 @@ namespace Inkeys::Drawing::Draw3
 					HRESULT hr = S_OK;
 					if (!gpu.visual) hr = compositionDevice->CreateVisual(gpu.visual.GetAddressOf());
 					const bool prepainted = i < prepared.dcomp.size() && prepared.dcomp[i].surface;
+					const bool traceBar = !prepainted && TraceBarRaster(kind, i, tile);
+					const double start = traceBar ? QpcMilliseconds() : 0;
 					if (SUCCEEDED(hr) && prepainted)
 					{
 						// SetContent 先于 Commit：受理前旧 surface 仍在屏上，只暂存，受理后才转为备用。
@@ -2111,7 +2149,13 @@ namespace Inkeys::Drawing::Draw3
 							// 屏上 surface 就地更新始终整块；仍记一次光栅，备用纹理的历史链随之延续。
 							if (histories.size() <= i) histories.resize(i + 1);
 							const auto plan = PlanTileRaster(histories[i], tile, nullptr);
-							return UpdateTile(gpu, first, extent, tile, plan, kind, i, renderer, graphics, paint, cursorPaint, table.diagnostics);
+							const HRESULT result = UpdateTile(gpu, first, extent, tile, plan, kind, i, renderer, graphics, paint, cursorPaint, table.diagnostics);
+							if (traceBar)
+							{
+								const auto size = first || tile.debug.showCapacity ? gpu.capacity : extent;
+								ReportBarRaster(tile, plan, nullptr, "dcomp", first, {0,0,size.cx,size.cy}, start, result);
+							}
+							return result;
 						});
 					if (SUCCEEDED(hr) && (first || sizeChanged))
 					{
@@ -2334,6 +2378,7 @@ namespace Inkeys::Drawing::Draw3
 			explicit WorkSubmission(Impl& state, const DCompScrollRect* scrollRequest = nullptr) : p(state), scroll(scrollRequest)
 			{
 				auto& table = p.sceneTarget.upperLayers;
+				p.DropInvalidFrozenTiles();
 				priorRejections = table.RejectionCount();
 				table.deferred = std::exchange(p.deferred, {});
 				for (auto kind : Layers::order) prior[static_cast<size_t>(kind)] = table.Committed(kind).revision;
@@ -2384,6 +2429,16 @@ namespace Inkeys::Drawing::Draw3
 		size_t flipBuffer = 0;
 		LayerPainter layerPainter;
 		LayerPainter controlsPainter;
+		bool controlsDetached = false;
+		void DropInvalidFrozenTiles() noexcept
+		{
+			if (!controlsDetached) return;
+			auto& table = sceneTarget.upperLayers;
+			constexpr auto index = static_cast<size_t>(LayerKind::Controls);
+			// 树或设备失效后无法再沿用冻结像素。此时只撤块，不让通用绘制器重放旧宿主。
+			auto& slot = table.layers[index];
+			if (slot && table.LayerChanged(index, false)) slot->tiles.clear();
+		}
 		bool rejectControlsCommit = false;
 		WhiteboardControlsTestProbe* captureProbe = nullptr;
 		std::function<bool(PresentationLayer&)> beginControlsBatch;
@@ -3402,6 +3457,33 @@ namespace Inkeys::Drawing::Draw3
 		std::function<void(size_t, HRESULT)> drawEnded, std::function<void()> rejectBatch)
 	{
 		CancelPreparedLayerWork(LayerKind::Controls);
+		if (!painter && impl_->controlsPainter)
+		{
+			// T0 到 T5b 仅保留已受理像素。取消预绘本身不会撤回 layer.tiles 的候选损伤或末帧。
+			auto& table = impl_->sceneTarget.upperLayers;
+			auto& slot = table.layers[static_cast<size_t>(LayerKind::Controls)];
+			if (slot)
+			{
+				const auto& displayed = table.Committed(LayerKind::Controls);
+				slot->advanceRequested = slot->withdrawingHit = false;
+				slot->clock = {};
+				slot->sleep = {};
+				slot->candidateRevision = slot->committedRevision = displayed.revision;
+				if (displayed.tiles.size() <= slot->tiles.capacity()) slot->tiles = displayed.tiles;
+				else slot->tiles.clear();
+				for (auto& tile : slot->tiles) tile.capacityFloor = tile.capacity;
+			}
+			impl_->controlsDetached = true;
+			impl_->captureProbe = nullptr;
+			impl_->rejectControlsCommit = false;
+		}
+		if (painter && impl_->controlsDetached)
+		{
+			// 重新绑定从干净候选开始，尤其不要把冻结期临时设置的容量下限带给翻页块。
+			auto& slot = impl_->sceneTarget.upperLayers.layers[static_cast<size_t>(LayerKind::Controls)];
+			if (slot) slot->tiles.clear();
+			impl_->controlsDetached = false;
+		}
 		impl_->controlsPainter = std::move(painter);
 		impl_->beginControlsBatch = std::move(beginBatch);
 		impl_->controlsDrawEnded = std::move(drawEnded);
@@ -3420,6 +3502,7 @@ namespace Inkeys::Drawing::Draw3
 		for (size_t i = 0; i < prepared.size(); ++i) prepared[i] = impl_->prepared[i].ready;
 		auto& table = impl_->sceneTarget.upperLayers;
 		const bool hidden = impl_->requestedOutputTarget == TransparentOutputTarget::SelectionUlw;
+		if (impl_->controlsDetached) prepared[static_cast<size_t>(LayerKind::Controls)] = true;
 		table.UpdateSleepFrames(debugEnabled, hidden, cursorDue, editorDue, prepared, controlsDue);
 		// 调用方随后才判定本轮上层是否变化：先按末帧解析容量（收缩本身是变化），
 		// 没有块变化的末帧（关闭调试框时）不提交，在这里推进锁存，层随之停止唤醒。
@@ -3559,6 +3642,7 @@ namespace Inkeys::Drawing::Draw3
 		auto& p = *impl_;
 		auto& table = p.sceneTarget.upperLayers;
 		p.deferred = {};
+		p.DropInvalidFrozenTiles();
 		const HRESULT hr = ResolveTileCapacities(table, impl_->MaxLayerExtent());
 		if (FAILED(hr)) { MarkRuntimeFailure(hr); return; }
 		const bool hidden = p.requestedOutputTarget == TransparentOutputTarget::SelectionUlw ||
@@ -3598,6 +3682,7 @@ namespace Inkeys::Drawing::Draw3
 		auto& p = *impl_;
 		auto& table = p.sceneTarget.upperLayers;
 		const auto index = static_cast<size_t>(LayerKind::Controls);
+		p.DropInvalidFrozenTiles();
 		// 树重建交回下一轮画布提交整批受理（光标需随画布重画），这里不单独重试。
 		if (!table.LayerChanged(index, false) || RecoveryPending() || table.NeedsRebuild()) return SubmitResult::Unchanged;
 		if (!p.prepared[index].ready) PrepareWorkUnit(LayerKind::Controls, 0.0, 0.0, false);
@@ -3713,6 +3798,8 @@ namespace Inkeys::Drawing::Draw3
 					// 独立候选 surface 尚未挂到 visual，提交后的保底光栅不会污染屏上旧版。
 					// 候选优先取上次受理时换下的备用 surface（容量相同），否则新建并整块首绘。
 					auto& tree = p.directCompositionPresenter;
+					const bool traceBar = TraceBarRaster(kind, j, tile);
+					const double start = traceBar ? QpcMilliseconds() : 0;
 					auto& gpu = next.dcomp[j];
 					gpu.capacity = tile.capacity;
 					auto* screen = j < tree.upper[i].tiles.size() ? &tree.upper[i].tiles[j] : nullptr;
@@ -3735,8 +3822,15 @@ namespace Inkeys::Drawing::Draw3
 					const SIZE extent{tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
 					// 复用时按纹理已绘修订与损伤历史只重画请求区；新建或历史不完整时整块。
 					const auto plan = PlanTileRaster(p.RasterHistory(i, j), tile, reuse ? &source : nullptr);
-					return tree.UpdateTile(gpu, !reuse, extent, tile, plan, kind, j,
+					const HRESULT result = tree.UpdateTile(gpu, !reuse, extent, tile, plan, kind, j,
 						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter, table.diagnostics);
+					if (traceBar)
+					{
+						const auto size = !reuse || tile.debug.showCapacity ? gpu.capacity : extent;
+						ReportBarRaster(tile, plan, reuse ? &source : nullptr, "dcompPrepared", !reuse,
+							plan.full ? RECT{0,0,size.cx,size.cy} : plan.request, start, result);
+					}
+					return result;
 				}, trace ? &tileRasterMs : nullptr);
 				// 与预算共用逐块 CPU 计时，包含该块的 surface / 纹理准备。
 				if (trace) pacing.RecordTileRaster(tileRasterMs);
@@ -3957,6 +4051,7 @@ namespace Inkeys::Drawing::Draw3
 		impl_->sceneTarget.window = {};
 		impl_->layerPainter = {};
 		impl_->controlsPainter = {};
+		impl_->controlsDetached = false;
 		impl_->beginControlsBatch = {};
 		impl_->controlsDrawEnded = {};
 		impl_->controlsRejected = {};
@@ -6496,6 +6591,72 @@ namespace Inkeys::Drawing::Draw3
 					std::fprintf(stderr, "[Draw3Layers] whiteboard %s cycles=10 growth=1 surfaces=%llu retry=1 compact=%ldx%ld\n",
 						TransparentPresentModeName(mode), static_cast<unsigned long long>(stats.surfacesCreated-created),
 						bar.capacity.cx, bar.capacity.cy);
+					// 固定块中移动并消失。手动后缓冲可能停在 N−2，DComp 图集只可读本次请求区。
+					RECT marker{};
+					presenter.SetLayerPainter([&](LayerKind kind, size_t j, ID2D1DeviceContext* dc, std::uint64_t) {
+						if (kind != LayerKind::Controls || j) return E_FAIL;
+						if (!IsRectEmpty(&marker))
+						{
+							dc->PushAxisAlignedClip(D2D1::RectF(float(marker.left), float(marker.top),
+								float(marker.right), float(marker.bottom)), D2D1_ANTIALIAS_MODE_ALIASED);
+							dc->Clear(D2D1::ColorF(D2D1::ColorF::Red));
+							dc->PopAxisAlignedClip();
+						}
+						return S_OK;
+					});
+					std::vector<std::uint32_t> observed(64*32, 0xffff0000u);
+					unsigned updates = 0;
+					probe.inspectUpdate = [&](IDXGISurface* surface, POINT offset, RECT region) {
+						ComPtr<IDXGISurface2> drawable;
+						ComPtr<ID3D11Texture2D> texture;
+						UINT subresource = 0;
+						const LONG w = region.right - region.left, h = region.bottom - region.top;
+						std::vector<std::uint32_t> patch;
+						if (region.left < 0 || region.top < 0 || region.right > 64 || region.bottom > 32 ||
+							FAILED(surface->QueryInterface(IID_PPV_ARGS(&drawable))) ||
+							FAILED(drawable->GetResource(IID_PPV_ARGS(&texture), &subresource)) ||
+							!readPixels(texture.Get(), subresource, {offset.x, offset.y, offset.x+w, offset.y+h}, patch)) return E_FAIL;
+						for (LONG y = 0; y < h; ++y)
+							std::copy_n(patch.data()+y*w,w,observed.data()+(region.top+y)*64+region.left);
+						++updates;
+						return S_OK;
+					};
+					const auto moveMarker = [&](RECT next, bool cancel = false) {
+						UnionRect(&bar.damage, &marker, &next);
+						if (!updates) bar.damage = {0,0,64,32};
+						marker = next;
+						bar.redraw = bar.partial = true;
+						const auto prior = updates;
+						presenter.PrepareLayerWork(QpcMilliseconds()+1000.0, 0.0, false);
+						if (!presenter.HasPreparedLayerWork(LayerKind::Controls)) return false;
+						if (cancel)
+						{
+							presenter.CancelPreparedLayerWork(LayerKind::Controls);
+							return true;
+						}
+						if (presenter.SubmitLayers() != SubmitResult::Accepted) return false;
+						if (dcomp)
+						{
+							if (updates != prior+1) return false;
+						}
+						else
+						{
+							if (!readPixels(state.manualTiles[index].front().texture.Get(),0,{0,0,64,32},observed)) return false;
+							++updates;
+						}
+						for (LONG y = 0; y < 32; ++y)
+							for (LONG x = 0; x < 64; ++x)
+								if (observed[y*64+x] != (PtInRect(&marker, {x,y}) ? 0xffff0000u : 0u)) return false;
+						return true;
+					};
+					if (!moveMarker({1,1,9,9}) || !moveMarker({12,4,20,12})) return fail("whiteboard marker warmup");
+					const auto warm = stats.surfacesCreated;
+					if (!moveMarker({24,8,32,16}) || !moveMarker({44,12,52,20},true) ||
+						!moveMarker({54,16,62,24}) || !moveMarker({}) || stats.surfacesCreated != warm)
+						return fail("whiteboard moving pixels, cancelled prepaint reuse and removal");
+					probe.inspectUpdate = {};
+					std::fprintf(stderr, "[Draw3Layers] whiteboard moving pixels %s accepted=5 cancelled=1 newAfterWarmup=0\n",
+						TransparentPresentModeName(mode));
 					controls.tiles.clear();
 					if (presenter.SubmitLayers() != SubmitResult::Accepted) return fail("release whiteboard capacity fixture");
 				}
@@ -7123,7 +7284,19 @@ namespace Inkeys::Drawing::Draw3
 						begins, controlPaints, skipped, otherEnds, int(controls.advanceRequested), int(controls.sleep.sleeping));
 					return fail("controls advance request without raster completes an empty batch");
 				}
-				presenter.SetControlsPainter({}, {}, {}, {});
+				// 模拟退出恰好落在预绘完成、提交之前。解绑后原候选和调试末帧都不能触发旧绘制。
+				controls.advanceRequested = true;
+				controls.clock.active = controls.sleep.finalFramePending = true;
+				presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
+				if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || begins != 2 || skipped != 2 ||
+					barTile.mainBarHitVersion == hitVersion) return fail("controls retirement has an uncommitted candidate");
+				presenter.SetControlsPainter({});
+				presenter.UpdateLayerSleepFrames(true);
+				if (presenter.HasPreparedLayerWork(LayerKind::Controls) || controls.advanceRequested ||
+					controls.clock.active || controls.sleep.finalFramePending || controls.tiles.empty() ||
+					controls.tiles.front().mainBarHitVersion != hitVersion || begins != 2 || skipped != 2 ||
+					controlPaints || otherEnds || table.LayerChanged(static_cast<size_t>(LayerKind::Controls), false))
+					return fail("detached controls retain only committed pixels without repainting");
 			}
 
 			// 阻塞真实退休 worker，验证超时后该目标仍持有旧表面，不能再向旧树提交。

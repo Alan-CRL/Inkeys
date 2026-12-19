@@ -66,6 +66,21 @@ export namespace Inkeys::UI::Bar
 		return {{x, bottom - mainContent.cy, x + mainContent.cx, bottom}, left, right, showRight};
 	}
 
+	// 沿用已经覆盖轨迹的绘制块。只看宽高会漏掉向左或向上越界的内容。
+	[[nodiscard]] inline RECT ResolveWhiteboardDrawRect(RECT previous, RECT motion, bool settle) noexcept
+	{
+		if (settle || IsRectEmpty(&previous) || IsRectEmpty(&motion)) return motion;
+		const auto keep = [](LONG& lo, LONG& hi, LONG start, LONG end) {
+			const LONG size = end - start;
+			if (hi - lo >= size) return;
+			lo = std::clamp(start, hi - size, lo);
+			hi = lo + size;
+		};
+		keep(motion.left, motion.right, previous.left, previous.right);
+		keep(motion.top, motion.bottom, previous.top, previous.bottom);
+		return motion;
+	}
+
 	struct BarSurfacePoint
 	{
 		double x = 0.0;

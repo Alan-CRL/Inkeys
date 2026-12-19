@@ -284,6 +284,7 @@ namespace
 		std::uint64_t currentLayoutGeneration = 0;
 		std::uint64_t currentCaptureTicket = 0, gestureCaptureTicket = 0;
 		Pointer::Touch::Identity currentTouchRoute, gestureTouchRoute;
+		std::atomic_uint64_t* menuSequence = nullptr;
 
 		void ResetWait()
 		{
@@ -2691,9 +2692,73 @@ namespace Inkeys::UI::Bar
 					routed->NotifyCanvasContactStarted();
 					pump();
 					check(wakes == opened + 1, "idle-whiteboard-stroke-does-not-wake-host");
+					Scene::EnvironmentSceneChannel history;
+					Scene::EnvironmentSceneFacts facts;
+					facts.workspace = Scene::Workspace::Whiteboard;
+					facts.canUndo = true;
+					history.Publish(facts);
+					board->testSceneFactsSource = &history;
+					// 两个所有者错峰打开，确认仅属于原请求。直接驱动共享泵，不依赖线程时序。
+					// 旧计时器已到期但未投影，先让位，再复核本次新期限。
+					board->barStyle.appliedSizeMode.store(static_cast<int>(BarSizeMode::Large));
+					board->recallChrome = ApplyRecallChromeCommandResult({}, true, {true,true}, true);
+					board->ArmRecallChromeIdleDeadline();
+					board->recallChromeIdleDeadline = InteractionClock::now() - std::chrono::seconds(1);
+					const auto initialRequest = routed->RequestPageMenu();
+					pump();
+					check(routed->PageMenuReady(initialRequest) && board->recallChrome.hold == RecallChromeHold::None
+						&& board->recallChrome.layout == RecallChromeLayout::Compact && !board->AdvanceRecallChromeIdle(0.0),
+						"page-yield-invalidates-expired-recall-deadline");
+					// 清空后静止布局仍为撤回，换页后可用性也可相同。两者都要淘汰旧期限。
+					for (int change = 0; change < 2; ++change)
+					{
+						if (change) ++facts.pageEpoch;
+						else facts.canUndo = false;
+						history.Publish(facts);
+						board->recallChromeIdleDeadline = InteractionClock::now() - std::chrono::seconds(1);
+						pump();
+						check(board->recallChromeIdleArmed && board->recallChromeIdleDeadline > InteractionClock::now()
+							&& board->recallChrome.layout == RecallChromeLayout::Compact
+							&& !ResolveRecallChrome(board->recallChrome).popupOpen, "history-change-replaces-yield-deadline");
+					}
+					board->recallChromeIdleDeadline = InteractionClock::now() - std::chrono::seconds(1);
+					pump();
+					check(!board->recallChromeIdleArmed && board->recallChrome.layout == RecallChromeLayout::Undo
+						&& !ResolveRecallChrome(board->recallChrome).undoEnabled, "empty-history-settles-to-disabled-undo");
+					board->testSceneFactsSource = nullptr;
+					const auto first = routed->RequestPageMenu();
+					check(first && !routed->PageMenuReady(first), "page-menu-awaits-worker");
+					routed->RequestDrawPanel(true);
+					pump();
+					check(!routed->PageMenuReady(first) && routed->LatestMenuRequest() > first
+						&& board->barState.drawAttribute, "newer-draw-wins-over-page-confirmation");
+					const auto cancelled = routed->RequestPageMenu();
+					routed->CancelPageMenu(cancelled);
+					pump();
+					check(!routed->PageMenuReady(cancelled) && board->barState.drawAttribute,
+						"cancelled-page-does-not-close-draw");
+					const auto current = routed->RequestPageMenu();
+					routed->CancelPageMenu(cancelled);
+					pump();
+					check(routed->PageMenuReady(current) && !board->barState.drawAttribute
+						&& !BarUISetClass::HasExternalMenu(board->ExternalPanelMask()),
+						"page-confirmation-follows-closed-bar-snapshot");
+					routed->RequestDrawPanel(true);
+					pump();
+					check(!routed->PageMenuReady(current) && board->barState.drawAttribute,
+						"draw-after-confirm-before-presentation-supersedes-page");
+					board->barState.drawAttributeBar.penTypeMenuOpen = true;
+					board->barState.eraserSensitivityOpen = true;
+					const auto newer = routed->RequestPageMenu();
+					pump();
+					check(routed->PageMenuReady(newer) && !board->barState.drawAttributeBar.penTypeMenuOpen
+						&& !board->barState.eraserSensitivityOpen, "page-menu-closes-bar-submenus");
+
 					routed->Freeze();
 					pump();
 					check(routed->Unregister(), "retire-drawing-refresh-whiteboard-input");
+					check(!routed->PageMenuReady(newer) && !routed->RequestPageMenu(),
+						"frozen-registration-rejects-old-and-new-page-intents");
 				}
 			}
 			else check(false, "drawing-refresh-starts-whiteboard-interaction-owner");
@@ -4367,6 +4432,15 @@ void BarUISetClass::ToggleGeometryColorPicker(bool below)
 	picker.colorPickerOpen = true;
 	const COLORREF color = GetPenColor() & 0x00FFFFFF;
 	colorPicker.ProjectColor(color, IsBarPresetColor(color), below, true);
+}
+
+void BarUISetClass::PanelOpening(bool recall)
+{
+	// 仅成功打开的主栏目标参与排序。桌面没有翻页宿主，只处理主栏内部让位。
+	if (auto* context = CurrentWorkerContext(*this); context && context->menuSequence)
+		++*context->menuSequence;
+	if (!recall) YieldRecallToPanel();
+	CollapseAuxiliaryPanels(true);
 }
 
 void BarUISetClass::CollapseAuxiliaryPanels(bool cancelCapture)
@@ -7014,15 +7088,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 											{
 												bool opening = !static_cast<bool>(
 													barState.moreExpanded);
+												if (opening) barUISet.PanelOpening();
 												barState.moreExpanded = opening;
-												if (opening)
-												{
-													CloseDrawAttributeTooltips();
-													barState.drawAttribute = false;
-													barState.geometryAttribute = false;
-													CloseThicknessSlider(true);
-													CloseColorPicker(true);
-												}
 											}
 										}
 										else if (temp->preset == BarButtonPresetEnum::Clean)
@@ -9324,6 +9391,7 @@ namespace
 				catch (...) { Freeze(); return now; }
 				routine_.Reset();
 				context_.ResetWait();
+				if (publishFrames_) context_.menuSequence = &menuSequence_;
 				session_ = std::make_unique<BarInteractionSession>(*owner_, pulse_, access_);
 				routine_ = session_->Run();
 				routine_.Start();
@@ -9355,8 +9423,16 @@ namespace
 					historyChanged = true;
 				}
 			}
+			// 先消费本轮主栏输入，再校验翻页请求。较新的主栏开合不受迟到请求影响。
+			const auto request = pendingPageMenu_.exchange(0);
+			const bool yieldToPage = request && request == menuSequence_.load() && !mailbox_->Frozen();
+			if (yieldToPage)
+			{
+				owner_->YieldRecallToPanel();
+				owner_->CollapseAuxiliaryPanels(true);
+			}
 			const bool recallSettled = publishFrames_ && owner_->AdvanceRecallChromeIdle(0.0);
-			if (publishFrames_ && (historyChanged || drawingChanged || recallSettled || inputChanged || closePanels || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
+			if (publishFrames_ && (yieldToPage || historyChanged || drawingChanged || recallSettled || inputChanged || closePanels || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
 			{
 				if (revision != sharedRevision_)
 				{
@@ -9372,9 +9448,12 @@ namespace
 					sharedRevision_ = revision;
 				}
 				const int panel = panelRequest_.exchange(-1);
+				if (panel > 0 && !owner_->barState.drawAttribute) owner_->PanelOpening();
 				if (panel >= 0) owner_->barState.drawAttribute = panel != 0;
 				if (closePanels) owner_->CollapseAuxiliaryPanels(true);
 				owner_->PublishExternalRenderSnapshot();
+				// 发布后的确认只对应刚才处理的请求，不能代替期间到达的更新序号。
+				if (yieldToPage && request == menuSequence_.load()) publishedPageMenu_.store(request);
 				firstFrame_.store(false, std::memory_order_release);
 				mailbox_->wakeHost();
 			}
@@ -9423,6 +9502,30 @@ namespace
 		void NotifyCanvasContactStarted() noexcept override
 		{
 			if (publishFrames_ && !canvasContactStarted_.exchange(true)) WakeInteractionWorker();
+		}
+		// 注册随宿主冻结而退休，序号、未处理意图和确认均不跨注册复用。
+		std::atomic_uint64_t menuSequence_{0}, pendingPageMenu_{0}, publishedPageMenu_{0};
+		std::uint64_t RequestPageMenu() override
+		{
+			if (!publishFrames_ || mailbox_->Frozen()) return 0;
+			const auto request = ++menuSequence_;
+			pendingPageMenu_.store(request);
+			WakeInteractionWorker();
+			return request;
+		}
+		void CancelPageMenu(std::uint64_t request) override
+		{
+			if (!request) return;
+			// worker 可能已取走意图但尚未校验。仅使本次序号失效，不能撤销随后打开的主栏。
+			auto current = request;
+			menuSequence_.compare_exchange_strong(current, request + 1);
+			pendingPageMenu_.compare_exchange_strong(request, 0);
+		}
+		std::uint64_t LatestMenuRequest() const override { return menuSequence_.load(); }
+		bool PageMenuReady(std::uint64_t request) const override
+		{
+			return request && publishedPageMenu_.load() == request
+				&& menuSequence_.load() == request && !mailbox_->Frozen();
 		}
 		std::atomic_int panelRequest_{-1};
 		void RequestDrawPanel(bool open) override { panelRequest_.store(open ? 1 : 0); WakeInteractionWorker(); }

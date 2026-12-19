@@ -53,6 +53,7 @@ namespace Inkeys::UI::Bar
 {
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 	void SetStatusIndicatorTestTime(const std::chrono::steady_clock::time_point* time);
+	void SetBarCapacityTestDiagnostics(Inkeys::UI::RenderPipeline::FrameDiagnostics* sample);
 #endif
 	const BarUISetClass* ExternalBarGraphForBenchmark(const BarUISetClass&) noexcept;
 
@@ -131,7 +132,8 @@ namespace Inkeys::UI::Bar
 		}
 
 		// 显式几何回归才读回源DC；不进入性能模式或产品呈现路径。
-		bool SaveTransitionPixels(const std::filesystem::path& path, const UPDATELAYEREDWINDOWINFO& info)
+		bool SaveTransitionPixels(const std::filesystem::path& path, const UPDATELAYEREDWINDOWINFO& info,
+			std::vector<std::uint32_t>* capture = nullptr)
 		{
 			BITMAPINFO bitmap{};
 			bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -147,10 +149,19 @@ namespace Inkeys::UI::Bar
 				if (BitBlt(copy, 0, 0, info.psize->cx, info.psize->cy, info.hdcSrc, info.pptSrc->x, info.pptSrc->y, SRCCOPY))
 				{
 					GdiFlush();
-					std::ofstream file(path, std::ios::binary);
-					file.write(reinterpret_cast<const char*>(info.psize), sizeof(SIZE));
-					file.write(static_cast<const char*>(pixels), static_cast<std::streamsize>(info.psize->cx) * info.psize->cy * 4);
-					saved = file.good();
+					if (capture)
+					{
+						const auto* data = static_cast<const std::uint32_t*>(pixels);
+						capture->assign(data, data + static_cast<size_t>(info.psize->cx) * info.psize->cy);
+						saved = true;
+					}
+					else
+					{
+						std::ofstream file(path, std::ios::binary);
+						file.write(reinterpret_cast<const char*>(info.psize), sizeof(SIZE));
+						file.write(static_cast<const char*>(pixels), static_cast<std::streamsize>(info.psize->cx) * info.psize->cy * 4);
+						saved = file.good();
+					}
 				}
 				SelectObject(copy, previous);
 			}
@@ -725,7 +736,10 @@ namespace Inkeys::UI::Bar
 				const bool recall = std::string_view(panel) == "Recall";
 				const bool eraser = std::string_view(panel) == "Eraser";
 				const bool body = std::string_view(panel) == "Body";
-				if (!more && !recall && !eraser && !geometry && !body) return Fail("unknown panel");
+				const bool resize = std::string_view(panel) == "Resize";
+				const bool indicatorTest = std::string_view(panel) == "Indicator";
+				verifyPixels_ = indicatorTest;
+				if (!resize && !indicatorTest && !more && !recall && !eraser && !geometry && !body) return Fail("unknown panel");
 				const auto mode = compact ? BarSizeMode::Compact : BarSizeMode::Large;
 				auto& bar = DesktopBarInstance();
 				bar.barStyle.requestedSizeMode = static_cast<int>(mode);
@@ -752,16 +766,56 @@ namespace Inkeys::UI::Bar
 				unsigned windowGrows = 0, windowShrinks = 0, fullPresents = 0;
 				bool segmentPresented = false, lateGrowth = false;
 				LONG firstHeight = 0;
+				Pipeline::FrameDiagnostics timing;
+				unsigned fullReason = 0;
+				constexpr std::uint64_t transitionIndicatorKey = 0xDA00000000000044ULL;
+				struct ResetHooks
+				{
+					BarUISetClass& owner;
+					bool active;
+					WorkspaceCenteringFixture& fixture;
+					std::uint64_t key;
+					~ResetHooks()
+					{
+						if (!active) return;
+						// 离屏用例共享桌面实例。中途断言失败也要用原帧时钟结清本例的条目，
+						// 避免其加宽量改变下一例的初始居中位置或残留在其他指示器退场后。
+						if (StatusIndicatorCount())
+						{
+							RetireStatusIndicator(key);
+							(void)fixture.Settle();
+						}
+						SetStatusIndicatorTestTime(nullptr);
+						SetBarCapacityTestDiagnostics(nullptr);
+						SetBarVisualShadowTestHook(owner, {});
+					}
+				} resetHooks{ bar, resize || indicatorTest, *this, transitionIndicatorKey };
+				if (resize || indicatorTest)
+				{
+					SetStatusIndicatorTestTime(&frameTime_);
+					SetBarCapacityTestDiagnostics(&timing);
+					SetBarVisualShadowTestHook(bar, [&](const BarVisualShadowFrame& value) { fullReason = value.fullReason; });
+				}
+				unsigned partial = 0, movedPartial = 0;
+				std::array<std::vector<double>, 3> timings;
 				Clock::time_point committed{};
 				const auto step = [&](const char* phase, unsigned frame, bool rejectMaintenance = false)
 				{
 					if (frame == 0) segmentPresented = false;
+					const auto previousWindow = window;
+					const auto previousSnapshot = bar.BottomDockPresentedSnapshot();
+					const double priorExtra = bar.statusIndicator.CompactExtraWidth();
+					timing = {};
+					fullReason = 0;
+					pixelDiff_ = 0;
+					const auto begin = Clock::now();
 					const auto prior = window.size;
 					const auto before = bar.BottomDockPresentedSnapshot().serial;
 					const auto failuresBefore = injectedPresentFailures_;
 					const auto now = frameTime_;
 					if (rejectMaintenance) failNextPresent_ = true;
 					if (!Step(phase, nullptr, frame, false)) return false;
+					const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
 					const auto snapshot = bar.BottomDockPresentedSnapshot();
 					const bool accepted = snapshot.serial != before;
 					const auto size = bar.specTarget.PixelSize();
@@ -803,6 +857,11 @@ namespace Inkeys::UI::Bar
 					const auto reserve = body && bar.barState.eraserAttribute ? bar.eraserAttribute.CapacityBounds()
 						: geometry ? bar.geometryAttribute.CapacityBounds()
 						: eraser ? bar.eraserAttribute.CapacityBounds() : recall ? bar.recallAttribute.CapacityBounds() : RECT{};
+					const auto area = [](const RECT& r) { return static_cast<long long>(r.right - r.left) * (r.bottom - r.top); };
+					const RECT entire{ 0, 0, window.size.cx, window.size.cy };
+					const RECT dirty = !accepted ? RECT{} : window.fullReplacement ? entire : window.dirty;
+					const auto stage = [&](Pipeline::FrameStage id) { return timing.stageMs[static_cast<size_t>(id)]; };
+					const auto bodyShape = bar.shapeMap[BarUISetShapeEnum::MainBar];
 					samples_ << caseName_ << ',' << phase << ',' << frame << ','
 						<< std::chrono::duration_cast<std::chrono::milliseconds>(now - frameOrigin_).count()
 						<< ',' << snapshot.serial << ',' << accepted << ',' << snapshot.zoom
@@ -823,7 +882,35 @@ namespace Inkeys::UI::Bar
 						<< ',' << motion.left << ',' << motion.top << ',' << motion.right << ',' << motion.bottom
 						<< ',' << reserve.left << ',' << reserve.top << ',' << reserve.right << ',' << reserve.bottom
 						<< ',' << injected << ',' << (attemptedUlw_ ? attemptedUlw_->size.cx : 0)
-						<< ',' << (attemptedUlw_ ? attemptedUlw_->size.cy : 0) << '\n';
+						<< ',' << (attemptedUlw_ ? attemptedUlw_->size.cy : 0)
+						<< ',' << dirty.left << ',' << dirty.top << ',' << dirty.right << ',' << dirty.bottom
+						<< ',' << area(dirty) << ',' << area(entire) << ',' << fullReason << ',' << pixelDiff_
+						<< ',' << bar.barStyle.requestedSizeMode.load() << ',' << static_cast<int>(bar.AppliedSizeMode())
+						<< ',' << bodyShape->w.val << ',' << bodyShape->w.tar << ',' << bodyShape->x.tar
+						<< ',' << bar.statusIndicator.CompactExtraWidth() << ',' << elapsed
+						<< ',' << stage(Pipeline::FrameStage::Draw) << ',' << stage(Pipeline::FrameStage::GetDC)
+						<< ',' << (verifyPixels_ ? -1.0 : stage(Pipeline::FrameStage::ULW)) << '\n';
+					if (pixelDiff_) return Fail("partial indicator pixels disagree with full replay");
+					if (indicatorTest && accepted && frame
+						&& priorExtra != bar.statusIndicator.CompactExtraWidth()
+						&& previousWindow.source.x == window.source.x && previousWindow.source.y == window.source.y
+						&& prior.cx == window.size.cx && prior.cy == window.size.cy)
+					{
+						const bool moved = previousSnapshot.mainCenterScreenX != snapshot.mainCenterScreenX;
+						if (snapshot.mode == BarBottomDockMode::Floating && !moved && !fullReason && area(dirty) >= area(entire))
+							return Fail("stationary compact indicator dirtied the entire window");
+						if (area(dirty) < area(entire))
+						{
+							if (moved) ++movedPartial;
+							else if (snapshot.mode == BarBottomDockMode::Floating) ++partial;
+						}
+					}
+					if (indicatorTest && accepted && !verifyPixels_)
+					{
+						timings[0].push_back(stage(Pipeline::FrameStage::Draw));
+						timings[1].push_back(stage(Pipeline::FrameStage::GetDC));
+						timings[2].push_back(stage(Pipeline::FrameStage::ULW));
+					}
 					// 每个真实目标只允许首个成功提交扩大窗口或位图。移动、空帧和拒收不计作增长。
 					if (segmentPresented && (windowGrew || backingGrew))
 					{
@@ -835,6 +922,101 @@ namespace Inkeys::UI::Bar
 					segmentPresented |= accepted;
 					return true;
 				};
+				if (resize || indicatorTest)
+				{
+					const auto run = [&](const char* phase, unsigned count = 0)
+					{
+						bar.UpdateRendering(false);
+						bool tightened = false;
+						for (unsigned i = 0; i < (count ? count : 240u); ++i)
+						{
+							const auto before = windowShrinks;
+							if (!step(phase, i)) return false;
+							// 最后一帧成功提交仍返回 Continue，下一次无提交回调才进入 Idle。
+							if (tightened && presentedUlw_) return Fail("another commit followed window tightening");
+							tightened |= windowShrinks != before;
+							if (!count && i && lastResult_ == Pipeline::FrameResult::Idle) break;
+						}
+						return (segmentPresented && (count || lastResult_ == Pipeline::FrameResult::Idle))
+							|| Fail("transition missing or did not settle");
+					};
+					StatusIndicatorSpec indicator;
+					indicator.key = transitionIndicatorKey;
+					indicator.text = L"状态切换";
+					if (resize)
+					{
+						const auto change = [&](BarSizeMode next, const char* phase, unsigned count = 0)
+						{
+							bar.barStyle.requestedSizeMode = static_cast<int>(next);
+							return run(phase, count) && (bar.AppliedSizeMode() == next || Fail("size request missed"));
+						};
+						if (!change(BarSizeMode::Large, "ToLarge")) return false;
+						const auto previousShrinks = shrinks;
+						frameTime_ = committed + 4900ms;
+						if (!change(BarSizeMode::Compact, "ToCompact") || shrinks != previousShrinks)
+							return Fail("short reopen reclaimed the backing");
+						frameTime_ = committed + 5s;
+						if (!change(BarSizeMode::Large, "DueReopen", 6)
+							|| !change(BarSizeMode::Compact, "Reverse", 5)
+							|| !change(BarSizeMode::Large, "ReverseAgain") || shrinks != previousShrinks)
+							return Fail("reversed resize or deadline reopen failed");
+						PublishStatusIndicator(indicator);
+						if (!run("BeforeResize") || !change(BarSizeMode::Compact, "ResizeWithStatus")) return false;
+						RetireStatusIndicator(indicator.key);
+						if (!run("AfterResize") || StatusIndicatorCount()) return Fail("resize indicator did not retire");
+						if (!change(BarSizeMode::Large, "BeforeDpi", 7)) return false;
+						// 同一布局中途改 DPI 和工作区，从已有姿态开始新的显示段。
+						auto display = std::make_shared<Inkeys::Display::Snapshot>();
+						display->generation = 100;
+						monitor_.effectiveDpiX = monitor_.effectiveDpiY = scale_ == 1.25 ? 144 : 120;
+						monitor_.workArea.bottom -= 17;
+						display->monitors = { monitor_ };
+						display->virtualBounds = monitor_.bounds;
+						display->primaryIndex = 0;
+						bar.PublishDisplaySnapshot(display);
+						return run("ResizeDpi") && (bar.PendingDisplaySnapshot().dpi == monitor_.effectiveDpiX
+							|| Fail("resize did not consume the changed DPI"));
+					}
+					PublishStatusIndicator(indicator);
+					if (!run("CenteredShow")) return false;
+					frameTime_ += 3s;
+					if (!run("CenteredDock")) return false;
+					RetireStatusIndicator(indicator.key);
+					if (!run("CenteredHide")) return false;
+					Access::MoveFloating(bar, !left_, false);
+					if (!run("ToFloating")) return false;
+					if (bar.BottomDockPresentedSnapshot().mode != BarBottomDockMode::Floating)
+						return Fail("indicator baseline did not detach");
+					PublishStatusIndicator(indicator);
+					if (!run("FloatingShow")) return false;
+					RetireStatusIndicator(indicator.key);
+					if (!run("FloatingHide")) return false;
+					PublishStatusIndicator(indicator);
+					if (!run("BeforeReject", 7)) return false;
+					failNextPresent_ = true;
+					const auto failures = injectedPresentFailures_;
+					if (!run("RejectAndRetry") || failures + 1 != injectedPresentFailures_ || verifyFullReplacementRetry_)
+						return Fail("indicator rejection did not recover on a complete frame");
+					RetireStatusIndicator(indicator.key);
+					if (!run("RetireAfterRetry")) return false;
+					if (!partial || !movedPartial || !comparedFrames_) return Fail("indicator partial coverage missing");
+					// 读回在 ULW 替身内部，单独复跑计时，避免把像素拷贝算作提交开销。
+					verifyPixels_ = false;
+					PublishStatusIndicator(indicator);
+					if (!run("TimedShow")) return false;
+					RetireStatusIndicator(indicator.key);
+					if (!run("TimedHide") || StatusIndicatorCount()) return Fail("timed indicator did not retire");
+					for (size_t i = 0; i < timings.size(); ++i)
+					{
+						double total = 0;
+						for (const double ms : timings[i]) total += ms;
+						if (timings[i].empty()) return Fail("no indicator stage samples");
+						std::fprintf(stderr, "[BarIndicator] case=%s stationary=%u moving=%u compared=%u stage=%s avg=%.3f p95=%.3f first=%.3f\n",
+							caseName_.c_str(), partial, movedPartial, comparedFrames_, i == 0 ? "draw" : i == 1 ? "getDC" : "offscreen",
+							total / timings[i].size(), Quantile(timings[i], 0.95), timings[i].front());
+					}
+					return true;
+				}
 				if (body)
 				{
 					// 以业务目标为界。换向中的收拢、重新展开和落地回弹仍属于同一次操作。
@@ -2371,6 +2553,34 @@ namespace Inkeys::UI::Bar
 				return true;
 			}
 
+			bool CompareFullFrame(const BarMainBarContentReplay& replay)
+			{
+				if (FAILED(referenceTarget_->Ensure(Pipeline::GetDeviceEpoch(), replay.targetSize.width, replay.targetSize.height)))
+					return false;
+				auto* context = referenceTarget_->DeviceContext();
+				const auto& v = replay.viewport;
+				replay.prepare(*referenceRenderer_, context, replay.mapping);
+				FrameTransaction draw(*referenceTarget_, D2D1_RECT_F{ static_cast<float>(v.left), static_cast<float>(v.top),
+					static_cast<float>(v.right), static_cast<float>(v.bottom) });
+				if (!draw.Active()) return false;
+				replay.draw(*referenceRenderer_, context, replay.mapping);
+				const auto result = draw.Commit([&](const FramePresentSource& source) -> FramePresentOutcome
+				{
+					UPDATELAYEREDWINDOWINFO info{};
+					info.psize = &lastWindow_.size;
+					info.pptSrc = &lastWindow_.source;
+					info.hdcSrc = source.sourceDc;
+					std::vector<std::uint32_t> pixels;
+					if (!SaveTransitionPixels({}, info, &pixels) || pixels.size() != retained_.size())
+						return { false, ERROR_INVALID_DATA };
+					for (size_t i = 0; i < pixels.size(); ++i)
+						if (pixels[i] != retained_[i]) ++pixelDiff_;
+					++comparedFrames_;
+					return { true, ERROR_SUCCESS };
+				});
+				return result.PixelsCommitted();
+			}
+
 			bool Initialize(LONG screenFactor = 0)
 			{
 				owner_ = &DesktopBarInstance();
@@ -2439,6 +2649,17 @@ namespace Inkeys::UI::Bar
 				owner_->barState.widgetPosition.primaryBar = false;
 				owner_->PublishDisplaySnapshot(display);
 				serialAtInitialize_ = owner_->BottomDockPresentedSnapshot().serial;
+				BarMainBarContentReplayCallback replay;
+				if (verifyPixels_)
+				{
+					referenceRenderer_ = std::make_unique<UIRendering>(MakeMainBarRenderingServices(owner_));
+					referenceRenderer_->ConfigureLocalizedTypography();
+					referenceTarget_ = std::make_unique<FrameTarget>(*referenceRenderer_);
+					replay = [this](const BarMainBarContentReplay& content)
+					{
+						if (verifyPixels_ && !CompareFullFrame(content)) ++pixelDiff_;
+					};
+				}
 				mainFrame_ = CreateBarOffscreenRenderCallback(*owner_, [&](const UPDATELAYEREDWINDOWINFO& info)
 					{
 						if (!ReceivePresentation(info) || !info.pptDst)
@@ -2471,6 +2692,24 @@ namespace Inkeys::UI::Bar
 							++injectedPresentFailures_;
 							return FALSE;
 						}
+						if (verifyPixels_)
+						{
+							std::vector<std::uint32_t> source;
+							if (!SaveTransitionPixels({}, info, &source)) ++pixelDiff_;
+							else if (sample.fullReplacement || retained_.empty()) retained_ = std::move(source);
+							else if (retained_.size() != source.size() || sample.dirty.left < 0 || sample.dirty.top < 0
+								|| sample.dirty.right > sample.size.cx || sample.dirty.bottom > sample.size.cy
+								|| IsBarWindowRectEmpty(sample.dirty)) ++pixelDiff_;
+							else
+							{
+								// 模拟 ULW 仅替换提交的客户区，旧像素随 HWND 一起平移。
+								for (LONG y = sample.dirty.top; y < sample.dirty.bottom; ++y)
+								{
+									const auto offset = static_cast<size_t>(y) * sample.size.cx + sample.dirty.left;
+									std::copy_n(source.begin() + offset, sample.dirty.right - sample.dirty.left, retained_.begin() + offset);
+								}
+							}
+						}
 						if (pixelPhase_ && (pixelFrame_ == 1 || pixelFrame_ == 6 || pixelFrame_ == 15 || pixelFrame_ == 25)
 							&& GetEnvironmentVariableW(L"INKEYS_UI3_TRANSITION_PIXELS", nullptr, 0) != 0)
 						{
@@ -2482,7 +2721,7 @@ namespace Inkeys::UI::Bar
 						lastWindow_ = sample;
 						presentedUlw_ = sample;
 						return TRUE;
-					});
+					}, std::move(replay));
 				if (!mainFrame_) return Fail("offscreen callback creation failed");
 				frameTime_ = Clock::now();
 				frameOrigin_ = frameTime_;
@@ -2615,7 +2854,7 @@ namespace Inkeys::UI::Bar
 				if (!dirtyValid) return Fail("partial present dirty escapes the submitted source");
 				if (verifyFullReplacementRetry_)
 				{
-					if (!ulw.fullReplacement) return Fail("present failure retry was not a full replacement");
+					if (!ulw.fullReplacement && !(verifyPixels_ && SameBarWindowRect(ulw.dirty, RECT{ 0, 0, ulw.size.cx, ulw.size.cy }))) return Fail("present failure retry was not a full replacement");
 					verifyFullReplacementRetry_ = false;
 				}
 				const auto presentedRootXDip = [](const auto& snapshot)
@@ -3106,6 +3345,11 @@ namespace Inkeys::UI::Bar
 			BarUISetClass* owner_ = nullptr;
 			std::optional<Inkeys::Testing::WorkspaceSceneScope> workspaceScope_;
 			Inkeys::Display::MonitorInfo monitor_{};
+			bool verifyPixels_ = false;
+			unsigned comparedFrames_ = 0, pixelDiff_ = 0;
+			std::unique_ptr<UIRendering> referenceRenderer_;
+			std::unique_ptr<FrameTarget> referenceTarget_;
+			std::vector<std::uint32_t> retained_;
 			std::function<Pipeline::FrameResult(const Pipeline::FrameContext&)> mainFrame_;
 			WorkspaceCenteringUlw lastWindow_{};
 			std::optional<WorkspaceCenteringUlw> presentedUlw_, attemptedUlw_;
@@ -3157,7 +3401,7 @@ namespace Inkeys::UI::Bar
 		if (panelCapacity) samples << "case,phase,frame,time_ms,serial,accepted,zoom,dest_x,dest_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,grows,shrinks,"
 			"window_grows,window_shrinks,full_presents,generation,main_x,main_y,open,panel_scale_or_progress,"
 			"shape_visible,below,opacity,panel_left,panel_top,panel_right,panel_bottom,palette_visible,palette_left,palette_top,palette_right,palette_bottom,"
-			"motion_left,motion_top,motion_right,motion_bottom,reserve_left,reserve_top,reserve_right,reserve_bottom,injected_failure,attempt_w,attempt_h\n";
+			"motion_left,motion_top,motion_right,motion_bottom,reserve_left,reserve_top,reserve_right,reserve_bottom,injected_failure,attempt_w,attempt_h,dirty_l,dirty_t,dirty_r,dirty_b,dirty_area,window_area,full_reason,pixel_diff,requested_size,applied_size,bar_w,target_bar_w,target_bar_x,extra_dip,callback_ms,draw_ms,getdc_ms,offscreen_ms\n";
 		else if (bottomDock) samples << "case,phase,serial,transition_serial,successful,mode,center_mode,elastic,top,bottom,height_error,pointer_x,pointer_y,direct_x,direct_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,dest_x,dest_y,dirty_left,dirty_top,dirty_right,dirty_bottom,present_attempted,dock_phase,center_phase,frame_time_ms,main_bar_width,animations_enabled,grab_ratio,expected_top,top_error,transition_top_error,transition_bottom_error\n";
 		else samples << "case,phase,phase_frame,attempt,frame_time_ms,animation_dt_s,presented_serial,transition_serial,display_serial,mode,center_mode,center_phase,center_error_px,visual_center_px,expected_center_px,main_center_x,main_center_y,main_button_x,main_bar_x,main_bar_width,zoom,direct_x,direct_y,dest_x,dest_y,source_x,source_y,window_w,window_h,target_w,target_h,full_replacement,dirty_left,dirty_top,dirty_right,dirty_bottom\n";
 		UiAnimationEnabled = true;
@@ -3176,6 +3420,12 @@ namespace Inkeys::UI::Bar
 		}
 		if (panelCapacity && !failures)
 		{
+			for (const double scale : { 1.25, 1.5 })
+				for (const char* scenario : { "Indicator", "Resize" })
+				{
+					WorkspaceCenteringFixture fixture(scale, scale == 1.5, presetsInitialized, samples);
+					if (!fixture.RunPanelCapacity(scenario, true)) ++failures;
+				}
 			for (const bool compact : { false, true })
 			{
 				WorkspaceCenteringFixture fixture(2.0, compact, presetsInitialized, samples);
