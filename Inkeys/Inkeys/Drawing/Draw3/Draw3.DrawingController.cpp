@@ -19578,7 +19578,8 @@ namespace Inkeys::Drawing::Draw3
 				require(receipt.has_value(), "receive terminal storage result");
 				return std::move(*receipt);
 			};
-			const auto load = [&](PagedInkStore& store, UInkGuid guid, uint64_t generation)
+			const auto load = [&](PagedInkStore& store, UInkGuid guid, uint64_t generation,
+				std::optional<uint64_t> expectedRevision = std::nullopt)
 			{
 				require(store.Load({guid, kWhiteboardSlotGeneration, generation}) == PagedInkAdmission::Accepted,
 					"cold read queued");
@@ -19587,6 +19588,8 @@ namespace Inkeys::Drawing::Draw3
 					receipt.identity.pageGuid == guid && receipt.identity.loadGeneration == generation &&
 					receipt.identity.slotGeneration == kWhiteboardSlotGeneration && receipt.snapshot->pageGuid == guid,
 					"cold read succeeds with the original request identity");
+				if (expectedRevision) require(receipt.confirmedRevision == expectedRevision && !receipt.readDegraded &&
+					!receipt.degraded, "cold read confirms the exact durable append revision without degradation");
 				return std::move(*receipt.snapshot);
 			};
 			const auto queue = [&](PagedInkStore& store, const InkPage& page, const CanvasPageRuntimeState& runtime,
@@ -20470,6 +20473,197 @@ namespace Inkeys::Drawing::Draw3
 						"evicted edit history restores only the current shape version before Clear");
 				}
 			}
+
+			enum class AppendCase { Leave, Exit, NewRevision, Clear };
+			const auto testAppend = [&](AppendCase scenario, const wchar_t* folder)
+			{
+				using Kind = PagedInkRequestKind;
+				PagedInkStore store(options(root.path + folder));
+				std::optional<InkCanvasCollection> document{std::in_place, InkGuid(id->Bytes())};
+				require(TryAppendBlankPage(*document) == 0, "create append fixture page");
+				auto& page = *document->PageAt(0);
+				const UInkGuid guid(page.PageGuid().Bytes());
+				std::vector<CanvasPageRuntimeState> runtimes(1);
+				std::vector<WhiteboardPageState> pages(1);
+				const std::vector<WhiteboardTheme> themes(1, WhiteboardTheme{0x172A46u, WhiteboardPattern::Grid});
+				auto& runtime = runtimes[0];
+				auto& state = pages[0];
+				const auto writePen = [&](float x)
+				{
+					const auto base = state.revision;
+					append(page, runtime, pen(x));
+					++state.revision;
+					const auto* canvas = page.FindCanvas(kDefaultDeviceKey);
+					auto snapshot = CaptureStrokeForAppend(page, canvas->Strokes().size() - 1, 0);
+					require(snapshot.has_value(), "capture one live append stroke");
+					snapshot->background = Draw3UInkBackground{themes[0].backgroundRgb, static_cast<int32_t>(themes[0].pattern)};
+					PagedInkSaveRequest request{{guid, state.revision, kWhiteboardSlotGeneration,
+						state.boundaryGeneration, std::nullopt, Kind::Append}, std::move(*snapshot), std::nullopt, base};
+					require(store.Save(std::move(request)) == PagedInkAdmission::Accepted, "admit real whiteboard append");
+					++state.pendingWrites;
+				};
+				const auto complete = [&](const PagedInkCompletion& receipt, Kind kind, uint64_t revision,
+					PagedInkError error = PagedInkError::None)
+				{
+					require(receipt.identity.pageGuid == guid && receipt.identity.slotGeneration == kWhiteboardSlotGeneration &&
+						receipt.identity.kind == kind && receipt.identity.revision == revision && receipt.error == error &&
+						(error == PagedInkError::None ? receipt.result == PagedInkResult::Succeeded &&
+							receipt.confirmedRevision == revision && !receipt.degraded :
+							receipt.result == PagedInkResult::Failed && !receipt.confirmedRevision && !store.FileState().failed),
+						"append fixture receives the expected page, write, revision and result");
+					CompleteWhiteboardPageSave(store, page, runtime, state, themes[0], 0, receipt);
+				};
+				const auto verifyInk = [&](Draw3UInkCanvasSnapshot snapshot, const std::vector<float>& expected)
+				{
+					auto [restored, coldRuntime] = materialize(std::move(snapshot));
+					const auto* canvas = restored.FindCanvas(kDefaultDeviceKey);
+					require(canvas && canvas->Strokes().size() == expected.size() && !coldRuntime.history.RedoDepth(),
+						"cold append contains exactly the expected strokes without the discarded redo branch");
+					for (size_t i = expected.size(); i > 0; --i)
+					{
+						const auto item = coldRuntime.history.LastVisibleItem();
+						const auto* visible = item ? coldRuntime.history.Find(*item) : nullptr;
+						const auto& stroke = canvas->Strokes()[i - 1];
+						const auto points = stroke.Points();
+						const float x = expected[i - 1];
+						require(visible && visible->strokeIndex == i - 1 && stroke.Style().inkType == StoredInkType::Pen &&
+							stroke.Style().opacity == 1 && stroke.Style().fallbackRgb == 0 && points.size() == 2 &&
+							points[0].x == x && points[0].y == 10 && points[0].width == 4 &&
+							points[1].x == x + 10 && points[1].y == 20 && points[1].width == 4 &&
+							undo(restored, coldRuntime), "cold append preserves each pen and undoes in reverse order");
+					}
+					check(!coldRuntime.history.LastVisibleItem() && coldRuntime.history.RedoDepth() == expected.size(),
+						"cold append has one undo step per stroke");
+				};
+
+				append(page, runtime, pen(10));
+				++state.revision;
+				SaveWhiteboardPage(&store, &page, &runtime, state, themes[0], 0);
+				complete(take(store), Kind::Full, 1);
+				writePen(20);
+				writePen(30);
+				complete(take(store), Kind::Append, 2);
+				check(state.pendingWrites == 1 && state.confirmedRevision == 2 && state.Dirty(),
+					"first append acknowledges only its own revision");
+				complete(take(store), Kind::Append, 3);
+				require(!state.pendingWrites && !state.Dirty() && state.confirmedFullRevision == 1,
+					"consecutive appends advance the page without confirming a new Full");
+				verifyInk(load(store, guid, 1, 3), {10, 20, 30});
+
+				// 撤回不插入空闲保存。下一笔基准为 r4，磁盘仍为 r3，确定触发真实的基准失配。
+				require(undo(page, runtime), "undo the last confirmed append");
+				++state.revision;
+				writePen(40);
+				store.Drain();
+				std::vector<float> expected{10, 20, 40};
+				if (scenario == AppendCase::Exit)
+				{
+					size_t writes = 0;
+					const auto consume = [&](bool allowEviction)
+					{
+						require(!allowEviction, "exit keeps the append page warm");
+						while (auto receipt = store.Take())
+						{
+							require(++writes <= 2, "exit must not repeat a settled repair");
+							if (writes == 1)
+							{
+								complete(*receipt, Kind::Append, 5, PagedInkError::AppendBaseMismatch);
+								require(state.confirmedRevision == 3 && state.Dirty() && state.pendingWrites == 1 &&
+									state.fullQueuedRevision == 5, "failed append queues repair before the exit scan");
+							}
+							else complete(*receipt, Kind::Full, 5);
+						}
+					};
+					const auto saveExit = [&] { return SaveWhiteboardAtExit(&store, {document, runtimes, 0}, pages, themes, consume); };
+					require(saveExit() && writes == 2 && saveExit() && writes == 2 && !state.cold,
+						"exit drains the mismatch and one repair, repeated exit writes nothing");
+				}
+				else
+				{
+					const auto failed = take(store);
+					const auto leave = [&] { SaveWhiteboardPage(&store, &page, &runtime, state, themes[0], 0, true); };
+					if (scenario == AppendCase::Leave)
+					{
+						leave();
+						require(state.pendingWrites == 1 && state.unloadSaveRequested && state.Dirty(),
+							"leaving before the failed receipt retains the unload request");
+						complete(failed, Kind::Append, 5, PagedInkError::AppendBaseMismatch);
+						check(state.confirmedRevision == 3 && state.Dirty(), "mismatch never confirms the failed base");
+					}
+					else if (scenario == AppendCase::NewRevision)
+					{
+						// r5 回执尚未交付时快速撤回、重做并续写，两次失败只应补最新版本。
+						require(undo(page, runtime) && redo(page, runtime), "quickly undo and redo before append settlement");
+						state.revision += 2;
+						writePen(50);
+						expected.push_back(50);
+						complete(failed, Kind::Append, 5, PagedInkError::AppendBaseMismatch);
+						require(state.pendingWrites == 1 && state.confirmedRevision == 3 && !state.fullQueuedRevision &&
+							state.saveRequestedWhileWriting, "first failure waits for the other append");
+						complete(take(store), Kind::Append, 8, PagedInkError::AppendBaseMismatch);
+						require(state.pendingWrites == 1 && state.fullQueuedRevision == 8 && state.confirmedRevision == 3,
+							"last failure automatically submits a single repair for the newest revision");
+						writePen(60);
+						expected.push_back(60);
+						leave();
+						complete(take(store), Kind::Full, 8);
+						check(state.pendingWrites == 1 && state.confirmedRevision == 8 && state.Dirty(),
+							"repair receipt leaves the newer append pending and dirty");
+						complete(take(store), Kind::Append, 9);
+					}
+					else
+					{
+						auto before = CaptureCanvasTail(page, runtime, 0);
+						require(before && ApplyCanvasClearDocument(*document, 0, runtime, Bridge::Workspace::Whiteboard,
+							allocate, nullptr), "clear the live page before consuming the old append failure");
+						CommitWhiteboardClear(&store, &page, runtime, state, themes[0], 0, std::move(*before));
+						complete(take(store), Kind::Clear, 6);
+						const auto boundary = state.previousIntervalOnDisk;
+						require(boundary && boundary->revision == 6 && boundary->generation == state.boundaryGeneration &&
+							failed.identity.loadGeneration != state.boundaryGeneration && state.pendingWrites == 1,
+							"new Clear is durable while the old append receipt is held");
+						writePen(70);
+						complete(failed, Kind::Append, 5, PagedInkError::AppendBaseMismatch);
+						require(state.pendingWrites == 1 && state.confirmedRevision == 6 && state.Dirty() &&
+							!state.saveRequestedWhileWriting && !state.failed && state.previousIntervalOnDisk == boundary,
+							"old generation settles only its own write without requesting a new repair");
+						complete(take(store), Kind::Append, 7);
+						require(!state.pendingWrites && !state.Dirty() && state.previousIntervalOnDisk == boundary,
+							"post-Clear append advances the revision without replacing the prefix");
+						expected = {70};
+						leave();
+					}
+					require(state.pendingWrites == 1 && state.fullQueuedRevision == state.revision &&
+						!EvictWhiteboardPage(*document, runtimes, 0, {}, {}, state, store),
+						"unload must wait for exactly one Full of the latest revision");
+					complete(take(store), Kind::Full, state.revision);
+					require(EvictWhiteboardPage(*document, runtimes, 0, {}, {}, state, store),
+						"only the confirmed latest Full permits eviction");
+				}
+				store.Drain();
+				require(!store.Take() && !state.pendingWrites && !state.failed && !state.Dirty() &&
+					!state.fullQueuedRevision && !state.unloadSaveRequested && state.confirmedFullRevision == state.revision,
+					"append repair leaves no outstanding or duplicate write");
+				auto latest = load(store, guid, 2, state.revision);
+				if (scenario == AppendCase::Clear)
+				{
+					require(latest.operations.size() == 5 && std::holds_alternative<Draw3UInkClearSnapshot>(latest.operations[3]),
+						"repaired page contains one Clear between the two intervals");
+					require(state.previousIntervalOnDisk && store.LoadPreviousInterval({{guid, kWhiteboardSlotGeneration, 3},
+						*state.previousIntervalOnDisk}) == PagedInkAdmission::Accepted, "reload the repaired Clear prefix");
+					auto previous = take(store);
+					require(previous.result == PagedInkResult::Succeeded && previous.snapshot &&
+						previous.confirmedBoundary == state.previousIntervalOnDisk && previous.confirmedRevision == state.revision,
+						"previous interval belongs to the latest repaired page");
+					verifyInk(std::move(*previous.snapshot), {10, 20, 40});
+				}
+				else check(latest.intervalOrdinal == 0, "repair does not introduce a Clear");
+				verifyInk(std::move(latest), expected);
+			};
+			testAppend(AppendCase::Leave, L"\\append-leave");
+			testAppend(AppendCase::Exit, L"\\append-exit");
+			testAppend(AppendCase::NewRevision, L"\\append-revision");
+			testAppend(AppendCase::Clear, L"\\append-clear");
 
 			for (const int scenario : {0, 1, 2})
 			{
