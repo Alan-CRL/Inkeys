@@ -1,5 +1,5 @@
 {"file":".trellis/spec/native/runtime-and-rendering.md","reason":"核对普通笔停笔、运动抬笔、冻结与稳定前缀的合同"}
 {"file":".trellis/spec/native-desktop/input-and-ink.md","reason":"核对输入、笔锋老化和断触接续"}
-{"file":".trellis/tasks/12-19-draw3-inward-turn-spike/research/investigation.md","reason":"核对向心钉点的三点反例和现场取证"}
-{"file":".trellis/tasks/12-19-draw3-inward-turn-spike/research/restore-results.md","reason":"按真实模型回放核对恢复等价性、真停笔和长按反例"}
+{"file":".trellis/tasks/archive/2026-12/12-19-draw3-inward-turn-spike/research/investigation.md","reason":"核对向心钉点的三点反例和现场取证"}
+{"file":".trellis/tasks/archive/2026-12/12-19-draw3-inward-turn-spike/research/restore-results.md","reason":"按真实模型回放核对恢复等价性、真停笔和长按反例"}
 {"file":".trellis/spec/native/quality-and-validation.md","reason":"核对测试范围与既有探针"}

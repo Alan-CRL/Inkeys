@@ -12,7 +12,7 @@
 | 同日 c88d8989、d4456c21 | 先加终点限制和钉点以避免前冲回摆，再加恢复过滤以阻止旧惯性破坏续画。 |
 | 2026-12-01 的 d7eb5e65、0ff9aa02 | C2.3 S1 把开始收敛的门槛调整为自适应。C2.4 让普通笔在抬笔时改用 Move，单独处理停住和运动中抬笔。 |
 
-可用 `git show <提交> -- Inkeys/Inkeys/Drawing/Draw3` 复核，早期循环在 `git show f9c9ee70^:inkStrokeModelerTest/draw3/drawing_controller.cpp`。旧的 [停笔实测](../../archive/2026-12/09-19-draw3-low-speed-stop-convergence/research/dwell-appearance-and-resume.md) 明确要求笔锋随显示时间消退、长按有界、续画不抽动。
+可用 `git show <提交> -- Inkeys/Inkeys/Drawing/Draw3` 复核，早期循环在 `git show f9c9ee70^:inkStrokeModelerTest/draw3/drawing_controller.cpp`。旧的 [停笔实测](../../09-19-draw3-low-speed-stop-convergence/research/dwell-appearance-and-resume.md) 明确要求笔锋随显示时间消退、长按有界、续画不抽动。
 
 仓库内置模型的 stroke_modeler.h 第 62–106 行及 params.h 第 113–117 行说明 Update 收到输入后自动分步，min_output_rate 约束输出采样。没有固定频率喂点的要求。时间递增的同点 Move 会改变位置和速度，Predict 不会推进。不能因预测结果为空就停止显示更新，真实点、追赶和笔锋老化均可独立变化。Draw3.StrokeGeometry.cpp 第 2743–2757、2863–2881 行还会检查位置、速度、端点及连续三帧的视觉稳定。
 
@@ -41,7 +41,7 @@
 ```powershell
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
-$src = Join-Path $root '.trellis/tasks/12-19-draw3-inward-turn-spike/research/restore_probe.cpp'
+$src = Join-Path $root '.trellis/tasks/archive/2026-12/12-19-draw3-inward-turn-spike/research/restore_probe.cpp'
 $obj = (Get-ChildItem "$root/Inkeys/Cache/ARM64/Debug/ink_modeler_*.obj").FullName
 $pkg = Join-Path $root 'VcpkgInstalled/ARM64/arm64-windows-static-v143'
 $libs = (Get-ChildItem "$pkg/lib/absl*.lib").FullName

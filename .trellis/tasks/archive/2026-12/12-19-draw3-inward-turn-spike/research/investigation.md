@@ -4,7 +4,7 @@
 
 ## 历史修复边界
 
-2026-12-01 的 d7eb5e65（中期重构 C2.3 S1）将单帧超时改为按笔估算的保持时间，并在收敛和恢复时保留受约束的预测。参见 [原任务](../../archive/2026-12/11-30-digitizer-turn-artifacts/prd.md) 和 [历史实验第 7 节](../../archive/2026-12/11-30-digitizer-turn-artifacts/research/stop-convergence-options-20261130.md)。原任务实机反馈良好，但同一份 12 月 1 日日志的旧离线回放仍报告笔 1 处、触摸 4 处中途门禁尖角。历史回放统计用局部转角作代理，不能等同用户看到的缺陷个数。当时没有合入 S2 的模型快照恢复，短停顿被圆化和改写已显示墨迹是其代价。
+2026-12-01 的 d7eb5e65（中期重构 C2.3 S1）将单帧超时改为按笔估算的保持时间，并在收敛和恢复时保留受约束的预测。参见 [原任务](../../11-30-digitizer-turn-artifacts/prd.md) 和 [历史实验第 7 节](../../11-30-digitizer-turn-artifacts/research/stop-convergence-options-20261130.md)。原任务实机反馈良好，但同一份 12 月 1 日日志的旧离线回放仍报告笔 1 处、触摸 4 处中途门禁尖角。历史回放统计用局部转角作代理，不能等同用户看到的缺陷个数。当时没有合入 S2 的模型快照恢复，短停顿被圆化和改写已显示墨迹是其代价。
 
 在产品目录 Inkeys/Inkeys/Drawing/Draw3 下对照 d7eb5e65 与 dfa7b9f3，按行去掉首尾空白核对了以下路径。
 
@@ -22,7 +22,7 @@
 
 ## 复算与限制
 
-从仓库根运行 `python .trellis/tasks/12-19-draw3-inward-turn-spike/research/turn_probe.py`。脚本根据 Draw3.InkPrediction.cpp 第 285–300 行、position_modeler.cc 第 26–70 行及上述门禁实现简化的二维弹簧积分。恒速圆周，模拟第 24 帧起无有效位置，比较同一组可见输入。raw 仍经过弹簧模型，stationary 额外补送同点，current 再加终点和续画限制。局部转角取去除起步段后的相邻线段最大方向变化，最小半径是中心线到给定圆心的最小距离。
+从仓库根运行 `python .trellis/tasks/archive/2026-12/12-19-draw3-inward-turn-spike/research/turn_probe.py`。脚本根据 Draw3.InkPrediction.cpp 第 285–300 行、position_modeler.cc 第 26–70 行及上述门禁实现简化的二维弹簧积分。恒速圆周，模拟第 24 帧起无有效位置，比较同一组可见输入。raw 仍经过弹簧模型，stationary 额外补送同点，current 再加终点和续画限制。局部转角取去除起步段后的相邻线段最大方向变化，最小半径是中心线到给定圆心的最小距离。
 
 在半径 30 px、速度 2400 px/s、提前 5 ms、连续缺 2 次位置的压力样例中，本次离线计算如下。
 

@@ -8,7 +8,7 @@
 - Draw3.StrokeGeometry.cpp 实现试算、同位笔状态处理、恢复或接纳、停止平面判断、L0 尾段复用，以及生产几何自检。
 - Draw3.DrawingController.cpp 在空帧首次推进前启动试算，在真实输入和终态处理前解决快照。InputTrace 增加 restored，光标采用可见尾段。复用禁用预测的普通笔时隔离旧模型。
 - Draw3.DwellCorrection.inl 为停留纠正读取受限几何和对应运动样本。转形状前处理快照。
-- 现行规范见[普通笔停笔模型收敛与冻结](../../spec/native/runtime-and-rendering.md#scenario-普通笔停笔模型收敛与冻结)和[笔锋与停笔](../../spec/native-desktop/input-and-ink.md#scenario-draw3-笔锋长度约束与停笔重平滑)。
+- 现行规范见[普通笔停笔模型收敛与冻结](../../../../spec/native/runtime-and-rendering.md#scenario-普通笔停笔模型收敛与冻结)和[笔锋与停笔](../../../../spec/native-desktop/input-and-ink.md#scenario-draw3-笔锋长度约束与停笔重平滑)。
 
 ## 生产验证
 
@@ -36,6 +36,8 @@ codex/ccs-xxy-codex/gpt-6.2-sol 首轮未能读取工作树，后续根据提供
 
 另行检查了延迟到达的物理 Up。先试算到 255 ms，再收到 250 ms 的同位或异位 Up，确认分支记录的模型边界不得超过这份实际事件的时间。真实尾窗保留 250 ms，模型时间仍严格递增。
 
-## 现场仍待确认
+## 远控实测与验收
 
-未取得故障当时的原始日志，无法确定首个回归提交。无窗口测试不覆盖实际显示残影、光标同步、断触接续、停留纠正转形状、撤回重做和磁盘保存重载的整条链路。现场按[取证说明](research/investigation.md)检查连续急弯和故意停顿的直角，对齐 point、StopSettle、物理 Up 与接续事件。如果相同位置依旧出现 V，先看该片段是否有 restored=1，再排查原始位置跳变、终态或后续改形。用户未授权交互式 GUI 测试。
+2026-12-19，用户在远控场景实测后确认，急弯中出现且抬笔后仍保留的向心 V 形尖角问题已解决，同意归档。修复提交为 `c40bc548`。此前 ARM64 Release 解决方案构建通过，Release 版 `--draw3-pen-taper-test` 共 768,103 条断言，0 失败。
+
+现场反馈覆盖原始故障。未收到具体报点间隔、帧率或逐项测试记录，无法据此确定首个回归提交，也未单独确认断触接续、停留纠正及磁盘重载。若再次出现尖角，可按[取证说明](research/investigation.md)对齐 point、StopSettle、物理 Up 与接续事件，检查 restored 标记。
