@@ -2567,6 +2567,13 @@ namespace Inkeys::UI::Bar
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 	// 离屏直接调用协调器，没有调度器的采样作用域。只在测试线程借用现有分段计时器。
 	thread_local Inkeys::UI::RenderPipeline::FrameDiagnostics* capacityTestDiagnostics = nullptr;
+	thread_local bool indicatorWidthChanged=false,indicatorRootMoved=false,indicatorPartialRoot=false;
+	void ReadBarIndicatorTestFrame(bool& widthChanged, bool& rootMoved, bool& partialRoot)
+	{
+		widthChanged = indicatorWidthChanged;
+		rootMoved = indicatorRootMoved;
+		partialRoot = indicatorPartialRoot;
+	}
 	void SetBarCapacityTestDiagnostics(Inkeys::UI::RenderPipeline::FrameDiagnostics* sample)
 	{
 		capacityTestDiagnostics = sample;
@@ -9584,6 +9591,12 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			|| !state.releasedWindowSurface.Matches(
 				state.releasedSurfaceAttemptedSession, state.observedDisplaySerial, frameZoom))
 			state.releasedWindowSurface.Reset();
+		// 折叠点击已经确认展开，原拖动窗口只覆盖主按钮。尾输入仍按 held 协议受理，
+		// 吸收后首帧直接交给普通窗口预测，避免先交一张必然越界的旧尺寸恢复帧。
+		auto mainBar = state.shapeMap[BarUISetShapeEnum::MainBar];
+		const bool expandingFromFold = !state.barState.fold && state.mainBarBatch.timeline.IsActive()
+			&& mainBar->w.tar > mainBar->w.startV && mainBar->x.startV == 0.0;
+		if (expandingFromFold && !frame.bottomDockDragActive) state.releasedWindowSurface.Reset();
 		const bool fixedReleaseGeometry = !frame.bottomDockDragActive
 			&& state.releasedWindowSurface.Matches(state.releasedSurfaceAttemptedSession, state.observedDisplaySerial, frameZoom);
 		const bool fixedSurfaceGeometry = fixedDragGeometry || fixedReleaseGeometry;
@@ -9591,7 +9604,6 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			-state.monitorOrigin.y - state.bottomDockFrameTransitionTranslation.y };
 		// Down 成功后整个手势复用同一存储原点和容量，不按吸附模式重算 source。
 		auto mainButton = state.superellipseMap[BarUISetSuperellipseEnum::MainButton];
-		auto mainBar = state.shapeMap[BarUISetShapeEnum::MainBar];
 		const POINT frameAnchor{
 			static_cast<LONG>(lround(static_cast<double>(mainButton->x.val) * frameZoom)),
 			static_cast<LONG>(lround(static_cast<double>(mainButton->y.val) * frameZoom)) };
@@ -9601,10 +9613,14 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		double mainBarMaximumWidth = max(state.mainButtonBaseSize, max(abs(mainBarWidthRange.minimum), abs(mainBarWidthRange.maximum)));
 		if (UiIsBackCurve(mainBar->w.activeCurve) || (mainBar->w.hasMiddleV && UiIsBackCurve(mainBar->w.activeMiddleCurve)))
 			mainBarMaximumWidth *= 1.06;
-		const double horizontalCapacityDip = mainBarMaximumWidth + state.mainButtonBaseSize / 2.0 + state.sizeMetrics.mainButtonGap
-			+ max({ BarDrawAttributeExpandedWidth / 2.0, BarGeometryAttributeExpandedWidth / 2.0, 207.5 }) + 24.0;
-		const LONG requestedWidth = max<LONG>(1, static_cast<LONG>(ceil(horizontalCapacityDip
-			* max(frameZoom, state.displayCapacityZoom))) * 2);
+		const auto backingWidth = [&](double bodyWidth)
+		{
+			const double horizontalCapacityDip = bodyWidth + state.mainButtonBaseSize / 2.0 + state.sizeMetrics.mainButtonGap
+				+ max({ BarDrawAttributeExpandedWidth / 2.0, BarGeometryAttributeExpandedWidth / 2.0, 207.5 }) + 24.0;
+			return max<LONG>(1, static_cast<LONG>(ceil(horizontalCapacityDip
+				* max(frameZoom, state.displayCapacityZoom))) * 2);
+		};
+		const LONG requestedWidth = backingWidth(mainBarMaximumWidth);
 		// 纵向按实际可见/在途内容预约，隐藏属性和More不再无条件占满整屏高度。
 		const bool capacityEpochChanged = !fixedSurfaceGeometry
 			&& (!state.capacityOriginInitialized || requestedWidth > state.capacitySize.cx);
@@ -9920,6 +9936,15 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			&& !frame.bottomDockRecoveryActive && !state.bottomDockElasticActive && !state.displayTransitionActive
 			&& !state.mainBarBatch.timeline.IsActive() && !state.sizeScaleBlendActive && !debugModeEnabled;
 		const bool replaceRoot = state.bottomDockRootLayoutChanged && !compactRootMove;
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+		// 与 CompactIndicator 日志取同帧判定，避免把下一帧才消费的文字宽度误算到当前提交。
+		if (present_ && Inkeys::UI::Bar::capacityTestDiagnostics)
+		{
+			Inkeys::UI::Bar::indicatorWidthChanged = state.compactIndicatorExtraChanged;
+			Inkeys::UI::Bar::indicatorRootMoved = state.bottomDockRootLayoutChanged;
+			Inkeys::UI::Bar::indicatorPartialRoot = compactRootMove;
+		}
+#endif
 		state.surface.BeginDamage(windowBounds, &state.visualPanels, state.visualPanelsPrepared ? &state.visualPanelsAttempt : nullptr,
 			alphaOnlyDemand, replaceRoot);
 		if (state.bottomDockIndicatorRevealDamagePending)
@@ -10507,6 +10532,22 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			// 紧凑宽度不得低于本帧预约宽度，否则下一帧会重新扩宽并反复触发 capacityEpochChanged。
 			compactSize = SIZE{
 				max(requestedWidth, static_cast<LONG>(ceil(requiredCapacity.size.cx * capacityZoomRatio))), paddedHeight };
+			// 折叠态 Down 已需新建拖动表面时，同一次分配覆盖抬手后可能展开的完整布局。
+			// 仅影响位图。拖动窗口及点击生效时机仍由输入和已提交快照决定。
+			if (frame.bottomDockDragActive && state.barState.fold && state.mainBarBatch.width
+				&& (plannedHeight > state.capacitySize.cy || compactSize.cx > static_cast<LONG>(previousTargetSize.width)))
+			{
+				const double start = state.mainButtonBaseSize;
+				const double peak = UiGetCurveExtrema(UiCurveEnum::EaseOutBack).maximum;
+				const double expanded = start + max(0.0, *state.mainBarBatch.width - start) * peak;
+				compactSize.cx = max(compactSize.cx, backingWidth(expanded * 1.06));
+				// 抬手后控制器会把越过屏幕下沿的拖动窗口整体移回布局区，顶部到锚点的距离会变大。
+				const LONG clippedBottom = max(0L, candidateViewport.bottom - layoutBounds.bottom);
+				const LONG clippedTop = max(0L, layoutBounds.top - candidateViewport.top);
+				const LONG reach = max(frameAnchor.y - candidateViewport.top + clippedBottom,
+					candidateViewport.bottom - frameAnchor.y + clippedTop);
+				compactSize.cy = max(compactSize.cy, reach * 2 + viewportPadding * 2);
+			}
 			eligible = CanShrinkIdleBarBacking({static_cast<LONG>(previousTargetSize.width),
 				static_cast<LONG>(previousTargetSize.height)}, compactSize, geometrySettled);
 			if (retention.due != UiNoDeadline && (!eligible || !retention.Matches(compactSize))) retention.Cancel(owner_);
@@ -10527,7 +10568,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			}
 			const SIZE reservedSize{
 				shrinkBacking ? compactSize.cx : max(state.capacitySize.cx, compactSize.cx),
-				shrinkBacking ? compactSize.cy : plannedHeight > state.capacitySize.cy ? paddedHeight : state.capacitySize.cy };
+				shrinkBacking ? compactSize.cy : plannedHeight > state.capacitySize.cy ? compactSize.cy : state.capacitySize.cy };
 			const auto capacityDecision = ResolveBarWindowCapacity(
 				reservedSize, frameAnchor, capacityContentBounds,
 				storageBounds, 2, candidateViewport);

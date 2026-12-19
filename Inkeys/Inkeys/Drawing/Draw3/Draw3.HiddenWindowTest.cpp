@@ -5010,6 +5010,102 @@ namespace Inkeys::Drawing::Draw3
 						return label.first == redo && label.second.bottom <= c.body.top;
 					});
 				}); }), "Undo exposes the committed recall popup inside the toolbar tile", failures)) return 1;
+				// 每次都从同一页两笔撤回一次开始。以受理帧的撤回列和重做文字定位，避开退场浮窗。
+				const auto metrics = Inkeys::UI::UI3::ResolveButtonVisualMetrics(
+					Inkeys::UI::UI3::ButtonVisualLayoutKind::StandardTwoOne);
+				const auto redoText = IW(I18nKey.UI.Bar.MainButtons.RedoLabel);
+				const auto splitPoint = [&](bool menu, bool icon, POINT& point) {
+					return waitForState([&] { return readControls([&](const auto& c) {
+						if (!c.sleeping || !c.hits || c.pointHitVersion != c.hits || c.labelHitVersion != c.hits ||
+							c.appearanceCompact || c.barButtons[12].x >= 0 || c.barButtons[2].x < 0 ||
+							c.appearanceMenu != (menu ? 1 : 0) || (c.pageButtons[7].x >= 0) != menu) return false;
+						for (const auto& [text, box] : c.appearanceLabels)
+						{
+							if (text != redoText || IsRectEmpty(&box)) continue;
+							POINT label{(box.left + box.right) / 2, (box.top + box.bottom) / 2};
+							if (!PtInRect(&c.body, label) || label.y >= c.barButtons[2].y) continue;
+							point = label;
+							if (icon) point.x = c.barButtons[2].x + static_cast<LONG>(std::lround(metrics.iconOffsetXDip * c.appearanceUiScale));
+							return PtInRect(&c.body, point) != FALSE;
+						}
+						return false;
+					}); });
+				};
+				const auto tap = [&](POINT p) { return sendContact(Contact::Down, p) && sendContact(Contact::Up, p); };
+				// 白板的两笔变一笔、再恢复两笔都保持非空。用同页编辑修订确认历史变化，另查成功呈现和新命中。
+				const auto historyPresented = [&](const auto& prior, const auto& edit, bool redo) {
+					const auto after = ProductRuntimeSnapshot();
+					const auto current = ProductHost().ShortcutContext();
+					return current.scope == edit.scope && current.contentRevision == edit.contentRevision + 1 &&
+						after.currentPageIndex == prior.currentPageIndex && after.currentPageHasContent &&
+						after.canUndo && after.canRedo == !redo && after.pen.strokeId == prior.pen.strokeId &&
+						after.redoCommandCount == prior.redoCommandCount + (redo ? 1 : 0) &&
+						after.undoCommandCount == prior.undoCommandCount + (redo ? 0 : 1) &&
+						after.lastPresentSucceeded && after.successfulPresentCount > prior.successfulPresentCount &&
+						readControls([](const auto& c) { return c.sleeping && !c.appearanceMenu && c.barButtons[12].x >= 0; });
+				};
+				for (const bool menu : {true, false})
+				for (const bool settled : {false, true})
+				for (const bool icon : {true, false})
+				{
+					POINT point{};
+					const bool reject = menu && !settled && icon;
+					if (reject)
+					{
+						std::scoped_lock lock(controls.mutex);
+						controls.beforeReject = controls.afterReject = 0;
+						controls.rejectNext.store(true);
+					}
+					if (!Check(click(true, 5) && splitPoint(true, icon, point),
+						"page More replaces the popup with two committed history buttons", failures)) return 1;
+					if (!menu && !Check(click(true, 5) && splitPoint(false, icon, point),
+						"closing page More keeps both history buttons without reviving the popup", failures)) return 1;
+					if (reject && !Check(readControls([](const auto& c) {
+						return c.beforeReject && c.beforeReject == c.afterReject && c.hits > c.beforeReject;
+					}), "rejected page handoff preserves old hits until the retry commits", failures)) return 1;
+					// 双侧可用时，超过连点期限仍应维持双键。
+					if (settled)
+					{
+						const auto deadline = GetTickCount64() + 3100;
+						if (!Check(waitForState([&] { return GetTickCount64() >= deadline; }) && splitPoint(menu, icon, point),
+							"split history survives the three second deadline", failures)) return 1;
+					}
+					const auto before = ProductRuntimeSnapshot();
+					const auto beforeEdit = ProductHost().ShortcutContext();
+					if (menu && settled && icon)
+					{
+						const auto prior = readControls([](const auto& c) { return c.hits; });
+						if (!Check(sendContact(Contact::Down, point) && sendContact(Contact::Cancelled, point) &&
+							waitForState([&] { return readControls([&](const auto& c) { return c.hits > prior && c.sleeping; }); }) &&
+							splitPoint(menu, icon, point), "cancelled Redo keeps the split controls", failures)) return 1;
+						const auto cancelled = ProductRuntimeSnapshot();
+						if (!Check(cancelled.redoCommandCount == before.redoCommandCount && cancelled.undoCommandCount == before.undoCommandCount &&
+							ProductHost().ShortcutContext().contentRevision == beforeEdit.contentRevision && cancelled.pen.strokeId == before.pen.strokeId,
+							"cancelled Redo does not edit the page or start ink", failures)) return 1;
+					}
+					std::fprintf(stderr, "[WhiteboardWindow] split redo menu=%d settled=%d icon=%d at=%ld,%ld hit=%llu undo=%llu redo=%llu revision=%llu\n",
+						menu, settled, icon, point.x, point.y, static_cast<unsigned long long>(readControls([](const auto& c) { return c.hits; })),
+						static_cast<unsigned long long>(before.undoCommandCount), static_cast<unsigned long long>(before.redoCommandCount),
+						static_cast<unsigned long long>(beforeEdit.contentRevision));
+					if (!Check(before.canUndo && before.canRedo && tap(point) &&
+						waitForState([&] { return historyPresented(before, beforeEdit, true); }),
+						"split Redo restores the stroke exactly once and replaces the page menu", failures)) return 1;
+					// 重做已耗尽。再让位一次，灰色重做不能穿透落笔，随后用下方撤回恢复下一组的前提。
+					if (!Check(click(true, 5) && splitPoint(true, icon, point),
+						"one-sided history still yields both buttons", failures)) return 1;
+					const auto restored = ProductRuntimeSnapshot();
+					const auto restoredEdit = ProductHost().ShortcutContext();
+					const auto hits = readControls([](const auto& c) { return c.hits; });
+					if (!Check(tap(point) && waitForState([&] { return readControls([&](const auto& c) {
+						return c.hits > hits && c.sleeping && c.appearanceMenu == 1 && c.barButtons[12].x < 0;
+					}); }), "disabled Redo leaves the page menu open", failures)) return 1;
+					const auto disabled = ProductRuntimeSnapshot();
+					if (!Check(ProductHost().ShortcutContext().contentRevision == restoredEdit.contentRevision &&
+						disabled.pen.strokeId == before.pen.strokeId && disabled.undoCommandCount == before.undoCommandCount &&
+						disabled.redoCommandCount == before.redoCommandCount + 1 && click(false, 2) &&
+						waitForState([&] { return historyPresented(restored, restoredEdit, false); }),
+						"disabled Redo issues no command and split Undo restores the original history", failures)) return 1;
+				}
 			}
 			if (!Check(waitForState([&] { return readControls([](const auto& c) {
 				return c.sleeping && c.pageButtons[4].x >= 0 && c.appearanceCompact ==

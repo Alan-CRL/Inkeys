@@ -191,8 +191,26 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	layout_ = ResolveRecallAttributeLayout(input);
 	if (panelMotion_.Active())
 	{
-		motionBounds_ = RecallCapacityBounds(layout_, zoom, panelMotion_.MotionRange());
-		capacityBounds_ = RecallCapacityBounds(layout_, zoom, panelMotion_.ReservationRange());
+		const auto motion = panelMotion_.MotionRange();
+		const auto reservation = panelMotion_.ReservationRange();
+		motionBounds_ = RecallCapacityBounds(layout_, zoom, motion);
+		capacityBounds_ = RecallCapacityBounds(layout_, zoom, reservation);
+		if (owner.policy.TrimForWhiteboard())
+		{
+			// 让位时 2×2 拆成上下两枚 2×1。主栏贴底，面板展开位置不变，但收拢锚点仍在移动。
+			// 按钮和浮窗可以错峰或反向，分别组合两段极值；锚点中心由主栏左上角继承，与按钮高度无关。
+			const auto y = UiPredictRange(anchor->button.y);
+			if (y.minimum != y.maximum)
+			{
+				auto swept = layout_;
+				for (const double center : {y.minimum, y.maximum})
+				{
+					swept.anchor.top = swept.anchor.bottom = main->inhY + center;
+					RenderingAttribute::UnionRectInPlace(motionBounds_, RecallCapacityBounds(swept, zoom, motion));
+					RenderingAttribute::UnionRectInPlace(capacityBounds_, RecallCapacityBounds(swept, zoom, reservation));
+				}
+			}
+		}
 		if (switching && open)
 		{
 			// 旧侧仍按拖动工作区收起，透明中点后的展开使用当前工作区。

@@ -1638,6 +1638,31 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		message.lbutton = down || sample.kind == Pointer::Kind::Move;
 		message.x = static_cast<short>(std::clamp<LONG>(input.layoutPoint.x, SHRT_MIN, SHRT_MAX));
 		message.y = static_cast<short>(std::clamp<LONG>(input.layoutPoint.y, SHRT_MIN, SHRT_MAX));
+		if (UiDiag::Enabled() && sample.kind != Pointer::Kind::Move)
+		{
+			const auto& hits = next.frame.hits;
+			UiDiag::Log("bar", window, "routed_consume", "dequeued", message.message, &sample,
+				"ticket=%llu hit=%llu layout=%ld,%ld frame_layout=%llu worker_layout=%llu",
+				static_cast<unsigned long long>(input.captureToken), static_cast<unsigned long long>(hits ? hits->version : 0),
+				input.layoutPoint.x, input.layoutPoint.y, static_cast<unsigned long long>(hits ? hits->layoutGeneration : 0),
+				static_cast<unsigned long long>(barOwner.barButtonSet.LayoutGeneration()));
+			if (down && hits)
+			{
+				const auto* redo = barOwner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Redo)];
+				if (redo)
+				{
+					const auto it = hits->buttonById.find(redo->id);
+					if (it != hits->buttonById.end())
+					{
+						const auto& hit = it->second;
+						const auto& r = hit.boundsDip;
+						UiDiag::Log("bar", window, "routed_redo", "bound", message.message, &sample,
+							"rect_dip=%.2f,%.2f,%.2f,%.2f zoom=%.4f visible=%d enabled=%d worker_visible=%d",
+							r.left, r.top, r.right, r.bottom, hits->zoom, hit.visible, hit.enabled, redo->IsVisible());
+					}
+				}
+			}
+		}
 		if (!input.captureToken)
 		{
 			message.lbutton = false;
@@ -1663,6 +1688,8 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		else if (!inputState.barPointerSession.Accept(sample) || sample.kind == Pointer::Kind::Cancel)
 		{
 			{ std::lock_guard lock(inputState.actionMutex); inputState.consumedAction.reset(); }
+			UiDiag::Log("bar", window, "routed_consume", sample.kind == Pointer::Kind::Cancel ? "cancel" : "session_rejected",
+				WM_CANCELMODE, &sample, "ticket=%llu", static_cast<unsigned long long>(input.captureToken));
 			MakeBarPointerCancel(barOwner, message, sample.kind == Pointer::Kind::Cancel && input.hapticPendingOnly);
 			// 单个接触的取消交给当前手势收尾；冻结和失效会话仍须退出整个协程。
 			if (barOwner.colorPicker.colorPickerPointerPressed && sample.kind == Pointer::Kind::Cancel && !routed->Frozen() &&
@@ -2798,9 +2825,13 @@ namespace Inkeys::UI::Bar
 		}
 		{
 			Scene::EnvironmentSceneChannel scenes;
-			BarUISetClass desktop(BarInstancePolicy::Desktop());
-			BarUISetClass board(BarInstancePolicy::Whiteboard());
-			BarUISetClass preview(BarInstancePolicy::Preview());
+			// Debug 下整个 worker 自检共用一个大栈帧，完整主栏实例放到堆上，给输入协程留出栈空间。
+			const auto desktopInstance = std::make_unique<BarUISetClass>(BarInstancePolicy::Desktop());
+			const auto boardInstance = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+			const auto previewInstance = std::make_unique<BarUISetClass>(BarInstancePolicy::Preview());
+			auto& desktop = *desktopInstance;
+			auto& board = *boardInstance;
+			auto& preview = *previewInstance;
 			desktop.testSceneFactsSource = board.testSceneFactsSource = preview.testSceneFactsSource = &scenes;
 			Scene::EnvironmentSceneFacts desktopFacts;
 			desktopFacts.hasContent = true;
@@ -2818,7 +2849,8 @@ namespace Inkeys::UI::Bar
 		}
 		{
 			Scene::EnvironmentSceneChannel scenes;
-			BarUISetClass owner(BarInstancePolicy::Desktop());
+			const auto instance = std::make_unique<BarUISetClass>(BarInstancePolicy::Desktop());
+			auto& owner = *instance;
 			owner.testSceneFactsSource = &scenes;
 			Scene::EnvironmentSceneFacts facts;
 			scenes.Publish(facts);
@@ -3006,6 +3038,67 @@ namespace Inkeys::UI::Bar
 			}
 			const auto a4 = request(0);
 			check(unregistered && !a4.hovered && a4.leave == HoverLeave::Immediate, "hover-request-finish-leaves-immediately");
+		}
+		{
+			// 让位前交互树仍隐藏重做，只有受理后的外部命中表出现了它。经真实邮箱检查按下和抬起。
+			Inkeys::Testing::WorkspaceSceneScope scene(WorkspaceScene::Whiteboard);
+			auto owner = std::make_shared<BarUISetClass>(BarInstancePolicy::Whiteboard(), FrameTargetKind::ExternalContext);
+			InitializeUI(*owner);
+			owner->barState.fold = false;
+			owner->barStyle.appliedSizeMode.store(static_cast<int>(BarSizeMode::Large));
+			owner->barButtonSet.PresetInitialization();
+			auto* redo = owner->barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Redo)];
+			BarButtonRegistrationClass registration;
+			check(redo && owner->barButtonSet.TryGetRegistration(redo->id, registration)
+				&& registration.button.get() == redo, "page-yield-redo-singleton");
+			owner->barButtonSet.buttonList.Replace({registration.button});
+			unsigned clicks = 0;
+			redo->clickFunc = [&](BarUISetClass&) { ++clicks; };
+			const auto input = BarUISetClass::RegisterRoutedInput(owner, {75, 1}, [] {});
+			const auto pump = [] { for (int i = 0; i < 4; ++i) (void)PumpInteractionWorker(nullptr, InteractionClock::now()); };
+			const auto present = [&](unsigned version, bool visible) {
+				auto frame = std::make_shared<BarExternalHitSnapshot>();
+				frame->version = version;
+				frame->layoutGeneration = owner->barButtonSet.LayoutGeneration();
+				frame->clip = {0,0,4000,3000};
+				auto& hit = frame->buttonById.emplace(redo->id, ButtonHitSnapshot{})->second;
+				hit.boundsDip = {3000,2000,3070,2032};
+				hit.enabled = true;
+				hit.visible = visible;
+				owner->AcceptExternalHits(frame);
+			};
+			const auto send = [&](Pointer::Kind kind, unsigned ticket) {
+				BarPointerInput event{};
+				event.sample.source = Pointer::Source::Touch;
+				event.sample.kind = kind;
+				event.sample.contact = 7;
+				event.sample.device = 9;
+				event.sample.generation = event.captureToken = ticket;
+				event.layoutPoint = event.sample.screen = POINT{3014,2016};
+				const bool queued = input && input->Deliver(event);
+				pump();
+				return queued;
+			};
+			present(1, true);
+			check(send(Pointer::Kind::Down, 1) && redo->hoverPressRequest.Read().pressed && !clicks,
+				"page-yield-redo-press-uses-accepted-visibility");
+			// 不发布新帧。业务仍是撤回单键，重新投影会隐藏重做，Up 必须重新绑定相同指针。
+			const auto accepted = owner->CaptureInputFrame().hits;
+			owner->UpdateRendering(true);
+			check(!redo->IsVisible() && owner->CaptureInputFrame().hits == accepted,
+				"state-update-hides-redo-without-new-hit-frame");
+			check(send(Pointer::Kind::Up, 1) && clicks == 1, "page-yield-redo-same-frame-click-once");
+			check(send(Pointer::Kind::Down, 2), "page-yield-redo-press-before-withdrawal");
+			present(2, false);
+			check(send(Pointer::Kind::Up, 2) && !redo->IsVisible() && clicks == 1,
+				"withdrawn-redo-rejects-late-up");
+			bool unregistered = false;
+			if (input)
+			{
+				input->Freeze();
+				for (int i = 0; i < 50 && !(unregistered = input->Unregister()); ++i) pump();
+			}
+			check(unregistered, "page-yield-redo-unregister");
 		}
 		{
 			// 两个完整主栏均不绑定窗口。用生产按压发布与唤醒入口检查实例边界。

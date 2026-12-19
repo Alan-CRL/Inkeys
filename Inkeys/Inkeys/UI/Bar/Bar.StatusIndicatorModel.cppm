@@ -1076,6 +1076,37 @@ export namespace Inkeys::UI::Bar
                 return p;
             };
         }
+        // 交接时，旧方块的飞行起点和停靠点都跟随主按钮。横向外推是分段线性的，
+        // 停靠高度在未加宽时最大。合并当前、收窄和已知队首宽度，最后统一向外取整。
+        inline StatusIndicatorRect CompactFlightBounds(const StatusIndicatorLayoutInput& input,
+            double slot,const StatusIndicatorEntry* front) noexcept
+        {
+            using namespace StatusIndicatorStyle;
+            using namespace StatusIndicatorCurve;
+            const double sign=input.compactWidenSign;
+            double extra=front?StatusIndicatorCompactExtraWidth(front->textWidth):0;
+            if(!input.work.Empty())
+            {
+                const double room=sign<0?input.compactBaseCenterX-input.work.left:input.work.right-input.compactBaseCenterX;
+                extra=(std::min)(extra,(std::max)(0.0,room-input.compactBaseWidth/2));
+            }
+            const double size=CompactDockSize*EnterPeakScale;
+            const double cy=input.mainCenterY;
+            StatusIndicatorRect bounds;
+            for(double width:{input.mainWidth,input.compactBaseWidth,input.compactBaseWidth+extra})
+            {
+                auto pose=input;
+                pose.mainWidth=width;
+                pose.mainCenterX=input.compactBaseCenterX+sign*(width-input.compactBaseWidth)/2;
+                const auto end=DockPoints(pose)(slot);
+                // sin(πt)≤π(1−t)，过冲段沿终点方向直线外推。
+                const double reach=(std::max)(CompactFlightLift*Pi,std::abs(end.y-cy)*FlightMaximum);
+                const double x=Lerp(pose.mainCenterX,end.x,FlightMaximum);
+                bounds=UnionStatusIndicatorRect(bounds,Box({pose.mainCenterX,cy},size,size));
+                bounds=UnionStatusIndicatorRect(bounds,Box({x,cy+StatusIndicatorDirection(pose)*reach},size,size));
+            }
+            return bounds;
+        }
         // 收起/重新展开飞行路径：起点竖直向内离开胶囊，内侧横移，再竖直回到停靠槽。
         struct FlightPath
         {
@@ -1463,10 +1494,7 @@ export namespace Inkeys::UI::Bar
                     const auto end=dock(e.landed?e.dock.position:0);
                     if(input.compact)
                     {
-                        const double size=CompactDockSize*EnterPeakScale;
-                        const double reach=(std::max)(CompactFlightLift*Pi,std::abs(end.y-cy)*FlightMaximum);
-                        include(Box({cx,cy},size,size));
-                        include(Box({Lerp(cx,end.x,FlightMaximum),cy+dir*reach},size,size));
+                        include(CompactFlightBounds(side,e.landed?e.dock.position:0,front));
                     }
                     else
                     {
@@ -1494,20 +1522,42 @@ export namespace Inkeys::UI::Bar
                 const auto q=ResolveStatusIndicatorFanPlacement(static_cast<std::size_t>(std::ceil(slot)),count,fan);
                 const auto target=LerpPoint({p.x,p.y},{q.x,q.y},slot-std::floor(slot));
                 // 只为已选中或正在收起的胶囊加宽，普通扇形用方块回弹尺寸。
-                const double g=fanMoving?peak:OutBack(Clamp01(model.FanProgress()*1.15-slot*.012));
-                const double size=Lerp(rest,FanSize,g);
-                const auto at=LerpPoint(start,target,g);
-                auto rect=Box(at,size,size);
-                if(selected||e.select>0)
+                // 收回只遍历 [0, 当前进度]，刚选中就收回时不能再预约完整展开峰值。
+                // EaseOutBack 的驻点与 UI3.Animation::UiGetCurveExtrema 使用同一系数。
+                constexpr double back=1.1,turn=1-2*back/(3*(back+1));
+                const auto remainingPeak=[&](double t){return t>=turn?peak:OutBack(t);};
+                const double fanT=Clamp01(model.FanProgress()*1.15-slot*.012);
+                const bool closing=input.compact&&!model.FanOpen();
+                const double g=!fanMoving?OutBack(fanT):closing?remainingPeak(fanT):peak;
+                const double selectionPeak=input.compact&&!selected?remainingPeak(e.select):peak;
+                const auto includeFan=[&](double progress,double selection)
                 {
-                    rect=Box(at,Lerp(size,width,selecting?peak:OutBack(e.select)),CapsuleHeight);
-                    if(!input.work.Empty())
+                    const double size=Lerp(rest,FanSize,progress);
+                    const auto at=LerpPoint(start,target,progress);
+                    auto rect=Box(at,size,size);
+                    if(selected||e.select>0)
                     {
-                        const double dx=rect.left<input.work.left?input.work.left-rect.left:rect.right>input.work.right?input.work.right-rect.right:0;
-                        rect.left+=dx;rect.right+=dx;
+                        rect=Box(at,Lerp(size,width,selection),(std::max)(size,CapsuleHeight));
+                        if(!input.work.Empty())
+                        {
+                            const double dx=rect.left<input.work.left?input.work.left-rect.left:rect.right>input.work.right?input.work.right-rect.right:0;
+                            rect.left+=dx;rect.right+=dx;
+                        }
                     }
+                    include(rect);
+                };
+                includeFan(g,selecting?selectionPeak:OutBack(e.select));
+                if(input.compact&&fanMoving&&!model.FanOpen()&&e.select>0)
+                {
+                    // 收回时扇形与胶囊的 Back 峰值不同步。按选中进度分两段求中心最小值，
+                    // 避免把已经缩成方块的停靠位置当成整条胶囊。Back 的最小值在区间端点。
+                    const double finish=model.FanProgress()-e.select*Select/Fan;
+                    const auto lower=[&](double s){return (std::min)(1.0,OutBack((finish+s*Select/Fan)*1.15-slot*.012));};
+                    if(e.select>=.5)includeFan(lower(.5),selectionPeak);
+                    includeFan(lower(0),OutBack((std::min)(.5,e.select)));
+                    const double tile=Lerp(rest,FanSize,g);
+                    include(Box(LerpPoint(start,target,g),tile,tile));
                 }
-                include(rect);
             }
         }
         return bounds;
@@ -1535,18 +1585,15 @@ export namespace Inkeys::UI::Bar
             {
                 // 紧凑模式的文字由主按钮负责。方块飞向停靠槽时，即使只探出一点也会带出整圈光晕。
                 const bool landing=e.flightTarget==1&&(e.flight.position!=1||e.flight.velocity!=0);
-                if(base.Empty()||(!landing&&e.bump.Settled(1)))continue;
-                const double size=CompactDockSize*EnterPeakScale;
+                // 持久项发布时已知三秒后的停靠，提前为位图计入飞行，不扩大当前窗口。
+                const bool pending=e.visible&&e.phase==StatusIndicatorPhase::Expanded
+                    &&e.spec.lifetime==StatusIndicatorLifetime::Persistent;
+                if(base.Empty()||(!pending&&!landing&&e.bump.Settled(1)))continue;
                 for(double below:{0.0,1.0})
                 {
                     if(!switchingSide&&(below>0)!=(input.below>=.5))continue;
                     auto side=input;side.below=below;
-                    const auto end=DockPoints(side)(e.landed?e.dock.position:0);
-                    // t∈[0,1] 时 sin(πt)≤π(1−t)，过冲段沿终点方向直线外推。
-                    const double reach=(std::max)(CompactFlightLift*Pi,std::abs(end.y-cy)*FlightMaximum);
-                    const double x=StatusIndicatorCurve::Lerp(input.mainCenterX,end.x,FlightMaximum);
-                    const double y=cy+StatusIndicatorDirection(side)*reach;
-                    const auto tile=UnionStatusIndicatorRect(Box({input.mainCenterX,cy},size,size),Box({x,y},size,size));
+                    const auto tile=CompactFlightBounds(side,e.landed?e.dock.position:0,pending?&e:model.Front());
                     if(!StatusIndicatorRectContains(base,tile))extra=UnionStatusIndicatorRect(extra,tile);
                 }
             }

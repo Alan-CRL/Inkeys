@@ -302,3 +302,13 @@ else RetainDamageForRetry();
 - 对账：逐控件 `HoverPressReconciler`（序号变化只重放最后一条进入/离开，按下位变化才 Press，复刻旧“按身份合并、每身份最后一条”队列）；列表+目标 `HoverTargetReconciler<Key>`（`Prepare/Commit` 保持站点原有循环内顺序，`Hoverable` 门控，`ReconcilePress` 含序号重载）。取色器内部悬停按部位各一个 `HoverPressRequest`（色调、关闭；切换部位时旧部位 `Leave(Fade)`、新部位 `Enter`），渲染侧每部位一个 `HoverPressReconciler`，经过另一个按钮再返回时两部位各自重放最后一条。视觉翻译只在 `:Button` 的 `ApplyHoverLeave`/`ButtonHoverOps`/`PartsHoverOps`。
 - 合同：同一宿主的所有请求写入与渲染侧读取共用一把锁，渲染一次读出全部快照后再施加，保证读到的是请求写入序列的前缀（与旧 drain 同语义；面板自有的按下字段如色块 `pressed` 不在请求通道内，与悬停请求的先后沿用原写入顺序，同旧闭包一样可能单帧交错）；对账在帧首、一切早退之前；每帧只读一次取色器内部请求（`ReconcileHover` 后同帧 `Advance` 不再对账）。
 - 判定（检索即缺陷）：产品层出现 `appliedHover_`、交互线程调用 `Start/StopButtonHoverVisual` 或直接写视觉阶段（如笔型菜单关闭改为写阶段清理请求、帧首施加）、闭包式视觉投递（`QueueInteractionVisualFeedback` 已删除）。组件页预览的悬停/按压已由任务 12-06 F 迁入同一对账（输入只写请求，推进开头施加）。
+
+## 8. 主栏受理几何与动画预约
+
+- **适用范围**  桌面折叠点击、紧凑指示器、白板撤回浮窗让位。
+- **接口**  `BarRecallAttributePanel::Advance` 分别发布 MotionBounds 和 CapacityBounds，`BarUISetClass::BindInputFrame` 绑定外部已受理命中。桌面由 `CalculateDirtyAndDrawPresent` 决定位图与窗口。
+- **约束**  让位时合并移动按钮中心与退出进度的极值。白板交互侧按相同布局代次的受理快照同步两个历史键的显隐，同一快照重复绑定也须同步。命令仍核对当前页和历史可用性。桌面 Down 需要新建拖动表面时可一并预约展开位图，确认展开并吸收尾输入后才切换普通窗口预测。
+- **异常**  提交拒收不更新成功几何。重试延续原动画段的增长统计。迟到抬起、取消、历史耗尽均不能发命令。溢出按真实边界安全扩容并排查预测。
+- **判定**  允许新目标首帧扩容和休眠末帧收紧。固定段后续增长、用历史容量扩张命中或为未知指示项常驻最大窗口均应排查。
+- **回归**  `--ui3-host-offscreen-test` 检查让位四边和热重开，`--ui3-input-worker-test` 检查同快照重绑，`--draw3-whiteboard-window-test` 核对图标、文字和历史修订，`--ui3-bottom-dock-transition-test` 从 Down 前统计重建，`--ui3-idle-capacity-test` 与全绘逐像素对照。
+- **易错示例**  折叠按钮放在屏幕中心只能作为对照。展开居中正例应同帧出现 widthChanged、rootMoved、partialRoot，且实际提交面积小于窗口。

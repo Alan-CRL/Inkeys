@@ -4731,6 +4731,161 @@ namespace Inkeys::UI::Bar
 			}
 		}
 
+		void CheckHostedRecallYield(Report& report)
+		{
+			using namespace Inkeys::Drawing::Draw3::Bridge;
+			struct RestoreAnimation
+			{
+				bool enabled = UiAnimationEnabled;
+				double rate = UiAnimationSpeedRate;
+				~RestoreAnimation() { UiAnimationEnabled = enabled; UiAnimationSpeedRate = rate; }
+			} restore;
+			UiAnimationEnabled = true;
+			UiAnimationSpeedRate = 1;
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			const auto interval = std::chrono::milliseconds(16);
+			FrameTarget target(FrameTargetKind::PlainBitmap);
+			for (const double zoom : {1.25, 1.5})
+			{
+				// 第二组压低工作区，强制展开态贴上边；两组均按白板真实贴底位置测量。
+				const RECT client{0, 0, 1920, zoom == 1.25 ? 1080L : 240L};
+				EnvironmentSceneChannel scenes;
+				EnvironmentSceneFacts facts;
+				facts.workspace = Workspace::Whiteboard;
+				facts.hasContent = facts.canUndo = true;
+				scenes.Publish(facts);
+				auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
+				BarSceneFactsTestAccess::Bind(*owner, scenes);
+				owner->barStyle.appliedSizeMode = static_cast<int>(BarSizeMode::Large);
+				owner->barStyle.requestedSizeMode = static_cast<int>(BarSizeMode::Large);
+				owner->barButtonSet.PresetInitialization();
+				owner->barButtonSet.RegisterBuiltInComponents();
+				owner->barButtonSet.Load();
+				owner->barState.fold = false;
+				owner->barState.widgetPosition.mainBar = true;
+				auto time = std::chrono::steady_clock::now();
+				RECT tile{};
+				SIZE capacity{};
+				const auto run = [&](std::string phase, bool opening, int count, bool interrupt = false)
+				{
+					const std::string name = "bar.hosted.recall." + std::to_string(std::lround(zoom * 100)) + "." + phase;
+					const bool init = phase == "init";
+					if (opening)
+					{
+						// 从两笔中撤回一笔后的受理结果进入真实布局，避免向产品画布发送命令。
+						owner->recallChrome = ApplyRecallChromeCommandResult(owner->recallChrome, false,
+							{facts.canUndo, facts.canRedo}, true);
+						facts.canRedo = true;
+						scenes.Publish(facts);
+						owner->barState.recallAttribute = true;
+					}
+					else if (!init)
+					{
+						// 与交互线程收到有效翻页菜单序号后的让位顺序一致。
+						owner->YieldRecallToPanel();
+						owner->CollapseAuxiliaryPanels(true);
+					}
+					owner->PublishExternalRenderSnapshot();
+					RECT first{};
+					SIZE firstNeed{};
+					int moving = 0, growth = 0;
+					bool settled = false, popup = false;
+					for (int i = 0; i < count; ++i)
+					{
+						HostedBarFrame hosted;
+						hosted.stableTile = true;
+						hosted.previousTile = tile;
+						hosted.dpiScale = hosted.uiScale = zoom;
+						hosted.settleAnimations = init;
+						time += interval;
+						Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
+						if (owner->RenderExternalFrame(context,client,interval,&hosted) != Pipeline::FrameResult::Continue)
+						{
+							report.Check(false, name + ".prepare");
+							return false;
+						}
+						const auto hits = owner->PendingExternalFrameHits();
+						popup = hits && hits->recall.has_value();
+						const auto layout = ResolveWhiteboardControlsLayout({client.right, client.bottom},
+							{hosted.body.right-hosted.body.left, hosted.body.bottom-hosted.body.top}, hosted.sizeMode, zoom, zoom);
+						hosted.translation = {layout.mainBar.left-hosted.body.left, layout.mainBar.top-hosted.body.top};
+						OffsetRect(&hosted.bounds, hosted.translation.x, hosted.translation.y);
+						const RECT draw = hosted.bounds;
+						const LONG w = draw.right-draw.left, h = draw.bottom-draw.top;
+						const SIZE need{(std::max)(w, hosted.reserve.right-hosted.reserve.left),
+							(std::max)(h, hosted.reserve.bottom-hosted.reserve.top)};
+						const bool final = hosted.finalFrame && !hosted.animating;
+						if (!i) { first = draw; firstNeed = need; }
+						// 同时检查首帧需求和实际高水位。即使热重开没有分配，也不能掩盖迟到的预约。
+						const bool grows = need.cx > capacity.cx || need.cy > capacity.cy;
+						if (grows) ++growth;
+						if (hosted.animating) ++moving;
+						RECT overlap{};
+						const bool covered = IntersectRect(&overlap, &draw, &hosted.content)
+							&& EqualRect(&overlap, &hosted.content);
+						if (!covered || (final ? !EqualRect(&draw, &hosted.content) : !EqualRect(&draw, &first))
+							|| need.cx > firstNeed.cx || need.cy > firstNeed.cy || (i && grows))
+						{
+							report.Check(false, name + ".bounds", std::format(
+								"frame={} first=({},{},{},{}) need={}x{} draw=({},{},{},{}) need={}x{} covered={} final={}",
+								i,first.left,first.top,first.right,first.bottom,firstNeed.cx,firstNeed.cy,
+								draw.left,draw.top,draw.right,draw.bottom,need.cx,need.cy,covered,final));
+							owner->CompleteExternalFrame(E_FAIL,false,false);
+							return false;
+						}
+						if (phase == "warm-yield" && i == 2)
+						{
+							// 放弃一次候选，下一帧仍从上次受理的绘制块出发。
+							const auto retry = owner->CompleteExternalFrame(E_FAIL,false,false);
+							report.Check(retry == Pipeline::FrameResult::Retry, name + ".retry");
+							continue;
+						}
+						HRESULT hr = target.Ensure(epoch,w,h);
+						if (SUCCEEDED(hr))
+						{
+							auto* dc = target.DeviceContext();
+							dc->BeginDraw();
+							dc->Clear(D2D1::ColorF(0,0.f));
+							hr = hosted.paint(dc,epoch.generation);
+							const HRESULT end = dc->EndDraw();
+							if (SUCCEEDED(hr)) hr = end;
+						}
+						owner->CompleteExternalFrame(hr,false);
+						if (FAILED(hr)) { report.Check(false, name + ".paint"); return false; }
+						owner->AcceptExternalHits(hits, hosted.translation, {}, zoom);
+						tile = draw;
+						capacity.cx = (std::max)(capacity.cx, need.cx);
+						capacity.cy = (std::max)(capacity.cy, need.cy);
+						if (final)
+						{
+							// 必须真的切到重做在上、撤回在下的双键布局，普通关闭不能代替让位。
+							if (!init && !opening && hits)
+							{
+								const auto& buttons = hits->buttonById;
+								const auto undo = buttons.find(std::string(BarButtonId::Recall));
+								const auto redo = buttons.find(std::string(BarButtonId::Redo));
+								report.Check(undo != buttons.end() && redo != buttons.end() && undo->second.visible
+									&& redo->second.visible && redo->second.boundsDip.bottom < undo->second.boundsDip.top,
+									name + ".split");
+							}
+							settled = hits != nullptr;
+							break;
+						}
+					}
+					const auto stats = std::format("moving={} growth={} first={}x{} last={}x{} settled={} popup={}",
+						moving,growth,firstNeed.cx,firstNeed.cy,tile.right-tile.left,tile.bottom-tile.top,settled,popup);
+					report.text << name << ' ' << stats << '\n';
+					const bool ok = (init || moving > 1) && settled != interrupt && popup == (opening || interrupt)
+						&& (phase != "warm-yield" || growth == 0);
+					report.Check(ok, name, stats);
+					return ok;
+				};
+				if (!run("init",false,1) || !run("open",true,60) || !run("yield",false,60)
+					|| !run("reopen",true,60) || !run("interrupt",false,7,true)
+					|| !run("reverse",true,60) || !run("warm-yield",false,60)) return;
+			}
+		}
+
 		void CheckHostedMoreCapacity(Report& report)
 		{
 			struct RestoreAnimation
@@ -6719,6 +6874,7 @@ namespace Inkeys::UI::Bar
 					CheckExternalFrames(report);
 					CheckHostedFrameHandoff(report);
 					CheckHostedMoreCapacity(report);
+					CheckHostedRecallYield(report);
 					CheckHostedDrawCapacity(report);
 					CheckHostedPartialDamage(report);
 					CheckHostedRepublish(report);

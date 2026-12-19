@@ -114,6 +114,49 @@ namespace Inkeys::UI::Bar
 {
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 	void SetStatusIndicatorTestTime(const std::chrono::steady_clock::time_point* time) { indicatorTestTime = time; }
+	// 离屏复用生产队列与模型，只跳过鼠标命中，避免跨帧猜测扇形坐标。
+	// 用同一几何精确推进到选中 10% 和 100%，比较收回首帧的预约面积。
+	bool CheckEarlyStatusIndicatorClose()
+	{
+		const auto area=[](double selection)
+		{
+			StatusIndicatorModel model;
+			StatusIndicatorSpec item;
+			for(std::uint64_t key:{1ULL,2ULL})
+			{
+				item.key=key;
+				model.Publish(item,0);
+				model.SetTextWidth(key,120);
+				model.ClickExpanded(key,0);
+				model.Advance(0,1,1,false);
+			}
+			model.ClickDocked(2,0);
+			model.Advance(0,1,1,false);
+			model.ClickDocked(2,0);
+			const double dt=selection*StatusIndicatorStyle::Select;
+			model.Advance(dt,dt,1,true);
+			if(!model.FanOpen()||model.Selected()!=2||std::abs(model.Find(2)->select-selection)>1e-6)return 0.0;
+			model.ClickOutside(dt);
+			StatusIndicatorLayoutInput input;
+			input.compact=true;input.mainWidth=input.mainHeight=input.compactBaseWidth;
+			const auto bounds=ResolveStatusIndicatorMotionBounds(model,input,false);
+			return bounds.Width()*bounds.Height();
+		};
+		const double early=area(.1),full=area(1);
+		return early>0&&early<full;
+	}
+	void QueueStatusIndicatorTestAction(std::uint64_t key)
+	{
+		Command c;c.kind=key?CommandKind::Click:CommandKind::Outside;
+		c.role=StatusIndicatorRole::Dock;c.key=key;Queue(std::move(c));
+	}
+	thread_local std::uint64_t indicatorTestFront=0,indicatorTestSelection=0;
+	thread_local std::size_t indicatorTestDocked=0;
+	thread_local bool indicatorTestFan=false;
+	void ReadStatusIndicatorTestState(std::uint64_t& front,std::uint64_t& selected,std::size_t& docked,bool& fan)
+	{
+		front=indicatorTestFront;selected=indicatorTestSelection;docked=indicatorTestDocked;fan=indicatorTestFan;
+	}
 #endif
 	void PublishStatusIndicator(const StatusIndicatorSpec& spec) { Command c;c.spec=spec;Queue(std::move(c)); }
 	void RetireStatusIndicator(std::uint64_t key) { Command c;c.kind=CommandKind::Retire;c.key=key;Queue(std::move(c)); }
@@ -200,6 +243,14 @@ bool BarStatusIndicatorPanel::Advance(BarUISetClass& owner,double dt,double spee
 	std::erase_if(simulated_,[&](const auto& p){return !model_.Find(p.first);});
 	changed_|=model_.SetDrawingActive(drawing);
 	changed_|=model_.Advance(now,dt,speed,UiAnimationEnabled);
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	if(indicatorTestTime)
+	{
+		const auto* front=model_.Front();
+		indicatorTestFront=front?front->spec.key:0;indicatorTestSelection=model_.Selected();
+		indicatorTestDocked=model_.DockedCount();indicatorTestFan=model_.FanOpen();
+	}
+#endif
 	// 倒转跟随主栏所在半屏；拖动中锁存，松手后锚点以弹簧换边。
 	if(!dragLocked)belowTarget_=static_cast<bool>(owner.barState.widgetPosition.primaryBar);
 	if(!orientationInitialized_){orientation_.Snap(belowTarget_?1.0:0.0);orientationInitialized_=true;changed_=true;}
@@ -255,15 +306,7 @@ void BarStatusIndicatorPanel::Layout(StatusIndicatorLayoutInput input,double zoo
 		||!sameRect(input_.baseBounds,input.baseBounds)||!sameRect(input_.work,input.work);
 	input_=input;zoom_=zoom;layout_=ResolveStatusIndicatorLayout(model_,input);
 	const bool switchingSide=orientation_.position!=(belowTarget_?1.0:0.0)||orientation_.velocity!=0;
-	auto motion=ResolveStatusIndicatorMotionBounds(model_,input_,switchingSide);
-	if(input_.compact && !motion.Empty() && input_.mainWidth!=input_.compactBaseWidth)
-	{
-		// 飞行时文字同步收回，超椭圆上的停靠点随之升高，首帧同时覆盖收窄后的终点。
-		auto rest=input_;
-		rest.mainWidth=input_.compactBaseWidth;
-		rest.mainCenterX=input_.compactBaseCenterX;
-		motion=UnionStatusIndicatorRect(motion,ResolveStatusIndicatorMotionBounds(model_,rest,switchingSide));
-	}
+	const auto motion=ResolveStatusIndicatorMotionBounds(model_,input_,switchingSide);
 	motionBounds_=BoundsPixels(motion,zoom_,GlowOutsetDip()*zoom_);
 }
 RECT BarStatusIndicatorPanel::Bounds() const

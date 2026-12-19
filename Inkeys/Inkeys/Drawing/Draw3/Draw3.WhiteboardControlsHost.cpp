@@ -15,6 +15,7 @@
 #include <limits>
 #include <optional>
 #include "../../Input/UiPointerInput.h"
+#include "../../Input/UiPointerDiagnostics.h"
 #include <tuple>
 #include <utility>
 
@@ -296,20 +297,35 @@ namespace Inkeys::Drawing::Draw3
 		}
 		bool TryReserve(const RoutedContactEvent& event) override
 		{
-			if (event.source == InputDeviceType::MouseRight || presses[event.claim-1]) return false;
+			namespace Diag = Inkeys::Input::UiPointer::Diagnostics;
 			bool barAuxiliary = false;
+			auto hit = Bar::BarHit::None;
+			const auto trace = [&](const char* reason) {
+				if (!Diag::Enabled()) return;
+				const auto down = BarEvent(event, Inkeys::Input::UiPointer::Kind::Down);
+				const auto clientPoint = Pixel(event.client);
+				Diag::Log("bar", nullptr, "whiteboard_reserve", reason, WM_LBUTTONDOWN, &down.sample,
+					"ticket=%llu claim=%llu hit=%llu layer=%llu client=%ld,%ld layout=%ld,%ld kind=%d auxiliary=%d menu=%d request=%llu undo=%d redo=%d",
+					static_cast<unsigned long long>(event.ticket), static_cast<unsigned long long>(event.claim),
+					static_cast<unsigned long long>(accepted), static_cast<unsigned long long>(acceptedLayer),
+					clientPoint.x, clientPoint.y, down.layoutPoint.x, down.layoutPoint.y, static_cast<int>(hit),
+					barAuxiliary, acceptedMenu, static_cast<unsigned long long>(menuRequest), canUndo, canRedo);
+			};
+			if (event.source == InputDeviceType::MouseRight) { trace("right_button"); return false; }
+			if (presses[event.claim-1]) { trace("already_pressed"); return false; }
 			if (event.claim == 1)
 			{
-				if (!input) return false;
+				if (!input) { trace("no_input"); return false; }
 				// 按下时锁存归属，收起时不能用动画移动后的命中反推。
-				const auto hit = owner->HitTestInstance(Pixel(event.client), &barAuxiliary);
+				hit = owner->HitTestInstance(Pixel(event.client), &barAuxiliary);
 				barAuxiliary |= hit == Bar::BarHit::Panel;
-				if (barAuxiliary && menuRequest && !MenuSuperseded()) return false;
+				if (barAuxiliary && menuRequest && !MenuSuperseded()) { trace("page_owns_menu"); return false; }
 				const bool reserved = input->Deliver(BarEvent(event,Inkeys::Input::UiPointer::Kind::Down));
 				// 只观察真实的 Down 和终态预留结果；右键、已有按压和移动包不参与。
 				if (!retiringInput) ObserveRouteFault(mailboxLog, !reserved, "mailbox-reservation");
-				if (!reserved) return false;
+				if (!reserved) { trace("mailbox_rejected"); return false; }
 			}
+			trace(event.claim == 1 ? "bar_queued" : "page_reserved");
 			presses[event.claim-1] = Press{event,acceptedPageGeneration,acceptedPage,barAuxiliary};
 			return true;
 		}

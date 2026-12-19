@@ -11,6 +11,7 @@
 // 历史遗留问题
 #include "../../../IdtState.h"
 #include "../../Drawing/Draw3/Draw3.Product.h"
+#include "../../Drawing/Draw3/Draw3.HapticDiagnostics.h"
 #include "../../Drawing/Draw3/Draw3.PresentationState.h"
 
 #include "../../../IdtConfiguration.h"
@@ -1962,21 +1963,34 @@ namespace
 		using namespace Inkeys::UI::Bar;
 		RecallHistoryAvailability clickAvailability;
 		bool commandEnabled = false;
+		bool stalePopup = false;
+		const auto trace = [&](const char* reason, int result = -1) {
+			namespace Diag = Inkeys::Drawing::Draw3::HapticDiagnostics;
+			if (Diag::Enabled() && owner.policy.TrimForWhiteboard())
+				Diag::Log("whiteboard_history", "tid=%lu redo=%d popup=%d canUndo=%d canRedo=%d reason=%s result=%d",
+					GetCurrentThreadId(), redo, popupCommand, clickAvailability.canUndo, clickAvailability.canRedo, reason, result);
+		};
 		{
 			std::scoped_lock lock(owner.recallChromeMutex);
 			RefreshRecallAvailabilityLocked(owner);
 			clickAvailability = owner.recallChrome.availability;
 			const auto view = ResolveRecallChrome(owner.recallChrome, IsCompactSelectionBar(owner), IsCompactSizeBar(owner));
-			if (popupCommand && (!view.popupOpen || view.popupShowsRedo != redo)) return false;
+			stalePopup = popupCommand && (!view.popupOpen || view.popupShowsRedo != redo);
 			commandEnabled = RecallChromeCommandEnabled(clickAvailability, redo);
-			if (!commandEnabled) ApplyRecallCommandResultLocked(owner, redo, clickAvailability, false);
+			if (!stalePopup && !commandEnabled) ApplyRecallCommandResultLocked(owner, redo, clickAvailability, false);
 		}
-		if (!commandEnabled) { owner.UpdateRendering(false); return false; }
+		if (stalePopup) { trace("stale_popup"); return false; }
+		if (!commandEnabled) { trace("disabled"); owner.UpdateRendering(false); return false; }
 		// 撤回/重做会改变同页修订，连续点击只要求仍是原页。
-		if (!owner.CanExecuteInputAction(redo ? "redo" : "undo", Inkeys::Drawing::Draw3::Bridge::SceneActionScope::Page)) return false;
+		if (!owner.CanExecuteInputAction(redo ? "redo" : "undo", Inkeys::Drawing::Draw3::Bridge::SceneActionScope::Page))
+		{
+			trace("action_rejected");
+			return false;
+		}
 		const auto result = Inkeys::Drawing::Draw3::PublishProductCommand(redo
 			? Inkeys::Drawing::Draw3::Bridge::CommandType::Redo
 			: Inkeys::Drawing::Draw3::Bridge::CommandType::Undo);
+		trace(result == Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted ? "accepted" : "rejected", static_cast<int>(result));
 		if (result != Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted)
 		{
 			{
@@ -2477,6 +2491,19 @@ void BarUISetClass::BindInputFrame(const Inkeys::UI::Bar::BarExternalInputFrame&
 	{
 		std::scoped_lock lock(presentedButtonHitsMutex_, geometryAttribute.presentationMutex_,
 			eraserAttribute.presentationMutex_, recallAttribute.presentationMutex_, constructionPrompt.mutex_);
+		// 翻页让位和历史到期只发布快照，交互树的 StateUpdate 还可能在两次输入之间重写 hide。
+		// 两个历史按钮均为固定单例，即使复用同一帧，按下、抬起也须按已受理的显隐判定。
+		if (hits && hits->layoutGeneration == barButtonSet.LayoutGeneration())
+		{
+			for (const auto preset : {BarButtonPresetEnum::Recall, BarButtonPresetEnum::Redo})
+			{
+				auto* button = barButtonSet.preset[static_cast<int>(preset)];
+				if (!button) continue;
+				const auto it = hits->buttonById.find(button->id);
+				if (it != hits->buttonById.end() && button->hide.load() == it->second.visible)
+					button->hide = !it->second.visible;
+			}
+		}
 		if (workerInputFrame_.hits == hits) return;
 		workerInputFrame_ = frame;
 		barStyle.zoom = hits->zoom;
