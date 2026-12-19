@@ -1270,3 +1270,29 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 218: Draw3 远控急弯向心尖角修复与验收
+<!-- trellis-session: v=2 fp=681a0bd1ebaeadfc -->
+
+**Date**: 2026-12-19
+**Task**: Draw3 远控急弯向心尖角修复与验收
+**Branch**: `bugfix/draw`
+
+### Summary
+
+普通笔和硬笔在短报点缺口后撤回临时停笔尾迹，避免弯道留下向心尖角。用户远控实测确认问题已解决，任务已归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c40bc548` | fix(draw3): 撤回误判停笔的临时尾迹，避免低频报点时弯道出现向心尖角 |
+
+### Testing
+
+- [OK] ARM64 Debug 和 Release 构建通过，两个配置的笔迹自检均通过 768,103 条断言。用户远控实测通过。
+
+### Status
+
+[OK] **Completed**
