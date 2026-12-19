@@ -2050,7 +2050,7 @@ namespace
 		struct Frame
 		{
 			int selected = -1;
-			bool active = false, all = false, escaped = false;
+			bool active = false, focusedLine = false, all = false, escaped = false;
 			ImRect field;
 			ImGuiWindow* popup = nullptr;
 		};
@@ -2060,10 +2060,12 @@ namespace
 		char original[32]{};
 		const char* choices[]{ "Alpha", "Beta" };
 		const ImVec2 outside{ -100, -100 };
+		Design::NavigationState navigation;
 		auto draw = [&](ImVec2 mouse = ImVec2(-100, -100), bool down = false, bool focus = false) {
 			io.AddMousePosEvent(mouse.x, mouse.y);
 			io.AddMouseButtonEvent(0, down);
 			ImGui::NewFrame();
+			Design::BeginDragScrolling(navigation);
 			ImGui::SetNextWindowPos({ 0, 0 });
 			ImGui::SetNextWindowSize(io.DisplaySize);
 			ImGui::Begin("##autosuggest-probe", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
@@ -2077,6 +2079,9 @@ namespace
 				frame.selected = ImFluent::SearchBox("##search", query, "Search", "No match", focus, collect, &sample);
 			frame.field = { ImGui::GetItemRectMin(), ImGui::GetItemRectMax() };
 			frame.active = ImGui::IsItemActive();
+			const auto accentLine = ImFluent::GetColorU32(ImFluentCol_ElevationTextControlFocusedBottom);
+			for (const auto& vertex : ImGui::GetWindowDrawList()->VtxBuffer)
+				if (vertex.col == accentLine && Near(vertex.pos.y, frame.field.Max.y, 1)) frame.focusedLine = true;
 			if (auto* state = ImGui::GetInputTextState(ImGui::GetItemID()); state && frame.active)
 				frame.all = state->HasSelection() && std::abs(state->GetSelectionEnd() - state->GetSelectionStart()) == state->TextLen;
 			frame.escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
@@ -2121,6 +2126,7 @@ namespace
 			}
 			ImFluent::PopFont();
 			ImGui::End();
+			Design::ApplyDragScrolling(navigation);
 			ImGui::Render();
 			return frame;
 		};
@@ -2235,12 +2241,30 @@ namespace
 		frame = draw();
 		if (frame.popup && frame.popup->ScrollbarY)
 		{
-			click(ImGui::GetWindowScrollbarRect(frame.popup, ImGuiAxis_Y).GetCenter());
+			// 检查实际绘制的焦点线，覆盖按下、拖动、松手和惯性滚动。
+			io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+			auto point = frame.popup->Rect().GetCenter();
+			draw(point);
+			checks.Expect(draw(point, true).focusedLine, "pressing a suggestion keeps the search underline");
+			for (int step = 0; step < 4; ++step)
+			{
+				point.y -= 15 * scale;
+				frame = draw(point, true);
+				checks.Expect(frame.focusedLine && frame.popup && frame.popup->Scroll.y > 0, "touch drag scrolls results with search focus visible");
+			}
+			frame = draw(point);
+			const float released = frame.popup ? frame.popup->Scroll.y : 0;
+			checks.Expect(frame.focusedLine && frame.selected == -1 && released > 0, "release keeps search focus without selecting a row");
+			frame = draw();
+			checks.Expect(frame.active && frame.focusedLine && frame.popup && frame.popup->Scroll.y > released,
+				"search resumes editing while results coast");
+			io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+			if (frame.popup) click(ImGui::GetWindowScrollbarRect(frame.popup, ImGuiAxis_Y).GetCenter());
 			frame = draw();
 			checks.Expect(frame.popup && frame.active && frame.selected == -1, "scrollbar release restores search focus");
 		}
 		frame = click({ 650 * scale, 150 * scale });
-		checks.Expect(!frame.active && !frame.popup && query == "A字", "click elsewhere closes results without losing text");
+		checks.Expect(!frame.active && !frame.focusedLine && !frame.popup && query == "A字", "click elsewhere closes results without losing text");
 		io.DisplaySize.x = 300 * scale;
 		width = 150;
 		frame = draw(outside, false, true);

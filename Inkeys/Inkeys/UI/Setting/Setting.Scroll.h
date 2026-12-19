@@ -85,6 +85,8 @@ namespace Inkeys::UI::Setting::Scroll
 	[[nodiscard]] ImGuiID WindowStateId(ImGuiWindow* window, const char* label);
 	// 宿主 Begin 前：投递本帧已抓取的拖动位置，或在原生目标已存在时标记下一帧重基准。
 	void ConsumePendingScroll(ImGuiWindow* window);
+	// 将当前内容项登记为可转为触摸/笔拖动滚动的项，供非设置控件宿主复用同一协议。
+	void RegisterContentDrag(ImGuiWindow* window, ImGuiID item);
 	// 回到顶部：清除拖动键并停止该宿主的惯性。
 	void ResetWindow(ImGuiWindow* window);
 
