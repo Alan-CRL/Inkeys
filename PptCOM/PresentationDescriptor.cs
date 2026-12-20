@@ -329,6 +329,7 @@ namespace PptCOM
             }
             catch (Exception exception)
             {
+                if (PptCOMServer.IsDisconnectedComObject(exception)) throw;
                 if (IsBusy(exception) || exception is ArgumentOutOfRangeException) throw;
                 return string.Empty;
             }
@@ -342,6 +343,7 @@ namespace PptCOM
             }
             catch (Exception exception)
             {
+                if (PptCOMServer.IsDisconnectedComObject(exception)) throw;
                 if (IsBusy(exception)) throw;
                 return 0;
             }
@@ -362,7 +364,7 @@ namespace PptCOM
         private sealed class CurrentShowValue
         {
             public bool EndScreen;
-            public bool StateUnknown;
+            public bool Done;
             public bool HasCurrentSlideId;
             public int CurrentSlideId;
             public string FailureStatus;
@@ -377,24 +379,38 @@ namespace PptCOM
             try
             {
                 view = accessor.GetProperty(slideShowWindow, "View");
+                int? state = null;
                 if (inspectState)
                 {
                     try
                     {
-                        int state = GetInt32(view, "State");
-                        result.EndScreen = state == 5; // ppSlideShowDone；黑屏/白屏仍是本页，不算结束。
-                        result.StateUnknown = state < 1 || state > 5;
+                        state = PptCOMServer.ParseShowState(GetScalar(view, "State"));
+                        result.Done = result.EndScreen = state == 5;
                     }
                     catch (Exception exception)
                     {
-                        // State 是可选属性。缺失时仍可用自洽 Slide 证明有效页；任何失败都不推断结束。
-                        if (IsBusy(exception)) throw;
+                        // 仅缺少 State 成员时可继续读页。属性执行失败不能降为缺成员。
+                        if (!PptCOMServer.IsMissingComMember(exception)) throw;
                     }
                 }
                 if (!result.EndScreen)
                 {
-                    currentSlide = accessor.GetProperty(view, "Slide");
+                    try { currentSlide = accessor.GetProperty(view, "Slide"); }
+                    catch (COMException error)
+                    {
+                        if (!inspectState || !PptCOMServer.IsUnavailableShowSlide(error, state)) throw;
+                        result.EndScreen = true;
+                        descriptor.currentPage = 0;
+                        return result;
+                    }
                     descriptor.currentPage = GetInt32(currentSlide, "SlideIndex");
+                    // 原始页 -1 在描述符里用 0 表示，结束页没有当前 SlideID，仍须全量校验真实页。
+                    if (inspectState && descriptor.currentPage == -1)
+                    {
+                        result.EndScreen = true;
+                        descriptor.currentPage = 0;
+                        return result;
+                    }
                     try
                     {
                         result.CurrentSlideId = GetInt32(currentSlide, "SlideID");
@@ -402,13 +418,14 @@ namespace PptCOM
                     }
                     catch (Exception exception)
                     {
-                        if (IsBusy(exception)) throw;
+                        if (IsBusy(exception) || PptCOMServer.IsDisconnectedComObject(exception)) throw;
                         result.HasCurrentSlideId = false;
                     }
                 }
             }
             catch (Exception exception)
             {
+                if (PptCOMServer.IsDisconnectedComObject(exception)) throw;
                 result.FailureStatus = IsBusy(exception) ? "TransientBusy" : "Unavailable";
             }
             finally
@@ -427,6 +444,9 @@ namespace PptCOM
             pageStatus = "Unknown";
             requiresFullTopology = false;
             PresentationDescriptorValue descriptor = stableTopology.Clone();
+            // 重读中途忙碌时只保留本次已读出的真实页码，用于识别与 owner 的冲突。
+            descriptor.currentPage = 0;
+            bool metadataFailed = false;
             try
             {
                 // COM identity 不随另存/首次保存改变；每次复用前读取新鲜标量，不枚举全文稿。
@@ -435,12 +455,14 @@ namespace PptCOM
             }
             catch (Exception exception)
             {
+                if (PptCOMServer.IsDisconnectedComObject(exception)) throw;
                 // 身份读取失败时不发布 clone 中的旧路径，busy 仍沿既有独立期限重试。
-                return PresentationDescriptorValue.CreateStatus(
+                metadataFailed = true;
+                descriptor = PresentationDescriptorValue.CreateStatus(
                     IsBusy(exception) ? "TransientBusy" : "Unavailable", stableTopology.bindingRevision);
             }
-            if (!string.Equals(descriptor.fullName, stableTopology.fullName, StringComparison.Ordinal) ||
-                !string.Equals(descriptor.presentationName, stableTopology.presentationName, StringComparison.Ordinal))
+            if (!metadataFailed && (!string.Equals(descriptor.fullName, stableTopology.fullName, StringComparison.Ordinal) ||
+                !string.Equals(descriptor.presentationName, stableTopology.presentationName, StringComparison.Ordinal)))
             {
                 requiresFullTopology = true;
                 return PresentationDescriptorValue.CreateStatus("Unavailable", stableTopology.bindingRevision);
@@ -448,15 +470,9 @@ namespace PptCOM
             CurrentShowValue current = ReadCurrentShow(slideShowWindow, descriptor, true);
             if (current.FailureStatus != null)
             {
-                if (current.FailureStatus == "TransientBusy")
-                {
-                    descriptor.status = "TransientBusy";
-                    descriptor.currentSlideId = null;
-                    descriptor.slideIds = new int[0];
-                    return descriptor;
-                }
-                requiresFullTopology = true;
-                return descriptor;
+                var failed = PresentationDescriptorValue.CreateStatus(current.FailureStatus, stableTopology.bindingRevision);
+                if (descriptor.currentPage > 0) failed.currentPage = descriptor.currentPage;
+                return failed;
             }
 
             object slides = null;
@@ -467,21 +483,27 @@ namespace PptCOM
             }
             catch (Exception exception)
             {
-                if (IsBusy(exception))
-                {
-                    descriptor.status = "TransientBusy";
-                    descriptor.currentSlideId = null;
-                    descriptor.slideIds = new int[0];
-                    return descriptor;
-                }
-                requiresFullTopology = true;
-                return descriptor;
+                if (PptCOMServer.IsDisconnectedComObject(exception)) throw;
+                if (current.Done) pageStatus = "EndScreen";
+                var failed = PresentationDescriptorValue.CreateStatus(
+                    IsBusy(exception) ? "TransientBusy" : "Unavailable", stableTopology.bindingRevision);
+                if (descriptor.currentPage > 0) failed.currentPage = descriptor.currentPage;
+                return failed;
             }
             finally
             {
                 accessor.Release(slides);
             }
 
+            if (current.Done || (current.EndScreen && descriptor.totalPage > 0 && descriptor.totalPage <= MaximumSlides))
+                pageStatus = "EndScreen";
+            if (metadataFailed)
+            {
+                if (descriptor.totalPage <= 0 || descriptor.totalPage > MaximumSlides ||
+                    descriptor.currentPage < 0 || descriptor.currentPage > descriptor.totalPage)
+                    return PresentationDescriptorValue.CreateStatus(descriptor.status, stableTopology.bindingRevision);
+                return descriptor;
+            }
             // 当前身份、页数或结束状态有一项不能由完整缓存证明，就必须回到完整校验。
             if (current.EndScreen || descriptor.totalPage != stableTopology.totalPage ||
                 descriptor.totalPage <= 0 || descriptor.totalPage > MaximumSlides ||
@@ -498,7 +520,7 @@ namespace PptCOM
 
             descriptor.currentSlideId = current.CurrentSlideId;
             descriptor.status = "StableSlideIds";
-            pageStatus = current.StateUnknown ? "Unknown" : "Valid";
+            pageStatus = "Valid";
             return ValidateIdentity(descriptor, ref pageStatus);
         }
 
@@ -528,7 +550,7 @@ namespace PptCOM
                 descriptor.status = "Unavailable";
                 descriptor.currentSlideId = null;
                 descriptor.slideIds = new int[0];
-                pageStatus = "Unknown";
+                if (pageStatus != "EndScreen") pageStatus = "Unknown";
             }
             return descriptor;
         }
@@ -539,7 +561,7 @@ namespace PptCOM
         {
             pageStatus = "Unknown";
             bool endScreen = false;
-            bool stateUnknown = false;
+            bool metadataFailed = false;
             PresentationDescriptorValue descriptor =
                 PresentationDescriptorValue.CreateStatus("Unavailable", bindingRevision);
             if (application == null || presentation == null || slideShowWindow == null)
@@ -561,8 +583,12 @@ namespace PptCOM
             }
             catch (Exception exception)
             {
-                descriptor.status = IsBusy(exception) ? "TransientBusy" : "Unavailable";
-                return descriptor;
+                if (PptCOMServer.IsDisconnectedComObject(exception)) throw;
+                descriptor = PresentationDescriptorValue.CreateStatus(
+                    IsBusy(exception) ? "TransientBusy" : "Unavailable", bindingRevision);
+                if (!inspectState) return descriptor;
+                // 辅助信息故障不能吞掉本轮独立的页状态，也不能授予墨迹身份。
+                metadataFailed = true;
             }
 
             CurrentShowValue current = ReadCurrentShow(slideShowWindow, descriptor, inspectState);
@@ -572,7 +598,7 @@ namespace PptCOM
                 return descriptor;
             }
             endScreen = current.EndScreen;
-            stateUnknown = current.StateUnknown;
+            if (current.Done) pageStatus = "EndScreen";
             bool hasCurrentSlideId = current.HasCurrentSlideId;
             int currentSlideId = current.CurrentSlideId;
 
@@ -591,10 +617,11 @@ namespace PptCOM
                 if (endScreen)
                     pageStatus = "EndScreen";
 
+                if (metadataFailed) return descriptor;
                 if (!endScreen && !hasCurrentSlideId)
                 {
                     descriptor.status = "PageIndexFallback";
-                    pageStatus = stateUnknown ? "Unknown" : "Valid";
+                    pageStatus = "Valid";
                     return descriptor;
                 }
 
@@ -625,19 +652,20 @@ namespace PptCOM
                 descriptor.slideIds = slideIds;
                 descriptor.status = "StableSlideIds";
                 if (!endScreen)
-                    pageStatus = stateUnknown ? "Unknown" : "Valid";
+                    pageStatus = "Valid";
                 return descriptor;
             }
             catch (Exception exception)
             {
+                if (PptCOMServer.IsDisconnectedComObject(exception)) throw;
                 if (IsBusy(exception))
                 {
                     descriptor.status = "TransientBusy";
                     descriptor.currentSlideId = null;
                     descriptor.slideIds = new int[0];
-                    pageStatus = "Unknown";
                     return descriptor;
                 }
+                if (metadataFailed) return descriptor;
                 if (endScreen && descriptor.totalPage > 0 && descriptor.totalPage <= MaximumSlides)
                 {
                     // 已确认结束状态与同次总页数，但没有可信拓扑；仅保留基础结束页显示证据。
@@ -653,7 +681,7 @@ namespace PptCOM
                     descriptor.status = "PageIndexFallback";
                     descriptor.currentSlideId = null;
                     descriptor.slideIds = new int[0];
-                    pageStatus = stateUnknown ? "Unknown" : "Valid";
+                    pageStatus = "Valid";
                     return descriptor;
                 }
                 return PresentationDescriptorValue.CreateStatus(

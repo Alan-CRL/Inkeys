@@ -24,7 +24,10 @@ auto buildDwellJob = [&](RuntimeStroke& runtime, int64_t nowQpc) -> std::optiona
 	try
 	{
 		const std::optional<StoredInkStyle> style = StoredStyleForTool(runtime.tool, runtime.visualStyle);
-		if (!style || runtime.stroke.realPoints.size() < 2) return std::nullopt;
+		// 纠正可读取试算尾段，不提前提交到正式笔迹。
+		const auto& preview = runtime.stroke.settlingPreview;
+		const size_t pointCount = runtime.stroke.realPoints.size() + preview.points.size();
+		if (!style || pointCount < 2) return std::nullopt;
 		float holdX = 0.0f, holdY = 0.0f;
 		if (!runtime.dwell.HoldPoint(holdX, holdY)) return std::nullopt;
 		const float viewportX = runtime.viewport.x, viewportY = runtime.viewport.y;
@@ -32,9 +35,10 @@ auto buildDwellJob = [&](RuntimeStroke& runtime, int64_t nowQpc) -> std::optiona
 		record->pageGuid = runtime.ownerPageGuid;
 		record->sceneGeneration = acceptedStrokeSceneGeneration;
 		record->style = *style;
-		record->points.reserve(runtime.stroke.realPoints.size());
-		for (const InkPoint& point : runtime.stroke.realPoints)
-			record->points.push_back({ point.x + viewportX, point.y + viewportY, point.r * 2.0f });
+		record->points.reserve(pointCount);
+		for (const auto* points : { &runtime.stroke.realPoints, &runtime.stroke.settlingPreview.points })
+			for (const InkPoint& point : *points)
+				record->points.push_back({ point.x + viewportX, point.y + viewportY, point.r * 2.0f });
 		record->nominalWidth = runtime.stroke.widthEstimator.baseDiameter;
 		record->hasProvenance = true;
 		record->scale = CaptureShapeRecognitionScale(runtime.speedEraserDisplayScale, runtime.handle.record->DownSnapshot().source);
@@ -50,7 +54,7 @@ auto buildDwellJob = [&](RuntimeStroke& runtime, int64_t nowQpc) -> std::optiona
 		{
 			RecognitionMotionBlock& motion = record->motion;
 			motion.captured = true;
-			motion.truncated = motionStroke.motionCaptureTruncated;
+			motion.truncated = motionStroke.motionCaptureTruncated || preview.motionTruncated;
 			motion.qpcOrigin = runtime.qpcOrigin;
 			motion.qpcFrequency = qpcFrequency;
 			motion.viewportX = viewportX;
@@ -60,6 +64,14 @@ auto buildDwellJob = [&](RuntimeStroke& runtime, int64_t nowQpc) -> std::optiona
 				motion.modeled.push_back({ sample.x + viewportX, sample.y + viewportY,
 					sample.velocityX, sample.velocityY, sample.accelerationX, sample.accelerationY,
 					sample.modelTime, sample.timeOffset, static_cast<std::uint8_t>(sample.phase), sample.segment });
+			for (const auto& sample : preview.motion)
+			{
+				if (motion.modeled.size() >= kMotionCaptureLimit) { motion.truncated = true; break; }
+				motion.modeled.push_back({ sample.position.x + viewportX, sample.position.y + viewportY,
+					sample.velocity.x, sample.velocity.y, sample.acceleration.x, sample.acceleration.y,
+					sample.time.Value(), static_cast<float>(motionStroke.modelTimeOffset),
+					static_cast<std::uint8_t>(MotionCapturePhase::Settle), motionStroke.motionCaptureSegment });
+			}
 			motion.input.reserve(motionStroke.inputCapture.size());
 			for (const InputCaptureSample& sample : motionStroke.inputCapture)
 				motion.input.push_back({ sample.x + viewportX, sample.y + viewportY, sample.qpc,
@@ -164,6 +176,8 @@ auto applyDwellConversion = [&](RuntimeStroke& runtime, const RecognitionProposa
 	runtime.stroke.l1WriteRegion.Clear();
 	runtime.stroke.l1WriteRegionKnown = true;
 	runtime.stroke.predictedResults.clear();
+	ResolvePenSettlingPreview(runtime.stroke, { next.rawEndpoint.x, next.rawEndpoint.y },
+		runtime.stroke.logicalInputTime, true, runtime.lastModelInputTime);
 	runtime.shape = std::move(next);
 	ExtractShapeModeledEndpoint(runtime);
 	runtime.dwellEligible = false;

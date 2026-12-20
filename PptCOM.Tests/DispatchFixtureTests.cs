@@ -399,8 +399,39 @@ namespace PptCOM.Tests
                 PresentationDescriptorValue value = Read(scope, tracked, out status);
                 Check(status == "EndScreen" && value.status == "StableSlideIds" && value.currentPage == 0 &&
                     value.slideIds.Length == 3, "native end screen reads topology without View.Slide");
+                scope.Fault(Node.Slides, Member.Count, unchecked((int)0x8001010A), 1);
+                value = Read(scope, tracked, out status);
+                Check(status == "EndScreen" && value.status == "TransientBusy" &&
+                    value.totalPage == 0 && value.slideIds.Length == 0, "done survives busy total without ink");
                 tracked.CheckBalanced("commands and end screen");
                 scope.CheckTemporaryBaseline("commands and end screen");
+            }
+        }
+
+        private static void TestRunningEndScreen(NativeApi api)
+        {
+            using (Scope scope = new Scope(api, Profile.NoTypeInfo, "running end screen"))
+            {
+                var tracked = new TrackedAccessor(scope);
+                scope.Fault(Node.View, Member.Slide, unchecked((int)0x80004005), 1);
+                string status;
+                var end = Read(scope, tracked, out status);
+                Check(status == "EndScreen" && end.currentPage == 0 && !end.currentSlideId.HasValue &&
+                    end.status == "StableSlideIds" && end.slideIds.Length == 3,
+                    "running PowerPoint without type info exposes a separate end screen on Slide E_FAIL");
+                var restored = Read(scope, tracked, out status);
+                Check(status == "Valid" && restored.currentPage == 2 && restored.currentSlideId == 202,
+                    "next valid observation replaces the end screen");
+                scope.Fault(Node.View, Member.State, unchecked((int)0x80004005), 1);
+                var failedState = Read(scope, tracked, out status);
+                Check(status == "Unknown" && failedState.status == "Unavailable",
+                    "failed State getter differs from an absent member");
+                scope.Fault(Node.View, Member.Slide, unchecked((int)0x800706BE), 1);
+                var rpc = Read(scope, tracked, out status);
+                Check(status == "Unknown" && rpc.status == "Unavailable",
+                    "RPC failure cannot create a running end screen");
+                tracked.CheckBalanced("running end screen");
+                scope.CheckTemporaryBaseline("running end screen");
             }
         }
 
@@ -547,6 +578,47 @@ namespace PptCOM.Tests
                 }
                 finally { accessor.Release(view); }
                 scope.CheckTemporaryBaseline("busy command");
+            }
+        }
+
+        private static void TestForcedPolling(NativeApi api)
+        {
+            using (var scope = new Scope(api, Profile.WithEvents, "forced polling"))
+            {
+                const string key = "INKEYS_PPT_FORCE_POLLING";
+                string previous = Environment.GetEnvironmentVariable(key);
+                var server = new PptCOMServer();
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic;
+                var type = typeof(PptCOMServer);
+                var bind = type.GetMethod("BindEvents", flags);
+                type.GetField("pptApplication", flags).SetValue(server, scope.Application);
+                try
+                {
+                    Environment.SetEnvironmentVariable(key, "1");
+                    bind.Invoke(server, null);
+                    var skipped = scope.Events();
+                    Check(skipped.PointAcquisitions == 0 && skipped.Advises == 0 &&
+                        (bool)type.GetField("forcePolling", flags).GetValue(server),
+                        "forced polling skips the connection point on an event-capable host");
+                    Check(Convert.ToString(new MarshalLateBoundComAccessor().GetProperty(scope.Application, "Name"))
+                        .Contains("PowerPoint"), "forced polling preserves dynamic application access");
+                    Environment.SetEnvironmentVariable(key, null);
+                    bind.Invoke(server, null);
+                    Check(scope.Events().ActiveConnections == 1 && scope.Events().Advises == 1,
+                        "default mode still binds events");
+                    Environment.SetEnvironmentVariable(key, "1");
+                    bind.Invoke(server, null);
+                    var retired = scope.Events();
+                    Check(retired.ActiveConnections == 0 && retired.Unadvises == 1 && retired.Advises == 1,
+                        "forced rebind retires the previous connection without subscribing again");
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable(key, previous);
+                    type.GetMethod("UnbindEvents", flags).Invoke(server, null);
+                    type.GetField("pptApplication", flags).SetValue(server, null);
+                }
             }
         }
 
@@ -882,10 +954,12 @@ namespace PptCOM.Tests
                 Case("production graph", delegate { TestProductionGraph(api); });
                 Case("same identity", delegate { TestSameIdentityAcquisitions(api); });
                 Case("commands", delegate { TestCommandsAndOptionalProperties(api); });
-                TestFaults(api);
+                Case("running end screen", delegate { TestRunningEndScreen(api); });
+            TestFaults(api);
                 Case("NoTypeInfo", delegate { TestTypeInfoBoundary(api, Profile.NoTypeInfo); });
                 Case("TypeInfoFailure", delegate { TestTypeInfoBoundary(api, Profile.TypeInfoFailure); });
                 Case("busy command", delegate { TestBusyCommandNotRepeated(api); });
+                Case("forced polling", delegate { TestForcedPolling(api); });
                 Case("raw event arguments", delegate { TestRawEvents(api); });
                 Case("raw event unadvise retry", delegate { TestRawEventUnadviseRetry(api); });
                 Case("raw event advise failure", delegate { TestRawEventAdviseFailure(api); });

@@ -238,22 +238,13 @@ export namespace Inkeys::UI::PageControl
 	{
 		PreviousPage,
 		NextPage,
-		EndShow,
+		NextPageOnce,
 	};
-
-	[[nodiscard]] constexpr PptDirectionAction ResolvePptDirectionAction(
-		bool next, int currentPage, int totalPage) noexcept
-	{
-		if (!next) return PptDirectionAction::PreviousPage;
-		return IsPptEndPage(currentPage, totalPage)
-			? PptDirectionAction::EndShow
-			: PptDirectionAction::NextPage;
-	}
 
 	[[nodiscard]] constexpr bool IsPptDirectionActionRepeatable(
 		PptDirectionAction action) noexcept
 	{
-		return action != PptDirectionAction::EndShow;
+		return action != PptDirectionAction::NextPageOnce;
 	}
 
 	[[nodiscard]] constexpr DirectionContentPolicy ResolveDirectionContentPolicy(
@@ -618,6 +609,8 @@ export namespace Inkeys::UI::PageControl
 		bool whiteboardCovered = false;
 		// 仅表示已观测到页面仍在准备；不授权输入，也不等同最终UI/Draw3回执。
 		bool pagePreparing = false;
+		// State=5 可先于总页数到达，不能用显示数字推断结束状态。
+		bool endScreen = false;
 		// 只供数字文本显示；业务命令、target和ACK始终使用原currentPage/totalPage。
 		bool numericPageOverride = false;
 		int displayedCurrentPage = -1, displayedTotalPage = -1;
@@ -636,6 +629,18 @@ export namespace Inkeys::UI::PageControl
 		// 主栏已落地的小尺寸档位：翻页控件外框短边 42.5，箭头 1×1、页码 2×1。
 		bool compactSize = false;
 	};
+
+	[[nodiscard]] constexpr bool IsPptEndPage(const PptState& ppt) noexcept
+	{
+		return ppt.endScreen || IsPptEndPage(ppt.currentPage, ppt.totalPage);
+	}
+
+	[[nodiscard]] constexpr PptDirectionAction ResolvePptDirectionAction(
+		bool next, const PptState& ppt) noexcept
+	{
+		if (!next) return PptDirectionAction::PreviousPage;
+		return IsPptEndPage(ppt) ? PptDirectionAction::NextPageOnce : PptDirectionAction::NextPage;
+	}
 
 	// 按下时的输入设备决定这次按压能否长按：笔优先于触摸判断，其余按鼠标处理。
 	[[nodiscard]] constexpr bool IsPptLongPressEnabledFor(const PptState& state, bool pen, bool touch) noexcept
@@ -939,6 +944,7 @@ export namespace Inkeys::UI::PageControl
 			&& left.presentationVisible == right.presentationVisible
 			&& left.whiteboardCovered == right.whiteboardCovered
 			&& left.pagePreparing == right.pagePreparing
+			&& left.endScreen == right.endScreen
 			&& left.numericPageOverride == right.numericPageOverride
 			&& left.displayedCurrentPage == right.displayedCurrentPage
 			&& left.displayedTotalPage == right.displayedTotalPage
@@ -1016,10 +1022,9 @@ export namespace Inkeys::UI::PageControl
 
 	struct PptCallbacks
 	{
-		std::function<void()> previousPage;
-		std::function<void()> nextPage;
+		std::function<void(const Business::PptSessionToken&, std::uint64_t)> previousPage;
+		std::function<void(const Business::PptSessionToken&, std::uint64_t)> nextPage;
 		std::function<void()> viewShow;
-		std::function<void()> endShow;
 		std::function<void(std::size_t, PptLayoutState)> commitPosition;
 		std::function<void(std::uint64_t, std::uint64_t, int, int, std::uint64_t)> pagePresented;
 		std::function<void(PptRecovery::State)> retryCanvas;

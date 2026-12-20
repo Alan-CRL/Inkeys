@@ -98,8 +98,9 @@ namespace PptCOM.Tests
             {
                 FailureStage = "slides.Count", Failure = new MissingMemberException("Count")
             };
-            Descriptor(done, failedCount, 7, out status);
-            Check(status == "Unknown" && failedCount.IsBalanced(), "done with unreadable total remains unknown");
+            var noCount = Descriptor(done, failedCount, 7, out status);
+            Check(status == "EndScreen" && noCount.status == "Unavailable" && noCount.totalPage == 0 &&
+                noCount.slideIds.Length == 0 && failedCount.IsBalanced(), "done without a total has controls only");
         }
 
         private static void TestEndScreenColdStartAndFailures()
@@ -137,7 +138,7 @@ namespace PptCOM.Tests
                     Failure = new COMException("busy", unchecked((int)0x8001010A))
                 };
                 descriptor = Descriptor(graph, busy, 7, out status);
-                Check(status == "Unknown" && descriptor.status == "TransientBusy" &&
+                Check(status == "EndScreen" && descriptor.status == "TransientBusy" &&
                     descriptor.slideIds.Length == 0 && busy.IsBalanced(),
                     stage + " busy done scan stays retryable");
             }

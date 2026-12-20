@@ -335,6 +335,7 @@ bool WhiteboardTransactionActive() noexcept;
 bool WhiteboardSwitching() noexcept;
 // 0 表示白板事务期间不可准入；非零身份仅随白板意图切换，普通翻页不退休它。
 std::uint64_t PptInputWorkspaceEpoch() noexcept;
+std::uint64_t PptNavigationWorkspaceEpoch() noexcept;
 // 仅场景事实允许在 Exiting 提前恢复；业务输入仍等待完整离场。
 std::uint64_t PptSceneWorkspaceEpoch() noexcept;
 void RequestWhiteboardPreviousPage() noexcept;

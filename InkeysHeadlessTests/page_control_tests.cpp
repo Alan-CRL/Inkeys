@@ -450,22 +450,27 @@ namespace
 			&& !IsPptEndPage(ready.currentPage, ready.totalPage)
 			&& !IsPptEndPage(-1, -1)
 			&& !IsPptEndPage(-1, 0),
-			"PPT end page requires a valid total and a missing current page");
-		Check(ResolvePptDirectionAction(false,
-			ready.currentPage, ready.totalPage)
-				== PptDirectionAction::PreviousPage
-			&& ResolvePptDirectionAction(true,
-				ready.currentPage, ready.totalPage)
-				== PptDirectionAction::NextPage
-			&& ResolvePptDirectionAction(true,
-				endPage.currentPage, endPage.totalPage)
-				== PptDirectionAction::EndShow
-			&& ResolvePptDirectionAction(true, -1, -1)
-				== PptDirectionAction::NextPage
+			"page-number fallback requires a valid total and a missing current page");
+		PptState slide, end, unknown;
+		slide.currentPage = ready.currentPage;
+		slide.totalPage = ready.totalPage;
+		end.currentPage = endPage.currentPage;
+		end.totalPage = endPage.totalPage;
+		Check(ResolvePptDirectionAction(false, slide) == PptDirectionAction::PreviousPage
+			&& ResolvePptDirectionAction(true, slide) == PptDirectionAction::NextPage
+			&& ResolvePptDirectionAction(true, end) == PptDirectionAction::NextPageOnce
+			&& ResolvePptDirectionAction(true, unknown) == PptDirectionAction::NextPage
 			&& IsPptDirectionActionRepeatable(PptDirectionAction::PreviousPage)
 			&& IsPptDirectionActionRepeatable(PptDirectionAction::NextPage)
-			&& !IsPptDirectionActionRepeatable(PptDirectionAction::EndShow),
-			"only the published PPT end page routes Next to EndShow");
+			&& !IsPptDirectionActionRepeatable(PptDirectionAction::NextPageOnce),
+			"end-screen forward is one Next and cannot repeat");
+		auto explicitEnd = unknown;
+		explicitEnd.endScreen = true;
+		Check(!ArePptStatesEquivalent(unknown, explicitEnd)
+			&& IsPptEndPage(explicitEnd) && !IsPptEndPage(unknown)
+			&& ResolvePptDirectionAction(true, explicitEnd) == PptDirectionAction::NextPageOnce
+			&& ResolvePptDirectionAction(false, explicitEnd) == PptDirectionAction::PreviousPage,
+			"explicit end without a count changes the icon and disables only forward repeat");
 
 		constexpr std::array surfaces{
 			Surface::BottomLeft, Surface::BottomRight,
@@ -638,6 +643,58 @@ namespace
 		Check(numbers.currentPage==2&&numbers.totalPage==4,"basic control numbers are stable without a nonzero ink target");
 		numbers={};
 		Check(numbers.session==0&&numbers.currentPage==-1&&numbers.totalPage==-1,"session exit or initialize resets all stable numeric display data");
+	}
+
+	void TestContinuousNumericDisplay()
+	{
+		using namespace Inkeys::UI::Ppt;
+		StablePageNumbers numbers;
+		PagePresentationState page;
+		const auto publish = [&](std::uint64_t session, int current, int total, bool endScreen = false)
+		{
+			page.Publish(current, total, 0, PageStateMode::BasicControl, endScreen);
+			numbers.Observe(session, current, total, page.mode, page.endScreen);
+			return page.NumericPageOverride(numbers, session, true, false);
+		};
+
+		Check(!publish(7, -1, -1), "first unknown long-press sample has no previous digits");
+		Check(!publish(7, 12, 100), "long press displays the first observed page directly");
+		const auto busy = publish(7, -1, -1);
+		Check(busy && busy->currentPage == 12 && busy->totalPage == 100,
+			"same-show transient busy keeps 12/100 during continuous navigation");
+		Check(page.currentPage == -1 && page.totalPage == -1 && !page.endScreen
+			&& page.targetRevision == 0 && page.mode == PageStateMode::BasicControl
+			&& !page.CanAcknowledge(12, 100, 0, page.pageAckEpoch),
+			"retained digits cannot supply a control page, end flag or ink acknowledgement");
+		Check(!page.NumericPageOverride(numbers, 8, true, false)
+			&& !page.NumericPageOverride(numbers, 7, false, false),
+			"a different session or ordinary basic control cannot borrow the long-press display");
+		Check(!publish(7, 13, 100) && !page.NumericPageOverride(numbers, 7, true, true),
+			"13/100 replaces the retained digits immediately even during recovery");
+		const auto nextBusy = publish(7, -1, -1);
+		Check(nextBusy && nextBusy->currentPage == 13 && nextBusy->totalPage == 100,
+			"the next busy sample retains the newly observed page");
+
+		Check(!publish(7, -1, 100) && IsPptEndPage(page.currentPage, page.totalPage),
+			"a counted end screen replaces slide digits even without a separate end flag");
+		const auto returning = publish(7, -1, -1);
+		Check(returning && returning->currentPage == -1 && returning->totalPage == 100
+			&& !page.endScreen && !IsPptEndPage(page.currentPage, page.totalPage),
+			"backward navigation can retain the end count without retaining the end action");
+		Check(!publish(7, 98, 100) && !page.endScreen, "backward navigation shows the actual slide immediately");
+		Check(!publish(7, -1, -1, true) && page.endScreen && page.totalPage == -1,
+			"State=5 without a count never borrows the previous slide or total");
+		Check(!publish(7, -1, -1) && !page.endScreen,
+			"unknown after a count-less end cannot resurrect pre-end digits");
+		numbers.Observe(7, 98, 100, PageStateMode::InkReady);
+		page.Publish(-1, -1, 0, PageStateMode::Pending, true);
+		numbers.Observe(7, -1, -1, page.mode, page.endScreen);
+		const auto pendingEnd = page.NumericPageOverride(numbers, 7, false, false);
+		Check(pendingEnd && pendingEnd->currentPage == -1 && pendingEnd->totalPage == -1
+			&& !publish(7, -1, -1),
+			"a count-less pending end clears slide digits before a continuous backward turn");
+		Check(!publish(7, 97, 100) && !publish(8, -1, -1),
+			"a new show starts without the previous show's digits");
 	}
 
 	void TestNavigationWaitingCompletionOrder()
@@ -1586,7 +1643,7 @@ namespace
 		Check(hold.Retire(1) == 0 && hold.id == 2 && hold.Retire(2) == 2 && hold.Retire(2) == 0,
 			"retirement ignores a stale id and emits End once");
 		PptContinuousPress atEnd{ 3 };
-		Check(!atEnd.Dispatch(3, ResolvePptDirectionAction(true, -1, 5)) && atEnd.Retire(3) == 0,
+		Check(!atEnd.Dispatch(3, ResolvePptDirectionAction(true, PptState{ .currentPage = -1, .totalPage = 5 })) && atEnd.Retire(3) == 0,
 			"repeat at EndShow does not dispatch");
 		PptState devices;
 		devices.longPressEnabled = true;
@@ -2158,6 +2215,7 @@ int RunPageControlTests()
 	TestNavigationWaitingCompletionOrder();
 	TestPagePreparingVisualState();
 	TestStableNumericDisplay();
+	TestContinuousNumericDisplay();
 	TestDragCommitHandoff();
 	TestVersionedDragPublication();
 	TestInterleavedPairFrameCommit();

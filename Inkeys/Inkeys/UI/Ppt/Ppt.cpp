@@ -133,6 +133,7 @@ namespace Inkeys::UI::Ppt
 				state.idleFadeMainBar = Inkeys::config.PlugIn.PPTHelper.IdleFadeMainBar;
 				state.currentPage = pageState.currentPage;
 				state.totalPage = pageState.totalPage;
+				state.endScreen = pageState.endScreen;
 				state.layout = ToPageLayout(positions.configuration);
 				state.targetRevision = pageState.targetRevision;
 				state.pageAckEpoch = pageState.pageAckEpoch;
@@ -142,11 +143,14 @@ namespace Inkeys::UI::Ppt
 				state.pagePreparing = !continuousNavigation && state.presentationActive && state.presentationVisible && state.layout.session != 0
 					&& (pageState.mode == PageStateMode::Pending || state.recovery.kind == PptRecovery::Kind::Recovering)
 					&& (state.recovery.kind == PptRecovery::Kind::None || state.recovery.kind == PptRecovery::Kind::Recovering);
-				// 保留控制/ACK页码；恢复或Pending仅覆写数字文本，恢复清除先到也不能泄露未来目标页。
-				state.numericPageOverride = !continuousNavigation && state.presentationActive
-					&& (pageState.mode == PageStateMode::Pending || state.recovery.kind == PptRecovery::Kind::Recovering);
-				if(state.numericPageOverride&&stablePageNumbers.session==positions.session){
-					state.displayedCurrentPage=stablePageNumbers.currentPage;state.displayedTotalPage=stablePageNumbers.totalPage;
+				// 缓存只供数字文本使用，控制页、结束标志和 ACK 始终取本轮发布值。
+				if (const auto digits = pageState.NumericPageOverride(stablePageNumbers, positions.session,
+					continuousNavigation, state.recovery.kind == PptRecovery::Kind::Recovering);
+					state.presentationActive && digits)
+				{
+					state.numericPageOverride = true;
+					state.displayedCurrentPage = digits->currentPage;
+					state.displayedTotalPage = digits->totalPage;
 				}
 				state.publicationRevision = ++publicationRevision;
 				auto waitFields=WaitingFields();
@@ -245,7 +249,6 @@ namespace Inkeys::UI::Ppt
 			std::move(callbackSnapshot.previousPage),
 			std::move(callbackSnapshot.nextPage),
 			std::move(callbackSnapshot.viewShow),
-			std::move(callbackSnapshot.endShow),
 			CommitPageLayout,
 			PagePresented,
 			RetryCanvas,
@@ -307,15 +310,15 @@ namespace Inkeys::UI::Ppt
 	}
 
 	void PublishPageState(int current, int total, std::uint64_t target,
-		PageStateMode mode, bool continuous) noexcept
+		PageStateMode mode, bool continuous, bool endScreen) noexcept
 	{
 		if (!initialized.load(std::memory_order_acquire)) return;
 		{
 			std::scoped_lock lock(stateMutex);
 			continuousNavigation = continuous;
-			pageState.Publish(current, total, target, mode);
+			pageState.Publish(current, total, target, mode, endScreen);
 			// 只有真实页面发布的InkReady/BasicControl更新缓存；Snapshot/recovery通知不反向授予可信数字。
-			if(positions.active)stablePageNumbers.Observe(positions.session,current,total,mode);
+			if (positions.active) stablePageNumbers.Observe(positions.session, current, total, mode, endScreen);
 		}
 		PublishSnapshot();
 	}

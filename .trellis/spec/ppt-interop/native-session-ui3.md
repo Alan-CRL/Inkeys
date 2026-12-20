@@ -8,7 +8,7 @@
 
 - 新独立 IID `D7A63F98-43B8-4BA1-A875-B55A5A04DC3E`：`IPptCOMSessionState.GetSlideShowState(long afterRevision)`、`EndSlideShowIfSession(long expectedShowSessionRevision)`。旧 IPptCOMServer 的 IID、顺序和 v1 descriptor 不变。
 - 状态 envelope 恰含 `schemaVersion/stateRevision/showSessionRevision/bindingRevision/lifecycle/pageStatus/descriptor`。生命周期 `Active/Inactive/Unknown`；页状态 `Valid/EndScreen/Unknown`；descriptor 仍由原严格解析器校验。
-- `Ppt::PublishSession(uint64_t,bool,HWND)`、`PublishPageState(int,int,uint64_t targetRevision=0,PageStateMode=InkReady)`、`ResetPositions()`；业务回执 `pagePresented(session,target,current,total)`。
+- `Ppt::PublishSession(uint64_t,bool,HWND)`、`PublishPageState(int,int,uint64_t targetRevision=0,PageStateMode=InkReady,bool continuousNavigation=false,bool endScreen=false)`、`ResetPositions()`；业务回执 `pagePresented(session,target,current,total)`。
 - `PublishProductPresentationUiReady(PresentationReadyIdentity)`、`SetProductPresentationInputSuspended(expectedIdentity,bool)`；target/ready 均含 `sessionRevision` 与 `PresentationPageKind`。Slide 用真实 `pageIndex<N`/SlideID；EndScreen 用内部 `pageIndex=N`、无 SlideID，`totalPages=N` 不变。
 - `MessageBox::FallbackPolicy.enabled` 默认true，本入口置false；`MessageBox::IsShowing()` 覆盖排队/模态及回退调用期。`Bar::SetEndShowRequestCallback(function<void(uint64_t)>)` 与 `CompleteEndShowRequest(requestId)` 按请求配对。
 - `TracePptTiming(stage,session,target,observedQpc=0)`；环境变量 `INKEYS_PPT_TIMING=1` 开启，默认关闭。原生 `[PptGate]` 仅输出数字/布尔：`sessionActive` 是活动状态、`sessionId` 是 `localSession`、`trustedTarget` 是可信目标布尔；`publish_accepted/document_ready/page_ui_ready` 用同 `sessionId` 与 target revision 关联。日志不写文稿路径、标题或墨迹，单次阶段差不是光学或 P95。
@@ -26,7 +26,7 @@
 - 基础控制页码不代表画布已加载，不写PptInfoStateBuffer、不发送pagePresented/Draw3 UI-ready；以PageStateMode的Pending/BasicControl/InkReady显式区分发布模式，不能凭targetRevision=0假装ready。提升为可信墨迹目标仍走完整target→Present→UI ack，旧Presentation目标必须隔离。
 - UI内部pageAckEpoch随页码、target或mode变化推进，相同publication幂等；该代次必须来自实际PageControl渲染快照，经commit tracker传至五参内部回执。Ppt在同一stateMutex内校验代次并转发原四参native纯值回执，防止同数字同target的Pending→InkReady恢复接收旧帧。它不改变COM/Draw3 wire schema。
 - 无事件时比较本次成功取得show的COM identity；旧对象的Active属性仍能读取不代表仍是当前show。更换时明确转移窗口所有权并推进场次，明确showCount=0后废弃旧show。Count缺成员可由fresh show文稿identity与View/页证据判断，属性失败本身不证明结束。
-- 每场放映有独立 session revision；begin/end/读取候选存在 generation 屏障。旧事件、迟到候选不能复活旧会话。异常和属性缺失属于 Unknown，不凭失败猜测结束；明确 View.State Done 才分类 EndScreen。
+- 每场放映有独立 session revision；begin/end/读取候选存在 generation 屏障。旧事件、迟到候选不能复活旧会话。真实退出与结束页分开处理。当前放映仍在且总数 N 有效时，本轮 SlideIndex=-1 或 View.Slide 本身的普通 COM 取页失败可生成 -1/N，等同 View.State Done 的 EndScreen。不依据应用 Name、Caption 或 provider 决定结束页资格，无需末张、Next、事件或二次确认。忙碌、断连、缺成员、暂停或黑白屏取页失败、SlideIndex 异常均不合成 -1。Pending 时显示沿用稳定数字，操作依据本次控制页，允许同场手动回退与前进，保留在途防重和回执门禁。
 - `View.State==5` 的 EndScreen 可在 `View.Slide` 不可用时读取同一次 `Slides` 的完整、唯一、正数 SlideID 拓扑；descriptor 保持旧 schema、`currentPage=0/currentSlideId=null`。忙碌/坏拓扑为 Unavailable/TransientBusy，绝不把部分 SlideID 或普通 Unavailable 放入结束页目标。State 3/4 的临时黑白屏不是结束页。
 - native 新路径在放映期有界16ms观测，未放映100ms；旧 DLL 放映兼容路径保留50ms。16ms 是调度策略，不是实测端到端延迟承诺。必须保留 descriptor/原始页一致性、文稿 key、binding/target/session revision、SlideID/index 校验。
 - runtime snapshot 在字段前取得 wait revision；等待必须使用判定前的版本，不能在决定等待后重新取版本。Host 重启不能复用旧 target revision。
@@ -56,7 +56,7 @@
 - PPT/白板分页列表与主栏共用 UI3 按钮计算/推进/绘制及单一输入 worker，Window Service 仍独占 HWND；PPT 成对拖动、pair/version、页面呈现确认协议不变。长按由输入 worker 的计时状态推进，不在渲染回调中调用翻页业务。
 - 持续 PPT 长按允许跨同会话的 page target revision；切入白板、换放映会话或当前 workspace 已失效时，旧请求必须被拒绝/取消，不能按新白板动作解释。Previous/Next 入业务队列时捕获窄白板意图 epoch，调用 COM 前再次校验非零且相等；进入/活动/离场阶段拒绝准入，完整 PPT→白板→PPT 往返也不能复活旧请求，重复同目标不退休有效请求。普通页码 revision 不影响这一身份，显式 Focus 仍独立沿原场次/前台策略。白板 Down/Up 还须校验当前页面代次，不能将旧页释放点击写到新页。同会话换页时 Draw3 例行发布 `Kind::Recovering`（恢复债务，呈现后清除，该状态也覆盖真实故障的自动重试 `Retrying`），不计入已接纳按压的身份，也不能取消按压或停止长按。已接纳的长按按原按钮已提交的几何判断是否移出，忽略按钮暂时禁用的状态。新 Down 的准入身份仍包含原始恢复状态，恢复帧提交会使排队的旧 Down 失效（拖动柄等恢复帧中仍可命中的控件照常）。已接纳按压使用不含例行恢复的按压身份，真实故障类状态仍使已接纳的按压失效，并立即停止长按重复。
 - 仅主栏 EndShow 点击确认。PageControl 结束图标/滚轮/长按及原生 Esc/Office 退出不新增确认。请求携带 session 和 request id，过期完成不能解除新请求。MessageBox 在业务线程且不持渲染/窗口锁，默认取消、关闭取消、失败关闭，不走系统回退。
-- （2026-12-15）结束页是可绘制页，Inkeys 不再拦截 Next 从结束页离开：托管结束页预检与 `polling`/`check` 语义已删除，原生页码落后时按 Next，PowerPoint 按自身规则前进或退出放映（用户已接受）。主栏 EndShow 确认对话框与 PageControl 结束页按钮映射为“结束放映”不变。
+- （2026-12-15）结束页是可绘制页，Inkeys 不再拦截 Next 从结束页离开：托管结束页预检与 `polling`/`check` 语义已删除，结束图标和滚轮前进都派发 Next，兼容宿主决定是否退出。主栏 EndShow 确认对话框与 PageControl 结束页按钮映射为“结束放映”不变。
 - 确认执行时再次校验managed session。返回1才代表匹配目标的Exit调用成功；0为过期/状态不匹配，-1为失败/超时。尚未执行的超时请求取消后不得迟到执行；已经进入Office的COM调用不能靠等待超时撤销，不得盲目重发。COM对象定向退出不以HWND非零为共同前提，但取得View后仍需核对同场generation/对象；取消、失败或新会话不改变模式。
 - 有效进入放映、白板返回放映和有效 Previous/Next 业务动作须通过原业务队列向可信当前放映窗口交接焦点；先发布放映可见性，白板返回则等待离场事务完成。请求捕获会话与前台 HWND/PID，允许无激活悬浮 UI 从同一外部前台显式交接；执行前拒绝旧会话、已结束/不可信窗口和期间切换到另一前台的请求，不能因正常 Down/Up/Move/长按而误拒。白板受控隐藏导致的前台 fallback 按隐藏前后分段校验，仅当本段确实影响当前白板前台窗口时允许更新上下文；原本已是外部前台时，窗口/PID 变化必须取消交接。设置、颜色编辑、MessageBox 和仍活动的白板期间不抢焦点；绘制、拖动、渲染和周期轮询不反复触发焦点交接。
 
@@ -78,7 +78,7 @@
 | EndScreen 已确认并成功 Present / 拓扑暂不可用 | 前者才用独立 `N` 槽和 `-1/N` 同 revision UI 回执开放输入；后者保留安全待定且不冒充普通页 |
 | 无事件且同 HWND 的结束重开完全落在观测间隙 | 外部可观测性限制；必须设备验收，不能宣称仅缓存已证明该提供方全部场景 |
 | `SlideShowNextSlide` 已到达、owner 尚未观察到新页 | 同场 TransientBusy 待定：只暂停墨迹输入，保留 target、画布与显示页码；新页 Valid 经 target→Present→UI ack 后恢复；只推进动画不暂停 |
-| 结束页上 Next / 原生页码落后时 Next | Inkeys 不拦截；PowerPoint 按自身规则前进或退出放映 |
+| 结束页上 Next / 原生页码落后时 Next | Inkeys 不拦截；宿主按自身规则前进或退出放映 |
 
 ## 5. Good / Base / Bad Cases
 
@@ -332,7 +332,7 @@ Next/Previous 改为调用线程直连后不再在 owner 邮箱排队，ROT 让�
 正常新目标也会发布Recovering；进度不应使数字进入Status文字动画。前后翻页和准备共用页码右上角三点，不在箭头上画。
 
 ### 2. Signatures
-Ppt私有StablePageNumbers::Observe(session,current,total,mode)；PptState新增numericPageOverride/displayedCurrentPage/displayedTotalPage（默认无override）。字段仅用于显示，不进入COM/wire schema。
+Ppt私有StablePageNumbers::Observe(session,current,total,mode,endScreen=false)；PptState新增numericPageOverride/displayedCurrentPage/displayedTotalPage（默认无override）。字段仅用于显示，不进入COM/wire schema。
 
 ### 3. Contracts
 - Recovering保留原非None控制状态，PptInfo强制Pending/target0、Ppt PagePresented拒绝、Host输入门、Retry资格全不改变。只有内容分类改为Numeric+Preparing；真正Conflict/ReadFailed/PresentFailed/Failed保留Status文案与Retry，Recovering期间中心原不可交互规则保留。白板switching文字不变。
@@ -436,6 +436,7 @@ Correct：淡出冻结最后可见内容；交接期 switching 只作输入门�
   - `navigationEpoch` 在真正入队时才分配；前台上下文沿用这条请求自己捕获的值。
   - 单击、尚未进入连续模式的按压、旧 DLL 仍是“忙时丢弃”。
 - **锁序**：`pptContinuousMutex` → `pptUiBusinessMutex` → `pptSessionMutex` / `workspaceHandoffMutex`（后两者是叶子锁）。持 `pptUiBusinessMutex` 时不得再取 `pptContinuousMutex`，锁内也不写日志。
+- **长按数字**（2026-12-20）：同场连续翻页的 BasicControl 短暂出现 -1/-1 且未确认结束时，PagePresentationState::NumericPageOverride 仅用 StablePageNumbers 补显示。12/100 → 待定 → 13/100 应显示 12/100 → 12/100 → 13/100。首次无缓存、换场、确认结束均不借用旧数字。-1/N 立即显示 -/N，无总数的结束页清除先前数字。禁止把缓存写回控制页、结束标志、墨迹目标或 ACK。用 --page-control-only 的 TestContinuousNumericDisplay 覆盖。
 - **读页节奏**：事件不可信时，native 用 `ShouldReadContinuousPptPage` 决定是否给 `readPage`（距上次准许读页至少 300 ms）。事件可信时，托管侧忽略这个标志。
 - **墨迹门**（用户裁定）：
   - 进入连续模式就关闭书写。`pptContinuousInkGate` 按 localSession、服务代次、放映代次和绑定匹配，不比较 HWND。
@@ -495,3 +496,10 @@ if (auto pending = pptRepeatSlot.Take(); pending && StillValid(*pending))
 	EnqueuePptRepeat(std::move(*pending));      // outstanding 保持为 true
 else pptUiPageCommandOutstanding = false;
 ```
+
+## 结束页控制与普通画布准备（2026-12-20）
+
+- 适用范围为已核实的同一放映。分页单击和滚轮通过 Previous/Next 共用在途防重，主栏确认才走 EndSlideShowIfSession。单击回调传递按下时的令牌和工作区代次，经 NavigateIfSession 复核。首次进入放映等待画布时 PptNavigationWorkspaceEpoch 允许手动尝试，白板交接及长按仍使用原限制。实际 Inactive 或可信窗口结束才触发退出收尾。
+- State=5 缺总数仍可发布 Active/EndScreen，描述符无可写拓扑。PptState.endScreen 只用于图标及抑制重复前进。上一帧稳定数字、旧恢复目标及未知页占位均不能授权退出或书写。
+- Draw3 Recovering/None 且无消费者致命故障时，PptRecovery::State.ordinaryPreparation 为真。保留等待提示与墨迹回执检查，允许按两个方向。Retrying 及真实故障沿用原保护。窗口辅助信息忙碌允许已验证场次的对象控制，不授予窗口焦点或墨迹权限。断连须失效。
+- 验证普通 7/7、隐藏末页 5/7、无总数 Done、RPC 异常和同场回退。旧图标点击只能发 Next，禁止按缓存数字调用 Exit。离屏检查准备期及就绪后的双向命中、499/500 ms 的提示范围和故障锁定。生产队列检查回退在途时前进不会旁路入队。

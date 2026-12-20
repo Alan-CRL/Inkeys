@@ -1272,6 +1272,32 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 [OK] **Completed**
 
 
+## Session 218: Draw3 远控急弯向心尖角修复与验收
+<!-- trellis-session: v=2 fp=681a0bd1ebaeadfc -->
+
+**Date**: 2026-12-19
+**Task**: Draw3 远控急弯向心尖角修复与验收
+**Branch**: `bugfix/draw`
+
+### Summary
+
+普通笔和硬笔在短报点缺口后撤回临时停笔尾迹，避免弯道留下向心尖角。用户远控实测确认问题已解决，任务已归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c40bc548` | fix(draw3): 撤回误判停笔的临时尾迹，避免低频报点时弯道出现向心尖角 |
+
+### Testing
+
+- [OK] ARM64 Debug 和 Release 构建通过，两个配置的笔迹自检均通过 768,103 条断言。用户远控实测通过。
+
+### Status
+
+[OK] **Completed**
+
+
 ## Session 219: 白板持久化与主栏容量修复验收
 <!-- trellis-session: v=2 fp=b930f38c47a90ba3 -->
 
@@ -1293,3 +1319,38 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 220: 修复放映结束页控制与长按页码闪烁
+<!-- trellis-session: v=2 fp=e8c19882b9bef50e -->
+
+**Date**: 2026-12-20
+**Task**: 修复放映结束页控制与长按页码闪烁
+**Branch**: `bugfix/draw`
+
+### Summary
+
+当前环境实测通过，归档结束页加载调查和控制修复父子任务。
+
+### Main Changes
+
+- 普通等待和结束页允许手动双向翻页，主栏退出独立核验。长按保留同场稳定数字，支持进程级强制轮询。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `66033045` | fix(ppt): 兼容动态读取的放映结束页并放宽等待期间的翻页限制 |
+| `fc6d2e99` | fix(ppt): 保持结束页翻页和退出可用，修复长按时页码闪烁 |
+
+### Testing
+
+- [OK] ARM64 Debug、x64 Release 构建及内嵌 DLL 校验通过，页码、场次和状态模式测试通过，ARM64 COM 夹具 49 项通过。x64 组合诊断 3 项和此前离屏预览 45 项仍为已知失败。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 找到原 Win7 机器后再实测注册异常场景。

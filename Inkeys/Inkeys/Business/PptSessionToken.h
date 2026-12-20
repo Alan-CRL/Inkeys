@@ -86,24 +86,5 @@ namespace Inkeys::Business
 	[[nodiscard]] PptSessionToken CapturePptInputSession() noexcept;
 	[[nodiscard]] bool IsCurrentPptInputSession(const PptSessionToken& token) noexcept;
 	// 仅生成 PPT 业务命令，不经通用工作区回调回落到白板。
-	void QueuePptInputDirection(const PptSessionToken& token,
-		bool next, int currentPage, int totalPage) noexcept;
-
-	// 在业务队列 mutex 内使用；旧完成不能释放新场次的 pending/in-flight。
-	class PptEndShowGate
-	{
-		PptSessionToken outstanding;
-	public:
-		[[nodiscard]] bool TryBegin(const PptSessionToken& token) noexcept
-		{
-			if (!token.active || !token.localSession || MatchesPptSession(token, outstanding)) return false;
-			outstanding = token;
-			return true;
-		}
-		void Complete(const PptSessionToken& token) noexcept
-		{
-			if (MatchesPptSession(token, outstanding)) outstanding = {};
-		}
-		void Reset() noexcept { outstanding = {}; }
-	};
+	void QueuePptInputDirection(const PptSessionToken& token, bool next) noexcept;
 }

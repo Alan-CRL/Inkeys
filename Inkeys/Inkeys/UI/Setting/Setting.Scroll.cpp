@@ -358,6 +358,12 @@ namespace Inkeys::UI::Setting::Scroll
 		}
 	}
 
+	void RegisterContentDrag(ImGuiWindow* window, ImGuiID item)
+	{
+		if (!window || !item) return;
+		window->StateStorage.SetInt(WindowStateId(window, "##content-drag-button"), static_cast<int>(item));
+	}
+
 	void ResetWindow(ImGuiWindow* window)
 	{
 		if (!window) return;
@@ -399,7 +405,7 @@ namespace Inkeys::UI::Setting::Design
 		// 仅登记内容型点击项；越过原生阈值才转抓，滑块/输入等保持原操作。
 		auto* window = ImGui::GetCurrentWindow();
 		if (GImGui->ActiveId == GImGui->LastItemData.ID)
-			window->StateStorage.SetInt(ImHashStr("##content-drag-button", 0, window->ID), static_cast<int>(GImGui->ActiveId));
+			Scroll::RegisterContentDrag(window, GImGui->ActiveId);
 	}
 
 	void BeginDragScrolling(const NavigationState& state)

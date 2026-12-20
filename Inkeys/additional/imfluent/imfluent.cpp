@@ -4,6 +4,7 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "../../Inkeys/UI/Setting/Setting.Scroll.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -1095,14 +1096,14 @@ namespace ImFluent
         g_Ctx.TextFrameSplitter.SetCurrentChannel( dl, 1 );
     }
 
-    static void EndTextControlFrame()
+    static void EndTextControlFrame( bool keep_focus = false )
     {
         using namespace ImFluent;
         const ImFluentStyle & style = ImFluent::GetStyle();
         ImDrawList * dl             = ImGui::GetWindowDrawList();
         const ImRect bb             = ImGui::GetCurrentContext()->LastItemData.Rect;
         const bool disabled         = IsCurrentItemDisabled();
-        const bool active           = ImGui::IsItemActive();
+        const bool active           = keep_focus || ImGui::IsItemActive();
         const float r               = FluentDpx( style.ControlCornerRadius );
 
         ImFluentCol fill = ImFluentCol_ControlFillDefault;
@@ -3791,7 +3792,7 @@ void ImFluent::SetNextTextInputTextCallback( ImGuiInputTextCallback callback, vo
 
 // 搜索框在同一个 Fluent 外框内为右侧按钮预留空间，让长文本和光标在按钮前滚动。
 static bool FramedTextInput( const char * label, char * buf, size_t buf_size, const char * hint, ImGuiInputTextFlags flags,
-    ImGuiInputTextCallback cb, void * cb_user, float trailing_width = 0.f )
+    ImGuiInputTextCallback cb, void * cb_user, float trailing_width = 0.f, bool keep_focus = false )
 {
     using namespace ImFluent;
     BeginTextControlFrame( FluentDpx( GetStyle().ControlHeight ) );
@@ -3806,7 +3807,7 @@ static bool FramedTextInput( const char * label, char * buf, size_t buf_size, co
         window->DC.CursorMaxPos.x = ImMax( window->DC.CursorMaxPos.x, GImGui->LastItemData.Rect.Max.x );
         window->DC.CursorPosPrevLine.x += trailing_width;
     }
-    EndTextControlFrame();
+    EndTextControlFrame( keep_focus );
     return changed;
 }
 
@@ -4583,6 +4584,8 @@ static int SearchPopup( ImGuiID popup_id, const ImRect & input, const ImVector< 
                     chosen = n;
                     ImGui::CloseCurrentPopup();
                 }
+                if ( ImGui::IsItemActive() )
+                    Inkeys::UI::Setting::Scroll::RegisterContentDrag( ImGui::GetCurrentWindow(), ImGui::GetItemID() );
                 const ImRect bb( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
                 if ( highlighted && moved )
                     ImGui::ScrollToRect( ImGui::GetCurrentWindow(), bb, ImGuiScrollFlags_KeepVisibleEdgeY );
@@ -4625,8 +4628,14 @@ int ImFluent::SearchBox( const char * label, std::string & query, const char * h
     const bool was_active = g.ActiveId == id;
     const bool in_popup = popup && g.HoveredWindow == popup;
     const bool click = ImGui::IsMouseClicked( ImGuiMouseButton_Left );
+    // 高速惯性被按停时，滚动层直接捕获按下，结果行没有机会为弹层取得焦点。
+    if ( popup && g.ActiveIdWindow == popup && g.NavWindow != popup && !disabled && !g.IO.AppFocusLost )
+        ImGui::FocusWindow( popup );
     const bool popup_pointer = popup && ( g.ActiveIdWindow == popup || g.NavWindow == popup );
     const bool resume = popup_pointer && !disabled && !g.ActiveId && !ImGui::IsMouseDown( ImGuiMouseButton_Left );
+    // 结果行或滚动条暂时接管活动 ID 时，搜索框仍显示焦点底色和下划线。
+    const bool popup_input = click ? in_popup : popup_pointer;
+    const bool popup_focus = popup_input && !disabled && !g.IO.AppFocusLost;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const float width = ImGui::CalcItemWidth();
     const float right = pos.x + width;
@@ -4658,14 +4667,15 @@ int ImFluent::SearchBox( const char * label, std::string & query, const char * h
     ImFluentStdStringResizeChain resize{ &query, NULL, NULL };
     ImFluentTextInputChainCb chain{ query.c_str(), 0, ImFluentStdStringResizeCb, &resize, clear };
     ImGui::PushOverrideID( id );
-    const bool edited = FramedTextInput( "", ( char * )query.c_str(), query.capacity() + 1, hint, flags, ImFluentTextInputChainCbProc, &chain, button_width );
+    const bool edited = FramedTextInput( "", ( char * )query.c_str(), query.capacity() + 1, hint, flags, ImFluentTextInputChainCbProc, &chain, button_width, popup_focus );
     ImGui::PopID();
     g.InputTextReactivateId = reactivate;
     const ImGuiLastItemData input = g.LastItemData;
     const bool active = ImGui::IsItemActive();
     if ( active )
-    {
         ImGui::SetKeyOwner( ImGuiKey_Escape, id );
+    if ( active || popup_focus )
+    {
         const float radius = FluentDpx( style.ControlCornerRadius );
         window->DrawList->AddRectFilled( ImVec2( input.Rect.Min.x + radius, input.Rect.Max.y - FluentDpx( style.SpacingXSmall ) ),
             ImVec2( input.Rect.Max.x - radius, input.Rect.Max.y ), GetColorU32( ImFluentCol_ElevationTextControlFocusedBottom ) );
@@ -4679,8 +4689,6 @@ int ImFluent::SearchBox( const char * label, std::string & query, const char * h
     // 设置页绑定的 Fluent System Icons 与 ImFluent 默认图标码位不同。
     DrawIcon( query.empty() ? "\uf68f" : "\uf369", button.Min, button.Max, 14.f, GetColorU32( ImFluentCol_TextSecondary ) );
 
-    // 按下结果或拖动滚动条时，活动 ID 已从输入框转移。保留弹层直到鼠标释放并交给行处理。
-    const bool popup_input = click ? in_popup : popup_pointer;
     if ( disabled || g.IO.AppFocusLost || ( !active && !popup_input ) || !HasSearchText( query.c_str() ) )
     {
         if ( active && ( disabled || g.IO.AppFocusLost ) )
@@ -4713,6 +4721,10 @@ int ImFluent::SearchBox( const char * label, std::string & query, const char * h
     {
         if ( level < 0 )
             ImGui::OpenPopupEx( popup_id, ImGuiPopupFlags_None );
+        else if ( reset )
+            Inkeys::UI::Setting::Scroll::ResetWindow( popup );
+        else
+            Inkeys::UI::Setting::Scroll::ConsumePendingScroll( popup );
         chosen = SearchPopup( popup_id, input.Rect, results, empty_text, selected, reset, moved );
     }
     results.resize( 0 );

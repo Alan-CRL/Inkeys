@@ -1903,6 +1903,15 @@ std::uint64_t PptInputWorkspaceEpoch() noexcept
 	return (epoch&1U)==0 && !ReadWorkspaceHandoff().pending && !WhiteboardTransactionActive() ? epoch : 0;
 }
 
+// 首次进入放映时画布可能仍在准备。只放行本次手动翻页，白板交接、墨迹和长按仍走原门禁。
+std::uint64_t PptNavigationWorkspaceEpoch() noexcept
+{
+	const auto scene = ReadWorkspaceHandoff();
+	if (scene.pending && scene.desired == Workspace::Presentation && !scene.whiteboardInvolved
+		&& !scene.failed && !WhiteboardTransactionActive()) return scene.revision;
+	return PptInputWorkspaceEpoch();
+}
+
 std::uint64_t PptSceneWorkspaceEpoch() noexcept
 {
 	const auto epoch = whiteboardInputEpoch.load(std::memory_order_acquire);

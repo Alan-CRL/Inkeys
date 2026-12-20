@@ -406,7 +406,9 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 - `RecordPenMovementInterval(ActiveStroke&, intervalSeconds)` / `ResolveEndpointSettlingHoldSeconds(const ActiveStroke&, frameIntervalSeconds)`：本笔近期真实移动间隔（固定 16 个样本环）决定停笔保持门槛。
 - `FilterSettlingPredictedResults(ActiveStroke&, rawEndpoint)`：收敛/恢复期 prediction 过滤。
 - `AppendRecoveryModeledPoints(ActiveStroke&, span<Result>, rawEndpoint, inputSpeed)`：固定 `EndpointAdmissionState::recoveryOrigin`，安全模型后缀解除恢复。
-- `ResolvePenModelInputTime(ActiveStroke&, realTime, lastModelTime, frameIntervalSeconds) -> double`；`ActiveStroke::{logicalInputTime,lastMovementInputTime}` 使用真实显示时间，`modelTimeOffset/modelClockStopped` 仅服务模型时间压缩，`useDisplayTime` 仅对普通笔开启。
+- `BeginPenSettlingPreview(stroke, endpoint, lastModelTime, frameIntervalSeconds)` 在首次同点推进前保存模型。原地变压用 `UpdatePenSettlingStylus(stroke, input)`，输入时间为相对落笔的物理秒数。
+- `ResolvePenSettlingPreview(stroke, position, realTime, terminal, lastModelTime&)` 在处理下一份真实移动、终态或转形状前结束试算。仅回滚返回 true，接纳和无试算均返回 false。
+- `ResolvePenModelInputTime(stroke, realTime, lastModelTime, const StrokeTimingProfile&)` 只改变模型时间和偏移。真实时间仍用于笔锋、移动采样和速度。`BoundPenModelTime(requested, previous, profile)` 保护空帧和真实输入的单次输出预算。
 - `UpdateIdleFreezeState(ActiveStroke&, rawMoved, modelSettled, liveTipDurationSeconds)`。
 - `LockPenTerminalState(ActiveStroke&, physicalUpTime, lastRawMove, rawUp)` / `ClearPenTerminalState` / `ResolvePenDisplayTime`；首次物理 Up 保存可选显示时间和 `terminalFirstPoint`，成功续接才解除。
 - `AppendTerminalFallbackPoint(ActiveStroke&, finalPoint)`：模型失败回退同样不得替换物理 Up 边界之前的点，精确同位不追加重复点。
@@ -416,14 +418,17 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 
 ### 3. Contracts
 
-- `StrokeModeler::Predict` 不改变模型内部状态，不能单独证明 modeled tip 已追到 raw endpoint。活动普通笔在本帧没有 model input、未结束、未 reconnect、未 frozen 且尚未收敛时，必须以最近接受进入模型路径的 `lastModelSnapshot` 位置和最后有效 stylus 状态补送一次同点 `kMove`。
-- 合成输入时间由本帧 QPC 扣除已收敛静止偏移映射到模型时间，并且至少为 `lastModelInputTime + 1us`；转换 modeled point 时传 `inputSpeed=-1`。不得写入 `lastSpeedSnapshot`、滤波速度、真实 snapshot QPC 或压力/角度采样基线。宽度估算器内部时间仍使用模型轴，不能被显示时间覆盖。
+- `StrokeModeler::Predict` 不推进位置和速度。Pen/HardPen 本帧无模型输入、未结束、未等待接续、未冻结且超过保持门槛时，使用最后有效位置和笔状态按需补送同点 `kMove`。模型到位后停止补送，笔锋继续随显示时间老化。
+- 每次进入空帧试算只保存一次，同一笔可多次进入。试算使用 `PenSettlingPreview` 的时间、宽度、最新结果、几何和运动采集。模型时间取本帧 QPC 相对时间扣除模型偏移，至少比上次试算晚 1 µs，`inputSpeed=-1`。正式点列、原始尾窗、测速、L1、Stored 和正式模型时钟保持原值。停留纠正可以只读受限试算几何和采集，预测点不得参与识别。
+- 同位终态距停点 ≤0.5 px，或距最后真实移动 ≥250 ms 且模型位置误差和下一帧速度位移均 ≤0.05 px，才接纳受限尾段。其余移动及异位终态先 Restore，清掉临时门禁和可见尾段，再处理真实事件。冻结和钉点都不能单独决定接纳。恢复后的第一包走正常运动路径。C2.4 使用同一个 Save 槽，锁定终态和调用它之前必须先结束试算。
+- 试算中的真实同位压力、倾角和方向变化立即更新模型与停稳判据。撤回时按原时间只重放真实样本，接纳时只补记原始位置和物理时间，再写模型边界。边界时间不得晚于当前真实事件，以免迟到的 Up 被拒为倒序输入。两个分支都保留原始尾窗的有序和容量限制。切换为禁用预测的普通笔时隔离池中旧预测器快照，避免 Restore 恢复上一笔的预测器。
+- 停稳后首包多余静止时间压缩至最多一帧。若画布长时间未出帧，且间隔乘以当前档最低输出率会超过单次预算，限制该次模型间隔为 250 ms，保留实际位置和 QPC。试算不改正式偏移，正式输入修正偏移后下一包沿用实际间隔。
 - 空帧的 sample age 不超过 `max(目标帧, 保持门槛)` 时仍是 Tracking：不补同点、不进门禁、Kalman prediction 照常；超过才进入 settling。保持门槛 = `clamp(2.5 × 近期真实移动间隔中位数, 目标帧, 40ms)`，样本不足 4 个时取 `min(2.5 × 目标帧, 40ms)`；只有真实位置变化（非终态）记录间隔，≥50ms 的停顿/冻结/断档不入样本。2026-11-30 C2.3：120Hz 触摸配 120Hz 帧时报点间隔一半以上超过一帧，原一帧门槛会在正常移动中频繁误判停笔（关预测回缩、钉点直线与恢复丢点造成向心 V）。
-- settling 期间普通笔继续显示 prediction（同点推进让 Kalman 自然收短），但 prediction 必须经终点门禁同一判据的只读副本截断：距离单调接近停点、不越过停止平面 `0.05px`；visual-pinned 且未恢复时不显示 prediction。恢复期只显示沿“旧停点→新原始点”方向逐点前进的 prediction。真停笔时 prediction 超前段在一帧内收回（Kalman 自然行为，不做显示层平滑）。
+- 进入 settling 时沿用上一帧运动预测中仍在靠近停点的连续部分，已超前时允许校正到目标。试算模型与 prediction 共用 `AdvanceTowardEndpoint`，不得越过停点平面。预测变短或消失导致可见末端后退或距目标变远时，L0 复用上一帧整段未收尖的 `visibleTail`，再计算本帧笔锋。光标开启预测时跟随实际可见末端。钉点后停用预测。已确认长停的恢复期只显示沿新方向前进的预测。
 - `BeginEndpointAdmission` 开始新片段时，在清空 Tracking prediction 前锁存 `settlingTaperReferenceTime = max(lastMovementInputTime, 最后 Tracking prediction 末点时间)`；同一片段内重建门禁不前移它。停住阶段（门禁开启且尚未恢复）的 prediction 点时间夹到该值，`ApplyLiveTipTaper` 在停住阶段固定以它作为笔锋参考时间，并且即使显示年龄仍为 0（参考时间在未来）也按上一帧有效长度封顶，收敛期预测长度变化不得让笔锋变长；恢复期已有真实移动，按正常 Tracking 时间规则。
-- 每个停笔片段在 InputTrace 通道结束时输出一行 `[StopSettle] tcid cid reason=<resumed|terminal> age_ms hold_ms samples settled pinned pin_jump_px recovery_dropped frames`；被取消、手掌中断等其他结束方式不输出。stationary/terminal `Update` 复用有界 scratch，并只保留最新内部 `Result` 作为收敛证据，不得累计进正常 `modeledResults`。
-- settling 与 physical Up 对 scratch 使用停止边界：可见中心线到 raw endpoint 的距离单调接近，不越过 endpoint plane `0.05px`。首次触边、越界或不再接近时至多钉住一个精确 raw endpoint；其后的内部回摆继续用于收敛，但不得增长 `realPoints`、L0/L1、shader 输入或 Stored 候选。physical Up 的整批输出也不得只检查最后一点。
-- visual-pinned 后恢复 Move/reconnect 必须固定旧停点作为衔接起点，按新的真实方向过滤残余回摆前缀，再接纳安全模型后缀并解除恢复。不得对每份新 raw 重新钉住 endpoint，不能要求原始整批全通过才恢复 prediction/L1；空帧沿用相同恢复状态，真正反向运动不沿用旧方向。
+- InputTrace 的 `[StopSettle]` 保留 tcid、cid、age_ms、hold_ms、samples、settled、pinned、pin_jump_px、recovery_dropped、frames，并记录 `reason=resumed|terminal|failed` 和 `restored=0|1`。仅有 pinned 不能证明钉点写入正式轨迹。取消或接管不保证有日志。stationary/terminal 的 scratch 不累加进常规 modeledResults。
+- 试算接近目标、越界或不再接近时，最多在临时几何钉一个精确停点。内部回摆继续用于收敛，不能扩展可见路径。已确认停顿及同位 physical Up 仍逐点检查整批 scratch，正式终态保留 0.05 px 平面容差。
+- 仅在接纳停点后，恢复 Move 或 reconnect 才固定旧停点，按新方向过滤残余回摆前缀，接纳安全后缀后解除恢复。空帧沿用恢复状态，反向移动按新方向判断。
 - 模拟笔锋只改变显示半径，基础 `realPoints.r` 与压感/真实速度独立。显示时间持续推进，不依赖最后一个几何点的时间；同点模型推进与 kUp 的未来样本不得重置笔锋年龄。停笔恢复基础半径不追加重复点；活动、完成和 Stored 使用相同规则，同位 Up 不重新收尖。
 - 上述持续老化仅适用于仍按住的笔。物理 Up 首次锁定真实事件 QPC 对应显示时间；Mouse/Touch/Pen 完成、候选等待和 Stored 均使用此时间，不用帧/超时/模型时间继续养粗。成功续接解除，重新进入实时显示；prediction 仍不持久化，硬件压感不叠加模拟笔锋。
 - 抬笔折线的成因已确认（2026-12-01，C2.4）：书写中模型笔尖落后于输入并走弯道内侧；`kUp` 让带着速度的笔尖去追静止的抬笔点，笔尖甩到弯道外侧并停在离抬笔点最近处，再硬接真实抬笔点形成折线。它不是运动阶段的外偏。
@@ -456,7 +461,7 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 
 | 条件 | 必需行为 |
 |---|---|
-| 无新 snapshot，末端仍有位置误差 | 用最后接受进入模型路径的 snapshot 同点推进；不制造速度样本 |
+| 无新 snapshot，末端仍有位置误差 | 超过保持时间后试算同点推进，不制造速度样本 |
 | 位置暂时接近但单帧 velocity 位移超限 | 不报告 settled，不冻结 |
 | 位置与 velocity 均收敛、笔锋仍缩细 | 停止模型补送，继续显示老化，不增加几何点 |
 | 模型、可见端点、笔锋老化全部收敛 | 三帧 L0 视觉稳定后 frozen |
@@ -465,7 +470,9 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 | RuntimeStroke 从对象池复用 | 新 Down 清除旧笔的失败锁存和每帧输入状态 |
 | 新真实 Move / stylus 状态变化 | 走真实 Update、解除 idle freeze；成功时解除失败锁存 |
 | 多 contact 一动一停 | 每个 runtime 独立推进、收敛、冻结和恢复 |
-| visual-pinned 后恢复 Move / reconnect | 固定旧停点过滤不安全前缀；安全后缀即可恢复 Tracking，不硬连新的 raw |
+| 试算中钉点或冻结后续画 | 距最后移动 249 ms 时撤回。250 / 251 ms 仍须检查停稳。确认停点后才过滤恢复前缀 |
+| 249 ms 同位变压，251 ms 移动 | 同批或隔帧处理分类一致。接纳和撤回均只记一次真实样本 |
+| 同位或异位 Up | 同位接纳。短缺口中的异位先撤回，再由 C2.4 决定运动收尾 |
 | 长停后同位 Up | 形状/半径与停稳时一致，不重新强制收尖 |
 | 长停后 Move / Up | 压缩已收敛的模型时间，保留真实显示/速度时间，输出仍有界 |
 | 快速 Up 后断触等待/延迟完成 | 锁定同一物理 Up 显示时间，不能继续消锋变粗 |
@@ -482,7 +489,7 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 - 用真实 `StrokeModeler` 证明重复 `Predict` 不推进内部结果，而同点 `kMove` 会在有界帧数和输出点预算内收敛。
 - 覆盖 30/60/120/240 FPS、低/中/高速及 Kalman/StrokeEnd/Disabled 的 endpoint distance/plane 单调性；内部 settled 必须直接在 `<=200ms` 诊断预算内断言，不能以 visual-pinned 时间替代。
 - 必须真正逐帧推进模型/L0/控制器验证十秒及超长 idle 的输出预算；空循环重复断言点数不构成覆盖。断言尾点半径随显示时间恢复基础值，同位 Up/Stored 不重新缩细。
-- 覆盖 1px/8、16、33、80、120ms 的稀疏真实输入与不同渲染率；检查恢复前缀全拒、后续批安全跨越及 prediction/L1 解锁，覆盖同向、直角、反向与整段 terminal 几何。
+- `--draw3-pen-taper-test` 用 1/8/16/33/50/80/120/200 ms 标称报点间隔及抖动，将正式几何、宽度、下一批预测和 Stored 与相同真实输入基线对照。另查首帧预测接管、越界、预测消失、15 秒停帧、变压、同位与异位 Up、同向、直角与反向续画。`--draw3-parked-desktop-exit-test` 覆盖池中模型切换为禁用预测后的快照恢复。
 - 覆盖真实 Up 时间锁定、晚处理/候选超时/成功续接、三个设备入口、停稳 Up 不重新收尖及原 Move/L1 边界保护；不得用这些测试宣称高速曲率外偏末钩已修复。
 - 执行 `inkStrokeModelerTest.sln Debug|ARM64`、模型回归测试、完整 `InkeysRepo.sln Debug|ARM64`、`InkeysHeadlessTests.exe --no-window` 与 Draw3 hidden 集成测试。
 
@@ -497,8 +504,9 @@ if (AreL0VisualsClose(current, previous)) stroke.idleFrozen = true;
 BeginEndpointAdmission(stroke, newRaw);
 AppendEndpointBoundedModeledPoints(stroke, scratch, inputSpeed, rawTime);
 
-// Correct（恢复输入分支）：保留旧停点，只丢弃不安全前缀。
-AppendRecoveryModeledPoints(stroke, scratch, newRaw, inputSpeed);
+// Correct：更新真实输入前先处理快照。仅已确认停点的续画走旧停点恢复过滤。
+ResolvePenSettlingPreview(stroke, newRaw, physicalTime, terminal, lastModelTime);
+// 先锁定必要的终态，再按已解析的模型时钟处理这份真实输入。
 // 即使没有新增点也推进显示时间；是否继续模型积分由独立收敛条件决定。
 stroke.logicalInputTime = frameRealTime;
 RebuildL0DrawPoints(stroke, liveTipDuration, shape, width, height);

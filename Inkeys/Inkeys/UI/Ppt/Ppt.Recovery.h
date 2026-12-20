@@ -16,6 +16,8 @@ namespace Inkeys::UI::PptRecovery
 		Kind kind = Kind::None;
 		std::uint64_t session = 0, targetRevision = 0, revision = 0;
 		bool retryAvailable = false;
+		// 普通换页仍须等待呈现回执，只放行方向键，不开放重试或画布输入。
+		bool ordinaryPreparation = false;
 		friend constexpr bool operator==(const State&, const State&) noexcept = default;
 
 		[[nodiscard]] constexpr bool Matches(const State& expected) const noexcept
@@ -44,6 +46,8 @@ namespace Inkeys::UI::PptRecovery
 		result.session = session;
 		result.targetRevision = recovery.presentationTarget->targetRevision;
 		result.revision = recovery.revision;
+		result.ordinaryPreparation = recovery.status == CanvasRecoveryStatus::Recovering
+			&& recovery.reason == CanvasRecoveryReason::None && !consumerFatal;
 		result.kind = Kind::Failed;
 		if (recovery.status == CanvasRecoveryStatus::Retrying || recovery.status == CanvasRecoveryStatus::Recovering)
 			result.kind = Kind::Recovering;
