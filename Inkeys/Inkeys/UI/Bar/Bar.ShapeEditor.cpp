@@ -42,6 +42,8 @@ import Inkeys.Drawing.Draw3.ink_prediction;
 import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.UI.UI3.Material;
 import Inkeys.UI.Bar.ShapeGesture;
+import Inkeys.UI.Bar.PanelLayoutModel;
+import Inkeys.Other.Config;
 import Inkeys.UI.Bar.Haptics;
 import Inkeys.UI.UI3.Interaction;
 import Inkeys.UI.UI3.Progress;
@@ -1439,6 +1441,10 @@ namespace Inkeys::UI::Bar
 				const auto frame = UiResolvePanelFrame(motion, panel, {ax, ay, ax, ay}, 60);
 				return FitEditorPose(UiComposeSurfacePose(base, frame.pose), panel, safeWork);
 			};
+			// 每帧只读一次配置；按钮继续使用稳定颜色身份，绘制、命中和 Up 无需按最新顺序反查。
+			const auto colorOrder = paletteMotion.Visible() ? Inkeys::config.UI.Bar.Panels.Draw.ColorRows.Snapshot() : PanelList{};
+			const auto colorSlots = ResolveDrawColorSlots(colorOrder.empty() ? nullptr : &colorOrder);
+			const double customX = 20 + (colorSlots.back() % 6) * 35, customY = 20 + (colorSlots.back() / 6) * 35;
 			const auto barRect = poses[0].Apply({0, 0, toolbarWidth, toolbarHeight});
 			bool layerBelow = below, sidesBelow = below, pickerBelow = below;
 			const double sidesPanelWidth = preset == PresetKind::RegularPolygon ? 192.5 : 117.5, sidesPanelHeight = preset == PresetKind::RegularPolygon ? 117.5 : 80;
@@ -1448,7 +1454,7 @@ namespace Inkeys::UI::Bar
 				poses[0].y+targetY[Color]*poses[0].scale, below, layerBelow, true);
 			const auto paletteRect = poses[2].Apply({0, 0, GeometryPaletteWidth, GeometryPaletteHeight});
 			if (colorPicker.Visible()) poses[3] = ResolveEditorPickerPose(colorPicker.Geometry(), safeWork, paletteRect,
-				poses[2].x+195*poses[2].scale, poses[2].y+55*poses[2].scale, layerBelow, pickerBelow);
+				poses[2].x+customX*poses[2].scale, poses[2].y+customY*poses[2].scale, layerBelow, pickerBelow);
 			// 字号取整目标取展开态链（几何进度 1，面板姿态为恒等）：工具栏按目标宽高的静止 fit，参数/色板以工具栏展开态为父级，
 			// 取色器按工作区适配。不追当前回弹、紧凑倍率与收缩中的下层矩形，开合全程目标不变、文字与表面等比。
 			// 后续用户展开倍率须乘在各层展开态姿态上。
@@ -1470,7 +1476,7 @@ namespace Inkeys::UI::Bar
 				fontTargetScales[2] = paletteExpanded.scale;
 				if (colorPicker.Visible())
 					fontTargetScales[3] = ResolveEditorPickerPose(1.0, safeWork, paletteExpanded.Apply({0, 0, GeometryPaletteWidth, GeometryPaletteHeight}),
-						paletteExpanded.x+195*paletteExpanded.scale, paletteExpanded.y+55*paletteExpanded.scale, paletteExpandedBelow, pickerExpandedBelow).scale;
+						paletteExpanded.x+customX*paletteExpanded.scale, paletteExpanded.y+customY*paletteExpanded.scale, paletteExpandedBelow, pickerExpandedBelow).scale;
 			}
 			RECT nextBounds{};
 			std::array<RECT,4> panelVisualBounds{};
@@ -1537,8 +1543,12 @@ namespace Inkeys::UI::Bar
 			PlaceShape(toolbar, 0, 0, toolbarWidth, toolbarHeight); PlaceShape(sidesPanel, 0, 0, sidesPanelWidth, sidesPanelHeight);
 			PlaceShape(palettePanel, 0, 0, GeometryPaletteWidth, GeometryPaletteHeight);
 			for (unsigned k = 0; k<GeometrySidesCount; ++k) { wanted[Sides+k] = next.sidesLayer && (preset == PresetKind::RegularPolygon || k < 6); const unsigned columns = preset == PresetKind::RegularPolygon ? 5 : 3; targetX[Sides+k] = 21.25+(k%columns)*37.5; targetY[Sides+k] = 21.25+(k/columns)*37.5; }
-			for (unsigned k = 0; k<11; ++k) { wanted[Swatch+k] = next.paletteLayer; targetX[Swatch+k] = 20+(k%6)*35; targetY[Swatch+k] = 20+(k/6)*35; }
-			wanted[Custom] = next.paletteLayer; targetX[Custom] = 195; targetY[Custom] = 55;
+			for (unsigned id = 0; id < colorSlots.size(); ++id)
+			{
+				const auto button = id < 11 ? Swatch + id : Custom;
+				const auto slot = colorSlots[id];
+				wanted[button] = next.paletteLayer; targetX[button] = 20 + (slot % 6) * 35; targetY[button] = 20 + (slot / 6) * 35;
+			}
 			wanted[PaletteClose] = next.paletteLayer; targetX[PaletteClose] = GeometryPaletteWidth-20; targetY[PaletteClose] = 20;
 			buttons[SidesEntry]->name.SetStringImmediate(std::to_wstring(object.construction ? object.construction->tool.sides : 3));
 			const COLORREF currentColor = ShapeRgbToUiColor(object.style.stroke ? object.style.strokeRgb : object.style.fillRgb);
@@ -4284,6 +4294,78 @@ namespace Inkeys::UI::Bar
 				report<<"SCREENSHOT "<<path.string()<<'\n'; std::fprintf(stderr, "Shape editor screenshot: %s\n", path.string().c_str());
 			};
 			saveLayer(L"palette");
+			if (preset == PresetKind::Rectangle && scale == 1 && dark && std::wstring(language) == L"zh-CN")
+			{
+				// 只替换离屏进程的颜色顺序，和组件页一样按完整列表发布，不写盘。
+				auto& colors = Inkeys::config.UI.Bar.Panels.Draw.ColorRows;
+				const auto savedOrder = colors.Snapshot();
+				auto order = savedOrder;
+				const auto publishOrder = [&] { colors.Replace(order); };
+				const auto settleColors = [&]
+				{
+					for (int f = 0; f < 70; ++f) { now += std::chrono::milliseconds(17); scene.Advance(now); }
+					expect(SUCCEEDED(present()), "reordered editor palette renders"); scene.CommitPresented();
+				};
+				const auto buttonPoint = [&](unsigned id)
+				{
+					const auto& frame = scene.impl_->presented; const auto rect = frame.buttons[id].boundsDip;
+					return POINT{frame.bounds.left + static_cast<LONG>(std::lround((rect.left + rect.right) * frame.scale / 2)),
+						frame.bounds.top + static_cast<LONG>(std::lround((rect.top + rect.bottom) * frame.scale / 2))};
+				};
+				for (const bool reordered : {false, true})
+				{
+					order = DefaultList(PanelListId::DrawColors);
+					if (reordered) std::reverse(order.begin(), order.end());
+					publishOrder(); settleColors();
+					for (size_t slot = 0; slot < order.size(); ++slot)
+					{
+						const auto& keys = DrawColorKeys(); const auto& key = order[slot];
+						const auto id = static_cast<unsigned>(std::find(keys.begin(), keys.end(), key) - keys.begin());
+						const auto button = id < 11 ? Swatch + id : Custom;
+						const auto frame = scene.impl_->presented; const auto rect = frame.buttons[button].boundsDip;
+						const auto pose = frame.poses[2];
+						expect(std::abs((rect.left + rect.right) / 2 - pose.x - (20 + slot % 6 * 35) * pose.scale) < .01
+							&& std::abs((rect.top + rect.bottom) / 2 - pose.y - (20 + slot / 6 * 35) * pose.scale) < .01,
+							"editor palette uses saved key positions including relocated Custom");
+						const auto point = buttonPoint(button);
+						expect(scene.Hit(point).button == button, "editor visible slot hits its stable color identity");
+						if (id < 11)
+						{
+							const auto color = GetPresetColor(static_cast<BarThemePresetColorEnum>(id));
+							expect(scene.impl_->swatchSurfaces[id].fill->val == color
+								&& (scene.impl_->buttons[button]->state->state == WidgetState::Selected)
+									== ((color & 0x00FFFFFF) == ShapeRgbToUiColor(frame.snapshot->object->style.strokeRgb)),
+								"editor swatch fill and selected badge follow color identity");
+							actions.clear(); scene.Pointer(WM_LBUTTONDOWN, point); scene.Pointer(WM_LBUTTONUP, point);
+							expect(actions.size() == 1 && actions.back().kind == ShapeUiActionKind::SetStyle
+								&& actions.back().style.strokeRgb == UiColorToShapeRgb(color) && scene.impl_->colorOpen.load(),
+								"editor swatch Pointer click applies the displayed color and keeps palette open");
+						}
+						else
+						{
+							scene.Pointer(WM_LBUTTONDOWN, point); scene.Pointer(WM_LBUTTONUP, point);
+							expect(scene.impl_->pickerOpen.load(), "editor relocated Custom Pointer click opens picker");
+							settleColors();
+							const auto close = buttonPoint(PickerClose);
+							scene.Pointer(WM_LBUTTONDOWN, close); scene.Pointer(WM_LBUTTONUP, close); settleColors();
+							expect(!scene.impl_->pickerOpen.load() && scene.impl_->colorOpen.load(), "closing relocated picker preserves palette");
+						}
+					}
+				}
+				const auto point = buttonPoint(Swatch); actions.clear();
+				scene.Pointer(WM_LBUTTONDOWN, point);
+				order = DefaultList(PanelListId::DrawColors); publishOrder();
+				scene.Pointer(WM_LBUTTONUP, point);
+				expect(actions.size() == 1 && actions.back().style.strokeRgb == UiColorToShapeRgb(GetPresetColor(static_cast<BarThemePresetColorEnum>(0))),
+					"unpresented editor order change cannot remap release from the visible swatch");
+				settleColors();
+				const auto newPoint = buttonPoint(Swatch); actions.clear(); scene.Pointer(WM_LBUTTONDOWN, newPoint);
+				std::reverse(order.begin(), order.end()); publishOrder(); settleColors();
+				scene.Pointer(WM_LBUTTONUP, newPoint);
+				expect(actions.empty(), "presented reorder under a held pointer cannot select a different color");
+				colors.Replace(savedOrder);
+				settleColors(); actions.clear();
+			}
 			scene.impl_->Activate(Custom, scene.impl_->presented, {});
 			for (int f = 0; f<70; ++f) { now += std::chrono::milliseconds(17); scene.Advance(now); }
 			expect(scene.impl_->candidate.pickerLayer && scene.impl_->candidate.paletteLayer, "custom entry opens picker above palette");
