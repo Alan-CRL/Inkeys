@@ -1296,3 +1296,38 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 220: 修复放映结束页控制与长按页码闪烁
+<!-- trellis-session: v=2 fp=e8c19882b9bef50e -->
+
+**Date**: 2026-12-20
+**Task**: 修复放映结束页控制与长按页码闪烁
+**Branch**: `bugfix/draw`
+
+### Summary
+
+当前环境实测通过，归档结束页加载调查和控制修复父子任务。
+
+### Main Changes
+
+- 普通等待和结束页允许手动双向翻页，主栏退出独立核验。长按保留同场稳定数字，支持进程级强制轮询。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `66033045` | fix(ppt): 兼容动态读取的放映结束页并放宽等待期间的翻页限制 |
+| `fc6d2e99` | fix(ppt): 保持结束页翻页和退出可用，修复长按时页码闪烁 |
+
+### Testing
+
+- [OK] ARM64 Debug、x64 Release 构建及内嵌 DLL 校验通过，页码、场次和状态模式测试通过，ARM64 COM 夹具 49 项通过。x64 组合诊断 3 项和此前离屏预览 45 项仍为已知失败。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 找到原 Win7 机器后再实测注册异常场景。

@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 218
-- **Last Active**: 2026-12-19
+- **Total Sessions**: 220
+- **Last Active**: 2026-12-20
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1298 | Active |
+| `journal-3.md` | ~1333 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 220 | 2026-12-20 | 修复放映结束页控制与长按页码闪烁 | `66033045`, `fc6d2e99` | `bugfix/draw` |
 | 218 | 2026-12-19 | Draw3 远控急弯向心尖角修复与验收 | `c40bc548` | `bugfix/draw` |
 | 217 | 2026-12-18 | 设置关联跳转与组件和预设交互引导 | `42b3a67e` | `feature/search` |
 | 216 | 2026-12-18 | 设置页多语言搜索与结果定位 | `047b680c`, `daeac8f2`, `a457139e`, `f7bfb332`, `4f0ff94c` | `feature/search` |
