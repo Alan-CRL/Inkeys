@@ -29,3 +29,7 @@
 - ARM64 原生 MSBuild 构建 InkeysRepo.sln Debug ARM64 退出 0。已同步随附 DLL，TLB 未变，Assert-EmbeddedPptCom 确认 EXE 内嵌 DLL 与 Release 产物一致。--ppt-session-only、--page-control-only 和 --state-mode-production-test 均退出 0。
 - 指定 ccs-xxy-codex/gpt-6.2-sol 独立复审了内联关键代码。复核其提出的 Pending(-1,-1) 可能阻断 Next 的疑点，UI 的 PublishPageState 只更新自己的 pageState，派发读取单独的 PptInfoState 原始槽。现场合法 -1/N 仍能转发手动 Next，真实关闭 -1/-1 仍拒绝，未放宽关闭保护。
 - 真实 PowerPoint 的隐藏页、跳转、遥控器、回退墨迹与右键菜单待实测。本轮未启动交互窗口，未提交或推送。
+
+## 2026-12-20 最终验收与归档
+
+初版提交 66033045，后续修复见[结束页控制子任务](../12-20-ppt-end-screen-controls/implement.md)，提交 fc6d2e99。用户反馈当前环境实测通过，同意结束本次任务。原 Win7 机器暂不可用，未确认该机根因或修复效果。后续可对照默认模式和强制轮询，核对实际事件订阅、结束页识别、双向翻页、书写和退出。
