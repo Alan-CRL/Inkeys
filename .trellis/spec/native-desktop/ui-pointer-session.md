@@ -22,11 +22,12 @@
 ### 原有入口与可选补充
 
 - Bar 原生鼠标 Down/Move/Up 通过按值 SharedInputEnvelope 进入共享交互 worker，窗口线程固化完整屏幕点、消息时间与原生按压代次，并以值型 MouseGesture 保存 Down 当时的来源准入快照；交互线程只接纳仍有效的快照，不能让排队 Down 跨已结束的 Touch/Pen 接管复活。Bar 业务归属和 Raw claim 只在共享 worker 推进。普通按钮不申请 Raw 会话。PageControl 在 HWND owner 归一化来源、代次和原生采样，再将带精确 captureTicket 的 SurfaceInputEvent 投递同一 worker；业务回调不等待 Raw Down。
-- `MouseGesture::Begin` 接受非零原生代次的 Down，立即取得业务归属，与 Raw 是否注册、是否收到/匹配 Down 无关。`AcceptNative` 的有效 Up 可以结束点击或拖动。不得在共享邮箱入队或消费层无条件丢弃原生 Up。
+- `MouseGesture::Begin` 接受非零原生代次的 Down，立即取得业务归属，与 Raw 是否注册、是否收到/匹配 Down 无关。`AcceptNative` 的有效 Up 可以结束点击或拖动。不得在共享邮箱入队或消费层无条件丢弃原生 Up。共享邮箱、表面注册表与泵位于 `Inkeys.UI.UI3:HostInput`：主栏消息在其中是不透明载荷，合并与准入由主栏回调在邮箱锁内判定，派发、续接、取消与溢出处理经主栏登记的 `MainContentHandler` 回到 `Bar.Interaction.cpp`。
 - 只在连续交互入口准备可选 `MouseChannel`。主按钮、Page/背景与粗细浮窗等仍按各自原有阈值判定实际拖动；候选阶段可以用 Raw Move 提供越界轨迹，`BeginDrag()` 之前的 Raw Up 不能提交点击、折叠或翻页。已在 Down 开始连续改值的选色板/预设拖选、直接 FineDial 等按原语义进入连续操作。
 - Raw Down 只建立补充身份，不再次执行业务 Down。接受的 Raw 样本通过 `Latest()` 保留原生业务代次/设备/触点身份。客户端必须依据接受后的 Kind、坐标与时间执行业务，Cancel 不得沿用原消息的 WM_LBUTTONUP 提交；实际拖动中比最近移动更旧的 Up 仍结束会话，但位置与时间不回退。
 - 实际拖动的有效原生 Up 与 Raw Up 只能结束一次；结束后忽略迟到终态。旧按压的原生代次和 Raw 身份不得完成下一次按下。结束只退休本会话，不全局 Clear 后续消息。
 - `SourceReplaced()` 独立于 Raw claim，捕获跨窗口 Touch/Pen 租约版本；接管即使在两条鼠标消息之间已经开始并结束，旧会话仍失效。活动轮询显式取消业务/反馈。非鼠标租约期间不允许新物理 Mouse Begin；旧 End 不能释放新租约。`AcceptNative` 不能把被接管的普通 Up 当成功终态。
+- 交互线程不得直接驱动渲染图视觉（2026-12-08）：悬停/按压只写 UI3 `HoverPressRequest`（进入、三种离开方式、按下、按下续接 `LeaveAndPress`）或面板的悬停/按下序号，由渲染侧对账对象施加；白板路由与桌面同一入口，白板经快照抄请求状态。详见 [ui3-layers.md](ui3-layers.md) §7.2 与 [rendering-and-ui.md](rendering-and-ui.md)「主栏按钮统一状态派生合同」。
 
 ### Raw 传输与失败
 
@@ -44,7 +45,7 @@
 - **来源仲裁（R3，PointerMode）**：Pointer 是一次接触的根，WM_TOUCH 与带 `0xFF5157xx` 签名的兼容 Mouse 都是系统处理 Pointer 时派生的兄弟副本，无法在不借助时间的前提下判断“另一个还会不会来”。因此来源取根并按类型排除，不使用任何时间窗：
   - `Touch::PointerMode()`：可选 `GetPointerInfo`（GetProcAddress，无硬导入）可用且未设置 `INKEYS_UI_TOUCH_LEGACY=1`。模式为进程级，运行期不切换；Win7/无 API 为 LegacyTouchMode，行为与 R2 完全相同。
   - PointerMode 下业务来源只有：PT_TOUCH/PT_PEN 的接触阶段 Pointer（DOWN、`INCONTACT` 的 UPDATE、UP）和无签名的真实 Mouse（含 Raw 补充）。`WM_TOUCH` 读取并关闭句柄后丢弃（含画布接触派发到 UI 窗的那部分）；签名兼容 Mouse 沿用 Bar/Page 既有过滤。
-  - `Touch::HandlePointer(origin,msg,wParam)` 由 Bar/Page 窗口过程调用，返回 true 时窗口过程直接 `return 0`，使系统不再为该接触派生 WM_TOUCH/兼容 Mouse/长按右键；悬停、PT_MOUSE、查询失败返回 false 保持默认处理。
+  - `Touch::HandlePointer(origin,msg,wParam)` 由 Bar/Page 窗口过程调用，返回 true 时窗口过程直接 `return 0`，使系统不再为该接触派生 WM_TOUCH/兼容 Mouse/长按右键（查询与分类经共享的 `Touch::DecodePointer`，见文末设置窗口场景）；悬停、PT_MOUSE、查询失败返回 false 保持默认处理。
   - 接触以值型 `TOUCHINPUT` 进入 `DispatchDecoded(origin,…,originIsTarget=true)`：`hSource=sourceDevice`、`dwID=pointerId`、`dwTime=info.dwTime`、`x/y=ptPixelLocationRaw*100`、PRIMARY/PEN 位取自 Pointer。与 Bar 触觉 `ObserveBarHapticPointer` 采集的是同一条消息，`BindDown/Touch` 的 device/time/point 精确相等。目标 = 接收窗，不调用 `WindowFromPoint`、不做跨窗转交；Move/Up 仍按接触身份全局找 owner，因此抬起落到别的窗口也能结束 Down 的路由。
   - 每次 DOWN 新建 route generation（笔的 pointerId 在一次感应范围内持续，不能当单次按下身份）。第二键/笔桶键 DOWN 只吞不入业务；`POINTER_FLAG_CANCELED` 撤销路由不产生成功 Up；同设备新的主接触、同 id 新 Down、Up/Update 查询失败都会先撤销疑似丢失终态的旧路由。`WM_POINTERCAPTURECHANGED`/`LEAVE` 暂不作为终态（SetCapture 重入可能同步触发，且窗口外拖动需继续），属已知待观察项。
   - PageControl 的真实 `WM_MOUSELEAVE` 若发生在活动 Touch/Pen 接触期间，仍排入队列（边缘光效需要离开通知），但 worker 不得据此清除该接触的按压/长按状态；它是迟到的悬停追踪通知，无签名，签名过滤拦不住。
@@ -160,7 +161,7 @@ Correct：批次到达/一次读取/逐点选择和lease结果分层观测；纯
 
 ### 1. Scope / Trigger
 
-触笔持续in-range跨Bar和四Page窗，原Touch接收HWND可能保持旧窗；Page逐条Pen/Touch分类又曾丢Up留下capture/lease。用户批准五个窗口状态独立、处理规则共用、薄层转交。此合同覆盖旧Page Pen兼容鼠标业务入口；不新增分页触觉、并发多指业务或全桌面输入路由。
+触笔持续in-range跨Bar和四Page窗，原Touch接收HWND可能保持旧窗；Page逐条Pen/Touch分类又曾丢Up留下capture/lease。用户批准五个窗口状态独立、处理规则共用、薄层转交。此合同覆盖旧Page Pen兼容鼠标业务入口；不新增并发多指业务或全桌面输入路由（分页触觉另见 pen-haptics.md）。
 **当前覆盖限制（同日追加日志确认）**：另一份旧版日志有87组主栏Pen兼容Mouse Down/Up与原生Pointer，却没有可见WM_TOUCH；旧版左右分页通过同签名Mouse成功。当前HandleMessage只处理WM_TOUCH，Pointer只旁观触觉，统一过滤后该流无业务入口，分页有条件性回归风险。详见当前任务research/additional-log-coverage.md。不能将本合同或headless PASS解释为Pointer-only场景已支持；也不能仅凭缺失日志断言驱动绝不生成Touch，须结合掉样/版本/注册结果。补充接入设计尚未实施。
 追查Touch缺失时，必须区分“调用过RegisterTouchWindow”与返回成功/IsTouchWindow实际读回；调查时IdtMain未保存注册BOOL的证据盲点，已由下文注册诊断补齐接线；现场结果仍待新日志。不能从WM_TOUCH缺失反推厂商Windows Ink复选框，也不能把PT_PEN反推为该开关必开。Microsoft TOUCHINPUT定义TOUCHEVENTF_PEN=0x40，已有设备flags0x5a验证了Pen Touch可存在；这种支持不等于每次Pen Pointer都保证另发Touch。原生Pointer/窗口注册/驱动应用级配置须分别取证，详见当前任务research/no-touch-cause-investigation.md。
 
@@ -174,8 +175,8 @@ Correct：批次到达/一次读取/逐点选择和lease结果分层观测；纯
 ### 3. Contracts
 
 - 固定五槽登记指向Bar及四Page本地Context，不另存global currentTouch/active gesture业务FSM；同device/id先找已拥有的本地Context。原非Mouse资源lease仍保护Mouse/Touch互斥，不是第二份Touch业务状态。
-- 原WndProc单次GetTouchInputInfo/CloseTouchInputHandle，route只传值型Packet。合格Down在所有内部锁外WindowFromPoint(Touch屏幕点)，唯一候选必须是五窗精确HWND；再以已呈现Probe复核，Miss/Blocked/外部/设置/画布不接纳、不后层搜索、不抢lease/capture。
-- Bar完整probe与成功present同事务发布，包含同帧工具门、Grip/Body/Rigid映射、More及所有属性/浮窗/FineDial合法占用；不能用窗口rect/装饰阴影替代。Page复用同锁InputPresentation与scene.SamplePointer。Touch查询Scope内可见locked背景是阻挡，常规Mouse NCHITTEST策略不变。
+- 原WndProc单次GetTouchInputInfo/CloseTouchInputHandle，route只传值型Packet。合格Down在所有内部锁外WindowFromPoint(Touch屏幕点)，唯一候选必须是五窗精确HWND；再以已呈现Probe复核，Miss/Blocked/外部/设置/画布不接纳（设置窗口另有本地单窗口路由，不进五窗表，见文末场景）、不后层搜索、不抢lease/capture。
+- 【2026-11-15 第十一轮替代】Bar 不再维护手写触摸区域表（`PresentedTouchRegions`/`ProbeTouchScreen` 已删除）：分层窗口按像素 alpha 把触摸投到 Bar 后，`ProbeBarTouch` 在窗口可见可用、已有成功呈现帧时直接 Accept（关闭信号或消息框显示时 Blocked），具体命中与禁用/退场判断交给 worker 的同一套鼠标逻辑，与鼠标准入一致。新增 Bar 面板无需再登记触摸。Page复用同锁InputPresentation与scene.SamplePointer。Touch查询Scope内可见locked背景是阻挡，常规Mouse NCHITTEST策略不变。
 - WindowFromPoint和SetCapture可同线程重入，回调前不持registry/provider/scene锁；之后核注册代次、本地mutation/identity和语义。Preparing已在目标本地保留，旧取消不得抹掉重入新代。
 - Move/Up锁定Down owner，不因悬浮或当前候选改变而改目标；Down在UI外，后续Move不启动按钮。primary/fallback、不同hSource身份和单UI接触互斥保留。
 - Page与Bar按完整IsPointerGeneratedMouseMessage统一过滤所有Pointer签名WM_MOUSE；Pen/Touch低位只诊断。真实Mouse/触摸板/native+Raw原业务不变，不把Mouse类别枚举或资源租约作为无关清理删除。
@@ -249,3 +250,103 @@ Good：启动注册true、Down仍is_touch=true但只有PT_PEN，可把注册与�
 ### 7. Wrong vs Correct
 
 Wrong：RegisterTouchWindow后输出GetLastError但不看BOOL；GetPointerInfo失败时按extra低位猜Pen；给启动快照标Down。Correct：实际结果/失败码/注册读回分层，Pointer查询单独标有效性，沿现有开关和ErrorScope只观察。
+
+## 场景：设置窗口本地 Pointer 路由（2026-11-26）
+
+### 1. Scope / Trigger
+
+设置窗口（ImGui，setting owner 线程）的触摸/笔接触按主栏同一分层处理后导入 ImGui，并区分设备类型。任务依据：`.trellis/tasks/11-26-setting-pointer-route/`（父任务 `11-26-setting-pointer-input`）。修改 `Setting.PointerInput.*`、`Touch::DecodePointer`、设置 `WindowSpec` 的 HiMsg 绑定或 `ImGuiWndProc` 接触入口时适用。
+
+### 2. Signatures
+
+- `Touch::DecodePointer(message, wParam, DecodedPointer&) -> PointerDecode{NotHandled, CaptureChanged, QueryFailed, Canceled, Swallow, Contact}`：`HandlePointer` 与设置共用的 Pointer 查询/分类，不访问五窗登记表；调用方须先确认 `PointerMode()`。
+- `Inkeys::UI::Setting::PointerInput`：`ContactArbiter::Accept(sample, primary, slopPixels)`、`ShouldBlockChannelMouse(message, wParam, extraInfo, pointerMode, contactActive)`、`TrackRing`；窗口线程 `ConfigureWindow`、`HandleWindowMessage(..., EventSink)`、`CancelContact(EventSink)`、`FilterChannelMouse`；渲染线程 `ReadPointerOverride`、`ReadTrack`。`ContactSlopPixels = 20`。
+
+### 3. Contracts
+
+- 线程：五窗登记表属 overlay 线程且无锁，设置不得登记进去或跨线程访问；设置使用本地单窗口、单接触路由，无跨窗转交。
+- 来源：PointerMode 下接触阶段 `WM_POINTER*` 由 `ImGuiWndProc` 头部 `HandleWindowMessage` 消费并 `return 0`；悬停/PT_MOUSE/查询失败交默认处理。Win7（Legacy）在 `WM_CREATE` `RegisterTouchWindow(hwnd,0)`，只处理 `WM_TOUCH` 中非笔的 PRIMARY 触点；笔仍走兼容鼠标。PointerMode 不注册 WM_TOUCH，收到即关闭句柄丢弃。
+- 裁决：同一时刻一个主接触；其他手指/笔吞掉；Move/Up 只认同 device+contact；同 id 再 Down、同设备新主接触先撤销旧接触；第二键/笔桶键吞掉；`POINTER_FLAG_CANCELED`、`WM_POINTERCAPTURECHANGED`、Move/Up 查询失败、`WM_CANCELMODE`、`WM_SHOWWINDOW(FALSE)`、`WM_DPICHANGED`、`WM_NCDESTROY` 结束接触且不产生点击。
+- 起始容差：Down 后相对按下点直线距离不超过 20 物理像素（不随 DPI，与主栏 `ShouldAllowBarBottomDockClick` 的 20 px 分界一致）时 Move 不进入 ImGui，Up 回到按下点；越过后如实跟随。ImGui 看到的位移只有 0 或 ≥ 容差，组件页“静止容差 = 拖动阈值”合同不变。
+- ImGui 写入：窗口线程、`settingImguiMutex` 内，`AddMouseSourceEvent(TouchScreen|Pen)` 后写位置/左键；触摸抬起后 `AddMousePosEvent(-FLT_MAX)` 不留悬停；取消先移出再松开。仅 `IsVisible()` 且有 context 时写入。
+- backend 光标补位：`ImGui_ImplWin32_NewFrame` 在有焦点且未跟踪鼠标时用 `GetCursorPos` 补位置，触摸不移动系统光标。渲染线程在其后 `ApplySettingPointerOverride()`：接触中追加接触位置，触摸结束后停放在窗口外，笔结束后清除。窗口线程先写 IO 再发布覆盖状态。
+- HiMsg：设置 `bindMessages=true`、`messageOptions.filter=Filter::None`（不入队），回调 `FilterChannelMouse` 拦截的返回 Handled，其余 Discard 继续原窗口过程。PointerMode 拦截全部 Pointer 签名鼠标，唯独无按键、无活动接触的笔悬停 `WM_MOUSEMOVE` 放行（用户决定保留笔悬停 hover）；Legacy 只拦截触摸签名。放行任意鼠标消息即结束触摸停放。
+- 样本轨迹：每次 Begin/Update/End/Cancel 追加 `TrackSample`（客户区坐标、`PerformanceCount/QPF` 优先、回退 dwTime 的秒数、代次），固定 64 容量，渲染线程按游标增量读取，落后超容量置 overflowed。
+- 发布顺序（2026-11-26 修订）：轨迹先于 ImGui 事件发布，覆盖位置在 ImGui 事件之后发布。触摸停放被真实鼠标或笔悬停结束时，`TakeParkRelease()` 一次性要求窗口过程在把该鼠标消息交给 backend 前，按消息签名（笔→Pen，否则 Mouse）补 `GetMessagePos` 的客户区位置，避免 backend 仍在跟踪鼠标时滚轮/按键落在停放位置。
+
+### 4. Validation & Error Matrix
+
+| 输入 | 期望 |
+| --- | --- |
+| 触摸按下/移动/抬起 | Begin/Update/End，`io.MouseSource=TouchScreen`，抬起后无悬停 |
+| 第二指或活动触摸期间的笔 | 消费但不写 ImGui |
+| 按住抖动 ≤ 20 px | 不产生移动，长按抓起成立 |
+| 笔桶键 Down | 吞掉，无右键 |
+| 系统取消/捕获丢失/查询失败 | Cancel：移出后松开，无点击 |
+| 笔悬停兼容鼠标 | 放行，ImGui 标为 Pen |
+| 触摸派生兼容鼠标 | HiMsg Handled，不进 ImGui |
+| Legacy 模式的 WM_POINTER | 不处理，走默认路径 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：组件卡片触摸长按（含轻微抖动）抓起；滑动越过容差后页面滚动；笔悬停 hover。
+- Base：鼠标路径与改动前一致；标题栏/缩放边框走非客户区消息不受影响。
+- Bad：把设置登记进五窗表；用 Pointer 原始坐标直接驱动 ImGui 而不加容差；不覆盖 backend 光标补位导致触摸位置跳到旧光标处。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests --ui-pointer-only`：原 `ui_pointer_tests`（`DecodePointer` 抽取零行为变化）+ `setting_pointer_input_tests`（裁决、容差、通道过滤、轨迹环、借 `Touch::Testing::SetPointerQuery` 的窗口消息端到端与 Legacy）。
+- 实机：Windows 11 ARM64 触屏/笔已通过（2026-11-26）；Win7 WM_TOUCH 回退待集成验证。
+
+### 7. Wrong vs Correct
+
+Wrong：为让设置支持触摸把 `TargetCount` 改成 6 并登记设置 HWND。Correct：共享 `DecodePointer` 规则，设置在自己的线程用本地路由，消费者为 ImGui IO。
+
+## 场景：白板控件的接触路由（2026-12-04）
+
+### 1. Scope / Trigger
+
+白板窗口统一接收触摸、笔与鼠标，主栏、弹出面板与左右翻页没有自己的 HWND，接触在 Draw3 绘制线程按已受理的控件层命中分派。任务依据：`.trellis/tasks/12-02-step3-s5-whiteboard-controls/`（S5e）。修改 `Draw3.WhiteboardControlsHost.cpp` 的 `IInputHitProvider` 实现、`Bar.RoutedInput.h` 的已路由邮箱、白板窗口的鼠标捕获与取消消息（`Draw3.WindowControl.cpp`），或控件悬停分发时适用。控件层本身与命中受理见 [whiteboard.md](whiteboard.md)“白板控件层、D10 布局与外观”，层树路由见 [draw3-integration.md](draw3-integration.md)“分层合成”。
+
+### 2. Signatures
+
+- `WhiteboardControlsHost::State` 实现 `IInputHitProvider::{HitTest, RejectWithdrawn, NavigationHitTest, TryReserve, Deliver, Cancel, AwaitCancellations, ReclaimCancelled, Hover}`，以 `LayerKind::Controls` 注册到白板目标的 `TargetInputRouter`。认领值 `claim`：1 主栏实例，2 左翻页，3 右翻页。
+- `Bar::Input::RoutedInputMailbox<Action, 512, Frame>::{Push, CancelContacts, Pop, ConfirmWorkerTurn, AwaitCancels}`、`RoutedBarCapture`、`BarPointerInput{sample, layoutPoint, captureToken}`、`BarActionContactCurrent`。
+
+### 3. Contracts
+
+- 归属：`TargetInputRouter::RouteDown` 从最高层向下询问，白板目标的顺序是光标层之下的控件层（主栏实例 → 左翻页 → 右翻页）→ 形状编辑层 → 画布。归属在绘制线程消费 Down 时只判定一次，之后的 Move 与终态按 Down 的 owner 交付，不重新查询。墨迹准入、掌触与平移判定只处理归画布的 Down；首指按住控件时，落在画布上的另一根手指照常书写（`first touch drags a toolbar slider while the second starts a separate canvas stroke`）。
+- 命中只读已受理版本：控件层不可见、已撤下或未受理当前修订时不认领；仍落在上次已受理命中范围内的 Down 拒收到终态（`RejectWithdrawn`），不落到画布。
+- 主栏：认领 Down 时 `TryReserve` 把 Down 原子写入实例邮箱，同时预留一个终态槽，邮箱满或已有捕获时不认领。Move 只与相邻 Move 合并，Up／Cancel 用预留槽，不丢失。坐标按已受理帧的平移换算到布局坐标。业务动作执行时用 `BarActionContactCurrent` 核对原始接触，触点号复用不继承旧动作。
+- 翻页：绘制线程直接调用 `WhiteboardPages::PointerDown/Move/Up/Cancel`，坐标用已受理帧的屏幕原点；Up 触发的动作绑定按下时已受理的页代次与页号。
+- 鼠标：白板窗口持有原生鼠标捕获；失去捕获、`WM_CANCELMODE`、失去焦点与 `WM_ACTIVATE` 失活转成所属控件的 Cancel，清除按压状态。无按键悬停按已受理布局单独命中并交付给对应控件；无票据的鼠标 Move 只在邮箱无捕获时入队，不占预留槽。
+- 注销与冻结：先对已认领接触交付 Cancel，等 worker 确认取消（`AwaitCancels`）后才退休邮箱。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 |
+| --- | --- |
+| Down 落在已受理的控件命中内 | 控件认领，不落墨 |
+| Down 落在画布 | 走画布准入与平移判定，不触发控件 |
+| 控件已撤下、新版本尚未受理 | 原命中区域拒收到终态 |
+| 主栏邮箱满 | 不认领该 Down |
+| 排队中的 Down 之后主栏布局变化 | 按入队时已受理的几何派发 |
+| 白板失去捕获或失活 | 所属控件收到 Cancel，按压清零 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：一指拖动主栏滑轨，另一指在画布上书写，两者互不干扰。
+- Base：鼠标悬停主栏按钮显示悬停反馈，移出后清除。
+- Bad：Move 期间重新查询层树改派接触；把正在绘制的候选命中当作可路由命中；用拒收观察通道代替“已路由”交付。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`draw3_environment_tests.cpp` 的 `RoutedHoverAndWithdrawnContacts`、`RoutedControlAndCanvasContactsKeepTheirDownOwner`、`RoutedTouchCursorLifecycle`、`RoutedMailboxKeepsPublishedHitFrame`、`RoutedActionRequiresOriginalContact`。
+- `Inkeys.exe --ui3-host-offscreen-test`：`bar.routed.queued-down-keeps-presented-frame-after-later-fold`。
+- `Inkeys.exe --draw3-whiteboard-window-test`：`routed mouse Down captures the whiteboard and presses the slider`、`drawing cursor remains visible above a committed toolbar button` 等控件路由阶段。该自检开真实窗口并抢前台，不能在用户使用电脑时循环运行。
+- 实机：RTS 与 WM_POINTER 后端、红外屏、副屏边缘的控件路由未实机验证。
+
+### 7. Wrong vs Correct
+
+Wrong：控件区接触先交给画布，再由画布判断是否转给主栏。Correct：Down 时按已受理的控件层命中一次性决定归属，控件区接触从不进入墨迹准入。
+

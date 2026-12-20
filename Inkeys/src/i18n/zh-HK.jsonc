@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "復原",
-      "Recall": "超級還原",
       "Freeze": "定格",
       "Pierce": "穿透"
     },
@@ -120,7 +119,8 @@
         "RollCallLabel": "隨機點名",
         "ClassIslandSettingsLabel": "CI 設定",
         "ClassIslandProfileLabel": "課表檔案",
-        "ClassIslandSwapLabel": "快速換課"
+        "ClassIslandSwapLabel": "快速換課",
+        "UnknownLabel": "未知"
       },
       "DrawAttributes":
       {
@@ -139,10 +139,92 @@
         "ThicknessOverflowTitle": "墨跡粗幼超出預覽範圍",
         "ThicknessOverflowBody": "預覽粗幼可能與實際繪製粗幼不同。"
       },
+      "ShapeConstruction":
+      {
+        "NextVertex": "落筆確定下一頂點",
+        "RadiusStep": "確定圓心與半徑",
+        "SweepStep": "確定圓弧範圍",
+        "FrontStep": "確定正面",
+        "DepthStep": "確定深度",
+        "BaseStep": "確定底面",
+        "HeightStep": "確定高度",
+        "Complete": "完成",
+        "Back": "返回上一步",
+        "CancelAction": "取消",
+        "StepFormat": "第 {0} 步 · {1}",
+        "PointCountFormat": "已確定 {0} 個點 · {1}",
+        "BackName": "上一步",
+        "BackTooltip": "還原最近確認的一步",
+        "ForwardName": "下一步",
+        "ForwardTooltip": "恢復剛剛還原的一步",
+        "CompleteName": "結束繪製",
+        "CompleteTooltip": "完成折線或閉合多邊形",
+        "CancelName": "取消",
+        "CancelTooltip": "取消本次繪製"
+      },
       "GeometryAttributes":
       {
+        "CategoryRegularLabel": "常規",
+        "CategorySolidLabel": "立體",
+        "CategoryCoordinateFunctionLabel": "座標與函數",
+        "AuxCircleCenterLabel": "圓心",
+        "AuxCenterLabel": "中心",
+        "AuxFociLabel": "焦點",
+        "AuxDiagonalsLabel": "對角線",
+        "ConstraintFreeLabel": "自由",
+        "ConstraintIsoscelesLabel": "等腰",
+        "ConstraintEquilateralLabel": "等邊",
+        "FlipHorizontalLabel": "水平翻轉",
+        "FlipVerticalLabel": "垂直翻轉",
+        "Rotate45Label": "順時針旋轉 45°",
+        "Rotate90Label": "順時針旋轉 90°",
+        "RightPrismLabel": "正稜柱",
+        "RightPyramidLabel": "正稜錐",
         "StraightLineLabel": "直線",
-        "RectangleLabel": "矩形"
+        "ArrowLabel": "箭頭",
+        "RectangleLabel": "矩形",
+        "RoundedRectangleLabel": "圓角矩形",
+        "CircleLabel": "圓",
+        "EllipseLabel": "橢圓",
+        "TriangleLabel": "三角形",
+        "ParallelogramLabel": "平行四邊形",
+        "RhombusLabel": "菱形",
+        "TrapezoidLabel": "梯形",
+        "RegularPolygonLabel": "正多邊形",
+        "PolylineLabel": "折線",
+        "PolygonLabel": "多邊形",
+        "ArcLabel": "圓弧",
+        "SectorLabel": "扇形",
+        "AngleLabel": "角度",
+        "ParallelLabel": "平行線",
+        "PerpendicularLabel": "垂直線",
+        "CuboidLabel": "長方體",
+        "CubeLabel": "正方體",
+        "CylinderLabel": "圓柱",
+        "ConeLabel": "圓錐",
+        "PrismLabel": "稜柱",
+        "PyramidLabel": "稜錐",
+        "NumberLineLabel": "數軸",
+        "CartesianLabel": "座標系",
+        "GridLabel": "網格",
+        "CoordinatePointLabel": "座標點",
+        "ParabolaLabel": "拋物線",
+        "ReciprocalLabel": "反比例",
+        "HyperbolaLabel": "雙曲線",
+        "SineLabel": "正弦",
+        "CosineLabel": "餘弦",
+        "TangentLabel": "正切",
+        "ExponentialLabel": "指數",
+        "LogarithmicLabel": "對數",
+        "CircleCenterLabel": "圓心繪製",
+        "CircleBoundsLabel": "外接繪製",
+        "OutlineLabel": "僅描邊",
+        "FillLabel": "僅填滿",
+        "OutlineFillLabel": "描邊和填滿",
+        "SolidLabel": "實線",
+        "DashedLabel": "虛線",
+        "DottedLabel": "點線",
+        "DashDotLabel": "點劃線"
       },
       "ColorPicker":
       {
@@ -211,12 +293,27 @@
     },
     "Crash":
     {
-      "Body": "Inkeys 發生問題。選擇「確定」以重新啟動 Inkeys 並嘗試復原。"
+      "Body": "Inkeys 發生問題。選擇「確定」以重新啟動 Inkeys 並嘗試復原。",
+      "RepeatBody": "Inkeys 在重新啟動後不久再次出現問題。是否重新啟動 Inkeys？"
+    },
+    "InkRecovery":
+    {
+      "Title": "恢復墨跡",
+      "Desktop": "上次 Inkeys 沒有正常結束。是否恢復桌面畫布上的墨跡？\n最後儲存時間：{}",
+      "Whiteboard": "上次 Inkeys 沒有正常結束。是否恢復白板中的墨跡？\n最後儲存時間：{}",
+      "Yes": "恢復",
+      "No": "不恢復"
     }
   },
   "SettingsUI":
   {
     "N": "Inkeys 選項",
+    "Search":
+    {
+      "Hint": "搜尋設定",
+      "Empty": "找不到相符的設定",
+      "Requires": "請先啟用「{0}」"
+    },
     "Design":
     {
       "NavigationTitle": "設定",
@@ -264,17 +361,31 @@
       "CompatibilitySection": "兼容性",
       "GeneralBasic": "基本",
       "GeneralAppearance": "外觀與動畫",
-      "GeneralInteraction": "行為與安全",
-      "GeneralStorage": "儲存與設定",
+      "NavWindowDisplay": "視窗與顯示器",
+      "WindowLayout": "視窗",
+      "WindowDesktopScene": "桌面場景",
+      "WindowPresentationScene": "放映場景",
+      "WindowBehavior": "行為",
+      "WindowDisplay": "顯示器",
+      "NavKeysShortcuts": "按鍵與快速鍵",
+      "NavLogsConfig": "記錄與設定",
+      "LogsLog": "記錄",
+      "LogsConfiguration": "設定",
+      "DrawEffects": "繪製效果",
+      "DrawInteraction": "互動與手勢",
+      "DrawSave": "儲存",
       "OperationModeSection": "操作模式",
       "IconArrangementSection": "圖示排列",
       "AnimationSection": "動畫",
       "LightingSection": "光源",
       "ScalingSection": "縮放",
       "ThemeSection": "主題",
+      "StyleSection": "樣式",
+      "InkEffectsSection": "墨跡效果",
       "OpacitySection": "透明度",
       "WindowBehaviorSection": "視窗行為",
-      "SafetyRecoverySection": "安全與復原",
+      "OtherOptionsSection": "其他選項",
+      "SafetyRecoverySection": "教學安全模式",
       "ShortcutGlobalSection": "全域操作",
       "ShortcutEditingSection": "批註編輯",
       "ShortcutAuxiliarySection": "輔助操作",
@@ -329,6 +440,8 @@
     "Language":
     {
       "N": "語言",
+      "Harmony": "本軟件使用 HarmonyOS Sans 字體。",
+      "Noto": "日文及韓文分別使用 Noto Sans JP 及 Noto Sans KR 字體。",
       "UI":
       {
         "N": "介面語言",
@@ -357,8 +470,6 @@
       "CanvasSave":
       {
         "N": "畫布儲存",
-        "Enable": "啟用桌面畫布自動儲存",
-        "EnableE": "清空桌面畫布或結束軟件時，自動儲存非空畫布，供後續從歷史畫布還原。",
         "SaveTime":
         {
           "N": "歷史畫布保留期",
@@ -372,9 +483,87 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "儲存空間",
+      "CacheSection": "快取",
+      "Tier":
+      {
+        "N": "快取級別",
+        "Auto": "自動",
+        "Low": "低",
+        "Medium": "中",
+        "High": "高",
+        "Custom": "自訂"
+      },
+      "Undo": "復原快取",
+      "Composition": "合成快取",
+      "E": "較大的快取可讓平移及復原更流暢，但會佔用更多顯示記憶體。",
+      "Unit": "MB"
+    },
+    "Logs":
+    {
+      "OutputSection": "記錄輸出",
+      "Level":
+      {
+        "N": "記錄輸出等級",
+        "E": "低於所選等級的記錄不再寫入檔案，修改後立即生效；已開啟的偵錯診斷輸出不受影響。",
+        "Debug": "偵錯",
+        "Info": "資訊",
+        "Warn": "警告",
+        "Error": "錯誤",
+        "Off": "關閉"
+      },
+      "Folder":
+      {
+        "N": "開啟記錄資料夾",
+        "E": "在檔案總管中開啟存放記錄的 Inkeys\\Logs 資料夾。",
+        "Button": "開啟"
+      },
+      "CleanSection": "記錄清理",
+      "Retention":
+      {
+        "N": "自動清理時長",
+        "E": "啟動時及修改清理設定後，刪除超過設定時長的記錄檔案。",
+        "1d": "1天",
+        "3d": "3天",
+        "7d": "7天",
+        "14d": "14天",
+        "30d": "30天",
+        "Never": "永不清理",
+        "CustomLabel": "自訂日數（1~3650）"
+      },
+      "MaxSize":
+      {
+        "N": "記錄大小上限",
+        "E": "記錄資料夾總大小超過上限時，從最舊的記錄開始刪除；目前的記錄不會被刪除。",
+        "Unlimited": "無限制",
+        "CustomLabel": "自訂大小，單位 MB（1~102400）"
+      },
+      "Custom": "自訂"
+    },
     "Version":
     {
       "N": "軟件版本",
+      "Overview":
+      {
+        "Date": "版本日期",
+        "Channel": "更新通道",
+        "Arch": "軟體 / 系統架構",
+        "Build": "組建模式 / 來源",
+        "Release": "發行版",
+        "Debug": "偵錯版",
+        "Manual": "手動組建",
+        "Latest": "已是最新版本",
+        "Available": "發現新版本",
+        "Ahead": "目前版本比伺服器上的最新版更新",
+        "Changes": "更新記錄",
+        "Download": "官網下載",
+        "Details": "組建詳情",
+        "AutoDescription": "在背景自動下載新版本。",
+        "ArchDescription": "選擇要下載的軟體架構。",
+        "Transfer": "正在下載（線路{}）"
+      },
       "ManualUpdate":
       {
         "N": "發現軟件新版本",
@@ -539,13 +728,21 @@
         },
         "BackgroundOpacity":
         {
-          "N": "主欄背景透明度",
+          "N": "欄目背景透明度",
           "E": "調整主欄、主按鈕與分頁的背景不透明度；彈出面板不受影響。"
         },
         "ContentOpacity":
         {
-          "N": "主欄內容透明度",
+          "N": "欄目內容透明度",
           "E": "調整主欄、主按鈕與分頁上圖示和文字的不透明度。"
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "設定視窗背景動態模糊",
+          "E": "僅 Windows 10 及以上版本可用。",
+          "Off": "關閉",
+          "Standard": "透明度標準（推薦）",
+          "High": "透明度高"
         },
         "Theme":
         {
@@ -554,10 +751,17 @@
           "Dark": "深色模式",
           "Light": "淺色模式"
         },
+        "UiSize":
+        {
+          "N": "介面尺寸",
+          "E": "小尺寸下主欄與翻頁控制項高 42.5 DIP，按鈕只顯示圖示，懸停可查看名稱；修改後立即生效。",
+          "Large": "大尺寸",
+          "Small": "小尺寸"
+        },
         "TaskbarScaleBase":
         {
           "N": "工作列縮放基準",
-          "E": "縮放為 100% 時，「工作列基礎量」固定高 48 DIP；「工作列實際量」則按工作列厚度調整。",
+          "E": "100% 縮放時，「工作列基礎量」下大尺寸主欄高 48 DIP、小尺寸主欄高 35 DIP；「工作列真實量」使主欄高度與工作列厚度一致。",
           "Off": "關閉",
           "Base": "工作列基礎量",
           "Actual": "工作列真實量"
@@ -586,6 +790,8 @@
         },
         "RightClickClose": "右鍵點擊主圖標關閉程式",
         "RightClickCloseE": "將會跳出一個確認提示框。",
+        "DesktopCanvasNonFullscreen": "桌面畫布繪圖時使用非全螢幕視窗",
+        "DesktopCanvasNonFullscreenE": "開啟後，繪圖時將無法屏蔽 Windows 系統的觸控手勢（如從螢幕邊緣滑入）。",
         "DrawingRetract": "使用畫筆時收起主欄",
         "ErasingRetract": "使用擦膠時收起主欄",
         "DraggingRetract": "拖動主欄時收起主欄",
@@ -599,11 +805,15 @@
         {
           "N": "程式崩潰處理方式",
           "E": "軟件發生崩潰錯誤時執行的操作。",
-          "Mode1": "彈窗提示並重啟軟件",
-          "Mode2": "靜默重啟軟件",
-          "Mode3": "交給系統崩潰過濾器處理",
-          "Mode4": "直接關閉軟件",
+          "Mode1": "提示並重啟",
+          "Mode2": "靜默重啟",
+          "Mode3": "直接結束",
           "Note": "啟動過程發生錯誤時仍會顯示提示。"
+        },
+        "RecoverInk":
+        {
+          "N": "崩潰重啟後自動恢復墨跡",
+          "E": "軟件崩潰或非正常結束後再次啟動時，恢復上次未儲存的墨跡。"
         },
         "AllowMultipleInstances":
         {
@@ -615,18 +825,82 @@
     "Draw":
     {
       "N": "繪圖",
+      "WhiteboardSection": "白板",
+      "ShapeRecognitionSection": "形狀識別",
+      "SmartDrawing":
+      {
+        "Name": "智慧繪圖",
+        "Entry": "設定線條修正、形狀修正、停留修正與背景辨識優先順序。",
+        "LineHint": "畫直線時，沿著同一方向運筆。接近終點時放慢速度，稍停一下再提筆，更容易辨識為直線。",
+        "StraightTip": "沿同一方向畫線",
+        "DashTip": "至少畫三段，間距均勻",
+        "ArrowTip": "在線段一端補畫兩翼",
+        "AgainTitle": "補上一筆，重新辨識",
+        "AgainHint": "即使前三條邊已分別拉直，補上最後一邊後，四筆仍能一起辨識為矩形。",
+        "ThreeSides": "先畫三條邊",
+        "FourthSide": "補上第四邊",
+        "RectangleResult": "辨識為矩形",
+        "OrderTitle": "先畫哪條邊都可以",
+        "OrderHint": "先畫半條上邊，再到右下角一筆畫出直角。接著補齊其餘部分，就能拼成矩形。",
+        "HalfSide": "畫半條邊",
+        "CornerStep": "另畫直角",
+        "CloseOutline": "補全輪廓",
+        "OverlapTitle": "多筆之間可以自由重疊",
+        "OverlapHint": "分幾筆畫圓時，可以沿著輪廓自由重描。即使整段圓弧重複畫了幾遍，也能辨識成一個圓。",
+        "FirstArc": "先畫一段弧",
+        "TraceArc": "沿弧重描",
+        "CircleResult": "辨識為圓",
+        "Gallery": "支援辨識的形狀",
+        "RightTriangle": "直角三角形",
+        "ConvexQuad": "一般凸四邊形",
+        "Pentagon": "正五邊形",
+        "Hexagon": "正六邊形",
+        "HoldHint": "停留修正可單獨使用。拉直後可拖曳終點。畫形狀時，停在控制點附近也能拖曳調整。",
+        "KeepDown": "到終點先不提筆",
+        "OneSecond": "停留約 1 秒",
+        "AdjustEnd": "拖曳調整終點"
+      },
       "General":
       {
-        "N": "通用",
         "MultiTouch":
         {
           "N": "多指繪圖",
-          "E": "允許多個手指同時書寫或繪圖。關閉後，僅回應單指繪圖。"
+          "E": "允許多隻手指同時書寫或繪圖。可按工具個別調整。",
+          "Pen": "繪圖",
+          "Highlighter": "螢光筆",
+          "Laser": "鐳射筆",
+          "Eraser": "擦膠",
+          "Shape": "圖形（一筆畫）"
         },
-        "PenTailCorrection":
+        "LiveTaper":
         {
-          "N": "收筆筆鋒修正",
-          "E": "減少抬筆時筆跡末端的突兀折線，使收筆更自然。"
+          "N": "即時筆鋒",
+          "E": "移動時筆跡末端逐漸收細，停筆後恢復。可按輸入裝置個別開關。",
+          "Mouse": "滑鼠",
+          "Touch": "觸控",
+          "Pen": "筆"
+        },
+        "ShapeCorrection":
+        {
+          "N": "形狀修正",
+          "E": "提筆後，將一筆或多筆畫成的封閉輪廓修正為幾何圖形。"
+        },
+        "LineStraightening":
+        {
+          "N": "線形修正",
+          "E": "提筆後，自動拉直線條，修正虛線與箭頭。"
+        },
+        "DwellCorrection":
+        {
+          "N": "停留修正",
+          "E": "畫完先不提筆，原地停留約 1 秒，即可拉直線條或修正形狀。"
+        },
+        "RecognitionPriority":
+        {
+          "N": "背景識別優先次序",
+          "E": "適用於線條修正與形狀修正。",
+          "Low": "低",
+          "Standard": "標準"
         },
         "InkPrediction":
         {
@@ -635,20 +909,44 @@
           "Precise": "精準",
           "Fast": "快速",
           "Disabled": "關閉"
+        },
+        "CanvasPanInertia":
+        {
+          "N": "白板拖曳慣性",
+          "E": "在白板拖曳模式下，放開後繼續滑動。可按輸入類型個別調整。",
+          "TouchpadRequirement": "觸控板手勢需要 Windows 8.1 或更高版本及精確式觸控板。",
+          "RtsNotice": "目前使用的是 RealTimeStylus 訊息輸入，不相容觸控板白板拖曳。",
+          "RtsGestureUnavailable": "目前的系統或裝置無法在 RealTimeStylus 模式下使用此手勢。",
+          "Mouse": "滑鼠",
+          "Touchpad": "觸控板",
+          "Touch": "觸控",
+          "Pen": "筆",
+          "PenTail": "筆（筆尾）"
         }
       },
       "Laser":
       {
-        "N": "鐳射筆",
-        "MultiTouch":
-        {
-          "N": "多指鐳射筆",
-          "E": "BETA：允許多個手指同時使用鐳射筆。"
-        },
+        "N": "畫布效果",
         "Particles":
         {
-          "N": "鐳射筆粒子效果",
-          "E": "BETA：在鐳射筆軌跡周圍顯示粒子效果。"
+          "N": "畫布粒子效果",
+          "E": "讓筆跡化作細塵，隨風散去。",
+          "Direction": "飄散方向",
+          "DirectionLeftUp": "向左上",
+          "DirectionRightUp": "向右上",
+          "Limit": "粒子數量上限",
+          "LimitLow": "低",
+          "LimitMedium": "中",
+          "LimitHigh": "高",
+          "LimitExtreme": "極致",
+          "Trail": "激光筆行進粒子",
+          "Dissolve": "激光筆粒子飄散",
+          "Clear": "清空粒子飄散"
+        },
+        "ClickWave":
+        {
+          "N": "激光筆點擊光波",
+          "E": "快速點按時，從落點盪開一圈光波。"
         }
       },
       "Haptics":
@@ -769,6 +1067,11 @@
           "SizeWarningTitle": "無法取得可靠的屏幕尺寸",
           "SizeWarningDescription": "目前繪製屏幕缺少可信的實體尺寸，觸控與屏幕筆將使用 DPI 估算，擦膠大小可能與擦除意圖不符。"
         },
+        "ShapeEntry":
+        {
+          "N": "擦膠形狀",
+          "E": "設定擦膠的形狀、紋樣與明暗。"
+        },
         "PalmEraser":
         {
           "N": "手掌擦膠",
@@ -787,13 +1090,20 @@
           "PreviewDescription": "框內面積代表目前繪圖屏幕的像素閾值，可切換預覽比例查看。在其他屏幕上，實際厘米大小可能不同。",
           "PreviewEstimated": "以下按 100×100 系統 DIP 的基礎面積及目前倍率，顯示估算的像素閾值。可切換預覽比例，實際厘米大小可能不同。",
           "PreviewUnavailable": "目前繪圖屏幕的標尺尚不可用，暫時無法顯示面積範例。",
+          "PreviewTestHint": "可將手掌放在下方進行面積測試",
+          "TestInput": "輸入：{}",
+          "TestAreaPixels": "面積：{:.0f}px²",
+          "TestAreaPhysical": "面積：{:.2f}cm²",
+          "TestAreaUnavailable": "面積：無法取得",
+          "TestStatusUnmeasured": "放置手掌開始測試",
+          "TestStatusNotActivated": "手掌橡皮未啟用",
+          "TestStatusActivated": "手掌橡皮已啟用",
           "EnabledTools": "適用工具",
-          "ParallelWritingMultiTouchNote": "多指繪圖已關閉，邊擦邊寫無法生效。",
-          "ParallelWritingLaserMultiTouchNote": "多指鐳射筆已關閉，邊擦邊寫在鐳射筆下無法生效。",
+          "ParallelWritingMultiTouchNote": "需要開啟多指繪圖，否則邊擦邊寫無法生效。",
           "ParallelWriting": "啟用邊擦邊寫",
           "ParallelWritingDescription": "啟用手掌擦膠時只會結束其附近的觸控書寫，並阻止在其附近落筆；其他位置可繼續書寫。（適用於雙人或多人書寫時）",
           "CursorNoticeTitle": "明暗與紋樣跟隨游標設定",
-          "CursorNoticeDescription": "手掌擦膠游標的明暗和紋樣與「繪圖 › 游標 › 擦膠游標」中的設定保持一致，這裏只能單獨選擇形狀。",
+          "CursorNoticeDescription": "手掌擦膠游標的明暗和紋樣與「繪圖 › 互動與手勢 › 擦膠形狀」中的設定保持一致，這裏只能單獨選擇形狀。",
           "Shape": "手掌擦膠形狀",
           "ShapeDescription": "形狀同時決定手掌擦除的實際範圍。選擇「跟隨預設」時與一般擦膠相同。",
           "FollowDefault": "跟隨預設",
@@ -826,7 +1136,8 @@
           "MouseRight": "滑鼠右鍵",
           "Touch": "觸控",
           "PenTip": "筆（筆尖）",
-          "PenTail": "筆尾"
+          "PenTail": "筆尾",
+          "Unknown": "未知輸入"
         },
         "Kind":
         {
@@ -850,10 +1161,7 @@
     },
     "Position":
     {
-      "N": "位置",
-      "DesktopSection": "桌面場景",
-      "PptSection": "PPT 場景",
-      "WhiteboardSection": "白板場景",
+      "PptSection": "主欄",
       "StartupE": "決定下次啟動時主列出現的位置。置中頂列只是初始位置，不會吸附。",
       "TypeBottomBar": "置中底列",
       "TypeTopBar": "置中頂列",
@@ -866,14 +1174,31 @@
       "FloatBottomCenter": "底部置中",
       "PptAutoDock": "開始放映時自動進入置中底列模式",
       "PptAutoDockE": "進入前的主列處於已勾選的狀態時，放映開始後會自動變為置中底列並展開；結束放映後還原。",
-      "WhiteboardAutoDock": "進入白板時自動進入置中底列模式",
-      "WhiteboardAutoDockE": "進入前的主列處於已勾選的狀態時，進入白板後會自動變為置中底列並展開；退出白板後還原。",
       "StateBottom": "底列狀態",
       "StateBottomFolded": "底列狀態（摺疊）",
       "StateFloating": "懸浮視窗狀態",
       "StateFloatingFolded": "懸浮視窗狀態（摺疊）",
       "MainButtonDirection": "主按鈕方向",
       "DirectionKeep": "不改變"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "暫不支援多顯示器繪圖",
+        "E": "連接多部顯示器時，繪圖功能暫時無法跨顯示器使用，後續版本會逐步完善。"
+      },
+      "Section": "顯示器資料",
+      "Title": "顯示器 {}",
+      "PrimaryTitle": "顯示器 {}（主顯示器）",
+      "Name": "名稱",
+      "UnknownName": "未知顯示器",
+      "WindowsName": "Windows 名稱",
+      "Resolution": "解像度",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "實際尺寸",
+      "Unavailable": "無法使用",
+      "SnapshotUnavailable": "暫時無法取得顯示器資料。"
     },
     "Preset":
     {
@@ -902,17 +1227,145 @@
         "E": "調整書寫時畫布的更新頻率。較高幀率可使筆跡更流暢，同時增加資源使用量。"
       },
       "RenderingSection": "渲染與兼容性",
-      "DirectComposition":
+      "RenderAcceleration":
       {
-        "N": "優先使用 DirectComposition",
-        "E": "在支援的裝置上使用系統合成顯示畫布，無法使用時自動改用兼容方式。"
+        "N": "畫布渲染加速",
+        "Automatic": "自動",
+        "Hardware": "硬件加速",
+        "HardwareCompatibility": "硬件加速（兼容一）",
+        "Software": "軟件加速",
+        "Info": "若繪製時出現卡頓，可嘗試切換至兼容模式或軟件加速。"
+      },
+      "AdapterPreference":
+      {
+        "N": "GPU 偏好",
+        "E": "使用硬件加速時畫布優先使用的顯示卡，所選類型不可用時會依次嘗試其他顯示卡。",
+        "Automatic": "自動",
+        "Integrated": "優先內置顯示卡",
+        "Discrete": "優先獨立顯示卡"
+      },
+      "GpuSchedulingPriority":
+      {
+        "N": "GPU 排程優先次序",
+        "E": "其他程式佔用顯示卡時，提高 Inkeys 取得顯示卡時間的優先次序，減少筆跡延遲。",
+        "Standard": "標準",
+        "Balanced": "平衡",
+        "Performance": "高效能",
+        "Info": "未關閉電源節流時，Windows 可能將 Inkeys 視為背景程式並降低其優先次序，所選等級可能不會生效。",
+        "PerformanceNotice": "高效能等級可能佔用螢幕錄影、簡報等程式的顯示卡時間，錄影時不建議使用。"
+      },
+      "PowerThrottling":
+      {
+        "N": "關閉電源節流",
+        "E": "避免 Windows 將 Inkeys 視為背景程式而降低效能。Windows 10 1709 或以上版本生效。"
+      },
+      "AdvancedSection": "進階設定",
+      "LowLevelSection": "底層設定",
+      "InputMode":
+      {
+        "N": "輸入方式",
+        "E": "決定裝置訊息的輸入方式，部分選項可能與觸控板手勢衝突。",
+        "RtsTouchpadNotice": "目前輸入方式（RealTimeStylus）在 Windows 8.1 和 Windows 10 上不支援觸控板手勢。",
+        "PointerUnsupported": "目前 Windows 7 系統不支援 WM_POINTER，將自動回退至 RealTimeStylus。",
+        "MouseCompatibilityNotice": "目前輸入方式（滑鼠相容輸入）不支援多指繪圖，觸控和筆的擴展屬性（如壓感、筆尾橡皮擦）不可用，亦不會屏蔽系統的觸控回饋。",
+        "MouseCompatibility": "滑鼠相容輸入",
+        "RtsExtended": "RealTimeStylus（擴充屬性）",
+        "RtsBasicXY": "RealTimeStylus（基礎 X/Y）",
+        "Unavailable": "無法使用",
+        "FallbackFormat": "已從 {0} 回退到 {1}。",
+        "PointerUnavailableOnOs": "目前的系統不支援 WM_POINTER。",
+        "PointerInitFailed": "WM_POINTER 初始化失敗。",
+        "RtsExtendedFailed": "RealTimeStylus 擴充屬性初始化失敗。",
+        "RtsFailed": "RealTimeStylus 初始化失敗。",
+        "MouseFailed": "滑鼠相容輸入初始化失敗。"
+      },
+      "PresentationMode":
+      {
+        "N": "桌面畫布透明呈現方式",
+        "Automatic": "自動",
+        "DcompUnsupported": "目前 Windows 7 系統不支援 DirectComposition，將自動回退至 UpdateLayeredWindow。",
+        "Win7dwmUnsupportedFormat": "目前 Windows {0} 系統不支援 Win7dwm，將自動回退至 UpdateLayeredWindow。",
+        "Win7dwmAeroRequired": "Win7dwm 僅在開啟 Aero 主題時可用，否則將自動回退至 UpdateLayeredWindow。"
+      },
+      "WhiteboardPresentationMode":
+      {
+        "N": "白板呈現方式",
+        "Manual": "手動合成",
+        "DcompUnsupported": "目前 Windows 7 系統不支援 DirectComposition，將自動退回手動合成。"
+      },
+      "CompositionAlign":
+      {
+        "N": "對齊桌面合成時機",
+        "Always": "一律",
+        "Off": "關閉",
+        "UlwOnly": "僅 UpdateLayeredWindow",
+        "Win7dwmOnly": "僅 Win7dwm",
+        "DcompOnly": "僅 DirectComposition"
+      },
+      "WaitableWait":
+      {
+        "N": "Waitable 模式下啟用等待",
+        "E": "在 Windows 8.1 及以上系統中，防止畫面格堆積造成的延遲。"
+      },
+      "UlwAsyncReadback":
+      {
+        "N": "UpdateLayeredWindow 模式下非同步讀回"
+      },
+      "UlwMultiStepCommit":
+      {
+        "N": "UpdateLayeredWindow 模式下單個畫面格多步合成",
+        "E": "畫面上相距較遠的變更會分開提交，以降低多指書寫時的負載及延遲；不同區域的顯示可能相差一個畫面格。"
+      },
+      "UnthrottledMouseMove":
+      {
+        "N": "繪畫時滑鼠移動不受畫布幀率限制",
+        "E": "開啟後，按住滑鼠繪畫時每次移動都會即時重新整理畫布，滑鼠筆跡取樣更密，但會明顯增加 CPU 和 GPU 負載。關閉時按畫布幀率重新整理。"
+      },
+      "Dashboard":
+      {
+        "Title": "裝置效能",
+        "Expand": "詳細",
+        "Collapse": "收起",
+        "LoadLabel": "平均負載",
+        "RenderFpsFormat": "平均渲染幀率 約 {0} FPS",
+        "SecondaryFpsFormat": "計算幀率 約 {0} FPS · 無限制渲染幀率 約 {1} FPS",
+        "DisplayLimitFormat": "當前顯示器的幀率限制為 {0} FPS",
+        "EmptyHint": "畫幾筆後，這裏會顯示這部裝置繪製畫布的輕鬆程度。",
+        "PreviousTag": "設定變更前",
+        "PausedTag": "記錄已暫停",
+        "NoDimensionData": "暫無資料",
+        "DimensionFpsFormat": "約 {0} FPS",
+        "Level":
+        {
+          "Ample": "充裕",
+          "Moderate": "適中",
+          "Tight": "偏緊",
+          "Overloaded": "超載"
+        },
+        "Conclusion":
+        {
+          "Ample": "裝置非常輕鬆，目前幀率下仍有大量餘量。",
+          "Moderate": "裝置負載適中，目前幀率運行穩定。",
+          "Tight": "裝置負載偏高，複雜場景下可能偶爾掉幀。",
+          "Overloaded": "裝置跟不上目前幀率，書寫可能卡頓或延遲。"
+        },
+        "Dimension":
+        {
+          "Writing": "書寫",
+          "Highlighter": "螢光筆",
+          "Eraser": "擦膠",
+          "Laser": "鐳射筆",
+          "Shape": "圖形",
+          "Pan": "漫遊",
+          "Particles": "粒子"
+        },
+        "Recording":
+        {
+          "N": "記錄裝置效能資料"
+        },
+        "Clear": "清除資料",
+        "ClearConfirm": "確認清除"
       }
-    },
-    "Linkage":
-    {
-      "N": "聯動",
-      "PPT": "PPT 聯動",
-      "CoreVersion": "核心版本 {}"
     },
     "Experimental":
     {
@@ -927,12 +1380,6 @@
       },
       "Draw3":
       {
-        "HardwareAcceleration":
-        {
-          "N": "啟用繪圖硬件加速",
-          "E": "使用顯示卡加速畫布繪製，關閉後使用軟件繪製。",
-          "Note": "出現繪製異常或嚴重卡頓時可嘗試關閉；重新啟動軟件後生效。"
-        },
         "ZhaoxinCompatibility":
         {
           "N": "為兆芯裝置啟用兼容模式",
@@ -944,44 +1391,182 @@
         "Haptics":
         {
           "N": "手寫筆觸覺反饋診斷輸出",
-          "E": "輸出手寫筆輸入、按鈕請求及觸覺裝置傳送結果，協助定位沒有震動的原因。"
+          "E": "將筆輸入、按鈕請求及觸覺裝置傳送結果寫入記錄檔案，協助找出沒有震動的原因。"
         },
         "TouchArea":
         {
-          "N": "輸入與擦膠診斷輸出",
-          "E": "輸出顯示器 EDID、解像度與 DPI，以及觸控面積、輸入座標、裝置類型和擦膠尺寸的限頻快照。"
+          "N": "輸入與擦膠診斷記錄",
+          "E": "將顯示器 EDID、解像度與 DPI，以及觸控面積、輸入座標、裝置類型和擦膠尺寸的限頻快照寫入記錄檔案。"
         },
         "PptCOM":
         {
-          "N": "PptCOM 主控台輸出",
-          "E": "向主控台輸出 PptCOM 診斷資訊。"
+          "N": "PptCOM 記錄",
+          "E": "將 PptCOM 診斷資訊寫入記錄檔案。"
         },
         "Draw3":
         {
-          "N": "Draw3 主控台輸出",
-          "E": "向主控台輸出 Draw3 裝置與驅動程式環境。"
+          "N": "Draw3 記錄",
+          "E": "將 Draw3 裝置與驅動程式環境寫入記錄檔案。"
         },
         "Cursor":
         {
           "N": "游標偵錯資訊",
-          "E": "向主控台輸出游標輸入歸屬與實際繪製結果。"
+          "E": "將游標輸入歸屬與實際繪製結果寫入記錄檔案。"
+        },
+        "CanvasPan":
+        {
+          "N": "白板平移與慣性診斷",
+          "E": "將滑鼠與觸控平移的輸入、速度、慣性和停止原因寫入記錄檔案，用於找出手感異常。"
+        },
+        "ContactArea":
+        {
+          "N": "觸控面積回報",
+          "E": "將觸控裝置的闊高屬性與換算系數，以及每次觸控的原始闊高和換算後的像素闊高寫入記錄檔，用於核對觸控面積是否準確。"
+        },
+        "InputTrace":
+        {
+          "N": "輸入報點與斷觸接續",
+          "E": "將每個接觸的落下、移動、提起報點，以及斷觸接續的候選、接續結果與拒絕原因寫入記錄檔，用於找出多指書寫誤連等問題。"
+        },
+        "ShapeRecognition":
+        {
+          "N": "圖形辨識診斷記錄",
+          "E": "將每次提筆的圖形辨識筆跡、候選圖形的指標與判定結果寫入記錄檔，用於調整形狀修正的門檻。"
         }
       }
     },
     "PlugIn":
     {
       "N": "外掛程式",
+      "ThirdParty":
+      {
+        "N": "第三方外掛程式",
+        "RiskTitle": "啟用第三方外掛程式前，請先了解風險",
+        "Risk": "第三方外掛程式在 Inkeys 程序內執行，擁有與 Inkeys 完全相同的權限：可以讀寫你的檔案、存取網絡；啟用超級置頂時，亦會一併取得相應權限。外掛程式出錯可能導致 Inkeys 崩潰。請只啟用來源可信的外掛程式。",
+        "Acknowledge": "我已了解風險，啟用",
+        "EnableTitle": "啟用第三方外掛程式",
+        "EnableDescription": "關閉後將不再載入任何第三方外掛程式。",
+        "SkippedTitle": "本次啟動沒有載入外掛程式",
+        "SkippedSafeMode": "本次以安全模式啟動，沒有載入任何外掛程式。正常啟動後會恢復載入。",
+        "SkippedCrash": "上次執行異常結束，且無法確定由哪個外掛程式引致，因此本次沒有載入任何外掛程式。下次正常啟動後會恢復載入。",
+        "FolderTitle": "外掛程式資料夾",
+        "FolderDescription": "每個外掛程式各佔一個以外掛程式 ID 命名的子資料夾。將外掛程式的資料夾放進去後，重新開啟此頁面即可看到。",
+        "Open": "開啟",
+        "DotnetDownload": "下載 .NET 10",
+        "Scanning": "正在讀取外掛程式資料夾……",
+        "Empty": "找不到外掛程式。",
+        "DeveloperTag": "開發載入",
+        "BuiltinSection": "內建外掛程式",
+        "ServiceTitle": "第三方外掛程式服務",
+        "Import": "匯入外掛程式",
+        "Disable": "停用第三方外掛程式",
+        "Introduction": "第三方外掛程式可以為 Inkeys 增加新功能，例如在主列上新增按鈕、與其他教學軟件連動。外掛程式由第三方作者開發，放進外掛程式資料夾後即可在這裏檢視、啟用及設定。",
+        "RestartTitle": "重新啟動後生效",
+        "Restart": "第三方外掛程式的變更需要重新啟動 Inkeys 才會生效。",
+        "RestartNow": "立即重新啟動",
+        "State":
+        {
+          "Disabled": "未啟用",
+          "PendingRestart": "已啟用，重新啟動後載入",
+          "Loaded": "已載入",
+          "LoadedUpdatable": "已載入（可更新）",
+          "Blocked": "無法載入",
+          "AutoDisabled": "已自動停用",
+          "RuntimeFailed": "載入失敗",
+          "Quarantined": "執行時出錯，已停用",
+          "NotInstalled": "未安裝"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "找不到或無法讀取 plugin.json",
+          "ManifestInvalid": "plugin.json 的內容無效",
+          "IdMismatch": "plugin.json 內的 ID 與資料夾名稱不符",
+          "HostTooOld": "需要較新版本的 Inkeys",
+          "ArchitectureUnsupported": "不支援目前程式的架構",
+          "EntryMissing": "找不到外掛程式的程式檔案",
+          "AbiIncompatible": "外掛程式所用的 SDK 版本與目前的 Inkeys 不兼容",
+          "ManagedUnsupported": "此外掛程式需要 Windows 10 或更新版本",
+          "DependencyMissing": "所依賴的外掛程式未安裝、未啟用或無法載入",
+          "DependencyTooOld": "所依賴的外掛程式版本過舊",
+          "DependencyCycle": "外掛程式之間存在循環依賴",
+          "BuiltinConflict": "與內建外掛程式同名",
+          "UpdateIncomplete": "更新中途失敗，且無法還原為舊版本",
+          "LoadFailed": "系統無法載入外掛程式的程式檔案",
+          "CreateFailed": "外掛程式初始化失敗",
+          "StartupFailed": "外掛程式啟動失敗",
+          "StartupTimedOut": "外掛程式啟動逾時",
+          "RuntimeMissing": "此外掛程式需要 .NET 10 執行階段，請安裝與 Inkeys 架構相同的版本後重新啟動 Inkeys",
+          "RuntimeFailed": ".NET 10 執行階段啟動失敗",
+          "BootstrapFailed": "Inkeys 內建的 .NET 外掛程式啟動元件無法解壓或啟動",
+          "RuntimeTimedOut": ".NET 10 執行階段啟動逾時",
+          "CrashedInCallback": "上次執行異常結束時，此外掛程式正在執行",
+          "CrashAttributed": "上次崩潰由此外掛程式引致",
+          "FaultIsolated": "此外掛程式執行時出錯"
+        },
+        "Detail":
+        {
+          "EnableTitle": "啟用此外掛程式",
+          "EnableDescription": "被自動停用的外掛程式重新啟用後，停用記錄會被清除。",
+          "SettingsTab": "外掛程式設定",
+          "PropertiesTab": "外掛程式屬性",
+          "UpdateSkippedTitle": "上次更新未套用",
+          "UpdateSkipped": "外掛程式目錄中有一份更新未套用，仍在使用舊版本。",
+          "Status": "狀態",
+          "Id": "外掛程式 ID",
+          "Version": "版本",
+          "Author": "作者",
+          "Website": "網址",
+          "Sdk": "SDK 版本",
+          "MinHost": "最低 Inkeys 版本",
+          "Capabilities": "要求的功能",
+          "Folder": "所在資料夾",
+          "PackageTitle": "外掛程式安裝",
+          "PackageNotInstalled": "Inkeys 內置此外掛程式的安裝版，安裝後即可啟用。",
+          "PackageInstalled": "解除安裝會刪除外掛程式的程式檔案，可以選擇是否保留用戶資料；升級或降級會以 Inkeys 內置的版本取代本機版本，用戶資料保留。",
+          "Install": "安裝",
+          "Uninstall": "解除安裝",
+          "Upgrade": "升級",
+          "Downgrade": "降級",
+          "Working": "正在處理……",
+          "BundledTitle": "內置第三方外掛程式",
+          "BundledVersion": "內置版本",
+          "LocalVersion": "本機版本",
+          "BundledNote": "執行的是本機版本。外掛程式可能透過自身的更新等功能取得比內置更新的版本，所以 Inkeys 不會自動以內置版本覆蓋本機版本。",
+          "PendingUpdateTitle": "更新將於下次啟動時生效",
+          "PendingUpdate": "外掛程式資料夾中有一份待套用的更新，重新啟動 Inkeys 後生效。",
+          "PendingUninstallTitle": "將於下次啟動時解除安裝",
+          "PendingUninstall": "外掛程式正在執行，檔案被佔用。重新啟動 Inkeys 後會刪除它的檔案。",
+          "OperationFailed": "操作未完成，詳細資料已寫入記錄。",
+          "UninstallDialogTitle": "解除安裝外掛程式",
+          "UninstallDialogBody": "是否保留「{}」的用戶資料？"
+        },
+        "Settings":
+        {
+          "Empty": "此外掛程式沒有設定項目。",
+          "BuiltinConflict": "此目錄與內建外掛程式同名，請在內建外掛程式中修改設定。",
+          "InvalidTitle": "無法顯示這個外掛程式的設定項目",
+          "Invalid": "外掛程式的設定項目宣告檔有誤，暫時無法顯示設定項目。外掛程式的其他功能不受影響，請聯絡外掛程式作者。",
+          "NotInstalled": "安裝此外掛程式後即可修改它的設定。"
+        }
+      },
       "PPTHelper":
       {
         "N": "PPT 簡報助手 3 Lite",
-        "E": "在投影片放映時提供簡報控制按鈕與畫筆控制按鈕。每頁有獨立畫布，讓筆跡固定在對應頁面上，不影響原有功能及外接裝置的使用。",
+        "E": "為正在放映的 PowerPoint 與 WPS 簡報提供連動與互動。COM 環境損壞時依然可用，無需在 PowerPoint 或 WPS 中安裝外掛程式。",
         "VersionError": "版本號未知（外掛程式發生錯誤）",
         "Solve": "解決方案",
         "Sync": "同步調節",
         "Reset": "重設",
-        "Tip": "使用外掛程式時，請確保 Inkeys 與 PowerPoint/WPS 的執行權限相同，以便正確偵測放映程序；如有問題，請參閱解決方案。",
+        "TipTitle": "權限提示",
+        "Tip": "Inkeys 必須與 PowerPoint/WPS 以相同的權限執行才能連動。如果其中一方以系統管理員身分執行而另一方沒有，將無法偵測放映。如有問題，請參閱解決方案。",
+        "WarnTitle": "權限警告",
         "Warn": "偵測到 PowerPoint/WPS 已設定為一律以系統管理員身份開啟。Inkeys 亦需使用相同權限，才能辨識放映程序並啟用 PPT 連動。如不想讓簡報軟件一律以系統管理員身份執行，請參閱解決方案。",
         "Error": "外掛程式載入失敗，可能是未安裝 .NET Framework 4.x 或 COM 環境出現異常。\n詳細資料：",
+        "UseSection": "使用外掛程式",
+        "EnableTitle": "啟用外掛程式",
+        "EnableDescription": "關閉後將不再偵測 PowerPoint 與 WPS 的放映。",
+        "PresentationSceneDescription": "設定放映時翻頁控制項與主列的顯示、位置及縮放。",
+        "Details": "詳細介紹",
         "BasicLogic":
         {
           "N": "基礎邏輯",
@@ -1112,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "自訂主欄佈局",
+      "SuperTop": "超級置頂",
+      "Device": "書寫裝置",
+      "Performance": "繪圖效能",
+      "Position": "主欄位置",
+      "Collapse": "自動收起主欄",
+      "Cache": "畫布快取",
+      "Animation": "動畫速度",
+      "Section": "相關設定",
+      "EditBar": "調整主欄按鈕",
+      "EditHelp": "拖動主欄上的按鈕即可調整次序。將可移除的按鈕拖到刪除區，放手即可刪除。"
+    },
     "Component":
     {
-      "N": "元件",
+      "N": "元件和預設集",
       "SoftwareSection": "軟件",
       "SystemSection": "系統",
       "KeyboardSection": "模擬鍵盤",
@@ -1127,21 +1726,61 @@
       "LockScreenTitle": "鎖定螢幕",
       "EscapeTitle": "按下 Esc",
       "AltF4Title": "按下 Alt+F4",
-      "IslandCaller1Title": "IslandCaller 1 隨機點名",
-      "IslandCaller2Title": "IslandCaller 2 單人點名",
-      "SecRandom1Title": "SecRandom 1 閃抽",
-      "SecRandom2Title": "SecRandom 2 閃抽",
-      "SecRandom2CompatTitle": "SecRandom 2 閃抽（兼容）",
       "NamePickerTitle": "NamePicker 隨機點名",
       "ClassIslandSettingsTitle": "ClassIsland 應用程式設定",
       "ClassIslandProfileTitle": "ClassIsland 課表檔案編輯",
       "ClassIslandSwapTitle": "ClassIsland 快速換課",
-      "IslandCallerRequirement": "需要安裝 ClassIsland 的 IslandCaller 外掛程式，並註冊 ClassIsland URL 通訊協定。",
-      "SecRandomUrlRequirement": "需要註冊 SecRandom URL 通訊協定。",
-      "SecRandomIpcRequirement": "需要註冊 SecRandom IPC 通訊協定。",
       "NamePickerRequirement": "需要註冊 NamePicker URL 通訊協定。",
       "ClassIslandProtocolNote": "需要在 ClassIsland 應用程式設定中註冊 URL 導覽通訊協定。",
-      "ClassIslandSwapNote": "ClassIsland 未載入課表時，此元件不會生效。"
+      "ClassIslandSwapNote": "ClassIsland 未載入課表時，此元件不會生效。",
+      "ShortcutTitle": "主欄尺寸與排列",
+      "ShortcutDescription": "調整主欄的大尺寸或小尺寸，以及按鈕的排列次序。",
+      "ResetTitle": "還原預設版面",
+      "ResetDescription": "主欄按鈕將還原為初始次序，已新增的元件和分隔線將被移除。",
+      "ResetButton": "重設",
+      "ResetConfirm": "確認重設",
+      "AddSection": "新增元件",
+      "TabAll": "全部",
+      "TabDesktop": "桌面操控",
+      "BuiltinSection": "內置元件",
+      "PluginSection": "外掛程式",
+      "UnknownHint": "未知元件：{}",
+      "AddTooltip": "新增到主欄",
+      "RemoveTooltip": "從主欄中移除全部",
+      "DividerTitle": "分隔線",
+      "DividerShort": "將主欄按鈕分組",
+      "DividerDescription": "在主欄中新增一條分隔線，將按鈕分組。可放入 A1、B1、A2 區域，允許多條相連。",
+      "ExplorerShort": "開啟檔案總管",
+      "ExplorerDescription": "點擊後開啟 Windows 檔案總管。",
+      "TaskManagerShort": "開啟工作管理員",
+      "TaskManagerDescription": "點擊後開啟 Windows 工作管理員，查看或結束正在執行的程式。",
+      "ControlPanelShort": "開啟控制台",
+      "ControlPanelDescription": "點擊後開啟 Windows 控制台。",
+      "ShowDesktopShort": "將所有視窗最小化",
+      "ShowDesktopDescription": "點擊後顯示桌面，將所有視窗最小化。",
+      "LockScreenShort": "鎖定電腦",
+      "LockScreenDescription": "點擊後立即鎖定電腦，返回鎖定螢幕。",
+      "EscapeShort": "模擬按下 Esc 鍵",
+      "EscapeDescription": "點擊後向目前視窗發送 Esc 鍵，可用於退出全螢幕或關閉對話框。",
+      "AltF4Short": "模擬按下 Alt+F4",
+      "AltF4Description": "點擊後向目前視窗發送 Alt+F4，可用於關閉目前視窗。",
+      "NamePickerShort": "隨機點名",
+      "NamePickerDescription": "透過 URL 協定調用 NamePicker 進行隨機點名。",
+      "ClassIslandSettingsShort": "開啟應用程式設定",
+      "ClassIslandSettingsDescription": "透過 URL 協定開啟 ClassIsland 的應用程式設定。",
+      "ClassIslandProfileShort": "開啟課表檔案編輯",
+      "ClassIslandProfileDescription": "透過 URL 協定開啟 ClassIsland 的課表檔案編輯。",
+      "ClassIslandSwapShort": "開啟快速換課",
+      "ClassIslandSwapDescription": "透過 URL 協定開啟 ClassIsland 的快速換課。",
+      "DragInsert": "放到這裏",
+      "DragStore": "收納到更多",
+      "DragDelete": "放開以刪除",
+      "DragCancelAdd": "放開以取消新增",
+      "TrashLabel": "拖到這裏刪除",
+      "DragNotAllowed": "此按鈕只能在原區域內調整位置",
+      "DragFixed": "固定分隔線不能移動",
+      "DragNotHere": "不能放在這裏",
+      "DragSwap": "鬆開以交換位置"
     },
     "StatusIndicator":
     {
@@ -1236,6 +1875,18 @@
         "N": "畫布除錯",
         "E": "在畫布底層顯示影格率、硬件負載與輸入點資訊，並在主列提供可視化除錯按鈕。"
       },
+      "PerformancePreview":
+      {
+        "N": "裝置效能看板預覽",
+        "E": "以虛擬資料預覽效能頁頂部看板的各種狀態，只影響顯示，不影響實際記錄與統計。重新啟動後回復預設。",
+        "Off": "預設",
+        "Empty": "暫無資料",
+        "Ample": "充裕",
+        "Moderate": "適中",
+        "Tight": "偏緊",
+        "Overloaded": "超載",
+        "Previous": "設定變更前"
+      },
       "DelayWaiting":
       {
         "N": "為等待操作延遲",
@@ -1249,8 +1900,28 @@
         "Add": "新增隨機狀態",
         "Remove": "刪除一個狀態"
       },
-      "ConsoleSection": "主控台輸出",
+      "CrashTest":
+      {
+        "Section": "崩潰恢復測試",
+        "N": "觸發故障",
+        "E": "按目前的「崩潰處理方式」處理，用於測試自動重啟與墨跡恢復。附加偵錯工具時「模擬介面卡死」不會觸發。",
+        "WildPointer": "野指標崩潰",
+        "Draw3Fatal": "模擬繪製致命錯誤",
+        "UiHang": "模擬介面卡死",
+        "ConfirmWildPointer": "將立即存取野指標使軟件崩潰，並按目前的「崩潰處理方式」處理。確定繼續嗎？",
+        "ConfirmDraw3Fatal": "將讓繪製線程拋出致命錯誤並停止，軟件會按目前的「崩潰處理方式」處理。確定繼續嗎？",
+        "ConfirmUiHang": "將讓介面線程卡住 20 秒，約 15 秒後按目前的「崩潰處理方式」處理。確定繼續嗎？"
+      },
+      "WindowSnapshot":
+      {
+        "N": "視窗快照",
+        "Record": "記錄視窗快照",
+        "Pending": "將於 5 秒後記錄"
+      },
+      "ConsoleSection": "除錯記錄輸出",
       "CanvasInformation": "畫布初始化資訊",
+      "PresentationFallback": "桌面畫布透明呈現方式已回退",
+      "InputFallback": "輸入方式已回退",
       "DisplayInformation": "顯示器與 EDID"
     },
     "Update":

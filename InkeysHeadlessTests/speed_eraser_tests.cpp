@@ -1,4 +1,4 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
@@ -1928,77 +1928,82 @@ int RunSpeedEraserTests()
 
 	// 面积辅助必须走同一个产品控制器；坏数据和开关关闭均不改变速度模型。
 	{
-		// 合成明确 PROPERTY_METRICS，只验证产品换算，不冒充 Surface 实测。
-		const ContactLengthMetrics axis{2,1000,100,30100,true},span{2,100,0,10000,true};
-		const auto x=ResolveContactLengthTransform(axis,span,0.1f,1.0f);
-		const auto y=ResolveContactLengthTransform(axis,span,0.2f,1.0f);
-		expect(x.status==ContactAreaUnits::CanvasPixels && x.resolutionAdjusted && !x.unitConverted,
-			"same length unit with different resolutions is convertible");
-		Near(x.spanToAxis,10,0.00001,"resolution ratio maps span to coordinate logical length");
+		// 合成 PROPERTY_METRICS，只验证产品换算（公式 E：宽高逻辑跨度对应位置轴逻辑跨度），不冒充实测。
+		const ContactLengthMetrics axis{2,1000,100,30100,true},span{2,100,0,3000,true};
+		const auto x=ResolveContactLengthTransform(axis,span,0.1f,1.0f,1.0f);
+		const auto y=ResolveContactLengthTransform(axis,span,0.2f,1.0f,1.0f);
+		expect(x.status==ContactAreaUnits::CanvasPixels,"logical ranges alone are convertible");
+		Near(x.spanToAxis,10,0.00001,"logical span ratio maps contact span to coordinate logical length");
 		auto sample=ConvertContactArea(30,10,x,y);
 		Near(sample.widthPx,30,0.00001,"relative length does not subtract nonzero coordinate logical origin");
 		Near(sample.heightPx,20,0.00001,"Y uses its own linear position transform");
 		Near(sample.rawWidth,30,0,"conversion preserves original packet width");
-		auto same=span;same.resolution=1000;
-		const auto sameTransform=ResolveContactLengthTransform(axis,same,0.1f,1.0f);
-		expect(!sameTransform.resolutionAdjusted && !sameTransform.unitConverted,"equal metadata needs no unit or resolution adaptation");
-		Near(ConvertContactArea(300,200,sameTransform,sameTransform).widthPx,30,0.00001,"same-resolution length remains compatible");
-		auto inches=span;inches.units=1;inches.resolution=254;
-		const auto inchTransform=ResolveContactLengthTransform(axis,inches,0.1f,1.0f);
-		expect(inchTransform.unitConverted && inchTransform.resolutionAdjusted &&
-			inchTransform.status==ContactAreaUnits::CanvasPixels,"inch contact and centimeter coordinate metadata convert");
-		Near(ConvertContactArea(30,20,inchTransform,inchTransform).widthPx,30,0.00001,"inch/cm conversion includes exactly one unit ratio");
-		auto inchAxis=axis;inchAxis.units=1;inchAxis.resolution=2540;
-		const auto reverse=ResolveContactLengthTransform(inchAxis,span,0.1f,1.0f);
-		Near(ConvertContactArea(30,20,reverse,reverse).widthPx,30,0.00001,"centimeter contact and inch coordinate metadata convert");
-		const auto reflected=ResolveContactLengthTransform(axis,span,-0.1f,1.0f);
+		// 声明的单位与分辨率不参与 E（固件常填占位值，有的设备宽高 usage 没有单位）。
+		const auto declaredInvariant=[&](ContactLengthMetrics a,ContactLengthMetrics w)
+		{
+			const auto t=ResolveContactLengthTransform(a,w,0.1f,1.0f,1.0f);
+			Near(ConvertContactArea(30,20,t,t).widthPx,30,0.00001,"declared units and resolution never change formula E");
+		};
+		auto variant=span;variant.units=1;variant.resolution=254;declaredInvariant(axis,variant);
+		variant=span;variant.units=0;variant.resolution=0;declaredInvariant(axis,variant);
+		variant=span;variant.units=99;declaredInvariant(axis,variant);
+		auto variantAxis=axis;variantAxis.units=0;variantAxis.resolution=0;declaredInvariant(variantAxis,span);
+		const auto reflected=ResolveContactLengthTransform(axis,span,-0.1f,1.0f,1.0f);
 		Near(ConvertContactArea(30,20,reflected,reflected).widthPx,30,0.00001,"a reflected position axis keeps contact length positive");
-		const auto reflectedDigitizer=ResolveContactLengthTransform(axis,span,0.1f,-2.0f);
+		const auto reflectedDigitizer=ResolveContactLengthTransform(axis,span,0.1f,1.0f,-2.0f);
 		Near(ConvertContactArea(30,20,reflectedDigitizer,reflectedDigitizer).widthPx,15,0.00001,
 			"a reflected digitizer axis contributes its inverse magnitude to length");
+		const auto restored=ResolveContactLengthTransform(axis,span,0.1f,2.0f,2.0f);
+		Near(ConvertContactArea(30,20,restored,restored).widthPx,30,0.00001,"HID restoration cancels the same-axis digitizer scale");
+		const auto nativeX=ResolveContactLengthTransform(axis,span,0.1f,0.5f,1.0f);
+		Near(ConvertContactArea(30,20,nativeX,nativeX).widthPx,15,0.00001,"the other axis restores HID with the native X scale");
 		auto shiftedSpan=span;shiftedSpan.logicalMin=5;
-		const auto shifted=ResolveContactLengthTransform(axis,shiftedSpan,0.1f,1.0f);
-		Near(ConvertContactArea(5,20,shifted,shifted).widthPx,5,0.00001,
-			"declared contact minimum is a validity bound, not a length translation");
+		const auto shifted=ResolveContactLengthTransform(axis,shiftedSpan,0.1f,1.0f,1.0f);
+		Near(ConvertContactArea(5,20,shifted,shifted).widthPx,5*0.1*30000.0/2995.0,0.00001,
+			"declared contact minimum bounds validity and the full-range span, never translates length");
 
-		// 同一个 2 英寸显示跨度与 1 英寸接触，只改变设备计数精度，像素长度必须相同。
-		const ContactLengthMetrics inchContact{2,1000,0,5080,true};
+		// 宽高满量程等于整块显示：不同设备计数编码下，满量程 HID（包原值 = HID / C）都恢复为 192 像素显示跨度。
+		const ContactLengthMetrics halfSize{2,1000,0,2540,true};
 		for(float countsPerInk:{0.25f,1.0f,8.0f})
 		{
-			const ContactLengthMetrics encodedAxis{2,1000*countsPerInk,100,
-				100+static_cast<int32_t>(5080*countsPerInk),true};
-			const auto encoded=ResolveContactLengthTransform(encodedAxis,inchContact,96.0f/2540.0f,countsPerInk);
-			const auto inch=ConvertContactArea(2540,1270,encoded,encoded);
-			expect(inch.units==ContactAreaUnits::CanvasPixels,"equivalent digitizer encoding remains valid");
-			Near(inch.widthPx,96,0.0001,"one physical inch is 96 pixels for every digitizer encoding");
-			Near(inch.heightPx,48,0.0001,"half an inch shares the same encoding-independent mapping");
-			Near(ConvertContactArea(5080,5080,encoded,encoded).widthPx,192,0.0001,
-				"full declared physical axis span restores the 192 pixel display span");
+			const int32_t axisSpan=static_cast<int32_t>(5080*countsPerInk);
+			const ContactLengthMetrics encodedAxis{2,1000*countsPerInk,100,100+axisSpan,true};
+			const auto encoded=ResolveContactLengthTransform(encodedAxis,halfSize,192.0f*countsPerInk/axisSpan,countsPerInk,countsPerInk);
+			const auto full=ConvertContactArea(2540/countsPerInk,1270/countsPerInk,encoded,encoded);
+			expect(full.units==ContactAreaUnits::CanvasPixels,"equivalent digitizer encoding remains valid");
+			Near(full.widthPx,192,0.0001,"full contact span equals the full display span for every digitizer encoding");
+			Near(full.heightPx,96,0.0001,"half the contact span is half the display span");
 		}
-		const ContactLengthMetrics denseAxis{2,8000,0,40640,true},sparseAxis{2,250,0,1270,true};
-		const ContactLengthMetrics inchHeight{1,200,0,400,true};
-		const auto denseX=ResolveContactLengthTransform(denseAxis,inchContact,96.0f/2540.0f,8.0f);
-		const auto sparseY=ResolveContactLengthTransform(sparseAxis,inchHeight,144.0f/2540.0f,0.25f);
-		const auto anisotropic=ConvertContactArea(2540,100,denseX,sparseY);
-		Near(anisotropic.widthPx,96,0.0001,"X uses its own digitizer scale with centimeter contact units");
-		Near(anisotropic.heightPx,72,0.0001,"Y uses its own inverse scale and inch contact units");
+		// 声明范围在 HID 计数域：SP11 宽上限 27388，包原值 30000 × C 0.7188451 ≈ 21565 仍在范围内。
+		const auto sp11Width=ResolveContactLengthTransform({2,1000.29218f,0,27388,true},{2,1000.f,0,27388,true},
+			0.07559055f,0.7188451f,0.7188451f);
+		expect(ConvertContactArea(30000,1000,sp11Width,sp11Width).units==ContactAreaUnits::CanvasPixels &&
+			ConvertContactArea(40000,1000,sp11Width,sp11Width).units==ContactAreaUnits::OutsideMetrics,
+			"declared range bounds the restored HID value, not the packet value");
+		const auto anisotropicX=ResolveContactLengthTransform({2,1,0,40000,true},{2,1,0,4000,true},0.01f,2.0f,2.0f);
+		const auto anisotropicY=ResolveContactLengthTransform({2,1,0,20000,true},{2,1,0,1000,true},0.02f,2.0f,4.0f);
+		const auto anisotropic=ConvertContactArea(100,100,anisotropicX,anisotropicY);
+		Near(anisotropic.widthPx,10,0.0001,"X uses its own span ratio and position scale");
+		Near(anisotropic.heightPx,20,0.0001,"Y restores HID with the native X scale and its own position scale");
 		for(float invalidScale:{0.0f,-0.0f,std::numeric_limits<float>::infinity(),
 			-std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN()})
 		{
-			const auto invalid=ResolveContactLengthTransform(axis,span,0.1f,invalidScale);
+			const auto invalid=ResolveContactLengthTransform(axis,span,0.1f,1.0f,invalidScale);
+			const auto invalidHid=ResolveContactLengthTransform(axis,span,0.1f,invalidScale,1.0f);
 			const auto widthInvalid=ConvertContactArea(30,20,invalid,y);
 			const auto heightInvalid=ConvertContactArea(30,20,x,invalid);
 			expect(invalid.status==ContactAreaUnits::InvalidDigitizerScale &&
+				invalidHid.status==ContactAreaUnits::InvalidDigitizerScale &&
 				widthInvalid.units==ContactAreaUnits::InvalidDigitizerScale &&
 				heightInvalid.units==ContactAreaUnits::InvalidDigitizerScale &&
 				widthInvalid.widthPx<0 && heightInvalid.heightPx<0 && heightInvalid.rawHeight==20,
-				"invalid digitizer scale rejects either axis while retaining raw contact dimensions");
+				"invalid digitizer or HID scale rejects either axis while retaining raw contact dimensions");
 		}
-		const auto tinyDigitizer=ResolveContactLengthTransform(axis,span,1.0f,std::numeric_limits<float>::denorm_min());
+		const auto tinyDigitizer=ResolveContactLengthTransform(axis,span,1.0f,1.0f,std::numeric_limits<float>::denorm_min());
 		expect(tinyDigitizer.status==ContactAreaUnits::ConversionNonFinite,
 			"finite nonzero digitizer scale cannot overflow the canvas conversion");
 		const float largestScale=std::numeric_limits<float>::max();
-		const auto cancellingScales=ResolveContactLengthTransform(axis,span,largestScale,largestScale);
+		const auto cancellingScales=ResolveContactLengthTransform(axis,span,largestScale,1.0f,largestScale);
 		Near(ConvertContactArea(30,20,cancellingScales,cancellingScales).widthPx,300,0.0001,
 			"large finite scales cancel before any narrowing or intermediate float multiplication");
 		expect(ConvertContactArea(largestScale,20,cancellingScales,cancellingScales).units==ContactAreaUnits::ConversionNonFinite,
@@ -2008,35 +2013,24 @@ int RunSpeedEraserTests()
 			"diagnostics distinguish invalid digitizer metadata from window position scale");
 		const auto checkInvalid=[&](ContactLengthMetrics a,ContactLengthMetrics w,float scale,ContactAreaUnits expected)
 		{
-			const auto transform=ResolveContactLengthTransform(a,w,scale,1.0f);
+			const auto transform=ResolveContactLengthTransform(a,w,scale,1.0f,1.0f);
 			const auto rejected=ConvertContactArea(30,20,transform,y);
 			expect(transform.status==expected && rejected.units==expected && rejected.widthPx<0 &&
 				rejected.heightPx<0 && rejected.rawWidth==30,"invalid metadata preserves raw values without inventing pixels");
 		};
 		auto bad=axis;bad.present=false;checkInvalid(bad,span,0.1f,ContactAreaUnits::MissingAxis);
 		bad=span;bad.present=false;checkInvalid(axis,bad,0.1f,ContactAreaUnits::Missing);
-		bad=axis;bad.units=0;checkInvalid(bad,span,0.1f,ContactAreaUnits::AxisUnitsMissing);
-		bad=span;bad.units=0;checkInvalid(axis,bad,0.1f,ContactAreaUnits::SpanUnitsMissing);
-		for(uint32_t unit:{3u,8u,10u,99u})
-		{
-			bad=span;bad.units=unit;checkInvalid(axis,bad,0.1f,ContactAreaUnits::UnsupportedLengthUnits);
-		}
-		for(float resolution:{0.0f,-1.0f,std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN()})
-		{
-			bad=axis;bad.resolution=resolution;checkInvalid(bad,span,0.1f,ContactAreaUnits::InvalidAxisResolution);
-			bad=span;bad.resolution=resolution;checkInvalid(axis,bad,0.1f,ContactAreaUnits::InvalidSpanResolution);
-		}
 		bad=axis;bad.logicalMax=bad.logicalMin;checkInvalid(bad,span,0.1f,ContactAreaUnits::InvalidAxisRange);
 		bad=span;bad.logicalMax=bad.logicalMin;checkInvalid(axis,bad,0.1f,ContactAreaUnits::InvalidSpanRange);
 		bad=span;bad.logicalMax=-1;checkInvalid(axis,bad,0.1f,ContactAreaUnits::InvalidSpanRange);
 		bad=span;bad.logicalMin=-1;checkInvalid(axis,bad,0.1f,ContactAreaUnits::InvalidSpanRange);
 		checkInvalid(axis,span,0,ContactAreaUnits::InvalidPositionScale);
 		checkInvalid(axis,span,std::numeric_limits<float>::quiet_NaN(),ContactAreaUnits::InvalidPositionScale);
-		bad=span;bad.resolution=std::numeric_limits<float>::denorm_min();
-		checkInvalid(axis,bad,1,ContactAreaUnits::ConversionNonFinite);
-		expect(ConvertContactArea(10001,20,x,y).units==ContactAreaUnits::OutsideMetrics &&
+		checkInvalid({2,1000,0,std::numeric_limits<int32_t>::max(),true},{2,100,0,1,true},largestScale,
+			ContactAreaUnits::ConversionNonFinite);
+		expect(ConvertContactArea(3001,20,x,y).units==ContactAreaUnits::OutsideMetrics &&
 			ConvertContactArea(20,-1,x,y).units==ContactAreaUnits::OutsideMetrics,"packet spans outside declared metrics are rejected, not clamped");
-		expect(ConvertContactArea(10000,0,x,y).units==ContactAreaUnits::CanvasPixels,"declared endpoints are inclusive; zero is rejected by the existing area policy");
+		expect(ConvertContactArea(3000,0,x,y).units==ContactAreaUnits::CanvasPixels,"declared endpoints are inclusive; zero is rejected by the existing area policy");
 		expect(ConvertContactArea(NAN,20,x,y).units==ContactAreaUnits::ConversionNonFinite,"nonfinite raw length never creates usable pixels");
 		expect(ContactAreaMetadataReason(ContactAreaUnits::InvalidSpanResolution)==ContactAreaReason::InvalidResolution &&
 			ContactAreaMetadataReason(ContactAreaUnits::InvalidSpanRange)==ContactAreaReason::InvalidRange &&
@@ -2051,8 +2045,8 @@ int RunSpeedEraserTests()
 	{
 		auto display=areaDisplay;display.dipPerPixelX=display.dipPerPixelY=96.0f/dpi;
 		const auto config=ResolveConfig(display,DeviceMode::Laptop,MappedSource(SourceKind::Touch,display));
-		const ContactLengthMetrics axis{2,1000,0,30000,true},span{2,100,0,10000,true};
-		const auto transform=ResolveContactLengthTransform(axis,span,0.1f*dpi/96,1.0f);
+		const ContactLengthMetrics axis{2,1000,0,30000,true},span{2,100,0,3000,true};
+		const auto transform=ResolveContactLengthTransform(axis,span,0.1f*dpi/96,1.0f,1.0f);
 		const auto area=ConvertContactArea(30,20,transform,transform);
 		Controller controller;controller.Reset(0,0,0,StartKind::Touch,config,0,&area);
 		Near(controller.DiameterDip(),16,0.001,"converted metadata retains Touch small Down");
@@ -2069,9 +2063,9 @@ int RunSpeedEraserTests()
 	}
 	{
 		auto display=areaDisplay;display.dipPerPixelX=0.5f;display.dipPerPixelY=0.75f;
-		const ContactLengthMetrics axis{2,1000,0,30000,true},span{2,100,0,10000,true};
-		const auto x=ResolveContactLengthTransform(axis,span,0.2f,1.0f);
-		const auto y=ResolveContactLengthTransform(axis,span,0.1f/0.75f,1.0f);
+		const ContactLengthMetrics axis{2,1000,0,30000,true},span{2,100,0,3000,true};
+		const auto x=ResolveContactLengthTransform(axis,span,0.2f,1.0f,1.0f);
+		const auto y=ResolveContactLengthTransform(axis,span,0.1f/0.75f,1.0f,1.0f);
 		const auto area=ConvertContactArea(30,20,x,y);
 		const auto config=ResolveConfig(display,DeviceMode::Laptop,MappedSource(SourceKind::Touch,display));
 		Controller c;c.Reset(0,0,0,StartKind::Touch,config,0,&area);

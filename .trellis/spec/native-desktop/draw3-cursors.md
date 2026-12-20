@@ -8,12 +8,13 @@
 
 ## 2. Signatures
 
-- `Draw3.CursorSettings.h`：`CursorStyle { None=0, Arrow=1, Pen=2, HighlightPen=3, Dot=4, HighlightDot=5 }`（界面名：无光标/鼠标/画笔/画笔（高亮）/小圆点/小圆点（高亮））、`CursorDevice { Mouse, Touch, ScreenPen, Tablet }`、`CursorSettings{mouse,touch,screenPen,tablet,injectedMouseAsTablet,dotHideOnContact,penOpacity,highlightPenFillOpacity,dotOpacity,highlightDotFillOpacity}`（默认 Arrow/None/Dot/HighlightDot/false/ScreenPen/50/50/25/50）、`IsCursorStyleValueValid/RestoreCursorStyle/RestoreDeviceCursorStyle/LegacyCursorStyle`、`CursorStyleToItemIndex/FromItemIndex/ItemCount`（设置页下拉索引，触摸含“无光标”首项）、`DefaultCursorOpacityPercent/NormalizeCursorOpacityPercent/CursorOpacityPercent`、`PackCursorSettings/UnpackCursorSettings`（`uint64_t`：低位 mouse3|touch3|screenPen3|tablet3|injected1|valid1|dotHide2 不变，有效位仍为 bit13，四种百分比从 bit16 起各占 7 位）与 `kCursor*Dip` 共用常量（渲染与设置页预览共用，避免漂移）。“小圆点”即随笔宽的圆形预览（旧“圆形”）；“鼠标”对鼠标是真实系统光标，对其它设备是 Draw3 自绘的同形状箭头。
+- `Draw3.CursorSettings.h`：`CursorStyle { None=0, Arrow=1, Pen=2, HighlightPen=3, Dot=4, HighlightDot=5 }`（界面名：无光标/鼠标/画笔/画笔（高亮）/小圆点/小圆点（高亮））、`CursorDevice { Mouse, Touch, ScreenPen, Tablet }`、`CursorSettings{mouse,touch,screenPen,tablet,injectedMouseAsTablet,dotHideOnContact,penOpacity,highlightPenFillOpacity,dotOpacity,highlightDotFillOpacity}`（默认 Arrow/None/Dot/HighlightDot/false/ScreenPen/50/50/25/50）、`IsCursorStyleValueValid/RestoreCursorStyle/RestoreDeviceCursorStyle/LegacyCursorStyle`、`CursorStyleToItemIndex/FromItemIndex/ItemCount`（设置页下拉索引，触摸含“无光标”首项）、`DefaultCursorOpacityPercent/NormalizeCursorOpacityPercent/CursorOpacityPercent`、`PackCursorSettings/UnpackCursorSettings`（`uint64_t`：低位 mouse3|touch3|screenPen3|tablet3|injected1|valid1|dotHide2 不变，有效位仍为 bit13，四种百分比从 bit16 起各占 7 位，bit44 为 `unthrottledMouseMoveWhileDrawing`）与 `kCursor*Dip` 共用常量（渲染与设置页预览共用，避免漂移）。“小圆点”即随笔宽的圆形预览（旧“圆形”）；“鼠标”对鼠标是真实系统光标，对其它设备是 Draw3 自绘的同形状箭头。
 - `DotCursorHideMode{Off=0,ScreenPen=1,Tablet=2,Both=3}`、`RestoreDotCursorHideMode(int)`、`ShouldHideDotCursorOnContact(CursorDevice,CursorStyle,DotCursorHideMode)`：只对两种 Dot 样式与命中的笔设备返回隐藏；非法整数还原为 ScreenPen。
 - `Bridge::ProductState::cursorSettings` 是纯值快照；`Bridge::ResolveMouseCursorStyleForTool(Tool,CursorStyle)` 给出当前工具的有效鼠标样式（软/硬笔取所选，荧光笔固定为应用预览，其余回 Arrow），`Bridge::ResolveCursorSettingsForTool(Tool,CursorSettings)` 按值生成有效快照且只改 mouse；原始选择不得被该临时结果覆盖。
 - `DrawingController::SetCursorSettings(const CursorSettings&) noexcept` 只由 Host owner 消费；`ResolvePrimaryDrawingCursorVisual(..., const CursorSettings* productSettings=nullptr, bool penIconAllowed=false, float dpiScale=1.0f)` 在显式接入后应用产品规则（`penIconAllowed` 仅对软/硬笔为真，同时门控设备样式）；`MakeTouchPenDrawingCursorVisual(x,y,appearance,CursorStyle,dpi)` 生成逐接触触摸光标。
+- `ShouldHideSystemDrawingCursor(..., bool mouseSampleIsTablet=false, bool canvasPanMode=false)`：白板移动模式的Pen/Mouse及驱动注入数位板交还默认系统光标；Touch和无真实鼠标接管的活动Touch Pan仍隐藏，默认false保留普通绘制策略。Window实际应用与诊断必须传同一`CanvasPanMode()`。
 - `FilterMouseCursorMessage(const MouseCursorMessageFilterInput&) noexcept`的输入携带当前持久`pointerAuthority`（默认Unknown）；Window RTS光标分支从既有`cursorOwner_`读取，不新增计时/归属状态。
-- `DrawingCursorShape::{PenIcon,Arrow}`、`DrawingCursorAppearance::{outlineOpacity,centerOffsetX,centerOffsetY}` 保留既有shader/dirty合同；GPU type 21=笔形、22=自绘箭头（共用 type 4–6 的 quad/覆盖率路径，12×19 DIP 参考盒、射线奇偶内外判断）。`WindowController::RequestDrawingCursorRender() noexcept` 只发合并请求和wake，不操作HWND/GPU。
+- `DrawingCursorShape::{PenIcon,Arrow}`、`DrawingCursorAppearance::{outlineOpacity,centerOffsetX,centerOffsetY}` 保留既有shader/dirty合同；GPU type 21=笔形、22=自绘箭头（共用 type 4–6 的 quad/覆盖率路径，12×19 DIP 参考盒、射线奇偶内外判断）。`WindowController::RequestDrawingCursorRender() noexcept` 只发合并请求和wake，不操作HWND/GPU；`RequestDrawingCursorRenderPaced() noexcept` 置位同一合并标志但只发节拍唤醒（见文末“绘制时光标跟随画布帧率”）。
 
 ## 3. Contracts
 
@@ -53,12 +54,12 @@
 - Host只传原始设置；Controller按实际 EffectiveDrawingCursorTool 进行生产工具投影，只改 mouse（见签名）。Window系统箭头和resolver使用同一有效策略（`mouse==Arrow` 才使用系统箭头）。活动contact锁存原工具时不能按新选择state.tool覆盖投影；抬起后重新投影，原始偏好始终保留。
 - Unknown/Conflict Pen 使用数位板行，不改输入身份或橡皮模型。笔刚进入时 Pointer 路径发布的样本无来源，`WindowController::PublishPenCursorSample` 沿用最近一次已知来源（`lastKnownPenSource_`），避免错误设备行的瞬时闪现；换设备时由随后到达的 RTS 样本纠正。
 - 数位板驱动（如 GAOMON M6 的 Windows Ink 虚拟 HID 设备）常被系统同时以 `POINTER_DEVICE_TYPE_INTEGRATED_PEN` 与 `THWC_Integrated` 报告为屏幕笔，但其 `POINTER_DEVICE_INFO.monitor` 为空；真实屏幕笔（Surface 内置笔）monitor 恒有效。`ClassifySource` 在指针设备已匹配、两路 Integrated 证据一致、已读到映射矩形且 monitor 为空时归为 `ExternalPen`；矩形读取失败、能力位与指针类型冲突或多重匹配仍按原规则（Unknown/Conflict）。依据为单机 Surface Laptop + GAOMON M6 的 2026-11-03 日志（见 11-03-tablet-recognition-investigation/research），其它数位板需设备验收。
-- 小圆点即现有随笔宽的圆形预览（热点为圆心、沿用 Pen/HardPen 的 CursorAppearance），不新增 GPU type。普通 Pen/Dot 的灰边与填充统一使用各自整体百分比；HighlightPen/HighlightDot 只把百分比应用于填充，1 物理像素纯黑外圈与内侧白色环均不透明。黑边向内占用原轮廓，不扩大外框或移动热点；HighlightPen 白环保持 1.25 DIP，HighlightDot 白环为 `clamp(实际直径/8,1px,1.25 DIP×scale)`。触摸光标由 `MakeTouchPenDrawingCursorVisual` 按各 Touch runtime 的最新位置生成并消费同一 CursorSettings（缩放取该 runtime 的 visualStyle），Up/Cancel 随 runtime 消失，不改变系统触摸箭头始终隐藏与 Touch owner 合同。自绘箭头尺寸盒为 13×19.5 DIP、左上尖端为热点、白填充细黑边（`CursorArrowOutlineWidthPx(scale)=max(1px,0.5 DIP×scale)`，200%下为1物理像素）；GPU 仍用 12×19 归一化参考轮廓，设置预览按相同盒尺寸映射。该基准按 192 DPI 原生实际 bbox 25×39 px 校准（旧 GPU 实测 23×38），不额外叠加 DPI 倍率、不改变笔宽。
+- 小圆点即现有随笔宽的圆形预览（热点为圆心、沿用 Pen/HardPen 的 CursorAppearance），不新增 GPU type。普通 Pen/Dot 的灰边与填充统一使用各自整体百分比；HighlightPen/HighlightDot 只把百分比应用于填充，1 物理像素纯黑外圈与内侧白色环均不透明。黑边向内占用原轮廓，不扩大外框或移动热点；HighlightPen 白环保持 1.25 DIP，HighlightDot 白环为 `clamp(实际直径/8,1px,1.25 DIP×scale)`。触摸光标由 `MakeTouchPenDrawingCursorVisual` 按各 Touch runtime 的最新位置生成并消费同一 CursorSettings（缩放取该 runtime 的 visualStyle），Up/Cancel 随 runtime 消失，不改变系统触摸箭头始终隐藏与 Touch owner 合同。「鼠标」样式的自绘箭头使用 Windows 当前 `IDC_ARROW` 位图和 `GetIconInfo` 热点。按目标 DPI 的系统光标离散尺寸及辅助功能 `CursorBaseSize` 选择尺寸，上传预乘 BGRA 纹理并按物理像素原尺寸绘制。设置页用示意图。
 - 非 Windows Ink 数位板以 `device=IMDT_MOUSE`、`origin=IMO_INJECTED` 的 WM_MOUSE* 到达（真鼠标为 `IMO_HARDWARE`）。仅当 `InjectedMouseAsTablet` 开启且来源 API 可用时，Window 把该样本标记 `SourceKind::ExternalPen`；resolver 据此走数位板行，`ShouldHideSystemDrawingCursor(…, mouseSampleIsTablet)` 隐藏系统箭头。默认关闭，因为远程桌面、AutoHotkey 等注入软件会被误判；Win7 无 API 时开关无效。
 - PenIcon 仍24 DIP，左上尖端为输入热点、笔尾向右下；仅笔侧/笔尾四个非尖端角做内切圆角，目标半径3 DIP并等比缩放，切线长度各不超过相邻短边2/5以保留间隔；不能整体圆化而钝化笔头。偏移仅影响瞬态中心/quad/dirty，不移动 sample、不外扩外框，复用GPU type21。
 - Highlighter矩形复用当前 `CanvasDiameterForTool` 和同一长宽比，填充有效alpha仍0.35；显式不透明高亮（outlineOpacity=1、GPU编码uv.x=2）时左右边缘为原宽度一半，上下保持原宽度，外框不动。ScreenPen非高亮与legacy默认编码0保持原公式，小尺寸inner coverage须非负且不超过outer；独立边缘alpha不改变工具墨迹。`outlineOpacity=-1` 保留旧整体opacity语义。
 - 显式productSettings=nullptr时保留旧独立API行为，包括旧 Pen Contact 开关；产品接入后该开关不再覆盖新的小圆点策略，倒转橡皮、Laser及逐Touch保持。瞬态视觉不进入L0/L1/L2、文档或Undo。
-- 穿透/选择清应用主光标，由当前命中窗口拥有系统光标；保持WindowFromPoint保护，不用全局ShowCursor计数或强制箭头覆盖其它应用。
+- 穿透/选择清应用主光标，由当前命中窗口拥有系统光标；白板移动模式在自身HWND命中范围内让Pen/Mouse使用默认系统光标，不受画笔样式/接触隐藏配置影响。Touch终态保留的suppression仍解析为Touch，不能借旧Pen/Mouse归属恢复箭头。保持WindowFromPoint保护，不用全局ShowCursor计数或强制箭头覆盖其它应用。
 
 ### Pen离开后的主光标归属
 
@@ -94,6 +95,8 @@
 | Pen归属、样本清空、迟到/重复系统Move | 两MouseStyle均无主视觉；不复活旧Mouse mailbox |
 | 真实Mouse/TouchPad移动或按键Down | 即时接管，Drawing恢复PenIcon，System沿既有系统策略 |
 | 来源API缺失/失败或其它未知来源 | 不冒充已确认系统注入；保留Win7及既有回退 |
+| 白板移动Pen/Mouse/注入数位板 | 默认系统光标；切回绘制保留原设备样式 |
+| 白板移动Touch Up后的suppression | 继续隐藏，真实Pen/Mouse重新接管后恢复系统光标 |
 | Win7尚未实测 | 待硬件验收，不宣布零闪现/双光标消失 |
 | 触摸 TouchStyle=None | 不生成 visual；荧光笔/激光触摸行为不变 |
 | 屏幕笔/数位板样式变化 | 只影响对应设备行；鼠标、触摸、荧光笔/图形不变 |
@@ -174,9 +177,126 @@ Wrong：RTS 回调栅格化，或 `Sample * opacity` 后再次乘 alpha。Correc
 ### 8. 阶段 C：配置、光标页与主栏预览（2026-11-07）
 
 - 配置：`Drawing.Eraser.Shape`（Circle/Rectangle/Square）、`Drawing.Eraser.CursorPattern`（Grips/Inkeys/Sparkle）、`Drawing.Eraser.CursorTheme`（Light/Dark），均 `NoUpload`、`IdtAtomic<int>`、默认 0，非法类型/超宽整数/越界回落默认；橡皮光标明暗与应用主题无关。沿普通橡皮偏好路径到 Draw3 owner，再调用 `SetEraserCursorAppearance`；新笔划 Down 锁存形状。
-- 设置“绘制 → 光标”页独立分类“橡皮光标”（位于“按设备设置”与“数位板识别”之间），其中“外观”卡：标题行明暗下拉；内联 `InlinePreviewSelector`（72 DIP 方块、8 DIP 圆角/间距、组间分割线、选中项 2 DIP 强调色环外扩 3 DIP、圆角 10 DIP、窄宽自动换行、标签按宽度换行），左三形状 | 右三纹样，无下拉。预览与主栏位图都只能调用 `RasterizeEraserCursor`，不得另写公式；按外观/尺寸/DPI/设备缓存。
+- 设置“绘制 → 光标”页独立分类“橡皮光标”（位于“按设备设置”与“数位板识别”之间）只放“橡皮形状”入口；“绘制 → 交互与手势”的橡皮擦分类在笔速/手掌橡皮之后也有同一入口。两者进入 `DrawingSubpage::EraserShape` 专页（`RenderEraserShapePage`，返回时回到进入前的子页），其中“外观”卡：标题行明暗下拉；内联 `InlinePreviewSelector`（72 DIP 方块、8 DIP 圆角/间距、组间分割线、选中项 2 DIP 强调色环外扩 3 DIP、圆角 10 DIP、窄宽自动换行、标签按宽度换行），左三形状 | 右三纹样，无下拉。预览与主栏位图都只能调用 `RasterizeEraserCursor`，不得另写公式；按外观/尺寸/DPI/设备缓存。
 - 主栏橡皮属性：尺寸预览、命中、选中环、焦点按形状半宽高与 6 DIP 圆角。
 - 配色：所有纹样（抓手、星光、Inkeys 图标的屏幕与橡皮）统一用描边灰（浅色 207 / 深色 110），填充浅 255 / 深 40；不再使用独立纹样色或半透明屏幕色。
 - 手掌橡皮：`Drawing.PalmEraser.Shape`（`IdtAtomic<int>`，-1 跟随默认 / 0..2 形状，非法回落 -1）→ `PalmEraser::Settings::shape`；`PromotePalmRuntime` 用 `PalmEraser::ResolveShape` 覆盖笔划形状（跟随时保留 Down 锁存），光标随笔划形状。手掌页：“适用工具”在“精细控制”内、“边擦边写”上方；末尾“橡皮光标”分类为 i 信息块（明暗/纹样跟随光标页）+ 形状卡（跟随默认 + 三形状预览，跟随项预览默认形状）。屏蔽范围随生效形状（圆形 r+max(0.15r,4px)，矩形/正方形各轴外扩 max(0.15h,4px)），手掌大小自定义见 palm-eraser.md。
 - `Draw3.EraserCursor.h` 会被包含 `<windows.h>` 的 UI 代码引用：其中一律写 `(std::min)(...)` / `(std::max)(...)`，否则 `min/max` 宏导致 C2589。
-- 测试：`--config-boundary-test`；`InkeysHeadlessTests --no-window --setting-eraser-only`（含橡皮光标卡 20 语/缩放/浅深/窄宽）；`--draw3-renderer-upload-test`；全量 `--no-window`。
+- 测试：`--config-boundary-test`；`InkeysHeadlessTests --no-window --setting-eraser-only`（含橡皮形状专页卡片 20 语/缩放/浅深/窄宽）；`--draw3-renderer-upload-test`；全量 `--no-window`。
+
+## Scenario: 绘制时光标跟随画布帧率（2026-11-17）
+
+### 1. Scope / Trigger
+
+修改鼠标/笔光标样本发布后的唤醒条件、帧尾等待分支、拒收接触的光标显示或 `UnthrottledMouseMoveWhileDrawing` 选项时适用。来源任务 `11-17-cursor-frame-pacing`（提交 `696cc4f1`，用户 2026-11-18 实机 30 FPS 重启后验证：按住鼠标书写每秒约 20–30 帧，选项开关按预期）。唤醒与观察通道的输入层合同见 `input-and-ink.md`“节拍唤醒与被观察的拒收接触”。
+
+### 2. Signatures
+
+- `WindowController::RequestDrawingCursorRenderPaced() noexcept`：置位同一 `drawingCursorRenderRequested` 合并标志 + `ContactInputCoordinator::PublishPacedWake()`。
+- `WindowController::SetUnthrottledMouseMoveWhileDrawing(bool) noexcept`，成员 `std::atomic<bool> unthrottledMouseMoveWhileDrawing_`（窗口线程读）。
+- `CursorSettings::unthrottledMouseMoveWhileDrawing`（bit44，默认 false）；`DrawingController::SetCursorSettings` 转发到窗口。
+- `MouseInputState::CursorHeld() = Active() || (admissionHeldButtons_ & physicalButtons_) != 0`：兼容鼠标在准入拒收后仍按住视为光标接触；选择隔离不计入。
+- Controller 内部：`registerRejectedTouchCursor` / `refreshRejectedTouchCursors` / `cursorContactPacingActive`，登记表 `rejectedTouchCursors{handle,tool,visualStyle,position,workspace}`。
+
+### 3. Contracts
+
+- **唤醒分级**：`stateChanged`（valid/inContact 变化）与悬停（未按下且非移动模式）仍用打断式 `RequestDrawingCursorRender`；**按下且非移动模式的纯位置变化**改用 `RequestDrawingCursorRenderPaced`。鼠标在选项开启时恢复打断式；笔不受选项影响。移动模式行为不变（见 `canvas-pan.md`）。
+- **帧尾节流分支**：位于物理接触、漫游/动画分支之后，`!active.empty()` 之前，条件 `active.empty() && cursorContactPacingActive()`，动作 `WaitForFrameDeadline(1000/target_fps − workMs)`。节拍唤醒不打断该等待，所以每个帧间隔最多出一帧光标；光标不动时回到空闲等待，不空转出帧。必须要求“无物理接触笔画”，否则会绕过橡皮 F3 idle 交接。
+- `cursorContactPacingActive`：选择模式或移动模式为 false；拒收触摸登记表非空为 true；否则鼠标信箱 `valid && inContact`，或笔信箱 `valid && inContact && !suppressed && !TouchPanActive && !suppressPenUntilRelease`（沿用现有抑制，不扩大）。
+- **拒收后的光标**：准入阻塞（`!ContactAdmitted`）与关闭多指（`RejectIndependentTouch`）丢弃的 Pen/HardPen/Eraser 触摸登记观察，按帧率跟随、不出墨；橡皮用基础固定直径，笔仅在 `cursorSettings.touch != None` 时显示。手掌邻近拒收、平移抑制、选择模式、兼容消息抑制不登记。手掌拒收的笔/鼠标光标靠信箱照常跟随（D3），不记录拒收原因。
+- **登记表退休**：进入选择模式全部清空；工作区变化的条目丢弃；`TryReadObservedContact` 为 Ended 时移除，Retry 保留本帧旧位置。登记表变化本身算一次光标渲染请求。
+- **选项**：默认关；设置页改动调用 `SyncDraw3State()`，经 `PumpBridgeState`→`SetCursorSettings`→窗口原子量即时生效，不需重启。关闭时鼠标笔迹采样率随之降为预设帧率（用户已接受）。
+- 热路径不新增日志、锁或分配；画布帧率仍只在启动时选定（改档必须重启后再验证）。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必需结果 |
+|---|---|
+| 30 FPS，按住鼠标快速书写，选项关 | 出帧约 30/s，笔迹连续 |
+| 同上，选项开 | 恢复逐移动刷新，帧率明显升高；关掉即回落 |
+| 鼠标悬停移动 | 打断式，光标即时跟随（不变） |
+| 落笔/抬笔、valid 变化 | 仍打断帧尾等待 |
+| 准入阻塞或关闭多指时的触摸 | 光标按帧率跟随，无墨迹；抬起后消失 |
+| 拒收期间进入选择模式/切换工作区 | 拒收光标立即消失 |
+| 按住不动 | 不持续出帧 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：书写中光标位置变化只置标志 + 节拍唤醒，由已有活动帧按帧率读取。
+- Base：悬停、移动模式、状态变化的唤醒与改动前一致。
+- Bad：按下期间逐移动打断 `WaitForFrameDeadline`（冲到数百帧）；节流分支不检查 `active.empty()`；拒收触摸重新创建运行时笔画来显示光标。
+
+### 6. Tests Required
+
+- `RunCanvasPanProductionProbe`（`--draw3-control-fence-test`）：按下的 Pen/Mouse 位置变化发节拍唤醒、不递增帧唤醒代次；1000 次移动合并为 1 个控制标记；选项开启恢复打断式；悬停仍打断。
+- `draw3_mouse_input_tests.cpp` `TestAdmissionRejectedCursorHeld`；观察通道单测见 `input-and-ink.md`。
+- 帧尾节流分支没有整循环测试，必须实机验证（重启后在 30/120 FPS 下书写），可用 `Scripts/Start-StressLoad.cmd` 制造 CPU/GPU 负载。
+
+### 7. Wrong vs Correct
+
+Wrong：`if (!CanvasPanMode() || stateChanged) RequestDrawingCursorRender();`（按下书写时每次移动都打断帧节拍）。
+
+Correct：`stateChanged`/悬停 → `RequestDrawingCursorRender()`；按下纯移动 → 选项开（仅鼠标）则 `RequestDrawingCursorRender()`，否则 `RequestDrawingCursorRenderPaced()`；帧尾 `active.empty() && cursorContactPacingActive()` 时按帧截止等待。
+
+## Scenario: 光标层（2026-12-02 第3步 S3d）
+
+### 1. Scope / Trigger
+
+修改光标、激光笔尖、画布调试标记的绘制位置、提交节奏、容量规则，或白板窗口的光标呈现策略时适用。来源任务 `12-02-step3-s3-layered-composition`（S3d）。层模型与手动合成的合同见 `draw3-integration.md`“分层合成”场景。
+
+### 2. Signatures
+
+- 光标层：`LayerKind::Cursor`，白板上位于控件层下方、形状编辑层上方，其他目标仍位于层树最上。系统光标由窗口独立处理。`buildDrawingCursorVisuals` 产出的每个可见光标、每个激光笔尖、每个调试标记各占一块（`LayerTile`）；`FrameOverlaySet` 仍是“本帧叠加物描述”。
+- 光标块容量：橡皮精灵与随笔宽变化的圆点（`Circle`）／荧光笔矩形（`Rectangle`）用 UI3 `SurfaceCapacityPolicy::Dynamic`，按当前画出的范围计算，与精灵烘焙档（`ResolveEraserCursorBakeShortSide`）脱钩；箭头、笔图标、激光笔尖、调试标记用 `Fit`（贴合内容）。规则见 `draw3-integration.md`“分层合成”。
+- 光标槽的 `Layers::LayerClock`（`Draw3.CompositionClock.h`）保存 nextDue、rateHz 与 active，按已提交帧计算下次悬停更新期限。
+- `CursorPresentation QueryProductCursorPresentation(bool mouseDragging) noexcept`（`Draw3.Product.h`）：返回画布光标／系统抓手张开／系统抓手握拳／系统默认（Windows 客户区光标）／无（触摸）。线程安全，供白板窗口在光标刷新消息或 `WM_SETCURSOR` 中查询。
+- 诊断（画布调试开关下）：`[Draw3Diag][eraser-bake]`、`[Draw3Diag][eraser-composite]`、光标帧诊断（帧 QPC、输入 QPC、预测模式与点数、轨迹末端与笔尖坐标）。
+
+### 3. Contracts
+
+- **画在层里，不画进画布**：光标、激光笔尖、调试标记不再写入画布 backbuffer。激光轨迹、粒子、清屏碎裂仍是画布内容，绘制顺序不变。叠加物不进热前像、概览、页面历史。
+- **各块独立**：普通光标是固定小块，容量贴合内容；橡皮块容量按画出范围动态扩缩（突破时 1.25 倍、休眠贴合），笔速橡皮变大后再变小，停住后容量收回；精灵纹理本身仍只升档。另一触点升高共享精灵档时，块内尺寸未变也要重画。多指时每个接触一块，不求并集、不出现覆盖所有手指的大纹理。块内像素不变时只更新偏移。
+- **DirectComposition**：光标移动只改子 visual 偏移并 `Commit`，不重合成画布（纯光标帧的画布合成面积为 0）。平移规划（`CollectPanOverlayBounds`）与画布脏区收敛循环都不把光标当作不可滚动内容或需要补画的叠加物：光标可见时整数平移仍带滚动矩形提交；画布脏区落在光标正下方时，画布合成区域不因光标外扩，光标块不重画。
+- **Win7Dwm／ULW**：光标块经 `cleanCanvas` 手动合成；`cleanCanvas` 的分配、释放与提交规则见 `draw3-integration.md`。
+- **提交节奏**：本轮会提交画布帧（整帧、增量平移、可见画布脏区）时，光标块取最新位置随该帧一起暂存并提交，不受闸门限制——接触中的光标不落后于笔迹。只有“仅上层”的提交（悬停）受光标层时钟限制：每个显示刷新周期最多一次，过早到达的样本保留到期限再取最新位置；刷新率读不到时按 60 Hz。DComp 下 `Commit` 紧随 `Present1` 成功返回、在交接用的 `DwmFlush` 之前。
+- **接触中的位置（2026-12-09）**：自绘光标（主指针的圆点、笔形、荧光笔矩形、笔设备的自绘箭头，触摸软/硬笔圆点，主指针与触摸的激光点）在接触中落在本帧可见笔迹末端：有预测点取最后一个预测点，本帧无预测点取最后真实点（`buildDrawingCursorVisuals` 内 `liveCursorTip`，光标描述在本帧笔划预测之后生成）。未开启预测（橡皮恒不预测）、笔划已结束、等待断触接续、手掌观察或形状工具时沿用输入最后点（主指针为最新 pen/mouse 样本，触摸为 `lastModelSnapshot`）。送入光标层前，自绘主光标、逐接触光标和激光笔尖的最终热点都对齐到最近的整数物理像素，再计算脏区，保留输入和笔迹的亚像素精度。光标诊断的 `runtime` 行记 `tip=stroke|input(x,y)`。
+- **回执不受上层影响**：仅上层的提交不推进页面就绪、选择态、内容 ready 回执；这些回执仍只由画布成功呈现驱动。桌面选择态清空本帧光标描述，上层全部隐藏。
+- **呈现策略**（按已提交目标、选择模式与有效 `CursorOwner()`）：桌面／PPT 绘制态为画布光标，桌面选择态无绘制光标；白板绘制态与桌面共用 `ShouldHideSystemDrawingCursor`。真实鼠标使用「鼠标」样式时由白板窗口显示系统箭头，其它设备或工具按同一规则交给光标层；白板移动模式光标层不画，改用系统光标——鼠标为抓手（悬停张开、拖动中握拳）、笔为系统默认、触摸无光标。**控件范围例外（2026-12-09）**：主指针（Pen/Mouse）在控件登记的命中外框内（与导航拦截同一份 `SetControlNavigationHitTest` 快照，按外框不按 alpha；白板主栏/属性面板/翻页、桌面与白板的形状编辑浮条）时，不论绘制态或移动模式都显示 Windows 真实系统光标（白板窗口 `SystemDefault` 交 `DefWindowProc`，Draw3 窗口 `SetCursor(IDC_ARROW)`），光标层不画主光标；悬停按当前位置，按下时锁存起点结果到抬起（`WindowController::PointerOnControls`）。不得用光标层自绘箭头代替。RTS 的笔或触摸在没有原生输入消息的情况下接管光标来源时，已有的光标刷新消息会让窗口线程重新查询。
+- **橡皮跨档预烘焙**：下一档 ≥ 256 且绘制短边超过当前档位（进入 1.0×–1.25× 区间）时，在后台线程用同一个 `RasterizeEraserCursor` 准备下一档；跨过 1.25× 的那一帧结果已就绪则直接创建纹理（当帧不做 CPU 栅格化）；匹配的任务仍在运行时等待剩余计算；单样本直接跳档时同步生成。下一档 ≤ 128 保持同步烘焙。每个渲染器最多一个准备任务；未被使用的结果闲置 5 秒或外观／DPI／基准变化时释放；渲染器析构时工作线程已退出。预烘焙结果与同步烘焙逐字节一致。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必需结果 |
+|---|---|
+| DComp，光标悬停移动 | 只有上层 `Commit`；画布合成面积 0；每刷新周期至多一次提交 |
+| DComp，同一刷新周期内两个接触画布帧 | 第二次提交后光标块位置等于最新接触位置 |
+| DComp，光标可见时整数平移 | 带滚动矩形提交；传入平移规划的光标类叠加物面积为 0 |
+| DComp，光标正下方 1×1 画布脏区 | 画布合成面积 1；光标重画数 0；光标已提交版本不变 |
+| 两个分开的触摸点 | 两块互相独立的局部纹理，容量远小于两点间距 |
+| 光标块绘制失败 | 候选被拒收，已提交版本保留，下一轮重试 |
+| 桌面选择态 | 光标层为空；辅助输出读回不含上层 |
+| 橡皮 `40 → 40.01`（下一档 64） | 当帧同步得到 68×68 纹理（不走预烘焙） |
+| 橡皮进入区间后给足时间再跨到 ≥ 256 档 | 当帧同步栅格化次数不增加，纹理为新档 |
+| 橡皮直接跳档 | 当帧得到新档纹理，未命中计数 +1 |
+
+实测依据（Release|ARM64，Snapdragon X Elite，单次 CPU 栅格化含完整 mip 链）：256 → 512 圆形约 7 ms、矩形约 12 ms；512 → 1024 圆形约 28 ms、矩形约 45–57 ms；128 档及以下不足 2 ms。
+
+### 5. Good / Base / Bad Cases
+
+- Good：悬停移动只提交光标块偏移；书写时光标随画布帧一起提交。
+- Base：Win7Dwm／ULW 下光标与画布在一次提交里合成，外观与改动前一致。
+- Bad：让光标重新参与画布脏区收敛或平移的不可滚动集合；用刷新闸门限制接触帧的光标；仅上层的提交推进页面或选择态回执；为多指光标求并集纹理。
+
+### 6. Tests Required
+
+- `Inkeys.exe --draw3-layers-test`：三路后端的光标像素与旧画法对照（Win7Dwm 在非 Win7 机器上 SKIP，由 ULW 覆盖）；DComp 真实绘制循环（`RunHiddenCursorLayerFrameTest`）覆盖上表中 DComp 各行；显隐释放、失败重试、交接回执。
+- `Inkeys.exe --draw3-renderer-upload-test`：`ValidateEraserCursorPreparation`（预烘焙命中、跳档未命中、外观变化丢弃、析构后线程退出、各级 mip 逐字节一致）与既有跨档断言。
+- `InkeysHeadlessTests.exe --no-window`：`TestCursorPresentation`（目标 × 模式 × 输入来源全组合）、`TestEraserCursorLayerCapacity`、刷新闸门用例。
+- 像素对照夹具注意：主 ULW 输出带命中底层 alpha（α ≤ 127 时 +1），参照要按同一公式换算；同一图元画进块纹理与整张画布，在恰为半覆盖的像素上可能有 1 LSB 的舍入差，夹具边缘避开半像素。
+- 实机（最终集成）：书写时光标与笔迹的相对时序；Release 下预烘焙命中率；激光书写抽动的数据采集（`Drawing.InkPredictionMode` 0／1／2 对照）。
+
+### 7. Wrong vs Correct
+
+Wrong：`stageCursor = cursor.clock.Due(now)`（接触帧也被闸门拦住，同一周期内第二个画布帧带着旧光标位置上屏）。
+
+Correct：先确定本轮画布脏区；有画布帧则暂存最新光标并随帧提交，只有仅上层的提交才检查 `cursor.clock.Due(now)`。

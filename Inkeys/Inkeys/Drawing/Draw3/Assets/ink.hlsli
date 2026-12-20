@@ -1,7 +1,5 @@
 ﻿// ink.hlsli
 
-#include "laserParticleCommon.hlsli"
-
 // 1. 常量缓冲区 (b0)
 cbuffer ScreenBuffer : register(b0)
 {
@@ -27,6 +25,8 @@ cbuffer LaserStyleBuffer : register(b1)
     float4 laserEdgeColor;
     float4 laserGlowColor;
     float4 laserParameters;
+    float4 laserDissolveProjection; // direction.xy, minimum, inverse span
+    float4 laserDissolveEdge;       // progress, noise amplitude, edge half width, padding
 };
 
 // History cache pass 独立使用 b2，不改变普通墨迹和 Laser 的 b0/b1 布局。
@@ -40,12 +40,11 @@ cbuffer InkHistoryCacheBuffer : register(b2)
     uint historyPassPadding;
 };
 
-// 可信 L2 快照只供 backbuffer 兜底 pass 使用，不参与任何权威画布层。
-cbuffer TrustedL2SnapshotBuffer : register(b3)
+// 概览占位和调试板共用的矩形采样常量。
+cbuffer TextureRectBuffer : register(b3)
 {
-    float4 trustedSnapshotTargetRect;
-    float4 trustedSnapshotSourceUvRect;
-    float4 trustedSnapshotBlurUv;
+    float4 textureTargetRect;
+    float4 textureSourceUvRect;
 };
 
 // 2. 结构定义
@@ -79,13 +78,13 @@ Texture2D LiveOperatorAdd : register(t4);
 Texture2D LiveOperatorRetain : register(t5);
 Texture2D LaserCompositedColor : register(t6);
 Texture2D LaserStrokeCoverage : register(t7);
-StructuredBuffer<LaserGpuParticle> LaserParticleData : register(t8);
+// t8 原为粒子池，现由独立的粒子着色器读取，这里保留空位。
 Texture2D LaserLiveCoverage : register(t9);
 Texture2DArray HistoryEarlierAdd : register(t10);
 Texture2DArray HistoryEarlierRetain : register(t11);
 Texture2DArray HistoryLaterAdd : register(t12);
 Texture2DArray HistoryLaterRetain : register(t13);
-Texture2D TrustedL2Snapshot : register(t14);
+Texture2D TextureRectSource : register(t14);
 SamplerState OperatorSampler : register(s0);
 
 // 4. VS -> PS

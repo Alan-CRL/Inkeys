@@ -1,0 +1,19 @@
+二轮只读复核。首轮 7 项中，6 项已修复，抬笔计时部分修复。另确认两处会改变落地或合并结果的问题。未构建、未运行测试、未修改文件。
+
+## 阻塞
+
+1. **首轮阻塞 1 已修复，但到期与新输入交错时会跳过续画识别｜静态确认。** 到期前后跨进等待时，最少等 1 ms，正常空闲和激光保持期都能唤醒。若第四节在截止前已发布 Down，但绘制线程到截止后才取队列，到期分支会先把虚线转为待落地。随后虽因输入排队而暂缓落地，待落地状态却禁止发新识别任务。前三节会先落地，第四节之后才按延伸处理。建议先结算已发布输入和已结束但未入库的笔，再决定是否超时释放。导航、焦点和命令本身不会造成持续的 1 ms 轮询，因为转移时已清空暂扣状态。 [Draw3.DrawingController.cpp:33524](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33524) · [到期转移与发任务:34149](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:34149) · [落地检查:34211](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:34211)
+2. **首轮阻塞 2 已修复，但 `DashLike` 会拦截已排除虚线的实线组合｜静态确认。** 笔宽 3 DIP，依次画长度 70、70、150 DIP 的共线笔画，间隙 10、0 DIP，运动合格。前两笔会留给虚线；第三笔到来后，整组已无法成虚线，`DashLike` 仍因第一处间隙否决整组，后缀回退可只合并后两笔。隔超 1 s 的两短笔也会被同一规则拦住。建议只暂缓仍有资格组成虚线的两笔候选，在超时或后续笔排除虚线后恢复实线仲裁。 [LineRecognition.cpp:1323](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:1323) · [Draw3.ShapeRecognition.cpp:2039](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.ShapeRecognition.cpp:2039)
+3. **首轮遗漏：拼接后的虚线可能无法沿可见线续画｜静态确认。** 三节水平原稿在 `y=314`，拼接后落在 `y=300`。沿可见线续画第四节，识别仍把三节原稿和新笔一起拟合。以节长 20、间隙 10 DIP 为例，后半两节拟合会超过 10° 折线门槛。建议续画以组回执中的落地端点为基准，原稿继续用于撤回。 [Draw3.DrawingController.cpp:33461](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33461) · [Draw3.ShapeRecognition.cpp:1995](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.ShapeRecognition.cpp:1995) · [LineRecognition.cpp:1156](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:1156)
+
+## 重要
+
+- **首轮阻塞 3 已修复｜静态确认。** 组代表项会跳过隐藏原稿。遍历最多 64 步，识别窗口最多 20 笔；追加、撤回和历史恢复维护活动前驱链，正常情况下有效链不会遇到 inactive 项。 [Draw3.DrawingController.cpp:33478](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33478) · [Draw3.InkHistory.cpp:1356](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.InkHistory.cpp:1356)
+- **首轮阻塞 4 已修复，但横向弯曲也会被报为折返｜静态确认。** 普通直斜段通过方向门槛后不会触发新比值。水平原线到 `x=300`，续笔走 `(305,0)→(318,18)→(331,0)`，沿线始终前进，偏离也在延伸容差内，但路径约 44.4 DIP，超过 39.8 DIP，仍被判为 `Backtrack`。建议只在弦方向不可靠时补查沿整体方向的实际回退量。 [LineRecognition.cpp:1306](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:1306)
+- **首轮重要 1 已修复｜静态确认。** 两种识别均用原始点计算最大偏离，采样点仍用于均值。 [虚线:1177](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:1177) · [多笔直线:1401](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:1401)
+- **首轮重要 2 部分修复｜静态确认。** 常规续接到期使用真实 Up。若成功续接后运动采集截断，最终 Up 未入采集数组，反查会取到续接前的 Up，导致提前释放。建议独立记录最终接触的真实 Up QPC，并在续接时清空旧值。 [Draw3.InkPrediction.cppm:734](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.InkPrediction.cppm:734) · [Draw3.ShapeRecognition.cpp:2113](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.ShapeRecognition.cpp:2113)
+- **首轮遗漏：短补笔被贡献下限拦住｜静态确认。** 桌面档原线 `[0,300]`，同轴补笔 `[299,309]`，超出 9 DIP，已超过设计 §11.1 的噪声门槛，但先被 24 DIP 的贡献下限拒绝。建议区分原始多笔的重描过滤与有锚点的短补笔。 [LineRecognition.cpp:1389](/D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:1389)
+
+## 建议
+
+- **首轮测试建议已修复｜静态确认，执行未验证。** 第四节前长停顿、第四种端点配对、`DashLike`、首尾重合折返和游标回退均已有断言。建议再覆盖截止前 Down 已排队、虚线拼接后沿可见线续画这两个序列。 [draw3_shape_recognition_tests.cpp:3200](/D:/Project/Inkeys/Repo/Inkeys-draw/InkeysHeadlessTests/draw3_shape_recognition_tests.cpp:3200) · [折返:3261](/D:/Project/Inkeys/Repo/Inkeys-draw/InkeysHeadlessTests/draw3_shape_recognition_tests.cpp:3261) · [配对:3341](/D:/Project/Inkeys/Repo/Inkeys-draw/InkeysHeadlessTests/draw3_shape_recognition_tests.cpp:3341) · [游标:3460](/D:/Project/Inkeys/Repo/Inkeys-draw/InkeysHeadlessTests/draw3_shape_recognition_tests.cpp:3460)

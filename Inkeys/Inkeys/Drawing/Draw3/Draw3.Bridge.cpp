@@ -1,4 +1,4 @@
-#include "Draw3.Bridge.h"
+﻿#include "Draw3.Bridge.h"
 #include "Draw3.Shortcut.h"
 
 #include <algorithm>
@@ -28,6 +28,15 @@ namespace Inkeys::Drawing::Draw3::Bridge
 	{
 	}
 
+	bool StateBridge::PublishCacheBudget(CacheBudget budget) noexcept
+	{
+		std::scoped_lock lock(mutex_);
+		if (!running_ || state_.cacheBudget == budget) return false;
+		state_.cacheBudget = budget;
+		++state_.revision;
+		return true;
+	}
+
 	void StateBridge::PublishState(ProductState state) noexcept
 	{
 		std::scoped_lock lock(mutex_);
@@ -47,6 +56,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 			state.presentationTarget != state_.presentationTarget;
 		state.shortcutIntentEpoch = state_.shortcutIntentEpoch + (sceneChanged ? 1 : 0);
 		state.revision = state_.revision + 1;
+		state.cacheBudget = state_.cacheBudget; // 工具快照不覆盖存储页独立发布的预算。
 		state_ = state;
 	}
 
@@ -142,7 +152,8 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		// 尚未准备好的能力保留显式空接口，产品入口可据此隐藏。
 		if (type == CommandType::Save || type == CommandType::SuperRecovery ||
 			type == CommandType::AutoStraighten || type == CommandType::InputTest ||
-			type == CommandType::PrepareExitAutoSave || type == CommandType::ShortcutFence)
+			type == CommandType::PrepareExitAutoSave || type == CommandType::ShapeInteraction ||
+			type == CommandType::ShortcutFence)
 			return CommandResult::Unsupported;
 		if (commands_.size() >= capacity_) return CommandResult::QueueFull;
 		try
@@ -159,6 +170,58 @@ namespace Inkeys::Drawing::Draw3::Bridge
 			return CommandResult::QueueFull;
 		}
 		return CommandResult::Accepted;
+	}
+
+	CommandResult StateBridge::PublishShapeAction(const ShapeUiAction& action, bool* coalesced) noexcept
+	{
+		if (coalesced) *coalesced = false;
+		std::scoped_lock lock(mutex_);
+		if (!running_) return CommandResult::NotRunning;
+		if (static_cast<std::uint8_t>(state_.workspace) != action.identity.workspace)
+			return CommandResult::Unsupported;
+		auto& metrics = ShapePreviewMetrics();
+		if (IsShapePreviewAction(action.kind))
+		{
+			// 最新预览槽：同一手势未消费的预览直接被覆盖；遇到普通画布命令、同会话终结/其他意图则不得跨越合并。
+			std::size_t pendingPreviews = 0;
+			for (auto it = commands_.rbegin(); it != commands_.rend(); ++it)
+			{
+				if (it->type != CommandType::ShapeInteraction) break;
+				if (!it->shapeAction) continue;
+				const auto& old = *it->shapeAction;
+				if (!IsShapePreviewAction(old.kind))
+				{
+					if (old.identity.session == action.identity.session) break;
+					continue;
+				}
+				if (!SameShapeEditGesture(old, action)) { ++pendingPreviews; continue; }
+				try
+				{
+					auto replacement = std::make_shared<ShapeUiAction>(action);
+					if (!replacement->enqueueMicroseconds) replacement->enqueueMicroseconds = ShapePreviewClockMicroseconds();
+					it->shapeAction = std::move(replacement);
+				}
+				catch (...) { return CommandResult::QueueFull; }
+				metrics.published.fetch_add(1, std::memory_order_relaxed);
+				metrics.bridgeCoalesced.fetch_add(1, std::memory_order_relaxed);
+				if (coalesced) *coalesced = true;
+				return CommandResult::Accepted;
+			}
+			RaiseShapePreviewMaximum(metrics.maxPendingInBridge, pendingPreviews + 1);
+		}
+		if (commands_.size() >= capacity_) return CommandResult::QueueFull;
+		try
+		{
+			Command command{CommandType::ShapeInteraction,nextSequence_,state_.workspace};
+			auto stamped = std::make_shared<ShapeUiAction>(action);
+			if (!stamped->enqueueMicroseconds) stamped->enqueueMicroseconds = ShapePreviewClockMicroseconds();
+			command.shapeAction = std::move(stamped);
+			if (state_.workspace == Workspace::Presentation) command.presentationTarget = state_.presentationTarget;
+			commands_.push_back(std::move(command)); ++nextSequence_;
+			if (IsShapePreviewAction(action.kind)) metrics.published.fetch_add(1, std::memory_order_relaxed);
+			return CommandResult::Accepted;
+		}
+		catch (...) { return CommandResult::QueueFull; }
 	}
 
 	CommandResult StateBridge::PublishWhiteboardTheme(WhiteboardTheme theme,
@@ -267,5 +330,49 @@ namespace Inkeys::Drawing::Draw3::Bridge
 	{
 		std::scoped_lock lock(mutex_);
 		return running_;
+	}
+}
+
+namespace Inkeys::Drawing::Draw3::Bridge
+{
+	bool EnvironmentSceneChannel::Publish(const EnvironmentSceneFacts& facts) noexcept
+	{
+		std::scoped_lock lock(mutex_);
+		const auto index = static_cast<std::size_t>(SceneEnvironmentFor(facts.workspace));
+		auto& current = scenes_[index];
+		if (current.active && current.facts == facts) return false;
+
+		auto& previous = scenes_[1 - index];
+		if (previous.active)
+		{
+			previous.active = false;
+			++previous.revision;
+			++previous.activationRevision;
+		}
+		// 桌面与 PPT 共用一个槽，但切换工作区仍会退休旧动作。
+		if (!current.active || current.facts.workspace != facts.workspace)
+			++current.activationRevision;
+		current.active = true;
+		current.facts = facts;
+		++current.revision;
+		return true;
+	}
+
+	void EnvironmentSceneChannel::Deactivate() noexcept
+	{
+		std::scoped_lock lock(mutex_);
+		for (auto& scene : scenes_)
+		{
+			if (!scene.active) continue;
+			scene.active = false;
+			++scene.revision;
+			++scene.activationRevision;
+		}
+	}
+
+	EnvironmentSceneSnapshot EnvironmentSceneChannel::Read(SceneEnvironment environment) const noexcept
+	{
+		std::scoped_lock lock(mutex_);
+		return scenes_[static_cast<std::size_t>(environment)];
 	}
 }

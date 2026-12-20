@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include <algorithm>
 #include <cstdint>
@@ -10,15 +10,6 @@ export module Inkeys.UI.Whiteboard;
 
 export namespace Inkeys::UI::Whiteboard
 {
-	// Whiteboard 只暴露业务回调；UI 视觉状态由公共 UI3 按钮和 BarPageSurface 适配器持有。
-	struct BusinessCallbacks
-	{
-		std::function<void()> previousPage;
-		std::function<void()> nextPage;
-		std::function<void()> closeWhiteboard;
-		std::function<void(std::uint32_t, int, std::uint64_t, int)> changeTheme;
-	};
-
 	struct PageState
 	{
 		int currentPage = 1;
@@ -141,19 +132,4 @@ export namespace Inkeys::UI::Whiteboard
 		return state;
 	}
 
-	// 由既有 PageControl 屏外入口调用，不创建其它 owner 或真实屏幕窗口。
-	int RunHiddenBackgroundTests(const RECT& bounds, const std::function<bool()>& gateOwner,
-		const std::function<void()>& releaseOwner);
-	bool Initialize(BusinessCallbacks callbacks);
-	void Shutdown() noexcept;
-	[[nodiscard]] WNDPROC WindowProc() noexcept;
-	void PublishExpandedLayoutTarget(bool expanded) noexcept;
-	void PublishActive(bool active, std::uint64_t revision = 0) noexcept;
-	void CancelPointerCapture() noexcept;
-	void PublishPageSnapshot(int currentPage, int totalPage, bool switching,
-		std::uint32_t rgb, int pattern, bool unsaved, std::uint64_t generation) noexcept;
-	void PublishPageState(int currentPage, int totalPage, bool switching) noexcept;
-	[[nodiscard]] bool Active() noexcept;
-	[[nodiscard]] bool BackgroundPrepared(std::uint64_t revision) noexcept;
-	[[nodiscard]] bool BackgroundMatchesActive(bool active, std::uint64_t revision = 0) noexcept;
 }

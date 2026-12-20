@@ -1,6 +1,12 @@
-#include "../Inkeys/Inkeys/Business/PptSession.h"
-#include "../Inkeys/Inkeys/UI/Bar/Bar.A2.h"
-#include "../Inkeys/Inkeys/UI/Bar/Bar.BottomDock.h"
+﻿#include "../Inkeys/Inkeys/Business/PptSession.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <algorithm>
+#include <cstdint>
+#include <optional>
+#include <limits>
 #include "../Inkeys/PptNavigationDiagnostics.h"
 #include "../Inkeys/ShutdownProgressTrace.h"
 #include "../Inkeys/PptWaitingDiagnostics.h"
@@ -11,6 +17,9 @@
 #include <vector>
 #include <array>
 #include <thread>
+
+import Inkeys.UI.Bar.BottomDock;
+import Inkeys.UI.Bar.A2;
 
 namespace
 {
@@ -310,8 +319,16 @@ int RunPptSessionTests()
 	};
 	const auto valid = ParsePptSessionSnapshot(envelope(L"Active", L"Valid"));
 	check(valid.snapshot && valid.snapshot->showSessionRevision == 2
-		&& valid.snapshot->descriptor.currentSlideId == 202,
-		"session parser delegates stable identity validation to real descriptor parser");
+		&& valid.snapshot->descriptor.currentSlideId == 202
+		&& valid.snapshot->continuousSettledPressId == 0,
+		"legacy session parser validates descriptor and defaults the settled press to zero");
+	// 字段顺序与托管 SlideShowSessionCache.CommitLocked / BuildContent 一致。
+	const auto managed = ParsePptSessionSnapshot(
+		LR"({"schemaVersion":1,"stateRevision":10,"showSessionRevision":2,"bindingRevision":9,"continuousSettledPressId":41,"lifecycle":"Active","pageStatus":"Valid","descriptor":)"
+		+ descriptor + L"}");
+	check(managed.snapshot && managed.snapshot->continuousSettledPressId == 41
+		&& managed.snapshot->showSessionRevision == 2 && managed.snapshot->descriptor.currentSlideId == 202,
+		"session parser accepts the eight-member managed envelope and reads the settled press");
 	check(!ParsePptSessionSnapshot(envelope(L"Inactive", L"Valid")).snapshot,
 		"inactive snapshot cannot claim a writable valid page");
 	check(!ParsePptSessionSnapshot(envelope(L"Active", L"GuessEnd")).snapshot,
@@ -331,6 +348,7 @@ int RunPptSessionTests()
 	const auto stableEnd = ParsePptSessionSnapshot(envelope(L"Active", L"EndScreen", endTopology));
 	check(stableEnd.snapshot && Inkeys::Drawing::Draw3::ResolveEndScreenTarget(stableEnd.snapshot->descriptor)
 		&& ResolvePptControlPage(*stableEnd.snapshot, -1, 3).known
+		&& !ResolvePptControlPage(*stableEnd.snapshot, -2, 3).known
 		&& !ResolvePptControlPage(*stableEnd.snapshot, 3, 3).known
 		&& !ResolvePptControlPage(*stableEnd.snapshot, -1, 4).known,
 		"stable end topology still requires matching raw end state and total before writable admission");
@@ -384,6 +402,15 @@ int RunPptSessionTests()
 		"explicit end state can publish basic controls without fabricating topology");
 	// Done/Count 是本次证据；缺拓扑和 HWND 时也只发布基础结束控制，不生成墨迹目标。
 	const std::wstring scalarEnd = LR"({"schemaVersion":1,"provider":"Wps","status":"Unavailable","fullName":"C:\\Lessons\\Deck.pptx","presentationName":"Deck.pptx","applicationProcessId":0,"slideShowHwnd":0,"currentPage":0,"totalPage":3,"currentSlideId":null,"slideIds":[],"bindingRevision":9})";
+	// State=5 已经确认结束，但缺总数时只允许场次控制，不能制造页码和可写目标。
+	auto noCount = scalarEnd;
+	noCount.replace(noCount.find(L"\"totalPage\":3"), std::wstring(L"\"totalPage\":3").size(), L"\"totalPage\":0");
+	const auto doneWithoutCount = ParsePptSessionSnapshot(envelope(L"Active", L"EndScreen", noCount));
+	check(doneWithoutCount.snapshot && CanStartPptControlSession(*doneWithoutCount.snapshot)
+		&& doneWithoutCount.snapshot->pageStatus == PptPageStatus::EndScreen
+		&& !ResolvePptControlPage(*doneWithoutCount.snapshot, -1, -1).known
+		&& !Inkeys::Drawing::Draw3::ResolveEndScreenTarget(doneWithoutCount.snapshot->descriptor),
+		"Done without Count authorizes the show but no numeric or writable page");
 	const auto parsedBasicEnd = ParsePptSessionSnapshot(envelope(L"Active", L"EndScreen", scalarEnd));
 	check(parsedBasicEnd.snapshot
 		&& ResolvePptControlPage(*parsedBasicEnd.snapshot, -1, 3).known
@@ -539,6 +566,35 @@ int RunPptSessionTests()
 		matching.bindingRevision = sameShow.bindingRevision;
 		check(MatchesPptShowSession(matching, matching.serviceGeneration, sameShow),
 			"basic scene identity is independent of a window and drawing readiness");
+		check(sameShow.continuousSettledPressId == 0, "old envelope defaults settled press to zero");
+		sameShow.continuousSettledPressId = 44;
+		check(!ShouldOpenContinuousPptInkGate(45, matching, matching, matching.serviceGeneration, &sameShow)
+			&& !ShouldOpenContinuousPptInkGate(45, matching, matching, matching.serviceGeneration, nullptr)
+			&& ShouldOpenContinuousPptInkGate(44, matching, matching, matching.serviceGeneration, &sameShow)
+			&& ShouldOpenContinuousPptInkGate(43, matching, matching, matching.serviceGeneration, &sameShow),
+			"continuous ink needs a matching settled press at or beyond its id");
+		auto anchored = matching;
+		anchored.showWindow = 34;
+		anchored.processId = 12;
+		anchored.processStartTime = 100;
+		check(!MatchesPptSession(matching, anchored)
+			&& !ShouldOpenContinuousPptInkGate(45, matching, anchored, matching.serviceGeneration, &sameShow)
+			&& ShouldOpenContinuousPptInkGate(44, matching, anchored, matching.serviceGeneration, &sameShow),
+			"a new window anchor preserves the same-show ink gate until settled");
+		auto replacement = matching;
+		++replacement.showSessionRevision;
+		check(ShouldOpenContinuousPptInkGate(45, matching, replacement, matching.serviceGeneration, &sameShow)
+			&& ShouldOpenContinuousPptInkGate(45, matching, matching, matching.serviceGeneration + 1, &sameShow),
+			"a show or server replacement discards the older ink gate");
+		++sameShow.bindingRevision;
+		check(!ShouldOpenContinuousPptInkGate(44, matching, matching, matching.serviceGeneration, &sameShow),
+			"a settled observation from another binding cannot open the ink gate");
+		--sameShow.bindingRevision;
+		const auto now = std::chrono::steady_clock::time_point{} + std::chrono::seconds(1);
+		check(ShouldReadContinuousPptPage(std::nullopt, now) &&
+			!ShouldReadContinuousPptPage(now, now + std::chrono::milliseconds(299)) &&
+			ShouldReadContinuousPptPage(now, now + std::chrono::milliseconds(300)),
+			"continuous page read is due initially and 300 ms after the last admitted read");
 		sameShow.lifecycle = PptLifecycle::Unknown;
 		check(MatchesPptShowSession(matching, matching.serviceGeneration, sameShow),
 			"same show read failure may retain the previous suspended display");
@@ -548,6 +604,60 @@ int RunPptSessionTests()
 		--sameShow.bindingRevision; ++sameShow.showSessionRevision;
 		check(!MatchesPptShowSession(matching, matching.serviceGeneration, sameShow),
 			"windowless reentry still requires a new control session");
+	}
+
+	{
+		struct Repeat
+		{
+			bool command = true;
+			std::uint64_t pressId = 7;
+			PptSessionToken session;
+			std::uint64_t inputWorkspaceEpoch = 8;
+			bool repeat = true;
+			PptFocusForeground foreground;
+		};
+		PptRepeatSlot<Repeat> slot;
+		const Repeat first{ true, 7, original, 8, true, { 100, 101 } };
+		auto latest = first;
+		latest.foreground = { 200, 201 };
+		auto previous = first;
+		previous.command = false;
+		auto click = first;
+		click.repeat = false;
+		click.pressId = 0;
+		check(slot.Submit(Repeat{ click }, true, 7) == PptRepeatAdmission::Discard &&
+			slot.Submit(Repeat{ first }, true, 0) == PptRepeatAdmission::Discard &&
+			slot.Submit(Repeat{ first }, true, 9) == PptRepeatAdmission::Discard && !slot.Take(),
+			"only an entered repeat for the active press is deferred while busy");
+
+		check(slot.Submit(Repeat{ first }, true, 7) == PptRepeatAdmission::Defer && !slot.Take(9) &&
+			slot.Take(7).has_value() && !slot.Take(),
+			"release cancels the pending step only for the matching press");
+
+		check(slot.Submit(Repeat{ first }, true, 7) == PptRepeatAdmission::Defer &&
+			slot.Submit(Repeat{ previous }, true, 7) == PptRepeatAdmission::Discard &&
+			slot.Submit(Repeat{ latest }, true, 7) == PptRepeatAdmission::Overwrite,
+			"same-direction repeat replaces the single slot");
+		const auto promoted = slot.Take();
+		check(promoted && promoted->command && promoted->foreground.window == latest.foreground.window &&
+			promoted->foreground.processId == latest.foreground.processId &&
+			MatchesPptRepeatPress(promoted->pressId, promoted->session, 7, original) && !slot.Take(),
+			"producer before completion promotes only the newest captured request");
+
+		check(slot.Submit(Repeat{ previous }, false, 7) == PptRepeatAdmission::Enqueue && !slot.Take(),
+			"completion before producer sends the new request directly without deferral");
+		check(promoted && !MatchesPptRepeatPress(promoted->pressId, promoted->session, 0, {}) &&
+			!MatchesPptRepeatPress(promoted->pressId, promoted->session, 9, original),
+			"release after promotion invalidates the queued request at dispatch");
+
+		auto newSession = original;
+		++newSession.localSession;
+		check(promoted &&
+			MatchesPptRepeatContext(MatchesPptSession(promoted->session, original), promoted->inputWorkspaceEpoch, 8) &&
+			!MatchesPptRepeatContext(MatchesPptSession(promoted->session, newSession), promoted->inputWorkspaceEpoch, 8) &&
+			!MatchesPptRepeatContext(true, promoted->inputWorkspaceEpoch, 10) &&
+			!MatchesPptRepeatContext(true, promoted->inputWorkspaceEpoch, 0),
+			"completion rejects the pending repeat after session or workspace replacement");
 	}
 
 	// 执行生产焦点策略和离场交接，全部使用纯窗口身份，不调用 Win32 激活 API。

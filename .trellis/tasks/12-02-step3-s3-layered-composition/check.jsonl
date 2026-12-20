@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "核对层模型、提交与回执合同"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "核对形状编辑行为不回退"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "Win7 SP1 + PU 兼容（D2D 1.1、Present1）"}
+{"file": ".trellis/spec/shaders/index.md", "reason": "着色器改动约定（若 GPU 生成橡皮精灵）"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "验证与门禁口径"}

@@ -1,0 +1,13 @@
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "Draw3 渲染、历史缓存、呈现与自检约束"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板冷页加载、翻页门控、背景与快照垫底"}
+{"file": ".trellis/spec/native-desktop/memory-resource-lifecycle.md", "reason": "GPU 缓存预算、驻留与释放"}
+{"file": ".trellis/spec/native-desktop/uink-storage.md", "reason": "PagedInkStore worker、回执与页身份"}
+{"file": ".trellis/spec/native/runtime-and-rendering.md", "reason": "渲染运行时与资源约束"}
+{"file": ".trellis/spec/shaders/cpu-gpu-contracts.md", "reason": "常量缓冲与着色器契约（按比例光栅化）"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "Win7 SP1、FL11、构建配置"}
+{"file": ".trellis/tasks/11-24-draw3-phase-c2-canvas-tile-cache/research/baseline-caches-20261128.md", "reason": "缓存与冷重建基线"}
+{"file": ".trellis/tasks/11-24-draw3-phase-c2-canvas-tile-cache/research/baseline-pan-display-20261128.md", "reason": "平移显示与视口基线"}
+{"file": ".trellis/tasks/11-28-draw3-c2a-raster-cold-flip-index/research/r1-raster-cost-overview.md", "reason": "光栅化成本与概览渲染调研"}
+{"file": ".trellis/tasks/11-28-draw3-c2a-raster-cold-flip-index/research/r2-progressive-input-index.md", "reason": "逐块清晰、输入、足迹与索引调研"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 风格、编码 BOM/CRLF"}
+{"file": ".trellis/spec/native-desktop/canvas-pan.md", "reason": "平移输入与惯性合同（S5 不得破坏）"}

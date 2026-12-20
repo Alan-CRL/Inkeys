@@ -11,7 +11,6 @@ extern Inkeys::Graphics::DibSurface pptdrawpad; //PPT控件画板
 extern int recall_image_recond, recall_image_reference;
 extern shared_mutex RecallImageManipulatedSm;
 extern chrono::high_resolution_clock::time_point RecallImageManipulated;
-extern tm RecallImageTm;
 struct RecallStruct
 {
 	Inkeys::Graphics::DibSurface img;

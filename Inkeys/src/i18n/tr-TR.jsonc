@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Geri al",
-      "Recall": "Geri yükle",
       "Freeze": "Dondur",
       "Pierce": "Tıklama geçişi"
     },
@@ -120,7 +119,8 @@
         "RollCallLabel": "İsim seç",
         "ClassIslandSettingsLabel": "CI ayarları",
         "ClassIslandProfileLabel": "Profiller",
-        "ClassIslandSwapLabel": "Ders değiştir"
+        "ClassIslandSwapLabel": "Ders değiştir",
+        "UnknownLabel": "Bilinmiyor"
       },
       "DrawAttributes":
       {
@@ -139,10 +139,92 @@
         "ThicknessOverflowTitle": "Mürekkep kalınlığı önizlemeyi aşıyor",
         "ThicknessOverflowBody": "Önizlemedeki kalınlık çizilen mürekkepten farklı olabilir."
       },
+      "ShapeConstruction":
+      {
+        "NextVertex": "Sonraki köşeyi yerleştirin",
+        "RadiusStep": "Merkezi ve yarıçapı belirleyin",
+        "SweepStep": "Yayın kapsamını belirleyin",
+        "FrontStep": "Ön yüzü belirleyin",
+        "DepthStep": "Derinliği belirleyin",
+        "BaseStep": "Tabanı belirleyin",
+        "HeightStep": "Yüksekliği belirleyin",
+        "Complete": "Bitir",
+        "Back": "Geri",
+        "CancelAction": "İptal",
+        "StepFormat": "Adım {0} · {1}",
+        "PointCountFormat": "{0} nokta yerleştirildi · {1}",
+        "BackName": "Önceki adım",
+        "BackTooltip": "Son onaylanan adımı geri al",
+        "ForwardName": "Sonraki adım",
+        "ForwardTooltip": "Son geri alınan adımı geri getir",
+        "CompleteName": "Çizimi bitir",
+        "CompleteTooltip": "Çoklu çizgiyi bitir veya çokgeni kapat",
+        "CancelName": "İptal",
+        "CancelTooltip": "Bu çizimi iptal et"
+      },
       "GeometryAttributes":
       {
+        "CategoryRegularLabel": "Genel",
+        "CategorySolidLabel": "3B",
+        "CategoryCoordinateFunctionLabel": "Koordinatlar ve fonksiyonlar",
+        "AuxCircleCenterLabel": "Çember merkezi",
+        "AuxCenterLabel": "Merkez",
+        "AuxFociLabel": "Odaklar",
+        "AuxDiagonalsLabel": "Köşegenler",
+        "ConstraintFreeLabel": "Serbest",
+        "ConstraintIsoscelesLabel": "İkizkenar",
+        "ConstraintEquilateralLabel": "Eşkenar",
+        "FlipHorizontalLabel": "Yatay çevir",
+        "FlipVerticalLabel": "Dikey çevir",
+        "Rotate45Label": "Saat yönünde 45° döndür",
+        "Rotate90Label": "Saat yönünde 90° döndür",
+        "RightPrismLabel": "Dik prizma",
+        "RightPyramidLabel": "Dik piramit",
         "StraightLineLabel": "Çizgi",
-        "RectangleLabel": "Dikdört."
+        "ArrowLabel": "Ok",
+        "RectangleLabel": "Dikdört.",
+        "RoundedRectangleLabel": "Yuvarlak köşeli dikd.",
+        "CircleLabel": "Çember",
+        "EllipseLabel": "Elips",
+        "TriangleLabel": "Üçgen",
+        "ParallelogramLabel": "Paralelkenar",
+        "RhombusLabel": "Eşkenar dörtgen",
+        "TrapezoidLabel": "Yamuk",
+        "RegularPolygonLabel": "Düzgün çokgen",
+        "PolylineLabel": "Kırık çizgi",
+        "PolygonLabel": "Çokgen",
+        "ArcLabel": "Yay",
+        "SectorLabel": "Daire dilimi",
+        "AngleLabel": "Açı",
+        "ParallelLabel": "Paralel",
+        "PerpendicularLabel": "Dik doğru",
+        "CuboidLabel": "Dikdörtgen prizma",
+        "CubeLabel": "Küp",
+        "CylinderLabel": "Silindir",
+        "ConeLabel": "Koni",
+        "PrismLabel": "Prizma",
+        "PyramidLabel": "Piramit",
+        "NumberLineLabel": "Sayı doğrusu",
+        "CartesianLabel": "Eksenler",
+        "GridLabel": "Izgara",
+        "CoordinatePointLabel": "Nokta",
+        "ParabolaLabel": "Parabol",
+        "ReciprocalLabel": "Ters orantı",
+        "HyperbolaLabel": "Hiperbol",
+        "SineLabel": "Sinüs",
+        "CosineLabel": "Kosinüs",
+        "TangentLabel": "Tanjant",
+        "ExponentialLabel": "Üstel",
+        "LogarithmicLabel": "Logaritma",
+        "CircleCenterLabel": "Merkez ve yarıçap",
+        "CircleBoundsLabel": "Çevreleyen kare",
+        "OutlineLabel": "Anahat",
+        "FillLabel": "Dolgu",
+        "OutlineFillLabel": "Anahat ve dolgu",
+        "SolidLabel": "Düz",
+        "DashedLabel": "Kesikli",
+        "DottedLabel": "Noktalı",
+        "DashDotLabel": "Çizgi-nokta"
       },
       "ColorPicker":
       {
@@ -211,12 +293,27 @@
     },
     "Crash":
     {
-      "Body": "Inkeys bir sorunla karşılaştı. Inkeys'i yeniden başlatıp kurtarmayı denemek için Tamam'ı seçin."
+      "Body": "Inkeys bir sorunla karşılaştı. Inkeys'i yeniden başlatıp kurtarmayı denemek için Tamam'ı seçin.",
+      "RepeatBody": "Inkeys yeniden başlatıldıktan kısa süre sonra yine bir sorunla karşılaştı. Inkeys yeniden başlatılsın mı?"
+    },
+    "InkRecovery":
+    {
+      "Title": "Mürekkebi kurtar",
+      "Desktop": "Inkeys son kez normal şekilde kapanmadı. Masaüstü tuvalindeki mürekkep kurtarılsın mı?\nSon kayıt: {}",
+      "Whiteboard": "Inkeys son kez normal şekilde kapanmadı. Beyaz tahtadaki mürekkep kurtarılsın mı?\nSon kayıt: {}",
+      "Yes": "Kurtar",
+      "No": "Kurtarma"
     }
   },
   "SettingsUI":
   {
     "N": "Inkeys Seçenekleri",
+    "Search":
+    {
+      "Hint": "Ayarlarda ara",
+      "Empty": "Eşleşen ayar bulunamadı",
+      "Requires": "Önce “{0}” seçeneğini etkinleştirin"
+    },
     "Design":
     {
       "NavigationTitle": "Ayarlar",
@@ -264,17 +361,31 @@
       "CompatibilitySection": "Uyumluluk",
       "GeneralBasic": "Temel",
       "GeneralAppearance": "Görünüm ve animasyonlar",
-      "GeneralInteraction": "Davranış ve güvenlik",
-      "GeneralStorage": "Depolama ve yapılandırma",
+      "NavWindowDisplay": "Pencereler ve ekranlar",
+      "WindowLayout": "Pencere",
+      "WindowDesktopScene": "Masaüstü",
+      "WindowPresentationScene": "Sunu",
+      "WindowBehavior": "Davranış",
+      "WindowDisplay": "Ekranlar",
+      "NavKeysShortcuts": "Tuşlar ve kısayollar",
+      "NavLogsConfig": "Günlükler ve yapılandırma",
+      "LogsLog": "Günlükler",
+      "LogsConfiguration": "Yapılandırma",
+      "DrawEffects": "Çizim efektleri",
+      "DrawInteraction": "Etkileşim ve hareketler",
+      "DrawSave": "Kaydetme",
       "OperationModeSection": "İşlem modu",
       "IconArrangementSection": "Simge düzeni",
       "AnimationSection": "Animasyonlar",
       "LightingSection": "Aydınlatma",
       "ScalingSection": "Ölçek",
       "ThemeSection": "Tema",
+      "StyleSection": "Stil",
+      "InkEffectsSection": "Mürekkep efektleri",
       "OpacitySection": "Opaklık",
       "WindowBehaviorSection": "Pencere davranışı",
-      "SafetyRecoverySection": "Güvenlik ve kurtarma",
+      "OtherOptionsSection": "Diğer seçenekler",
+      "SafetyRecoverySection": "Ders güvenli modu",
       "ShortcutGlobalSection": "Genel işlemler",
       "ShortcutEditingSection": "Açıklama düzenleme",
       "ShortcutAuxiliarySection": "Ek işlemler",
@@ -329,6 +440,8 @@
     "Language":
     {
       "N": "Dil",
+      "Harmony": "Bu yazılım HarmonyOS Sans yazı tipini kullanır.",
+      "Noto": "Japonca için Noto Sans JP, Korece için Noto Sans KR kullanılır.",
       "UI":
       {
         "N": "Arayüz dili",
@@ -357,8 +470,6 @@
       "CanvasSave":
       {
         "N": "Tuval kaydetme",
-        "Enable": "Masaüstü tuvalini otomatik kaydet",
-        "EnableE": "Masaüstü tuvali temizlenirken veya uygulamadan çıkılırken, boş olmayan tuvali geçmişten kurtarılabilmesi için otomatik kaydedin.",
         "SaveTime":
         {
           "N": "Geçmişi saklama süresi",
@@ -372,9 +483,87 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Depolama",
+      "CacheSection": "Önbellek",
+      "Tier":
+      {
+        "N": "Önbellek düzeyi",
+        "Auto": "Otomatik",
+        "Low": "Düşük",
+        "Medium": "Orta",
+        "High": "Yüksek",
+        "Custom": "Özel"
+      },
+      "Undo": "Geri alma önbelleği",
+      "Composition": "Birleştirme önbelleği",
+      "E": "Daha büyük bir önbellek tuvali kaydırmayı ve geri almayı akıcı hâle getirir, ancak daha fazla video belleği kullanır.",
+      "Unit": "MB"
+    },
+    "Logs":
+    {
+      "OutputSection": "Günlük çıktısı",
+      "Level":
+      {
+        "N": "Günlük düzeyi",
+        "E": "Seçilen düzeyin altındaki günlükler artık dosyaya yazılmaz. Hemen etkili olur; etkinleştirilen tanılama çıktıları etkilenmez.",
+        "Debug": "Hata ayıklama",
+        "Info": "Bilgi",
+        "Warn": "Uyarı",
+        "Error": "Hata",
+        "Off": "Kapalı"
+      },
+      "Folder":
+      {
+        "N": "Günlük klasörünü aç",
+        "E": "Günlüklerin saklandığı Inkeys\\Logs klasörünü Dosya Gezgini'nde açar.",
+        "Button": "Aç"
+      },
+      "CleanSection": "Günlük temizliği",
+      "Retention":
+      {
+        "N": "Otomatik temizleme süresi",
+        "E": "Başlangıçta ve temizleme ayarları değiştirildikten sonra seçilen süreden eski günlük dosyalarını siler.",
+        "1d": "1 gün",
+        "3d": "3 gün",
+        "7d": "7 gün",
+        "14d": "14 gün",
+        "30d": "30 gün",
+        "Never": "Asla",
+        "CustomLabel": "Özel gün sayısı (1-3650)"
+      },
+      "MaxSize":
+      {
+        "N": "Günlük boyutu sınırı",
+        "E": "Günlük klasörü sınırı aştığında önce en eski günlükler silinir. Geçerli günlük asla silinmez.",
+        "Unlimited": "Sınırsız",
+        "CustomLabel": "Özel boyut, MB (1-102400)"
+      },
+      "Custom": "Özel"
+    },
     "Version":
     {
       "N": "Yazılım sürümü",
+      "Overview":
+      {
+        "Date": "Sürüm tarihi",
+        "Channel": "Güncelleme kanalı",
+        "Arch": "Uygulama / sistem mimarisi",
+        "Build": "Derleme türü / kaynak",
+        "Release": "Yayın",
+        "Debug": "Hata ayıklama",
+        "Manual": "Elle",
+        "Latest": "Güncel",
+        "Available": "Güncelleme var",
+        "Ahead": "Sunucudaki son sürümden daha yeni",
+        "Changes": "Sürüm notları",
+        "Download": "Resmî siteden indir",
+        "Details": "Derleme ayrıntıları",
+        "AutoDescription": "Güncellemeleri arka planda indir.",
+        "ArchDescription": "İndirilecek mimariyi seçin.",
+        "Transfer": "İndiriliyor (hat {})"
+      },
       "ManualUpdate":
       {
         "N": "Yeni sürüm var",
@@ -547,6 +736,14 @@
           "N": "Çubuk içerik opaklığı",
           "E": "Ana araç çubuğu, ana düğme ve sayfa denetimlerindeki simge ve metinlerin opaklığını ayarlar."
         },
+        "SettingBackdropBlur":
+        {
+          "N": "Ayarlar penceresinde dinamik arka plan bulanıklığı",
+          "E": "Yalnızca Windows 10 ve sonrasında kullanılabilir.",
+          "Off": "Kapalı",
+          "Standard": "Standart saydamlık (önerilen)",
+          "High": "Yüksek saydamlık"
+        },
         "Theme":
         {
           "N": "Çubuk teması",
@@ -554,10 +751,17 @@
           "Dark": "Koyu mod",
           "Light": "Açık mod"
         },
+        "UiSize":
+        {
+          "N": "Arayüz boyutu",
+          "E": "Küçük boyutta çubuk ve sayfa denetimleri 42,5 DIP yüksekliğindedir ve düğmeler yalnızca simge gösterir; adını görmek için üzerine gelin. Hemen uygulanır.",
+          "Large": "Büyük",
+          "Small": "Küçük"
+        },
         "TaskbarScaleBase":
         {
           "N": "Görev çubuğu ölçek tabanı",
-          "E": "%100 ölçekte Görev çubuğu temel boyutu ana çubuk yüksekliğini 48 DIP olarak sabitler; Gerçek görev çubuğu boyutu ise görev çubuğunun kalınlığını izler.",
+          "E": "%100 ölçekte \"Görev çubuğu temel boyutu\" çubuk yüksekliğini büyük boyutta 48 DIP, küçük boyutta 35 DIP yapar; \"Gerçek görev çubuğu boyutu\" yüksekliği görev çubuğu kalınlığına eşitler.",
           "Off": "Kapalı",
           "Base": "Görev çubuğu temel boyutu",
           "Actual": "Gerçek görev çubuğu boyutu"
@@ -586,6 +790,8 @@
         },
         "RightClickClose": "Inkeys'ten çıkmak için ana simgeye sağ tıklayın",
         "RightClickCloseE": "Onay iletişim kutusu gösterilir.",
+        "DesktopCanvasNonFullscreen": "Masaüstü tuvalinde çizerken tam ekran olmayan pencere kullan",
+        "DesktopCanvasNonFullscreenE": "Açıkken, çizim sırasında Windows sistem dokunma hareketleri (ekran kenarından kaydırma gibi) engellenemez.",
         "DrawingRetract": "Çizerken ana araç çubuğunu daralt",
         "ErasingRetract": "Silerken ana araç çubuğunu daralt",
         "DraggingRetract": "Ana araç çubuğunu taşırken daralt",
@@ -599,11 +805,15 @@
         {
           "N": "Çökme davranışı",
           "E": "Uygulama çöktüğünde yapılacak işlemi seçin.",
-          "Mode1": "Hata iletisi göster ve yeniden başlat",
+          "Mode1": "Bildir ve yeniden başlat",
           "Mode2": "Sessizce yeniden başlat",
-          "Mode3": "Sistem işlesin",
-          "Mode4": "Doğrudan çık",
+          "Mode3": "Doğrudan çık",
           "Note": "Başlangıç sırasında oluşan hatalar yine de bildirilir."
+        },
+        "RecoverInk":
+        {
+          "N": "Çökme sonrası yeniden başlatmada mürekkebi kurtar",
+          "E": "Çökme veya beklenmedik kapanmadan sonra yeniden başlatıldığında, son kaydedilmemiş mürekkebi geri yükler."
         },
         "AllowMultipleInstances":
         {
@@ -615,18 +825,82 @@
     "Draw":
     {
       "N": "Çizim",
+      "WhiteboardSection": "Beyaz tahta",
+      "ShapeRecognitionSection": "Şekil tanıma",
+      "SmartDrawing":
+      {
+        "Name": "Akıllı çizim",
+        "Entry": "Çizgi, şekil ve bekletme düzeltmesi ile tanıma önceliğini ayarlayın.",
+        "LineHint": "Tek yönde çizin. Düz çizginin tanınmasını kolaylaştırmak için sona doğru yavaşlayıp kalemi kaldırmadan önce kısa bir an durun.",
+        "StraightTip": "Tek yönde çizin",
+        "DashTip": "Eşit aralıklı en az üç çizgi",
+        "ArrowTip": "Uca iki kanat ekleyin",
+        "AgainTitle": "Bir çizgi ekleyerek yeniden tanıtın",
+        "AgainHint": "Üç kenar düzeltilmiş olsa bile dördüncü kenarı eklediğinizde hepsi tek bir dikdörtgen olarak tanınabilir.",
+        "ThreeSides": "Üç kenar",
+        "FourthSide": "Dördüncü kenar",
+        "RectangleResult": "Dikdörtgen",
+        "OrderTitle": "İstediğiniz sırayla çizin",
+        "OrderHint": "Üst kenarın yarısını, sonra tek harekette sağ alt köşeyi çizin. Kalan kısımları birleştirerek dikdörtgeni tamamlayın.",
+        "HalfSide": "Yarım kenar",
+        "CornerStep": "Dik açı",
+        "CloseOutline": "Çevreyi kapatın",
+        "OverlapTitle": "Çizgiler serbestçe örtüşebilir",
+        "OverlapHint": "Çemberi birkaç hareketle çizerken istediğiniz kadar üzerinden geçin. Tüm yaylar tekrar çizilse bile tek bir çember tanınabilir.",
+        "FirstArc": "Yay çizin",
+        "TraceArc": "Üzerinden geçin",
+        "CircleResult": "Çember",
+        "Gallery": "Desteklenen şekiller",
+        "RightTriangle": "Dik üçgen",
+        "ConvexQuad": "Dışbükey dörtgen",
+        "Pentagon": "Düzgün beşgen",
+        "Hexagon": "Düzgün altıgen",
+        "HoldHint": "Bekletme bağımsız çalışır. Çizginin ucunu sürükleyin veya şeklin kontrol noktası yakınında durup noktayı sürükleyin.",
+        "KeepDown": "Kalemi kaldırmayın",
+        "OneSecond": "Yaklaşık 1 saniye bekleyin",
+        "AdjustEnd": "Ucu sürükleyin"
+      },
       "General":
       {
-        "N": "Genel",
         "MultiTouch":
         {
           "N": "Çok parmakla çizim",
-          "E": "Birden fazla parmakla aynı anda yazın veya çizin. Kapalıyken yalnızca tek parmakla çizim kabul edilir."
+          "E": "Birden fazla parmakla aynı anda yazın veya çizin. Her araç ayrı ayrı ayarlanabilir.",
+          "Pen": "Çizim",
+          "Highlighter": "Vurgulayıcı",
+          "Laser": "Lazer kalem",
+          "Eraser": "Silgi",
+          "Shape": "Şekiller (tek darbe)"
         },
-        "PenTailCorrection":
+        "LiveTaper":
         {
-          "N": "Kalem kalkışında uç düzeltme",
-          "E": "Daha doğal bir bitiş için kalem kaldırılırken çizginin ucundaki ani kırılmaları azaltın."
+          "N": "Canlı kalem ucu inceltme",
+          "E": "Hareket sırasında çizginin ucu giderek incelir, durduğunuzda eski haline döner. Her giriş aygıtı için ayrı ayrı açılıp kapatılabilir.",
+          "Mouse": "Fare",
+          "Touch": "Dokunma",
+          "Pen": "Kalem"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Şekil düzeltme",
+          "E": "Kalem kalktığında tek veya çok hareketle çizilen kapalı çevreyi geometrik şekle dönüştürür."
+        },
+        "LineStraightening":
+        {
+          "N": "Çizgi düzeltme",
+          "E": "Kalemi kaldırınca çizgileri düzleştirir, kesikli çizgileri ve okları düzeltir."
+        },
+        "DwellCorrection":
+        {
+          "N": "Tutarak düzelt",
+          "E": "Çizgiyi veya şekli düzeltmek için kalemi kaldırmadan yaklaşık 1 saniye sabit tutun."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Arka plan tanıma önceliği",
+          "E": "Çizgi ve şekil düzeltmesi için geçerlidir.",
+          "Low": "Düşük",
+          "Standard": "Standart"
         },
         "InkPrediction":
         {
@@ -635,20 +909,44 @@
           "Precise": "Hassas",
           "Fast": "Hızlı",
           "Disabled": "Kapalı"
+        },
+        "CanvasPanInertia":
+        {
+          "N": "Beyaz tahta sürükleme eylemsizliği",
+          "E": "Beyaz tahta sürükleme modunda bırakıldıktan sonra kaymaya devam eder. Her giriş türü ayrı ayrı ayarlanabilir.",
+          "TouchpadRequirement": "Dokunmatik yüzey hareketleri için Windows 8.1 veya üzeri ve hassas dokunmatik yüzey gerekir.",
+          "RtsNotice": "Şu anda RealTimeStylus ileti girişi kullanılıyor; bu giriş, dokunmatik yüzeyle beyaz tahta sürüklemeyle uyumlu değildir.",
+          "RtsGestureUnavailable": "Bu hareket, geçerli sistemde veya aygıtta RealTimeStylus modunda kullanılamaz.",
+          "Mouse": "Fare",
+          "Touchpad": "Dokunmatik yüzey",
+          "Touch": "Dokunma",
+          "Pen": "Kalem",
+          "PenTail": "Kalem (silgi ucu)"
         }
       },
       "Laser":
       {
-        "N": "Lazer işaretçi",
-        "MultiTouch":
-        {
-          "N": "Çok parmakla lazer",
-          "E": "BETA: Lazer işaretçiyi birden fazla parmakla aynı anda kullanın."
-        },
+        "N": "Tuval efektleri",
         "Particles":
         {
-          "N": "Lazer parçacıkları",
-          "E": "BETA: Lazer izinin etrafında parçacıklar gösterin."
+          "N": "Tuval parçacık efektleri",
+          "E": "Mürekkep ince toza dönüşür ve rüzgârla savrulur.",
+          "Direction": "Savrulma yönü",
+          "DirectionLeftUp": "Sol yukarı",
+          "DirectionRightUp": "Sağ yukarı",
+          "Limit": "Parçacık sayısı sınırı",
+          "LimitLow": "Düşük",
+          "LimitMedium": "Orta",
+          "LimitHigh": "Yüksek",
+          "LimitExtreme": "En yüksek",
+          "Trail": "Lazer işaretçi iz parçacıkları",
+          "Dissolve": "Lazer işaretçi dağılması",
+          "Clear": "Temizlerken dağılma"
+        },
+        "ClickWave":
+        {
+          "N": "Lazer işaretçi tıklama dalgası",
+          "E": "Hızlı bir dokunuş, noktadan bir dalga yayar."
         }
       },
       "Haptics":
@@ -769,6 +1067,11 @@
           "SizeWarningTitle": "Güvenilir ekran boyutları alınamıyor",
           "SizeWarningDescription": "Geçerli çizim ekranının güvenilir fiziksel boyutları yok. Dokunma ve ekran kalemleri DPI tahminlerini kullanacağından silgi boyutu amacınıza uymayabilir."
         },
+        "ShapeEntry":
+        {
+          "N": "Silgi şekli",
+          "E": "Silginin şeklini, desenini ve temasını ayarlayın."
+        },
         "PalmEraser":
         {
           "N": "Avuç içi silgisi",
@@ -787,13 +1090,20 @@
           "PreviewDescription": "Çerçeveli alan, geçerli çizim ekranının piksel eşiğini gösterir. Farklı oranları görmek için önizleme oranını değiştirin. Fiziksel boyutu başka ekranlarda farklı olabilir.",
           "PreviewEstimated": "Tahmini piksel eşiği, 100×100 sistem DIP temel alanını ve geçerli yüzdeyi kullanır. Şekli değiştirmek için bir oran seçin; fiziksel boyut değişebilir.",
           "PreviewUnavailable": "Geçerli çizim ekranının ölçeği alınamadığından alan örnekleri henüz gösterilemiyor.",
+          "PreviewTestHint": "Alanı test etmek için avucunuzu aşağıya koyun",
+          "TestInput": "Girdi: {}",
+          "TestAreaPixels": "Alan: {:.0f}px²",
+          "TestAreaPhysical": "Alan: {:.2f}cm²",
+          "TestAreaUnavailable": "Alan kullanılamıyor",
+          "TestStatusUnmeasured": "Teste başlamak için avucunuzu koyun",
+          "TestStatusNotActivated": "Avuç içi silgisi etkin değil",
+          "TestStatusActivated": "Avuç içi silgisi etkin",
           "EnabledTools": "Geçerli araçlar",
-          "ParallelWritingMultiTouchNote": "Çoklu dokunmayla çizim kapalı; silerken yazma kullanılamaz.",
-          "ParallelWritingLaserMultiTouchNote": "Çoklu dokunmayla lazer kapalı; lazer kalemle silerken yazma kullanılamaz.",
+          "ParallelWritingMultiTouchNote": "Çok parmakla çizimi açın, aksi halde silerken yazma çalışmaz.",
           "ParallelWriting": "Silerken yazmayı aç",
           "ParallelWritingDescription": "Avuç içi silgisi etkinleştiğinde yalnızca yakınındaki dokunmatik yazma sonlanır ve çevresinde yeni dokunuşlar engellenir; diğer yerlerde yazmaya devam edilebilir. (Birlikte yazan iki veya daha fazla kişi için.)",
           "CursorNoticeTitle": "Tema ve desen imleç ayarlarını izler",
-          "CursorNoticeDescription": "Avuç içi silgisinin imleci, “Çizim › İmleç › Silgi imleci” bölümündeki tema ve deseni kullanır. Burada yalnızca şekil ayrıca seçilebilir.",
+          "CursorNoticeDescription": "Avuç içi silgisinin imleci, “Çizim › Etkileşim ve hareketler › Silgi şekli” bölümündeki tema ve deseni kullanır. Burada yalnızca şekil ayrıca seçilebilir.",
           "Shape": "Avuç içi silgisi şekli",
           "ShapeDescription": "Şekil, avuç içiyle gerçekten silinen alanı da belirler. “Varsayılanı izle” normal silgiyle aynı şekli kullanır.",
           "FollowDefault": "Varsayılanı izle",
@@ -826,7 +1136,8 @@
           "MouseRight": "Sağ fare düğmesi",
           "Touch": "Dokunma",
           "PenTip": "Kalem ucu",
-          "PenTail": "Kalem silgisi"
+          "PenTail": "Kalem silgisi",
+          "Unknown": "Bilinmeyen girdi"
         },
         "Kind":
         {
@@ -850,10 +1161,7 @@
     },
     "Position":
     {
-      "N": "Konum",
-      "DesktopSection": "Masaüstü",
-      "PptSection": "Sunu",
-      "WhiteboardSection": "Beyaz tahta",
+      "PptSection": "Ana araç çubuğu",
       "StartupE": "Araç çubuğunun bir sonraki açılışta nerede görüneceğini belirler. Ortalanmış üst çubuk yalnızca başlangıç konumudur ve yapışmaz.",
       "TypeBottomBar": "Ortalanmış alt çubuk",
       "TypeTopBar": "Ortalanmış üst çubuk",
@@ -866,14 +1174,31 @@
       "FloatBottomCenter": "Alt orta",
       "PptAutoDock": "Slayt gösterisi başlarken ortalanmış alt çubuk moduna geç",
       "PptAutoDockE": "Çubuk öncesinde işaretli bir durumdaysa, slayt gösterisi başlarken açık ve ortalanmış alt çubuğa dönüşür; gösteri bitince eski haline getirilir.",
-      "WhiteboardAutoDock": "Beyaz tahtaya girerken ortalanmış alt çubuk moduna geç",
-      "WhiteboardAutoDockE": "Çubuk öncesinde işaretli bir durumdaysa, beyaz tahtaya girerken açık ve ortalanmış alt çubuğa dönüşür; çıkınca eski haline getirilir.",
       "StateBottom": "Alt çubuk durumu",
       "StateBottomFolded": "Alt çubuk durumu (daraltılmış)",
       "StateFloating": "Yüzen pencere durumu",
       "StateFloatingFolded": "Yüzen pencere durumu (daraltılmış)",
       "MainButtonDirection": "Ana düğme yönü",
       "DirectionKeep": "Değiştirme"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Birden çok ekranda çizim henüz desteklenmiyor",
+        "E": "Birden çok ekran bağlıyken çizim henüz ekranlar arasında yapılamıyor. Gelecek sürümlerde bu geliştirilecek."
+      },
+      "Section": "Ekran bilgileri",
+      "Title": "Ekran {}",
+      "PrimaryTitle": "Ekran {} (birincil)",
+      "Name": "Ad",
+      "UnknownName": "Bilinmeyen ekran",
+      "WindowsName": "Windows adı",
+      "Resolution": "Çözünürlük",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Fiziksel boyut",
+      "Unavailable": "Kullanılamıyor",
+      "SnapshotUnavailable": "Ekran bilgileri geçici olarak alınamıyor."
     },
     "Preset":
     {
@@ -902,17 +1227,145 @@
         "E": "Yazarken tuvalin yenilenme sıklığını ayarlayın. Yüksek kare hızları mürekkebi akıcı kılarken daha fazla kaynak kullanabilir."
       },
       "RenderingSection": "İşleme ve uyumluluk",
-      "DirectComposition":
+      "RenderAcceleration":
       {
-        "N": "DirectComposition'ı tercih et",
-        "E": "Desteklenen cihazlarda tuvali göstermek için sistem birleştirmesini kullanın; kullanılamıyorsa uyumluluk yöntemine otomatik geçilir."
+        "N": "Tuval işleme hızlandırma",
+        "Automatic": "Otomatik",
+        "Hardware": "Donanım hızlandırma",
+        "HardwareCompatibility": "Donanım hızlandırma (uyumluluk 1)",
+        "Software": "Yazılımla işleme",
+        "Info": "Çizim takılıyorsa uyumluluk moduna veya yazılımla işlemeye geçmeyi deneyin."
+      },
+      "AdapterPreference":
+      {
+        "N": "GPU tercihi",
+        "E": "Donanım hızlandırma kullanılırken tuvalin tercih ettiği ekran kartı. Seçilen tür kullanılamazsa diğer kartlar sırayla denenir.",
+        "Automatic": "Otomatik",
+        "Integrated": "Tümleşik grafiği tercih et",
+        "Discrete": "Harici grafiği tercih et"
+      },
+      "GpuSchedulingPriority":
+      {
+        "N": "GPU zamanlama önceliği",
+        "E": "Diğer programlar ekran kartını kullanırken Inkeys’in GPU zamanı önceliğini artırarak mürekkep gecikmesini azaltır.",
+        "Standard": "Standart",
+        "Balanced": "Dengeli",
+        "Performance": "Yüksek performans",
+        "Info": "Güç kısıtlaması kapatılmazsa Windows, Inkeys’i arka plan programı olarak görüp önceliğini düşürebilir; seçilen düzey bu durumda etkili olmayabilir.",
+        "PerformanceNotice": "Yüksek performans, ekran kaydı, sunum ve benzeri programların GPU zamanını azaltabilir. Kayıt sırasında önerilmez."
+      },
+      "PowerThrottling":
+      {
+        "N": "Güç kısıtlamasını kapat",
+        "E": "Windows’un Inkeys’i arka plan programı olarak görüp performansını düşürmesini önler. Windows 10 1709 ve sonrasında geçerlidir."
+      },
+      "AdvancedSection": "Gelişmiş ayarlar",
+      "LowLevelSection": "Alt düzey ayarlar",
+      "InputMode":
+      {
+        "N": "Giriş yöntemi",
+        "E": "Cihaz girişinin nasıl alınacağını belirler. Bazı seçenekler dokunmatik yüzey hareketleriyle çakışabilir.",
+        "RtsTouchpadNotice": "Geçerli giriş yöntemi (RealTimeStylus), Windows 8.1 ve Windows 10'da dokunmatik yüzey hareketlerini desteklemez.",
+        "PointerUnsupported": "Windows 7, WM_POINTER'ı desteklemez. Bunun yerine otomatik olarak RealTimeStylus kullanılacak.",
+        "MouseCompatibilityNotice": "Geçerli giriş yöntemi (fare uyumluluk girişi) çok parmakla çizimi desteklemez. Dokunma ve kalemin gelişmiş özellikleri (basınç ve kalem ucundaki silgi gibi) kullanılamaz ve sistemin dokunma geri bildirimi gizlenmez.",
+        "MouseCompatibility": "Fare uyumluluk girişi",
+        "RtsExtended": "RealTimeStylus (genişletilmiş özellikler)",
+        "RtsBasicXY": "RealTimeStylus (temel X/Y)",
+        "Unavailable": "Kullanılamıyor",
+        "FallbackFormat": "{0} yerine {1} kullanıldı.",
+        "PointerUnavailableOnOs": "Geçerli sistem WM_POINTER’ı desteklemiyor.",
+        "PointerInitFailed": "WM_POINTER başlatılamadı.",
+        "RtsExtendedFailed": "RealTimeStylus genişletilmiş özellikleri başlatılamadı.",
+        "RtsFailed": "RealTimeStylus başlatılamadı.",
+        "MouseFailed": "Fare uyumluluk girişi başlatılamadı."
+      },
+      "PresentationMode":
+      {
+        "N": "Masaüstü tuvali saydam sunum yöntemi",
+        "Automatic": "Otomatik",
+        "DcompUnsupported": "Windows 7, DirectComposition'ı desteklemez. Bunun yerine otomatik olarak UpdateLayeredWindow kullanılacak.",
+        "Win7dwmUnsupportedFormat": "Windows {0}, Win7dwm'yi desteklemez. Bunun yerine otomatik olarak UpdateLayeredWindow kullanılacak.",
+        "Win7dwmAeroRequired": "Win7dwm yalnızca Aero teması açıkken kullanılabilir. Aksi halde otomatik olarak UpdateLayeredWindow kullanılacak."
+      },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Beyaz tahta sunum yöntemi",
+        "Manual": "Elle birleştirme",
+        "DcompUnsupported": "Windows 7, DirectComposition'ı desteklemez. Bunun yerine otomatik olarak elle birleştirme kullanılacak."
+      },
+      "CompositionAlign":
+      {
+        "N": "Masaüstü birleştirme zamanlamasıyla eşitleme",
+        "Always": "Her zaman",
+        "Off": "Kapalı",
+        "UlwOnly": "Yalnızca UpdateLayeredWindow",
+        "Win7dwmOnly": "Yalnızca Win7dwm",
+        "DcompOnly": "Yalnızca DirectComposition"
+      },
+      "WaitableWait":
+      {
+        "N": "Waitable modunda beklemeyi etkinleştir",
+        "E": "Windows 8.1 ve sonraki sürümlerde, biriken karelerin neden olduğu gecikmeyi önler."
+      },
+      "UlwAsyncReadback":
+      {
+        "N": "UpdateLayeredWindow modunda eşzamansız geri okuma"
+      },
+      "UlwMultiStepCommit":
+      {
+        "N": "UpdateLayeredWindow modunda kare başına çok adımlı birleştirme",
+        "E": "Ekranda birbirinden uzak alanlardaki değişiklikler ayrı ayrı gönderilir. Böylece birden çok parmakla yazarken yük ve gecikme azalır. Farklı alanlardaki değişiklikler bir kare farkla görünebilir."
+      },
+      "UnthrottledMouseMove":
+      {
+        "N": "Çizim sırasında fare hareketini tuval kare hızıyla sınırlama",
+        "E": "Açık olduğunda, fare düğmesi basılıyken çizim yaparken her hareket tuvali hemen yeniler. Fare çizgileri daha sık örneklenir, ancak CPU ve GPU yükü belirgin şekilde artar. Kapalıyken tuval, tuval kare hızında yenilenir."
+      },
+      "Dashboard":
+      {
+        "Title": "Cihaz performansı",
+        "Expand": "Ayrıntılar",
+        "Collapse": "Daralt",
+        "LoadLabel": "Ortalama yük",
+        "RenderFpsFormat": "Ortalama işleme kare hızı yaklaşık {0} FPS",
+        "SecondaryFpsFormat": "Hesaplama kare hızı yaklaşık {0} FPS · Sınırsız işleme kare hızı yaklaşık {1} FPS",
+        "DisplayLimitFormat": "Geçerli ekran kare hızını {0} FPS ile sınırlıyor",
+        "EmptyHint": "Birkaç çizgi çizdikten sonra burada bu cihazın tuvali ne kadar rahat çizdiği gösterilir.",
+        "PreviousTag": "Ayar değişikliğinden önce",
+        "PausedTag": "Kayıt duraklatıldı",
+        "NoDimensionData": "Henüz veri yok",
+        "DimensionFpsFormat": "Yaklaşık {0} FPS",
+        "Level":
+        {
+          "Ample": "Rahat",
+          "Moderate": "Orta",
+          "Tight": "Sıkışık",
+          "Overloaded": "Aşırı yük"
+        },
+        "Conclusion":
+        {
+          "Ample": "Cihaz çok rahat; mevcut kare hızında bol pay var.",
+          "Moderate": "Cihaz yükü orta düzeyde; mevcut kare hızı kararlı çalışıyor.",
+          "Tight": "Cihaz yükü yüksek; karmaşık sahnelerde ara sıra kare düşebilir.",
+          "Overloaded": "Cihaz mevcut kare hızına yetişemiyor; yazarken takılma veya gecikme olabilir."
+        },
+        "Dimension":
+        {
+          "Writing": "Yazma",
+          "Highlighter": "Vurgulayıcı",
+          "Eraser": "Silgi",
+          "Laser": "Lazer işaretçi",
+          "Shape": "Şekiller",
+          "Pan": "Kaydırma",
+          "Particles": "Parçacıklar"
+        },
+        "Recording":
+        {
+          "N": "Cihaz performans verilerini kaydet"
+        },
+        "Clear": "Verileri temizle",
+        "ClearConfirm": "Onayla"
       }
-    },
-    "Linkage":
-    {
-      "N": "Bağlantı",
-      "PPT": "PPT bağlantısı",
-      "CoreVersion": "Çekirdek sürümü {}"
     },
     "Experimental":
     {
@@ -927,12 +1380,6 @@
       },
       "Draw3":
       {
-        "HardwareAcceleration":
-        {
-          "N": "Çizim donanım hızlandırmasını aç",
-          "E": "Tuvali çizmek için GPU'yu kullanın; kapalıyken yazılımla çizilir.",
-          "Note": "Çizim hatalıysa veya çok yavaşsa kapatmayı deneyin. Uygulamak için Inkeys'i yeniden başlatın."
-        },
         "ZhaoxinCompatibility":
         {
           "N": "Zhaoxin uyumluluk modunu aç",
@@ -944,44 +1391,182 @@
         "Haptics":
         {
           "N": "Kalem dokunsal geri bildirim tanılaması",
-          "E": "Titreşim eksikliğini tanılamak için kalem girdisini, düğme isteklerini ve dokunsal cihaza gönderim sonuçlarını kaydedin."
+          "E": "Kalem girişini, düğme isteklerini ve dokunsal cihaza gönderme sonuçlarını günlük dosyasına yazarak titreşim olmamasının nedenini bulmaya yardımcı olur."
         },
         "TouchArea":
         {
-          "N": "Girdi ve silgi tanılama konsol çıktısı",
-          "E": "Ekran EDID, çözünürlük ve DPI, dokunma alanı, girdi koordinatları, cihaz türü ve silgi boyutunun hız sınırlamalı anlık görüntülerini yazdırın."
+          "N": "Girdi ve silgi tanılama günlüğü",
+          "E": "Ekran EDID'i, çözünürlük ve DPI, dokunma alanı, giriş koordinatları, cihaz türü ve silgi boyutunun sıklığı sınırlı anlık görüntülerini günlük dosyasına yazar."
         },
         "PptCOM":
         {
-          "N": "PptCOM konsol çıktısı",
-          "E": "PptCOM tanılamasını konsola yazdırın."
+          "N": "PptCOM günlüğü",
+          "E": "PptCOM tanılamalarını günlük dosyasına yazar."
         },
         "Draw3":
         {
-          "N": "Draw3 konsol çıktısı",
-          "E": "Draw3 cihaz ve sürücü bilgilerini konsola yazdırın."
+          "N": "Draw3 günlüğü",
+          "E": "Draw3 cihaz ve sürücü bilgilerini günlük dosyasına yazar."
         },
         "Cursor":
         {
           "N": "İmleç tanılaması",
-          "E": "İmleç girdisi sahipliğini ve çizilen görüntüyü konsola yazdırın."
+          "E": "İmleç girişinin sahipliğini ve çizim sonucunu günlük dosyasına yazar."
+        },
+        "CanvasPan":
+        {
+          "N": "Beyaz tahta kaydırma ve atalet tanılaması",
+          "E": "Fare ve dokunmatik kaydırma girişini, hızı, eylemsizliği ve durma nedenlerini günlük dosyasına yazarak hareket sorunlarını incelemeye yardımcı olur."
+        },
+        "ContactArea":
+        {
+          "N": "Dokunma alanı raporu",
+          "E": "Dokunmatik cihazın genişlik ve yükseklik özelliklerini ve dönüştürme katsayılarını, ayrıca her dokunuşun ham boyutunu ve dönüştürülmüş piksel boyutunu günlük dosyasına yazarak dokunma alanının doğruluğunu denetler."
+        },
+        "InputTrace":
+        {
+          "N": "Girdi noktaları ve kesik çizgi birleştirme",
+          "E": "Her temasın basma, hareket ve kaldırma noktalarını, ayrıca kesik çizgi birleştirmenin adaylarını, sonuçlarını ve reddetme nedenlerini günlük dosyasına yazarak çok parmakla yazarken çizgilerin yanlışlıkla birleşmesi gibi sorunları inceler."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Şekil tanıma tanılama günlüğü",
+          "E": "Kalem her kaldırıldığında şekil tanımanın çizgilerini, aday şekillerin ölçütlerini ve kararlarını günlük dosyasına yazarak şekil düzeltme eşiklerinin ayarlanmasına yardımcı olur."
         }
       }
     },
     "PlugIn":
     {
       "N": "Eklentiler",
+      "ThirdParty":
+      {
+        "N": "Üçüncü taraf eklentiler",
+        "RiskTitle": "Üçüncü taraf eklentileri açmadan önce riskleri öğrenin",
+        "Risk": "Üçüncü taraf eklentiler Inkeys işleminin içinde çalışır ve Inkeys ile tamamen aynı yetkilere sahiptir: dosyalarınızı okuyup değiştirebilir, ağa erişebilir; SuperTop açıkken onun sağladığı yetkileri de edinir. Bir eklentideki hata Inkeys'in çökmesine yol açabilir. Yalnızca güvendiğiniz kaynaklardan gelen eklentileri açın.",
+        "Acknowledge": "Riskleri anladım, aç",
+        "EnableTitle": "Üçüncü taraf eklentileri aç",
+        "EnableDescription": "Kapatıldığında hiçbir üçüncü taraf eklenti yüklenmez.",
+        "SkippedTitle": "Bu başlatmada eklentiler yüklenmedi",
+        "SkippedSafeMode": "Inkeys bu kez güvenli modda başlatıldı ve hiçbir eklenti yüklenmedi. Normal başlatıldığında eklentiler yeniden yüklenir.",
+        "SkippedCrash": "Önceki oturum beklenmedik şekilde sona erdi ve buna hangi eklentinin yol açtığı belirlenemedi; bu yüzden bu kez hiçbir eklenti yüklenmedi. Bir sonraki normal başlatmada eklentiler yeniden yüklenir.",
+        "FolderTitle": "Eklenti klasörü",
+        "FolderDescription": "Her eklenti, eklenti ID'siyle adlandırılmış ayrı bir alt klasörde bulunur. Eklenti klasörünü buraya koyup bu sayfayı yeniden açtığınızda eklenti listede görünür.",
+        "Open": "Aç",
+        "DotnetDownload": ".NET 10'u indir",
+        "Scanning": "Eklenti klasörü okunuyor…",
+        "Empty": "Eklenti bulunamadı.",
+        "DeveloperTag": "geliştirme modu",
+        "BuiltinSection": "Yerleşik eklentiler",
+        "ServiceTitle": "Üçüncü taraf eklenti hizmeti",
+        "Import": "Eklenti içe aktar",
+        "Disable": "Üçüncü taraf eklentileri kapat",
+        "Introduction": "Üçüncü taraf eklentiler Inkeys’e ana çubuğa düğme eklemek veya diğer ders yazılımlarıyla bağlantı kurmak gibi yeni özellikler katar. Başka geliştiriciler tarafından hazırlanır; bir eklenti eklenti klasörüne konduğunda burada görüntülenebilir, açılabilir ve ayarlanabilir.",
+        "RestartTitle": "Yeniden başlatınca geçerli olur",
+        "Restart": "Üçüncü taraf eklentilerdeki değişiklikler Inkeys yeniden başlatıldıktan sonra geçerli olur.",
+        "RestartNow": "Şimdi yeniden başlat",
+        "State":
+        {
+          "Disabled": "Kapalı",
+          "PendingRestart": "Açık, yeniden başlatınca yüklenecek",
+          "Loaded": "Yüklendi",
+          "LoadedUpdatable": "Yüklendi (güncelleme var)",
+          "Blocked": "Yüklenemiyor",
+          "AutoDisabled": "Otomatik olarak devre dışı bırakıldı",
+          "RuntimeFailed": "Yükleme başarısız",
+          "Quarantined": "Çalışırken hata verdi, durduruldu",
+          "NotInstalled": "Yüklü değil"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json bulunamadı veya okunamadı",
+          "ManifestInvalid": "plugin.json içeriği geçersiz",
+          "IdMismatch": "plugin.json içindeki ID klasör adıyla eşleşmiyor",
+          "HostTooOld": "Daha yeni bir Inkeys sürümü gerekiyor",
+          "ArchitectureUnsupported": "Geçerli programın mimarisi desteklenmiyor",
+          "EntryMissing": "Eklentinin program dosyası bulunamadı",
+          "AbiIncompatible": "Eklentinin kullandığı SDK sürümü bu Inkeys sürümüyle uyumlu değil",
+          "ManagedUnsupported": "Bu eklenti Windows 10 veya üstünü gerektirir",
+          "DependencyMissing": "Bağımlı olduğu eklenti kurulu değil, açık değil veya yüklenemiyor",
+          "DependencyTooOld": "Bağımlı olduğu eklentinin sürümü çok eski",
+          "DependencyCycle": "Eklentiler arasında döngüsel bağımlılık var",
+          "BuiltinConflict": "Yerleşik bir eklentiyle aynı ID'ye sahip",
+          "UpdateIncomplete": "Güncelleme yarıda başarısız oldu ve önceki sürüm geri yüklenemedi",
+          "LoadFailed": "Sistem eklentinin program dosyasını yükleyemedi",
+          "CreateFailed": "Eklenti ilk kullanıma hazırlanamadı",
+          "StartupFailed": "Eklenti başlatılamadı",
+          "StartupTimedOut": "Eklentinin başlatılması zaman aşımına uğradı",
+          "RuntimeMissing": "Bu eklenti .NET 10 çalışma zamanını gerektirir. Inkeys ile aynı mimariye uygun sürümü yükleyin ve Inkeys'i yeniden başlatın",
+          "RuntimeFailed": ".NET 10 çalışma zamanı başlatılamadı",
+          "BootstrapFailed": "Inkeys ile gelen .NET eklenti önyükleme bileşeni çıkarılamadı veya başlatılamadı",
+          "RuntimeTimedOut": ".NET 10 çalışma zamanının başlatılması zaman aşımına uğradı",
+          "CrashedInCallback": "Önceki oturum beklenmedik şekilde sona erdiğinde bu eklenti çalışıyordu",
+          "CrashAttributed": "Önceki çökmeye bu eklenti neden oldu",
+          "FaultIsolated": "Bu eklenti çalışırken hata verdi"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Bu eklentiyi aç",
+          "EnableDescription": "Otomatik olarak devre dışı bırakılan bir eklenti yeniden açıldığında devre dışı bırakma kaydı silinir.",
+          "SettingsTab": "Eklenti ayarları",
+          "PropertiesTab": "Eklenti özellikleri",
+          "UpdateSkippedTitle": "Son güncelleme uygulanmadı",
+          "UpdateSkipped": "Eklenti klasöründeki bir güncelleme uygulanmadı. Önceki sürüm kullanılmaya devam ediyor.",
+          "Status": "Durum",
+          "Id": "Eklenti ID'si",
+          "Version": "Sürüm",
+          "Author": "Yazar",
+          "Website": "Web sitesi",
+          "Sdk": "SDK sürümü",
+          "MinHost": "En düşük Inkeys sürümü",
+          "Capabilities": "İstenen yetenekler",
+          "Folder": "Konum",
+          "PackageTitle": "Eklenti kurulumu",
+          "PackageNotInstalled": "Inkeys bu eklentinin kurulabilir bir kopyasını içerir. Yükledikten sonra açabilirsiniz.",
+          "PackageInstalled": "Kaldırma, eklentinin program dosyalarını siler; kullanıcı verilerinin saklanıp saklanmayacağını seçebilirsiniz. Yükseltme veya düşürme, yerel sürümü Inkeys ile gelen sürümle değiştirir ve kullanıcı verilerini korur.",
+          "Install": "Yükle",
+          "Uninstall": "Kaldır",
+          "Upgrade": "Yükselt",
+          "Downgrade": "Düşür",
+          "Working": "İşleniyor…",
+          "BundledTitle": "Birlikte gelen üçüncü taraf eklenti",
+          "BundledVersion": "Birlikte gelen sürüm",
+          "LocalVersion": "Yerel sürüm",
+          "BundledNote": "Çalışan, yerel sürümdür. Eklenti kendini birlikte gelenden daha yeni bir sürüme güncelleyebilir; bu yüzden Inkeys yerel sürümün üzerine hiçbir zaman otomatik olarak yazmaz.",
+          "PendingUpdateTitle": "Güncelleme bir sonraki başlatmada geçerli olacak",
+          "PendingUpdate": "Eklenti klasöründe uygulanmayı bekleyen bir güncelleme var. Inkeys yeniden başlatıldıktan sonra geçerli olur.",
+          "PendingUninstallTitle": "Bir sonraki başlatmada kaldırılacak",
+          "PendingUninstall": "Eklenti çalışıyor ve dosyaları kullanımda. Dosyalar Inkeys yeniden başlatıldıktan sonra silinecek.",
+          "OperationFailed": "İşlem tamamlanmadı. Ayrıntılar günlüğe yazıldı.",
+          "UninstallDialogTitle": "Eklentiyi kaldır",
+          "UninstallDialogBody": "“{}” eklentisinin kullanıcı verileri saklansın mı?"
+        },
+        "Settings":
+        {
+          "Empty": "Bu eklentinin ayarı yok.",
+          "BuiltinConflict": "Bu klasör yerleşik bir eklentiyle aynı ID'ye sahip. Ayarları yerleşik eklentide değiştirin.",
+          "InvalidTitle": "Bu eklentinin ayarları gösterilemiyor",
+          "Invalid": "Eklentinin ayar bildirim dosyası hatalı olduğundan ayarlar şimdilik gösterilemiyor. Eklentinin diğer işlevleri bundan etkilenmez. Lütfen eklentinin geliştiricisine başvurun.",
+          "NotInstalled": "Ayarlarını değiştirmek için bu eklentiyi yükleyin."
+        }
+      },
       "PPTHelper":
       {
         "N": "PPT Sunu Yardımcısı 3 Lite",
-        "E": "Slayt gösterisi sırasında sunu ve kalem denetim düğmeleri sunar. Her sayfanın ayrı tuvali sayesinde mürekkep açıklamaları sayfaya sabitlenir. Mevcut işlevleri veya harici cihazları etkilemez.",
+        "E": "Devam eden PowerPoint ve WPS slayt gösterileri için bağlantı ve etkileşim sağlar. COM ortamı bozuk olsa bile çalışır; PowerPoint veya WPS içine eklenti kurmak gerekmez.",
         "VersionError": "Bilinmeyen sürüm (eklenti hatası)",
         "Solve": "Çözüm",
         "Sync": "Eşzamanlı ayarla",
         "Reset": "Sıfırla",
-        "Tip": "Slayt gösterisi işleminin algılanabilmesi için Inkeys ve PowerPoint/WPS'yi aynı yetki düzeyinde çalıştırın. Sorun sürerse çözüme bakın.",
+        "TipTitle": "Yetkiler",
+        "Tip": "Birlikte çalışmaları için Inkeys ile PowerPoint/WPS aynı yetki düzeyinde çalışmalıdır. Biri yönetici olarak çalışıp diğeri çalışmıyorsa slayt gösterisi algılanamaz. Sorun yaşarsanız çözüme bakın.",
+        "WarnTitle": "Yetki uyarısı",
         "Warn": "PowerPoint/WPS'nin her zaman yönetici olarak çalıştırılacak şekilde ayarlandığı algılandı. Slayt gösterisini algılamak ve PPT bütünleştirmesini açmak için Inkeys de yönetici yetkisiyle çalışmalıdır. Sunu yazılımını her zaman yönetici olarak çalıştırmak istemiyorsanız çözüme bakın.",
         "Error": "Eklenti yüklenemedi. .NET Framework 4.x eksik veya COM ortamı kullanılamıyor olabilir.\nAyrıntılar: ",
+        "UseSection": "Eklentiyi kullanma",
+        "EnableTitle": "Eklentiyi aç",
+        "EnableDescription": "Kapatıldığında PowerPoint ve WPS slayt gösterileri artık algılanmaz.",
+        "PresentationSceneDescription": "Slayt gösterisi sırasında sayfa denetimlerinin ve ana çubuğun görünümünü, konumunu ve ölçeğini ayarlayın.",
+        "Details": "Ayrıntılar",
         "BasicLogic":
         {
           "N": "Temel mantık",
@@ -1112,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Ana çubuk düzenini özelleştir",
+      "SuperTop": "SuperTop",
+      "Device": "Yazma aygıtı",
+      "Performance": "Çizim performansı",
+      "Position": "Ana çubuğun konumu",
+      "Collapse": "Ana çubuğu otomatik daralt",
+      "Cache": "Tuval önbelleği",
+      "Animation": "Animasyon hızı",
+      "Section": "İlgili ayarlar",
+      "EditBar": "Ana çubuğu düzenle",
+      "EditHelp": "Sıralarını değiştirmek için ana çubuktaki düğmeleri sürükleyin. Kaldırılabilen bir düğmeyi silmek için silme alanına sürükleyip bırakın."
+    },
     "Component":
     {
-      "N": "Bileşenler",
+      "N": "Bileşenler ve ön ayarlar",
       "SoftwareSection": "Uygulamalar",
       "SystemSection": "Sistem",
       "KeyboardSection": "Klavye benzetimi",
@@ -1127,21 +1726,61 @@
       "LockScreenTitle": "Ekranı kilitle",
       "EscapeTitle": "Esc tuşuna bas",
       "AltF4Title": "Alt+F4 tuşlarına bas",
-      "IslandCaller1Title": "IslandCaller 1: rastgele isim seç",
-      "IslandCaller2Title": "IslandCaller 2: tek isim seç",
-      "SecRandom1Title": "SecRandom 1: hızlı seçim",
-      "SecRandom2Title": "SecRandom 2: hızlı seçim",
-      "SecRandom2CompatTitle": "SecRandom 2: hızlı seçim (uyumlu)",
       "NamePickerTitle": "NamePicker: rastgele isim",
       "ClassIslandSettingsTitle": "ClassIsland ayarları",
       "ClassIslandProfileTitle": "ClassIsland profil düzenleyicisi",
       "ClassIslandSwapTitle": "ClassIsland hızlı ders değiştirme",
-      "IslandCallerRequirement": "ClassIsland'da IslandCaller eklentisini ve ClassIsland URL protokolünün kaydını gerektirir.",
-      "SecRandomUrlRequirement": "SecRandom URL protokolünün kaydını gerektirir.",
-      "SecRandomIpcRequirement": "SecRandom IPC protokolünün kaydını gerektirir.",
       "NamePickerRequirement": "NamePicker URL protokolünün kaydını gerektirir.",
       "ClassIslandProtocolNote": "ClassIsland ayarlarında URL gezinme protokolünü kaydedin.",
-      "ClassIslandSwapNote": "ClassIsland'da ders programı yüklü değilken bu bileşen çalışmaz."
+      "ClassIslandSwapNote": "ClassIsland'da ders programı yüklü değilken bu bileşen çalışmaz.",
+      "ShortcutTitle": "Ana çubuk boyutu ve düzeni",
+      "ShortcutDescription": "Ana çubuğu büyük veya küçük boyuta geçirin ve düğmelerin sırasını düzenleyin.",
+      "ResetTitle": "Varsayılan düzeni geri yükle",
+      "ResetDescription": "Ana çubuk düğmeleri ilk sıralarına döner; eklenen bileşenler ve ayırıcılar kaldırılır.",
+      "ResetButton": "Sıfırla",
+      "ResetConfirm": "Sıfırlamayı onayla",
+      "AddSection": "Bileşen ekle",
+      "TabAll": "Tümü",
+      "TabDesktop": "Masaüstü denetimi",
+      "BuiltinSection": "Yerleşik bileşenler",
+      "PluginSection": "Eklentiler",
+      "UnknownHint": "Bilinmeyen bileşen: {}",
+      "AddTooltip": "Ana çubuğa ekle",
+      "RemoveTooltip": "Tümünü ana çubuktan kaldır",
+      "DividerTitle": "Ayırıcı",
+      "DividerShort": "Ana çubuk düğmelerini grupla",
+      "DividerDescription": "Düğmeleri gruplamak için ana çubuğa bir ayırıcı ekler. A1, B1 ve A2 alanlarına yerleştirilebilir; birden fazlası art arda gelebilir.",
+      "ExplorerShort": "Dosya Gezgini'ni aç",
+      "ExplorerDescription": "Tıklandığında Windows Dosya Gezgini'ni açar.",
+      "TaskManagerShort": "Görev Yöneticisi'ni aç",
+      "TaskManagerDescription": "Tıklandığında, çalışan programları görüntülemek veya sonlandırmak için Windows Görev Yöneticisi'ni açar.",
+      "ControlPanelShort": "Denetim Masası'nı aç",
+      "ControlPanelDescription": "Tıklandığında Windows Denetim Masası'nı açar.",
+      "ShowDesktopShort": "Tüm pencereleri küçült",
+      "ShowDesktopDescription": "Tıklandığında tüm pencereleri simge durumuna küçültüp masaüstünü gösterir.",
+      "LockScreenShort": "Bilgisayarı kilitle",
+      "LockScreenDescription": "Tıklandığında bilgisayarı hemen kilitler ve kilit ekranına döner.",
+      "EscapeShort": "Esc tuşuna basmayı taklit et",
+      "EscapeDescription": "Tıklandığında etkin pencereye Esc tuşunu gönderir; tam ekrandan çıkmak veya iletişim kutularını kapatmak için kullanılabilir.",
+      "AltF4Short": "Alt+F4'e basmayı taklit et",
+      "AltF4Description": "Tıklandığında etkin pencereye Alt+F4 gönderir; geçerli pencereyi kapatmak için kullanılabilir.",
+      "NamePickerShort": "Rastgele isim seç",
+      "NamePickerDescription": "Rastgele isim seçmek için NamePicker'ı URL protokolüyle çağırır.",
+      "ClassIslandSettingsShort": "Uygulama ayarlarını aç",
+      "ClassIslandSettingsDescription": "ClassIsland uygulama ayarlarını URL protokolüyle açar.",
+      "ClassIslandProfileShort": "Profil düzenleyicisini aç",
+      "ClassIslandProfileDescription": "ClassIsland profil düzenleyicisini URL protokolüyle açar.",
+      "ClassIslandSwapShort": "Hızlı ders değiştirmeyi aç",
+      "ClassIslandSwapDescription": "ClassIsland hızlı ders değiştirme ekranını URL protokolüyle açar.",
+      "DragInsert": "Buraya bırak",
+      "DragStore": "Diğer'e taşı",
+      "DragDelete": "Silmek için bırakın",
+      "DragCancelAdd": "Eklemeyi iptal etmek için bırakın",
+      "TrashLabel": "Silmek için buraya sürükleyin",
+      "DragNotAllowed": "Bu düğme yalnızca kendi alanında taşınabilir",
+      "DragFixed": "Sabit ayırıcılar taşınamaz",
+      "DragNotHere": "Buraya bırakılamaz",
+      "DragSwap": "Burada yer değiştir"
     },
     "StatusIndicator":
     {
@@ -1236,6 +1875,18 @@
         "N": "Tuval hata ayıklama",
         "E": "Tuvalin altında kare hızını, donanım yükünü ve giriş noktası bilgilerini gösterir; ana çubuğa görsel hata ayıklama düğmesi ekler."
       },
+      "PerformancePreview":
+      {
+        "N": "Performans panosu önizlemesi",
+        "E": "Performans sayfasının üstündeki panonun durumlarını sanal verilerle önizler. Yalnızca görünüm değişir; gerçek kayıt ve istatistikler etkilenmez. Yeniden başlatınca Varsayılan değerine döner.",
+        "Off": "Varsayılan",
+        "Empty": "Henüz veri yok",
+        "Ample": "Rahat",
+        "Moderate": "Orta",
+        "Tight": "Sıkışık",
+        "Overloaded": "Aşırı yük",
+        "Previous": "Ayar değişikliğinden önce"
+      },
       "DelayWaiting":
       {
         "N": "Bekleyen işlemleri geciktir",
@@ -1249,8 +1900,28 @@
         "Add": "Rastgele durum ekle",
         "Remove": "Bir durumu kaldır"
       },
-      "ConsoleSection": "Konsol çıktısı",
+      "CrashTest":
+      {
+        "Section": "Çökme kurtarma testi",
+        "N": "Arıza tetikle",
+        "E": "Geçerli çökme işleme seçeneğine göre işlenir; otomatik yeniden başlatmayı ve mürekkep kurtarmayı test etmek içindir. Hata ayıklayıcı bağlıyken \"Arayüz donmasını taklit et\" tetiklenmez.",
+        "WildPointer": "Geçersiz işaretçi çökmesi",
+        "Draw3Fatal": "Çizim ölümcül hatasını taklit et",
+        "UiHang": "Arayüz donmasını taklit et",
+        "ConfirmWildPointer": "Hemen geçersiz bir işaretçiye erişip uygulamayı çökertir; ardından geçerli çökme işleme seçeneği uygulanır. Devam edilsin mi?",
+        "ConfirmDraw3Fatal": "Çizim iş parçacığının ölümcül hata fırlatıp durmasını sağlar; ardından geçerli seçenek uygulanır. Devam edilsin mi?",
+        "ConfirmUiHang": "Arayüz iş parçacığını 20 saniye dondurur; yaklaşık 15 saniye sonra geçerli seçenek uygulanır. Devam edilsin mi?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Pencere anlık görüntüsü",
+        "Record": "Pencere anlık görüntüsünü kaydet",
+        "Pending": "5 saniye sonra kaydedilecek"
+      },
+      "ConsoleSection": "Hata ayıklama günlüğü çıktısı",
       "CanvasInformation": "Tuval başlatma bilgisi",
+      "PresentationFallback": "Masaüstü tuvali yedek sunum yöntemi",
+      "InputFallback": "Yedek giriş yöntemi",
       "DisplayInformation": "Ekranlar ve EDID"
     },
     "Update":

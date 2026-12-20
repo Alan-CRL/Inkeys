@@ -52,16 +52,16 @@ Wrong：RTS 入队，绘制线程 Flush 时同步写控制台；Stop 第一次�
 
 ### 1. Scope / Trigger
 
-修改当前进程 PPT 冷 slot 加载、严格导入、worker completion 或重试闸门时适用；与 [PPT slot 存储合同](draw3-integration.md#scenario-ppt-三态-slotuink-自动保存与当前进程恢复) 一起使用。
+修改当前进程 PPT 冷 lane 加载、页导入、worker completion 或重试闸门时适用；与 [PPT slot 存储合同](draw3-integration.md#scenario-ppt-三态-slotuink-按页保存与当前进程恢复) 和 [uink-storage.md](uink-storage.md) 一起使用。2026-11-26 起底层改为 `PagedInkStore` 按页读取，下文原则不变。
 
 ### 2. Signatures
 
-`PresentationAutoSaveService` 的真实 Load worker 调用 `ReadUInkFile`；产品复用既有 current-load retry helpers 和 CLI `--draw3-ppt-current-load-retry-test`、`--draw3-pending-topology-load-test`，不新增无限重试入口或用户配置。
+`PagedInkStore` 的 `LoadLane` worker 按确认目录对每页调用 `ReadUInkPage`（L2 `ReadRange`）；产品复用既有 current-load retry helpers 和 CLI `--draw3-ppt-current-load-retry-test`、`--draw3-pending-topology-load-test`，不新增无限重试入口或用户配置。（旧 `PresentationAutoSaveService`/`ReadUInkFile` 已删除。）
 
 ### 3. Contracts
 
-- `ReadUInkFile` 返回 `IoError` 时，completion 保留 `IoError`；不能因没有 snapshot 将它先变成 `SourceChanged`，也不能当作不存在文件并安装空白画布。
-- 只有该分类修正先于原有严格校验。源/key、workspace、文稿/页身份、revision、格式和导入检查继续按各自原语义处理；foreign session 仍按既有独立 storage track 策略隔离，不能简化成所有 foreign 一律拒绝。
+- 读盘 I/O 失败（打开、共享冲突、定位、读取）时，回执保留读取失败及系统错误码，不能当作不存在文件并安装空白画布；“从未写过的 lane”只由内存中的确认登记判定，不由磁盘结果推断。
+- 页身份（GUID/绑定/`pageIndex`/稳定页 `slideId`）、确认边界与结构检查继续按各自语义整页失败；页段部分损坏只降级不失败（见 uink-storage.md）。本进程不读其他进程的文件，旧 foreign session/track 策略随旧服务删除。
 - 当前目标自动重试沿用四次预算及 250/500/1000/2000ms 退避。目标/代次变化、退出与迟到 completion 的原门控保持；Loaded 且已有恢复点的路径在真实 materialize/install 成功前不提前开放准入；已严格确认 NotFound 的独立空槽仍按原语义初始化，无需虚构一次 materialize。
 
 ### 4. Validation & Error Matrix
@@ -79,11 +79,11 @@ Good：短暂独占读取冲突解除后恢复已保存笔迹。Base：未修改
 
 ### 6. Tests Required
 
-生产 CLI 必须用真实 worker 保存非空 UInk、真实不共享文件句柄制造失败、真实 completion 驱动既有重试并 materialize/install，核对原笔迹；保留预算、目标/代次/退出用例，覆盖 source/key、workspace、revision、坏 header 和截断 tail。既有 `--presentation-autosave-only` 另验证 foreign track/旧文件保护；文件回归不代替真实 Office/WPS 联动。
+生产 CLI 必须用真实 worker 保存非空 UInk、真实不共享文件句柄制造失败、真实 completion 驱动既有重试并 materialize/install，核对原笔迹；保留预算、目标/代次/退出用例，覆盖页身份不符、坏 header 和截断 tail。`--paged-ink-store-only` 另验证页读取失败与降级分类；文件回归不代替真实 Office/WPS 联动。
 
 ### 7. Wrong vs Correct
 
-Wrong：`IoError -> snapshot == null -> SourceChanged -> manualOnly`。Correct：先保留 IoError，其余结果继续原严格检查，成功后才安装对应目标数据。
+Wrong：`读盘失败 -> 无快照 -> 当作空 lane -> 安装空白`。Correct：保留读取失败进入有限重试，其余结果继续身份与结构检查，成功后才安装对应目标数据。
 
 ## F3：橡皮 idle 交接必须保留下一次有效 Move
 
@@ -176,7 +176,7 @@ Wrong：owner 持 ImGui 锁清 IO，或 Show 直接清失效而复用旧 session
 - `Business::PptTargetCache::Update(descriptorChanged, descriptor, trustedPage, trustedEndScreen, session)` 与 `Current()`：已观察状态与成功应用目标分别记账。
 - `Business::MatchesPptPageUi(target, session, revision, page, total)`：同一生产回执匹配逻辑供 PptInfo 与 headless 调用。
 - `StateBridge::RequirePresentationTargetRefresh(expected)`：仅标记当前完整 ready identity；下一次有效 `PublishPresentationTarget` 分配新 revision。
-- `PresentationAutoSave` 的 `NamedMutexGuard::Acquire` 单次等待上限 1000ms；Save/Load 继续使用既有 `IoError` completion。
+- （历史，2026-11-26 已随旧服务删除）`PresentationAutoSave` 的 `NamedMutexGuard::Acquire` 单次等待上限 1000ms。现行存储每进程只写自己的文件，无命名锁、无索引。
 
 ### 3. Contracts
 
@@ -184,8 +184,7 @@ Wrong：owner 持 ImGui 锁清 IO，或 Show 直接清失效而复用旧 session
 - 页码 UI 必须使用已接受 target 的 pageIndex/totalPages，不能拼接另一次 raw 读数。Slide 和 EndScreen 身份仍严格区分。
 - 暂停清 UI-ready 并标记当前 target 待刷新；重复暂停幂等。恢复后的同页发布取得新 targetRevision，经过现有 Controller、成功 Present、PageControl 提交再开门。旧暂停/旧 ack 不可命中新代；不得直接设 ready 或绕过未初始化槽保护。
 - 锁序保持 productCallMutex → presentationTargetMutex → bridge mutex，无 bridge 持锁向 Host 回调。暂时闭门本身不重启 Host/RTS。
-- PPT 存储未取得命名锁时不读取或写入索引，不返回 NotFound；按 IoError 返回原请求身份，让既有有界重试推进。WAIT_ABANDONED 是成功取得锁，照常释放；只有真正取得锁才 ReleaseMutex。
-- 1000ms 是一次锁获取上限，不是整个磁盘 I/O、队列 drain 或进程退出期限。重试耗尽仍保留未读墨迹保护，不以空白覆盖旧内容。
+- （历史）PPT 命名锁与索引条款已随旧服务删除。仍有效的原则：读盘失败不返回“不存在”，按原请求身份失败并由既有有界重试推进；重试耗尽仍保留未读墨迹保护，不以空白覆盖旧内容。
 
 ### 4. Validation & Error Matrix
 
@@ -195,7 +194,7 @@ Wrong：owner 持 ImGui 锁清 IO，或 Show 直接清失效而复用旧 session
 | 解析失败、未知页、快速跳页/结束页 | 保留 pending，后续可信最新状态可收敛，旧身份不能可写 |
 | 同页暂停占位被 UI 合并 | 恢复目标版本变化，真实新回执可以发送；旧 ack 拒绝 |
 | refresh 后无效目标发布 | 失败不消耗待刷新状态；后续有效发布仍换 revision |
-| 活着的外部 owner 长期持有 PPT root 锁 | Save/Load 有限返回 IoError；后续请求可恢复，不写空白 |
+| 外部进程长期独占 PPT 文件 | Load 有限失败进入重试；Save 失败页保持 dirty；后续可恢复，不写空白 |
 | 重试预算耗尽/身份冲突/损坏文件 | 继续安全停写；不能把数据保护解除冒充修复 |
 
 ### 5. Good / Base / Bad Cases
@@ -204,7 +203,7 @@ Good：同 descriptor revision 下 raw 追上后应用目标；同页恢复用�
 
 ### 6. Tests Required
 
-`InkeysHeadlessTests --no-window` 直接执行生产 cache/resolver/Bridge/回执谓词，覆盖到达顺序、重复观察、快速变化、失败后重算、拓扑、EndScreen、场次及 refresh 生命周期。`inkStrokeModelerTestTests --presentation-autosave-only` 通过真实 worker 和隔离 root 的命名锁覆盖 Save→Load 队头阻塞、超时无快照、释放后旧墨迹可读；原始无限等待必须令该测试失败且能安全清理。完整 Debug|ARM64 solution 编译。真实 Office/WPS、Host/GPU/PageControl 时序另验；禁止窗口期间不得执行默认 HWND suite。
+`InkeysHeadlessTests --no-window` 直接执行生产 cache/resolver/Bridge/回执谓词，覆盖到达顺序、重复观察、快速变化、失败后重算、拓扑、EndScreen、场次及 refresh 生命周期。（历史：旧 `--presentation-autosave-only` 的命名锁用例已随旧服务删除。）现行 `inkStrokeModelerTestTests --paged-ink-store-only` 覆盖加载不越过同页未落盘写入、读盘失败不当作空 lane、释放占用后旧墨迹可读。完整 Debug|ARM64 solution 编译。真实 Office/WPS、Host/GPU/PageControl 时序另验；禁止窗口期间不得执行默认 HWND suite。
 
 ### 7. Wrong vs Correct
 
@@ -214,17 +213,17 @@ Correct：目标应用有独立 pending 状态；暂停后的可信发布产生�
 
 ## Setting 附加的排序补充
 
-`PrepareSettingZOrder` 在根刷新后，通过 Setting owner 的 `RaiseOwnedSetting` 命令补齐带内顺序，不显示或激活窗口，不单独赋予 TOPMOST。实际 band 失配时从当前有效根继承并读回核验，随后执行 `HWND_TOP | SWP_NOOWNERZORDER | SWP_NOACTIVATE`。仍核验 owner、band、Setting 在两块画布之上以及 shutdown 拒绝；失败保留原附加回滚。Setting 线程不得同步等待 Overlay 根刷新。仅附加时正确不够：设置显示后再次 RootRefresh 也必须保持可点击，详见下节。2026-10-17 的“仅编译、根三项未解决”是历史验证状态，当前结果以父任务 final-validation-20261018.md 为准。
+`PrepareSettingZOrder` 在 Drawpad owner 已建立且需要刷新时，由业务或状态协调线程同步请求一次根置顶。准备只检查 Setting 与 owner 的窗口身份，忽略根刷新结果。Setting owner 线程不等待 Overlay 根刷新。用户请求显示 Setting 时仍走正常显示与激活路径。白板环境下 Setting 的 owner 是白板窗口，不请求桌面根置顶（见 rendering-and-ui.md“独立白板窗口下的窗口层级与设置 owner”）。
 
-## PPT 已接受请求的终态交接与 Desktop 索引锁（2026-10-18）
+## PPT 已接受请求的终态交接（2026-10-18；2026-11-26 存储层更新）
 
 ### 1. Scope / Trigger
 
-修改 PPT Save/Load 接受、worker 完成发布、Host 转交 CanvasCommand 或 Desktop 索引锁时使用。PPT 终态所有权保证不扩展到全部产品分配/GPU/Office 异常。
+修改 PPT（及同模式的 Desktop）Save/Load 接受、worker 完成发布、Host 转交 CanvasCommand 时使用。终态所有权保证不扩展到全部产品分配/GPU/Office 异常。2026-11-26 起存储层为 `PagedInkStore`/`DesktopInkSnapshots`，Desktop 日索引与命名锁已删除。
 
 ### 2. Signatures
 
-`PresentationAutoSaveService::SubmitSave/SubmitLoad/TryTakeCompletion`；`WindowController::TryEnqueuePresentationCompletion` 与现有命令消费；`Host::Impl::DrainPresentationCompletions`；生产 CLI `--draw3-ppt-completion-delivery-test` 仅在既有 presentation harness 开关中编译并在正常 GUI 初始化前分派。
+`PagedInkStore::{Save, Load, Take}`（PPT 每文稿一个，Host 注册表持有）与 `DesktopInkSnapshots::{Save, Load, Take}`；`WindowController::TryEnqueuePresentationCompletion` 等预留槽与现有命令消费；`Host::Impl::DrainPresentationCompletions`；生产 CLI `--draw3-ppt-completion-delivery-test` 仅在既有 presentation harness 开关中编译并在正常 GUI 初始化前分派。
 
 ### 3. Contracts
 
@@ -232,7 +231,7 @@ Correct：目标应用有独立 pending 状态；暂停后的可信发布产生�
 - worker 的工作链表也是 service 成员；MSVC 空 std::list 的 sentinel 可能分配，不能出队后再临时创建链表。处理失败把预留终态改为同身份 IoError，不能丢失 loadKind/pageGuid/intervalOrdinal/slotGeneration。
 - 完成发布用同一节点 splice；共享取出不分配。Host 保留尚未交付的 shared completion，只有 WindowController 成功接受才释放。
 - 专用单槽终态与普通命令按接受时位置合并为同一 FIFO；后续目标不能跨终态合并，终态消费后发 wake 推进下一项，不依赖新输入。Detach/重启清槽与计数；Host 待交付状态仅在绘制 owner join 后重置。
-- Desktop root+date 命名锁和 PPT root 锁单次获取均为 1000ms；失败返回既有错误终态，未取得锁不得触碰索引。WAIT_ABANDONED 表示成功取得并须释放。此上限不等于整个磁盘 I/O、队列 drain 或退出期限。
+- （历史）Desktop root+date 命名锁与 PPT root 锁已随旧服务删除；现行服务的终态合同见 [uink-storage.md](uink-storage.md)：准入时预留、成功/失败/合并/关闭取消各恰好一次、投递不分配。
 
 ### 4. Validation & Error Matrix
 
@@ -243,7 +242,6 @@ Correct：目标应用有独立 pending 状态；暂停后的可信发布产生�
 | 完成发布和共享取出时实际 operator new 故障已 armed | 不发生分配、不丢终态 |
 | 专用终态槽已满 | Host 保留下一项，消费前项后的 wake 可继续推进 |
 | 普通命令/目标命令跨终态 | 原 FIFO 保持，目标不跨终态合并 |
-| Desktop 索引锁由活线程长期占用 | worker 有限失败；释放后重试成功，索引与文件一致 |
 
 ### 5. Good / Base / Bad Cases
 
@@ -251,60 +249,57 @@ Good：已接受 Load 在处理异常后仍收到同身份失败，释放占用�
 
 ### 6. Tests Required
 
-既有 `--presentation-autosave-only` 覆盖实际 operator new 注入和旧文件保护；`--desktop-autosave-only` 覆盖真实 worker 索引锁超时和释放后成功；生产 completion CLI 执行真实 Host drain、WindowController FIFO、wake 与重启，额外参数返回2且不得启动GUI。完整 Debug|ARM64 solution 验证非 DRAW3_TESTING 产品路径。真实 PowerPoint 翻页/暂停/结束页/重入另验；组件通过不能代替设备现场证明。
+`--paged-ink-store-only` 与 `--desktop-ink-snapshots-only` 覆盖准入预留、worker 异常、关闭取消与恰好一个终态；生产 completion CLI 执行真实 Host drain、WindowController FIFO、wake 与重启，额外参数返回2且不得启动GUI。完整 Debug|ARM64 solution 验证非 DRAW3_TESTING 产品路径。真实 PowerPoint 翻页/暂停/结束页/重入另验；组件通过不能代替设备现场证明。
 
 ### 7. Wrong vs Correct
 
 Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态；捕获异常只记日志后继续。Correct：接受前预留终态所有权，处理失败保留原身份，worker→Host→命令入口每一步显式转交且不丢失。
 
 
-## Overlay 根 band 与 owned Setting 的周期刷新（2026-10-18）
+## Overlay 根窗口置顶（2026-12-02）
 
 ### 1. Scope / Trigger
 
-修改 Window Service 的 RefreshTopmost、Setting 附加、PPT 提升或白板窗口策略时应用。Windows 原生返回成功不等于整个 owner 树已达到所需 band 和相对顺序。
+启动、周期刷新、PPT 放映进出、定格开启、工作区切换、Setting 改挂和异常恢复通过 Window Service 提交根窗口置顶；离开白板的环境切换事务在 T5a 以明确的目的环境抬桌面根。工作区策略仍单独核验样式和 region。
 
 ### 2. Signatures
 
-`WindowService::PrepareSettingZOrder`、`CommandType::RefreshTopmost/RaiseOwnedSetting`；`InkeysHeadlessTests --window-contract-only` 精确单参时执行与默认完整套件相同的真实 HWND 合同；其他参数保持既有分派。
+`Service::RequestTopmostRefresh(RootRaiseTrigger, DWORD timeoutMilliseconds = 1500)`、`Service::RequestTopmostRefreshAsync(RootRaiseTrigger)`、`Service::RequestWorkspaceRootRaise(bool presentation, std::uint64_t transaction, stillDesired)`、`RaiseEnvironmentRoot(environment, trigger, txId, command)`、`PrepareSettingZOrder(bool forceRefresh)`；`Detail::RootRaiseEnvironment{Overlay, Desktop, Ppt, Whiteboard, Inactive}`、`Detail::RootRaiseState{Suspended, NoRoot, Stale, EnvironmentInactive, Executed, Failed}`、`Detail::RootRaiseBand(environment, overlayTopmost)`、`Detail::RootRaiseNeedsSettle(bandChanged, ownershipChanged)`。
 
 ### 3. Contracts
 
-- 显式 TOPMOST/NOTOPMOST 只施加于当前 OverlayRoot。策略仍是 overlayTopmost 且非 whiteboard；普通/白板模式不得被周期刷新提升为置顶。
-- 根调用后读回实际 band。实际不匹配才进行有限的根校正与原生传播；不得改成无界重试或每帧无限等待。
-- Desktop/PPT 正常刷新按 Freeze、Presentation、Drawpad、原相对顺序的四个 PPT 窗、Bar 补齐基础 owner 顺序。白板保留 Bar 的全局位置，只将越过期望前驱的 PPT 相对下调，包含隐藏 Middle；不得因后台无法全局抬顶而阻止进入。实际遗漏的基础节点从同一有效根继承 band，再读回核验；不逐节点显式设置 MOST，不操作任意 IME/驱动辅助窗。
-- 已知基础组用有限 EnumWindows 快照核验 owner、band、相对顺序；跨操作保留 HWND+generation，每次相对写入后重新采样。Desktop/PPT 正常刷新保留外部连续性要求；白板及纯 Z 物理恢复只核验内部合同，允许外部窗口穿插。四个 PPT 保留原相对顺序，显式 Promote 仅改变目标子序列；缺失目标或代际改变必须失败，不能边重排边遍历全局窗口链。
-- Desktop/PPT 正常刷新中基础节点的 HWND_TOP 保留原生 owner 联动，不能使用 NOOWNERZORDER 把 Drawpad 推到已显示 owned Setting 之上。白板及场景物理交接的内部排序仅使用带 NOACTIVATE|NOOWNERZORDER 的相对插入；基础 owner 链反转时按子到父将错位 owner 下移，再执行 PPT 相对下调，不能只修 Bar/PPT 而让基础链永久读回失败。无 Bar 时用首个 PPT 作锚，不能以 owner 为锚把 owned PPT 放到其下方。Setting 不加入白板排序写入；band 继承步骤与 Setting 自身带内 Raise 保持原合同。
-- 不为 Overlay 刷新增加等待 Setting 的命令，避免与 Setting 等待根的原合同形成环。原生同步消息边界仍由真实 HWND/产品 GUI 验证。
+- `OverlayRootRole()` 选择当前可用角色，依次尝试 MagnifierHost、DrawpadPresentation、Drawpad、Bar（2026-12-03 起 Freeze 角色已删除）。带区由环境和 `overlayTopmost_` 决定：桌面／PPT 按策略使用 `HWND_TOPMOST` 或 `HWND_NOTOPMOST`。独立白板显示期间环境判定为白板，`RootRaiseBand` 对白板与不活动环境返回空，`RaiseEnvironmentRoot` 不调用 `SetWindowPos`，结果为 `EnvironmentInactive` 并按成功返回；白板窗口无 owner、非 TOPMOST，不在根置顶候选里，失去前台也不抬桌面根。
+- owner 线程每次原生根刷新只对根调用 `SetWindowPos`，flags 为 `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`，由 Win32 带动 owned 窗口。稳定状态下调用一次；根的置顶带发生切换（调用前根的 `WS_EX_TOPMOST` 与目标带不同），或触发原因为 Setting 改挂（`RootRaiseTrigger::Setting`）时，对根再补一次相同调用（`Detail::RootRaiseNeedsSettle`）。用户 2026-12-04 确认允许在需要时对根置顶两次，程序内不检查 Z 序；这与桌面画布早先的约束同源：窗口链建好后先置顶一次，RTS 初始化后再置顶一次。依据是 2026-12-02 在 Win11 26300 上的最小实验（可见与隐藏窗口结果一致）：带切换或新窗口刚改挂进 owner 链时，第一次调用只完成带的切换，owned 窗口可能暂时排在各自 owner 之下（主栏落到画布下方），第二次根调用后系统才把它们规整到 owner 之上；已在置顶带内时一次调用即保持兄弟顺序并越过竞争窗；在已置顶 owner 下新建的 owned 窗口自动进入置顶带并位于 owner 之上。补调用仍只作用于根，不逐窗抬升，不读回层级。owner 在创建、重建和 Setting 改挂时建立。外窗可以穿插，刷新结果无需全局排序、兄弟顺序或带区读回。
+- 普通刷新只执行根调用，不附带 Shell 全屏标记（全屏标记只属于独立白板窗口，由白板窗口自己发布）。PPT 提升只对目标窗做一次相对 Bar 的 `SetWindowPos`，带 `SWP_NOOWNERZORDER`，不激活窗口。PPT 分页窗首次显示也会相对 Bar 放置。
+- 离开白板时活动环境尚未提交，`RequestWorkspaceRootRaise` 使用事务明确指定的目的环境（桌面或 PPT）抬根，触发源为 `Workspace` 并带事务 ID；它是尽力操作，失败只记日志，不使事务失败。
+- 窗口层级强制规则——只对根调用、不逐窗调整、不读回 Z 序——同样适用于环境切换事务里的设置窗口改挂（进入白板、离开白板、白板窗口重建）：改挂之后不得读取其他窗口的层级位置，也不得把设置窗口插到某个窗口的相邻位置。
+- 启动前保留 `PrepareDraw3WindowTopmost` 的 HWND/代次身份校验，根置顶结果不影响其返回值。首帧同步刷新成功立即报 `InitialTopmostRefresh`。失败记录日志并继续启动，设置补报标记后由首次成功刷新补报一次。该里程碑权重为 0。
+- 普通根刷新与 PPT 提升无需恢复兄弟顺序。需要回滚的 Set 策略恢复保存的带区或全屏标志，再按 `Recovery` 抬当前根。工作区回滚继续处理它实际改动的窗口状态。
 
 ### 4. Validation & Error Matrix
 
 | 条件 | 必须行为 |
 | --- | --- |
-| 根 API 成功但实际 band 未变 | 有限校正并读回；失败返回错误 |
-| 根已正确但原生传播遗漏基础节点 | 从同根继承并核验基础节点，完整树仍需严格验证 |
-| 预先置顶 owner、Most/普通切换、PPT 提升后刷新 | owner 连续、全部 band 正确、PPT 原相对顺序保持 |
-| Setting 隐藏附加、Show/Reshow 后再次根刷新 | owner=Drawpad、设置高于两画布；实际内容点击可达 |
-| 白板 Enter/Leave 后强制外部刷新 | 保持普通 band 与完整 owner 顺序 |
-| 独立同 PID 非 owned 窗插入 | Desktop/PPT 正常刷新连续性检查失败；白板/物理 Z 恢复允许外部穿插，内部 owner/band/顺序仍严格 |
+| 根置顶 API 失败 | 在调用线程保存原生错误码，按 `[WindowTopmost]` 边沿记录。Draw3 启动继续，工作区 Prepare 仍处理原生调用结果 |
+| 正常刷新遇到外窗穿插 | 由根 API 和保留的局部操作决定返回值 |
+| 独立白板显示期间刷新（含周期刷新、Setting 触发） | 不调用根 API，状态为 `EnvironmentInactive`，按成功返回，记未执行边沿（`reason=environment-inactive`） |
+| 离开白板的 T5a 抬根 | 以事务指定的桌面或 PPT 环境调用根 API；失败只记 `[WindowTopmost]`，事务继续 |
+| 暂停、根缺失或命令过期 | 跳过根 API，按原因记录未执行边沿 |
+| Setting 附加成功或 owned Setting 显示 | 需要刷新时请求根置顶，按窗口身份与正常窗口操作判断结果 |
 
 ### 5. Good / Base / Bad Cases
 
-Good：设置经过周期刷新后仍能获取自身 capture，隐藏后新笔迹继续。Base：普通/白板仍走原生 Bar owner 联动。Bad：只检查 root 样式；只检查 Setting 刚显示时；用 NOOWNER 的逐窗 TOP 将画布推到设置上方。
+- Good：桌面刷新只抬根，即使竞争窗穿插，仍可完成原生刷新。
+- Base：Win32 继承带区与 owner 顺序。绘制态 Setting 保持 Drawpad owner；白板环境下 Setting 挂在白板窗口上，随它处于普通窗口带。
+- Bad：对覆盖层逐窗执行 `HWND_TOP`、对外窗穿插返回策略失败、用根置顶结果阻止 Draw3 Host 启动，或在设置窗口改挂后读取别的窗口的 Z 序位置再把设置窗口插到相邻位置。
 
 ### 6. Tests Required
 
-保留原 11 项失败断言的意图，补全基础树/Setting band 与 owner 顺序、PPT 提升和白板生命周期。Desktop/PPT 正常刷新连续性只允许确属该 owner 树的辅助窗，并有独立同 PID 窗负例；白板必须覆盖 continuous=true 但隐藏 Middle 高于 Bar 的现场序列及后台拒绝 Bar 全局 TOP，验证真实生产相对排序 helper。capture 用真实可见 SW_HIDE 对照和已隐藏重复 Hide 对照，不能要求 Win32 原生隐藏从不取消别窗捕获。最终清理探针后重建，运行重复专项、默认全套及真实设置/Explorer/PPT/按住退出。无窗口测试不能代替这些 GUI 边界。
+无窗口测试覆盖 band、owner 联动 flags、失败／恢复／未执行边沿以及根刷新失败不阻止启动身份判定。真实 HWND 合同验证根带区、owned 窗高于 owner、根越过竞争窗、外窗穿插不导致刷新失败、PPT 相对 Bar 放置及 Setting attach/show。用 `InkeysHeadlessTests --window-contract-only` 执行窗口合同。设置可点击、Wine 启动和外窗穿插的场景仍需实机验收。
 
 ### 7. Wrong vs Correct
 
-Wrong：以 SetWindowPos 返回值或 root 单一 bit 推定全树正确；只因旧断言失败便删掉 owner/capture 合同。Correct：读取实际状态、保留严格全树检查、用原生对照区分错误假设，再以最终产品点击与墨迹验证收尾。
-## 纯层级命令的恢复写集（2026-10-27）
-
-- RefreshTopmost、PromotePpt、SetOverlayTopmost、SetOverlayFullscreen 在任何公共逐窗 FRAMECHANGED/CanvasPolicy/Show 之前分流到纯 Z 恢复；仅令 canvas=false 不足以隔离。
-- 保存固定 HWND/generation、owner/band、原 PPT 兄弟序；仅对应 Set 命令恢复其 topmost 或 fullscreen 政策，不写 mode/minimized、几何、显隐、region、激活或其他 ex-style。PPT 原序恢复仍须满足 Bar>PPT，不能恢复已知非法前态。
-- 真实物理恢复失败继续保留唯一责任；原命令过期不能阻止必要回滚，也不能将失败改成成功或因超时丢弃屏障。后到 Hide/穿透、窗口退休/新代际和停机保护保持，Shell 只发布最新绝对状态。
-- 纯 Z 多次失败/恢复无窗口回归调用生产 helper，禁止 Hide/Show/FRAMECHANGED/CanvasPolicy/几何写入；完整 mode/Canvas 事务仍保留原成对策略与严格恢复。私有 dispatch 的早分流接线须另做源码审查，不能用 helper 动态测试冒充完整 Service 执行或 GUI 通过。
+Wrong：根置顶后枚举桌面窗口并逐个补抬覆盖层。Correct：按当前环境只调用根窗口（带切换或 Setting 改挂时对根补一次），保留 Windows 的 owner 联动。
 
 ## 场景准入与白板交接（2026-10-24）
 
@@ -317,6 +312,7 @@ Wrong：以 SetWindowPos 返回值或 root 单一 bit 推定全树正确；只�
 - `Window::Service::SetClickThrough(role, enabled, stillDesired={})` 在窗口 owner 内核对实际样式并应用；`Window.CanvasPolicy.h` 的生产策略保留未完成的 FRAMECHANGED。调用方不得用共享 HWND/布尔缓存替代真实样式。
 - `PublishProductWorkspace`、`PublishProductPresentationTarget`、`ClearProductPresentationTarget` 的可选 guard 在共享 `productCallMutex` 内执行，与白板权威发布使用同一提交边界。
 - `PptSceneWorkspaceEpoch()` 仅允许 Inactive / Exiting 且没有白板进入意图的偶数 epoch 发布完整 PPT 场景；既有 `PptInputWorkspaceEpoch()` 继续在整个白板事务期间拒绝业务输入。UI 显隐仍依照白板事务，不把场景恢复权限当成控件交互权限。
+- （2026-12-13）进入白板的环境事务从 `whiteboardSwitch.Begin` 之前到写回 committed 之后置 `whiteboardEnteringInFlight`，期间 `PptSceneWorkspaceEpoch()` 一律返回 0：进入中再点白板键会把意图改回 PPT、phase 变 Exiting，但白板尚未提交，若放行 PPT 轮询会走直接发布分支把场景改回 Presentation，Draw3 T2 永远等不到白板帧（12-11 实机卡 83 s）。进入结束后由既有“返回 PPT 暂存页”或普通路径处理新请求。Draw3 侧兜底：T2 正向场景已装好后帧工作区持续 3 s 不是目标即失败回滚并写 `[Draw3Diag][environment] … reason=scene-workspace-overwritten`；sceneReady 未就绪等正常等待不计时。
 - `PresentationSceneNeedsReady()` 包含已有 commandScenePending；`TryLatchPresentationUiReady()` 只锁存当前精确身份的真实 UI commit。Host 在 presentationTargetMutex 内调用，最终 gate 仍需 CPU、UI、加载、停止及事务条件全部满足。
 - 绘制 owner 的 `requestedWorkspace` 与 `requestedPresentationTargetRevision` 只记录最后实际入队的场景，不由旧 ready 回写；`PresentationSceneNeedsDispatch()` 同时核对已呈现工作区与最后请求，返回原场景也能退休过期请求。
 - `CanvasCommand::requireSceneMatch` 仅为普通业务绑定接受时的 workspace/target；最终 PrepareExit 不受其阻塞。
@@ -352,7 +348,7 @@ Wrong：以 SetWindowPos 返回值或 root 单一 bit 推定全树正确；只�
 
 ### Scope / Signatures
 
-适用于拓扑冲突、输入消费者 fatal、窗口跨线程命令、Shell 全屏通知、设置业务取消、外部组件管道和画布恢复 UI。生产接口为 `CanvasRecoveryState`、`Host::RetryCanvasRecovery`、`RetryProductCanvasRecovery`、`ContactInputCoordinator::SetConsumerFatal`，以及 Window 的 `CommandReceipt` 和带 `stillDesired` 的白板窗口模式/Overlay 策略命令。
+适用于拓扑冲突、输入消费者 fatal、窗口跨线程命令、Shell 全屏通知、设置业务取消、外部组件管道和画布恢复 UI。生产接口为 `CanvasRecoveryState`、`Host::RetryCanvasRecovery`、`RetryProductCanvasRecovery`、`ContactInputCoordinator::SetConsumerFatal`，以及 Window 的 `CommandReceipt` 和带 `stillDesired` 的白板窗口命令/Overlay 策略命令。
 
 ### Contracts
 
@@ -362,29 +358,93 @@ Wrong：以 SetWindowPos 返回值或 root 单一 bit 推定全树正确；只�
 4. 场景准备/呈现连续失败进入可见恢复状态，平台期 attempts 封顶、等价发布去重，避免后台重试不断使 UI token 失效。加载未决时保留 load 故障归属。保留最新场景的后台恢复责任；本次新建 Recovering 时同场景 no-op 也取得实际 stage/Present 责任，不能留下无帧触发的恢复债务。真实成功 Present 才可发布 ready 和清除对应状态。
 5. PPT 故障文本不是普通数字的 UI-ready。错误状态参与渲染和输入呈现身份，Down/Move/Up 及重试均拒绝旧 token；正常数字重新真实呈现后才允许 ACK。设置绘图页提供同一 token 的有序重试入口。受保护失败不能靠超时或按钮解除墨迹准入。
 6. 白板 Exiting 遇到当前目标的受保护失败，可在实际隐藏两画布后结束窗口/UI 交接，保留工具栏/分页恢复入口；不能伪造 firstFrame、content revision 或 UI-ready。普通恢复中的场景仍等待真实帧，窗口 guard 在物理提交处校验相位和 epoch。已停止的 fatal 消费者仅凭完整故障令牌允许隐藏/穿透清理，不依赖 Running 再次为真；Reset 后旧清理失效，停止态清理保持 250ms cadence。
-7. 跨线程同步窗口命令默认 1500ms，区分 Queued/Executing/Committed/Rejected/Expired/Cancelled。停止等待不表示操作未发生；在途失效后由 owner 撤回物理副作用，撤回失败保留唯一恢复责任并阻止新事务越过。周期刷新合并排队责任；同 owner 重入不能越过未完成原生写入提前报成功。原生最小化/恢复的同次 WM_SIZE 确认不得建立新 intent 使外层命令自我失效。恢复屏障期间只允许按 HWND generation 锁存的隐藏/开启穿透覆盖，旧 snapshot 与 CanvasPolicy 不能撤销；Show/关闭穿透仍须通过屏障并真实成功。白板 minimized 时被抑制的 Freeze SetBounds/Show 必须 Rejected，不能未执行便报告成功；恢复后由既有背景唤醒重新提交并读回 RECT、visible 和非 iconic。原生 SetWindowPos/owner 联动仍可能同步进入其他窗口过程，期限不能抢占这些系统调用。
-8. Shell 全屏 COM 只在独立 worker 中调用，持有私有共享状态，按 HWND generation/thread/process 和最新版本过滤；不借用 Service 或 owner 栈。普通 overlay 根与白板 Freeze/Drawpad 使用固定有界目标批次和同一 revision，重复 HWND 去重；白板两面激活仅使该邮箱失效，最小化/退出的最新 FALSE 必须补偿迟到旧 TRUE，不能由旧批次确认新状态。停止/过期尝试 COM 取消，无法结束时仅保留固定一组后台状态，不启动第二组；窗口样式成功不依赖 Explorer 返回。窗口 owner 的 stderr/debug 诊断使用既有非阻塞输出与固定缓冲 UTF-8 转换，不在恢复路径回退同步写流。
-9. Setting Stop 先传播取消到活动弹窗，再排空已接纳的持久化，未开始的外部操作不继续启动。QuickDraw pipe connect/read/write 观察同一 stop token，join 不持有状态锁。取消后最多等 250ms；未完成的 OVERLAPPED、句柄和 buffer 独立保活，最多四项、每项 64KiB，有隔离项就拒绝新请求，真实完成后可回收。不得用栈 buffer 或静态析构释放内核仍引用的地址。
+7. 跨线程同步窗口命令默认 1500ms，区分 Queued/Executing/Committed/Rejected/Expired/Cancelled。停止等待不表示操作未发生；在途失效后由 owner 撤回物理副作用，撤回失败保留唯一恢复责任并阻止新事务越过。周期刷新合并排队责任；同 owner 重入不能越过未完成原生写入提前报成功。独立白板窗口由程序自身显隐操作引起的同步 WM_SIZE 不产生新的用户意图，不能使外层命令自我失效。恢复屏障期间只允许按 HWND generation 锁存的隐藏/开启穿透覆盖，旧 snapshot 与 CanvasPolicy 不能撤销；Show/关闭穿透仍须通过屏障并真实成功。原生 SetWindowPos/owner 联动仍可能同步进入其他窗口过程，期限不能抢占这些系统调用。
+8. Shell 全屏 COM 只在独立 worker 中调用，持有私有共享状态，按 HWND generation/thread/process 和最新版本过滤；不借用 Service 或 owner 栈。2026-12-03 起目标只有一个：独立白板窗口，显示且非最小化时为 TRUE，隐藏、最小化或销毁时为 FALSE；桌面根、Drawpad 与其余窗口一律不标记。白板窗口被激活或任务栏重建（`TaskbarCreated`）时使邮箱失效并重申当前状态；最小化/退出的最新 FALSE 必须补偿迟到的旧 TRUE，不能由旧版本确认新状态。标记首次失败记 Warn，持续失败不重复，恢复记 Info。停止/过期尝试 COM 取消，无法结束时仅保留固定一组后台状态，不启动第二组；窗口样式成功不依赖 Explorer 返回。窗口 owner 的 stderr/debug 诊断使用既有非阻塞输出与固定缓冲 UTF-8 转换，不在恢复路径回退同步写流。
+9. Setting Stop 先传播取消到活动弹窗，再排空已接纳的持久化，未开始的外部操作不继续启动。宿主内已没有走命名管道的内置组件（旧版 SecRandom 组件已删除，改由 C# 插件 `sectl.secrandom` 提供）；可取消命名管道 `NamedPipe.h` 已随 IslandCaller 移到它自己的插件仓库（内置第三方插件，见 `plugin-host.md` 3.11），主仓库不再含这份代码；下面的约束是该文件自己的规则：connect/read/write 观察同一 stop token。取消后最多等 250ms；未完成的 OVERLAPPED、句柄和 buffer 独立保活，最多四项、每项 64KiB，有隔离项就拒绝新请求，真实完成后可回收。不得用栈 buffer 或静态析构释放内核仍引用的地址。
 10. Bar 属性捕获 Start 只确认原生 Down 签发的逻辑票据；不跨线程 SendMessage 等待窗口。Stop/Cancel 与异步原生释放绑定精确票据，先取消后迟到 Start 不得复活，旧释放不能碰新 Down，投递失败保留释放责任。
 
 ### Validation / Limits
 
 `InkeysHeadlessTests --no-window` 覆盖 fatal 门、恢复身份/ACK、有限命令回执、混合 band 快照，以及真实 pipe 读写、取消和固定容量隔离；实际 HWND band/owner 传播仍属于明确授权后的窗口合同测试。现有生产 CLI `--draw3-fallback-stable-lane-test`、`--draw3-ppt-current-load-retry-test`、`--draw3-pending-topology-load-test`、`--draw3-control-fence-test`、`--state-mode-production-test`、`--ui3-input-worker-test` 与严格早退的 `--setting-business-cancellation-test` 验证产品路径。
 
-不得把上述检查宣称为所有 Win32/COM/GPU/磁盘调用永不挂起的证明。Host Start/Stop 的最终保存、WhiteboardStore drain、GPU Map 和真实 join 仍保留资源所有权；不通过超时析构、借用 Host 的 detached thread 或提前启动第二实例逃离。最终退出沿用既有进程监督，真实 Office/WPS、桌面 z-order 与设备现场另行验收。
+不得把上述检查宣称为所有 Win32/COM/GPU/磁盘调用永不挂起的证明。Host Start/Stop 的最终保存、`PagedInkStore`/`DesktopInkSnapshots` 排空、GPU Map 和真实 join 仍保留资源所有权；不通过超时析构、借用 Host 的 detached thread 或提前启动第二实例逃离。最终退出沿用既有进程监督，真实 Office/WPS、桌面 z-order 与设备现场另行验收。
 
 ## 场景窗口政策与恢复写集（2026-10-27）
 
+- 本节适用于桌面与 PPT 之间的工作区交接。2026-12-03 起涉及白板的切换走环境切换事务（whiteboard.md“独立白板窗口与环境切换”），不经过 Prepare/Complete；带白板政策的 Prepare，或桌面组因白板而隐藏期间的 Prepare，都被拒绝。
 - 同一工作区政策以Prepare原生回执→Render/Host/UI实际ACK→Complete原生回执交错推进。owner返回消息循环，不持协调/窗口锁等待渲染。目标输出身份改变必须重准备，不能用旧帧完成新几何。
-- Prepare/Complete绑定同政策版本和捕获的Freeze/主辅表面身份、实际几何与目标显示上下文；Display全局generation变化只触发相关事实重验，无关任务栏/别屏变化不应直接使政策失败。
-- 内部保留撤全屏→离开白板样式→返回band/穿透顺序，只写实际需要变化的字段。全局刷新、Setting带内Raise与Shell worker仍独立，失败不撤销已完成workspace。
+- Prepare/Complete绑定同政策版本和捕获的主辅表面身份、实际几何与目标显示上下文；Display全局generation变化只触发相关事实重验，无关任务栏/别屏变化不应直接使政策失败。
+- 只写实际需要变化的字段；原先“撤全屏、离开白板样式”两步已随白板窗口组机制删除。根刷新、Setting 正常显示和 Shell worker 仍独立，已完成的 workspace 不因这些操作失败而撤销。
 - 新场景政策恢复只处理其实际修改对象，不恢复Bar/PPT无关几何/显隐。补偿绑定旧HWND/generation/region/property，不得重新按当前role取新pair执行旧CanvasPolicy；同owner重入、取消后在途回执和安全覆盖保持真实责任。
 - 不相交的Bar/PPT几何与capture取消可继续；普通Show/关穿透/新政策仍不得越过旧Canvas恢复。设置页的协调故障重试使用点击时捕获的当前workspace失败版本，不能伪装成Host CanvasRecovery token，也不能旧按钮重试新请求。
 
 ## UI3 窗口回执与恢复边界（2026-10-28）
 
-PageControl/Whiteboard render callback 不使用上述同步命令等待合同；通过现有 Window Service 的固定 candidate/receipt 非阻塞发布/消费。同步兼容接口仅留给仍需要它的非渲染或生命周期调用。窗口 owner 的真实失败/恢复、1500ms命令期限与250ms失败重试不因异步化放宽；停止等待不能当作 owner 已退休。
+PageControl 的 render callback 不使用上述同步命令等待合同；通过现有 Window Service 的固定 candidate/receipt 非阻塞发布/消费。同步兼容接口仅留给仍需要它的非渲染或生命周期调用。窗口 owner 的真实失败/恢复、1500ms命令期限与250ms失败重试不因异步化放宽；停止等待不能当作 owner 已退休。
 
 恢复严格按 candidate 写集：ULW 已定位的 verify-only 几何不得进入 native bounds 回滚；显隐补偿不能改变未写入的 style/owner/region。旧 HWND/generation 在安全 Hide 锁存前就必须拒绝；pair 第二窗失败保留完整恢复责任，半完成不允许发布成功。UI/协调器仅消费 owner 的 known 快照，不用实时 HWND 查询或 desired 判断 prepared/active。详细接口与测试矩阵见 [窗口候选合同](rendering-and-ui.md#ui3-原生窗口候选与真实回执2026-10-28)。
 
-异步 Prepare/Complete 使用独立 WorkspaceWindowReceipt，actual payload/快照先于终态通知。取消后的 Executing 仍代表物理恢复责任；原政策、product、Host、PPT 和窗口真值全部核验后才可 Committed。通知复用 runtime revision，250ms 无进展检查和原失败次数/退避不变。Freeze 与 Bar/PPT ULW 和 owner 几何写入用相应 role lease 互斥；回滚未退休不释放 lease。UI SyncDraw3State 只发布状态/期望并唤醒协调器，不同步等待 Setting 或画布窗口。
+异步 Prepare/Complete 使用独立 WorkspaceWindowReceipt，actual payload/快照先于终态通知。取消后的 Executing 仍代表物理恢复责任；原政策、product、Host、PPT 和窗口真值全部核验后才可 Committed。通知复用 runtime revision，250ms 无进展检查和原失败次数/退避不变。Bar/PPT 的 ULW 和 owner 几何写入用相应 role lease 互斥；回滚未退休不释放 lease。UI SyncDraw3State 只发布状态/期望并唤醒协调器，不同步等待 Setting 或画布窗口。
+
+## 场景：删除 Freeze 窗口后的窗口结构与定格（2026-12-03）
+
+来源：任务 `12-02-step3-s4-whiteboard-window` 的 S4d，父任务决定 D5。Freeze 窗口原先承担白板背景、任务栏锚点和最小化／关闭消息，这些职责已由独立白板窗口与 Draw3 背景栈取代（whiteboard.md）；本场景记录删除之后桌面覆盖层的结构和仍然保留的定格功能。
+
+### 1. Scope / Trigger
+
+修改 overlay owner 链、`OverlayRoot()` 的回退顺序、定格功能、放大镜排除表、启动里程碑权重或教学安全模式的故障槽时适用。
+
+### 2. Signatures
+
+- `Window::WindowRole`：`MagnifierHost, MagnifierChild, DrawpadPresentation, Drawpad, PptBottomLeft, PptBottomRight, PptMiddleLeft, PptMiddleRight, Bar, Setting, DisplayObserver, Whiteboard`，没有 `Freeze`。
+- `Service::OverlayRoot() -> HWND`。
+- 定格业务状态仍在 `Inkeys.UI.Freeze`：`Toggle()`、`Snapshot()`、`SetStateObserver()`、`DeactivateIfRevision(revision)`、`IsSupported()`、`IsActive()`；模块名与符号名沿用“Freeze”，指的是定格功能，不是已删除的窗口。
+- `Startup::Milestone::Draw3FirstFrameCommitted`；`FailureSlot`（`Helper.Fatal.h`）；`BuildCurrentFilterList()`（`IdtMagnification.cpp`）。
+
+### 3. Contracts
+
+- **已删除**：`WindowRole::Freeze` 及其规格、创建销毁、样式与工作区状态；TopWindow 线程里对它的显示与就绪标志；`IdtFreezeFrame.cpp/.h`（向该窗口提交 ULW 的线程、PPT 加载页显示、`FreezeRecall` 提示）；`FailureSlot::Freeze` 与 `Reason::FreezeFailures`；UI3 `Client::WhiteboardFreeze` 与调度槽；`Whiteboard.cpp` 的 D2D 背景目标、ULW 提交、原生回执与相位跟随（连同 `Whiteboard.PatternFollow.h`、`Whiteboard.BackgroundState.h`）；Draw3 的 `ExternalFreeze`、视口发布函数与跨线程回调；`Log::Module::Freeze`。
+- **owner 链**：`MagnifierHost → DrawpadPresentation → Drawpad → Bar／四个分页窗`，启动创建与动态重建一致。放大镜宿主缺失时 `DrawpadPresentation` 没有 owner，并成为根。Drawpad 仍是 `DrawpadPresentation` 的顶层 owned popup，不是 `WS_CHILD`。独立白板窗口不在这条链里。
+- **`OverlayRoot()`**：按 MagnifierHost、DrawpadPresentation、Drawpad、Bar 的顺序取第一个存在的窗口。根置顶的规则见上文“Overlay 根窗口置顶”。
+- **定格功能保留**：开关逻辑、与 PPT／白板的联动（进入时关闭并标记不可用）不变；定格画面由放大镜窗口显示，`MagnifierThread` 仍是唯一的更新与显示协调入口。进入白板的环境切换事务在隐藏桌面组之前，若定格开启先用 `DeactivateIfRevision` 关闭，返回桌面时放大镜宿主按已隐藏处理。
+- **启动**：启动不再等待或显示旧窗口。里程碑 `FreezeFirstFrameCommitted` 已删除，它的 25 单位并入 `Draw3FirstFrameCommitted`（45 → 70）。权重表共 40 项，`static_assert(NominalTotal() == 1000)`；`InitialTopmostRefresh` 仍为 0。
+- **故障槽**：旧表面连续失败不再有专属的 fatal 原因；其余原因保持已有崩溃报告里的编号（`ThreadHang` 仍为 6）。
+- **放大镜排除表**：9 项——MagnifierHost、DrawpadPresentation、Drawpad、四个分页窗、Bar、Setting，数量由 `static_assert` 锁定。
+- **诊断**：`[WindowSnapshot]` 的角色表去掉 Freeze 字段，包含 Whiteboard。
+- **白板 UI 模块**：`Whiteboard.cpp` 保留页快照、主题、翻页状态、布局通知与 PageControl 生命周期，不再绘制画布背景。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 必须行为 | 证据 |
+| --- | --- | --- |
+| 放大镜宿主存在 | `GW_OWNER(DrawpadPresentation) = MagnifierHost`，`GW_OWNER(Drawpad) = DrawpadPresentation`，根为 MagnifierHost | `dynamic drawpad surface owner chain` |
+| 放大镜宿主缺失 | `DrawpadPresentation` 无 owner 并且是根，Drawpad 归它所有 | `absent magnifier leaves presentation ownerless and makes it the overlay root` |
+| 启动权重 | 40 项、总和 1000；启用与禁用预览时 Draw3 首帧都是 70 | `RunStartupProgressTests`、`static_assert` |
+| 放大镜排除表 | 9 个角色 | `static_assert(filterRoles.size() == 9)`、`TestFilterListValidationAndRefresh` |
+| 工作区命令 | 不依赖旧背景租约或背景就绪回执；新请求重新开始等待预算 | `RunHiddenWorkspaceWindowContracts`、`--state-mode-production-test` 的 `new-workspace-request-restarts-target-wait-budget` |
+| 残留引用 | 产品、测试、工程与现行脚本里 `WindowRole::Freeze`、`ExternalFreeze`、`WhiteboardFreeze`、`FreezeFirstFrameCommitted`、`FreezeRecall`、`IdtFreezeFrame` 为 0 命中；其余 `freeze` 字样属于定格功能、数据冻结与第三方库 | 全仓检索 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：没有放大镜的环境（例如 `Magnification.dll` 不可用）下 `DrawpadPresentation` 直接作为根，Bar 仍通过 owner 传递高于两套画布表面。
+- Base：定格按钮、快捷键与放映联动的行为和删除前一致。
+- Bad：把 `DrawpadPresentation` 和 Drawpad 都直接挂到同一个 owner 上（Bar 失去对辅助呈现窗的层级保证）；为白板背景或任务栏锚点再建一个辅助窗口；删除里程碑时不把权重并入别处，使总和不等于 1000。
+
+### 6. Tests Required
+
+- `InkeysHeadlessTests.exe --no-window`：`RunStartupProgressTests`、放大镜排除表与 fatal 故障槽用例（`TestFilterListValidationAndRefresh`、`TestFailureThreshold`、`TestAtomicState`）、`RunRenderSchedulerTests`。
+- `InkeysHeadlessTests.exe --window-contract-only`：有、无放大镜宿主两组真实 HWND 的 owner 与根断言。
+- `Inkeys.exe --page-control-hidden-test`、`--state-mode-production-test`、`--draw3-hidden-test`、`--draw3-whiteboard-window-test`。
+- 完整 `InkeysRepo.sln` `Debug|ARM64` 构建。TopWindow 的实际启动时序只做过静态核对。
+
+### 7. Wrong vs Correct
+
+Wrong：`CreateOwnedPopup(drawpadPresentation, freeze)`，或在根的回退顺序里保留一个已不存在的角色。
+
+Correct：`CreateOwnedPopup(drawpadPresentation, magnifierHost /* 缺失时为 nullptr */); CreateOwnedPopup(drawpad, drawpadPresentation);`
+
+### 8. 已知遗留（S4d 发现但未处理）
+
+- 2026-12-04 已清理：`IdtI18n.cpp` 的旧“超级恢复”提示检查与 `UI.Operate.Recall` 键；`FreezeFrameStruct`／`FreezeFrame`；`SIGN4` 资源与 `src\sign3.png`；`FailureSlot::UiWhiteboard`；`CanvasBackground::Draw3Pattern` 及其后备图案路径（`CanvasPatternBlocksScroll`、控制器的 `DrawWhiteboardPatternUnder`、平移锚点的 `whiteboardPatternActive`）。
+- 设置页的停用说明和 PPT 设置里 `ShowLoadingScreen=false` 的持久化兼容处理保留（属于配置兼容，不是死代码）。
+- `Draw3.WhiteboardPattern.h`、`PageControl.cppm` 里有旧背景的历史注释。

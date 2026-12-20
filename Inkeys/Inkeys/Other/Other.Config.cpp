@@ -1,12 +1,15 @@
-module;
+﻿module;
 
 #include "../../IdtMain.h"
 #include "../../PptSettingsPersistence.h"
 #include "../Business/DesktopShortcut.h"
 #include "../UI/StartupPreview.Effect.h"
 
+#include <algorithm>
 #include <atomic>
 #include <initializer_list>
+#include <iterator>
+#include <limits>
 #include <sstream>
 #include <string_view>
 #include <type_traits>
@@ -16,6 +19,7 @@ module;
 module Inkeys.Other.Config;
 
 import Inkeys.Conv.Text;
+import Inkeys.UI.Bar.PanelLayoutModel;
 
 namespace
 {
@@ -188,13 +192,19 @@ namespace
 		{
 			if constexpr (std::is_signed_v<ValueT>)
 			{
-				if (!jsonValue.isIntegral()) return false;
-				outValue = static_cast<ValueT>(jsonValue.asInt64());
+				// 超出 Int64 的值调用 asInt64() 会抛异常，超出目标类型的值会被截断，均按读取失败处理。
+				if (!jsonValue.isInt64()) return false;
+				const Json::Int64 value = jsonValue.asInt64();
+				if (value < static_cast<Json::Int64>((std::numeric_limits<ValueT>::min)()) ||
+					value > static_cast<Json::Int64>((std::numeric_limits<ValueT>::max)())) return false;
+				outValue = static_cast<ValueT>(value);
 			}
 			else
 			{
-				if (!jsonValue.isUInt() && !jsonValue.isUInt64()) return false;
-				outValue = static_cast<ValueT>(jsonValue.asUInt64());
+				if (!jsonValue.isUInt64()) return false;
+				const Json::UInt64 value = jsonValue.asUInt64();
+				if (value > static_cast<Json::UInt64>((std::numeric_limits<ValueT>::max)())) return false;
+				outValue = static_cast<ValueT>(value);
 			}
 			return true;
 		}
@@ -582,9 +592,80 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 		void HandleValue(const char* name, T& value, const T& defaultValue, bool canReadFromDocument, Inkeys::ConfigUploadMode, const char*)
 		{
 			if (!canReadFromDocument && !includeWriteOnly) return;
-			if (!IsSelectedValuePath(JoinPath(groupPath, name), selectedPaths)) return;
+			const auto path = JoinPath(groupPath, name);
+			if (!IsSelectedValuePath(path, selectedPaths)) return;
 
 			const Json::Value* jsonValue = TryGetValueAtPath(root, groupPath, name);
+			if constexpr (std::is_same_v<T, IdtAtomic<int>>)
+			{
+				if (path == "Experimental.Inkeys3.Draw3.PresentationMode"
+					|| path == "Experimental.Inkeys3.Draw3.InputMode" || path == "Experimental.Inkeys3.Draw3.RenderAcceleration"
+					|| path == "Experimental.Inkeys3.Draw3.AdapterPreference" || path == "Experimental.Inkeys3.Draw3.WhiteboardPresentationMode")
+				{
+					const bool presentation = path == "Experimental.Inkeys3.Draw3.PresentationMode";
+					const int maximum = presentation ? static_cast<int>(Inkeys::Draw3PresentationPreference::Ulw)
+						: path == "Experimental.Inkeys3.Draw3.InputMode" ? static_cast<int>(Inkeys::Draw3InputPreference::MouseCompatibility)
+						: path == "Experimental.Inkeys3.Draw3.AdapterPreference" ? static_cast<int>(Inkeys::Draw3AdapterPreference::Discrete)
+						: path == "Experimental.Inkeys3.Draw3.WhiteboardPresentationMode" ? static_cast<int>(Inkeys::Draw3WhiteboardPresentationPreference::Manual)
+						: static_cast<int>(Inkeys::Draw3RenderAccelerationPreference::HardwareCompatibility);
+					if (jsonValue)
+					{
+						const int candidate = ReadNarrowInt(*jsonValue);
+						value = candidate >= 0 && candidate <= maximum ? candidate : defaultValue.load();
+					}
+					else if (presentation)
+					{
+						// 旧开关关闭代表固定 ULW；已有新键（即使值无效）时优先使用新合同。
+						const auto* legacy = TryGetValueAtPath(root, groupPath, "EnableDirectComposition");
+						if (legacy && legacy->isBool() && !legacy->asBool())
+							value = static_cast<int>(Inkeys::Draw3PresentationPreference::Ulw);
+					}
+					else if (path == "Experimental.Inkeys3.Draw3.RenderAcceleration")
+					{
+						// 旧“启用绘图硬件加速”关闭代表固定 WARP；开启或缺键沿用新默认“自动”。
+						const auto* legacy = TryGetValueAtPath(root, groupPath, "EnableHardwareAcceleration");
+						if (legacy && legacy->isBool() && !legacy->asBool())
+							value = static_cast<int>(Inkeys::Draw3RenderAccelerationPreference::Software);
+					}
+					return;
+				}
+			}
+			if constexpr (std::is_same_v<T, IdtAtomic<bool>>)
+			{
+				if (!jsonValue && path == "Experimental.Inkeys3.Draw3.Win7DwmCompositionAlign")
+				{
+					// 旧配置没有 Win7dwm 键：只有原“始终”（两个旧键都开或缺省）才包含 Win7dwm，
+					// 原“仅 UpdateLayeredWindow / 仅 DirectComposition / 关闭”保持原义，不被新默认值改成混合组合。
+					const auto legacyEnabled = [&](const char* key)
+					{
+						const auto* legacy = TryGetValueAtPath(root, groupPath, key);
+						return !legacy || !legacy->isBool() || legacy->asBool();
+					};
+					value = legacyEnabled("UlwCompositionAlign") && legacyEnabled("DcompCompositionAlign");
+					return;
+				}
+			}
+			if (selectedPaths.empty())
+			{
+				// 新布局字段用空列表标记缺失或解码失败，交给启动期统一修复并写回。
+				if constexpr (std::is_same_v<T, Inkeys::ConfigSequence<std::string>>)
+				{
+					if (groupPath.size() == 4 && groupPath[0] == "UI" && groupPath[1] == "Bar" && groupPath[2] == "Panels")
+					{
+						if (!jsonValue || !JsonValueCodec<T>::TryRead(*jsonValue, value)) value.Replace({});
+						return;
+					}
+				}
+				if constexpr (std::is_same_v<T, Inkeys::ConfigSequence<Inkeys::BarFixedButtonLayoutEntry>>)
+				{
+					const std::string_view field(name);
+					if (field == "CompactFixedButtonsA1" || field == "CompactFixedButtonsA2")
+					{
+						if (!jsonValue || !JsonValueCodec<T>::TryRead(*jsonValue, value)) value.Replace({});
+						return;
+					}
+				}
+			}
 			if (!jsonValue) return;
 
 			if constexpr (std::is_same_v<T, IdtAtomic<int>>)
@@ -616,10 +697,8 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 
 				{
 					const auto workspacePath = JoinPath(groupPath, name);
-					const bool workspaceMask = workspacePath == "UI.Bar.Workspace.Ppt.AutoDockMask"
-						|| workspacePath == "UI.Bar.Workspace.Whiteboard.AutoDockMask";
-					const bool workspaceDirection = workspacePath == "UI.Bar.Workspace.Ppt.Direction"
-						|| workspacePath == "UI.Bar.Workspace.Whiteboard.Direction";
+					const bool workspaceMask = workspacePath == "UI.Bar.Workspace.Ppt.AutoDockMask";
+					const bool workspaceDirection = workspacePath == "UI.Bar.Workspace.Ppt.Direction";
 					if (workspaceMask || workspaceDirection)
 					{
 						// 场景进入策略：掩码仅低 4 位、方向仅 0..2；非法类型或越界回默认值。
@@ -630,13 +709,20 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 					}
 				}
 
-				const auto path = JoinPath(groupPath, name);
 				if (path == "Experimental.Inkeys3.UI3.StartupPreview.Effect")
 				{
 					// 先验整数类型及宽度，禁止浮点/布尔或超宽整数被窄化成有效效果。
 					const bool integerType = jsonValue->type() == Json::intValue || jsonValue->type() == Json::uintValue;
 					const int candidate = integerType && jsonValue->isInt() ? jsonValue->asInt() : -1;
 					value = static_cast<int>(Inkeys::UI::NormalizeStartupPreviewEffect(candidate));
+					return;
+				}
+				if (path == "Experimental.Inkeys3.UI3.SizeMode")
+				{
+					// 界面尺寸只接受 0/1 整数；布尔、浮点、超宽或越界值回到大尺寸默认。
+					const bool integerType = jsonValue->type() == Json::intValue || jsonValue->type() == Json::uintValue;
+					const int candidate = integerType && jsonValue->isInt() ? jsonValue->asInt() : -1;
+					value = candidate == 0 || candidate == 1 ? candidate : defaultValue.load();
 					return;
 				}
 				if (path == "Drawing.PalmEraser.ThresholdPercent" || path == "Drawing.PalmEraser.RecognitionWindowMs")
@@ -657,6 +743,18 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 					const bool accepted = path == "Drawing.InkPredictionMode" ? candidate >= 0 && candidate <= 2
 						: candidate == 30 || candidate == 60 || (path == "Drawing.FrameRate" && (candidate == 120 || candidate == 240));
 					value = accepted ? candidate : defaultValue.load();
+					return;
+				}
+				if (path == "UI.Setting.BackdropBlur")
+				{
+					// 旧开关 false 保持关闭、true 落到新默认“透明度标准”；整数只接受 0..2。
+					if (jsonValue->isBool())
+					{
+						value = jsonValue->asBool() ? defaultValue.load() : 0;
+						return;
+					}
+					const int candidate = ReadNarrowInt(*jsonValue);
+					value = candidate >= 0 && candidate <= 2 ? candidate : defaultValue.load();
 					return;
 				}
 				if (path == "UI.Bar.UseTaskbarHeightAsScaleBase")
@@ -687,6 +785,48 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 					// 旧版“鼠标/笔”类型只接受整数 0/1；非法值恢复默认，不能强转成笔形。
 					const bool integerType = jsonValue->type() == Json::intValue || jsonValue->type() == Json::uintValue;
 					value = integerType && jsonValue->isInt() && jsonValue->asInt() == 1 ? 1 : 0;
+					return;
+				}
+				if (path == "Application.TeachingSafetyMode" || path == "UI.Setting.EntryAnimation")
+				{
+					// 安全模式与设置开屏都只有 0..2；类型错误或越界回默认。
+					const bool integerType = jsonValue->type() == Json::intValue || jsonValue->type() == Json::uintValue;
+					const int candidate = integerType && jsonValue->isInt() ? jsonValue->asInt() : -1;
+					const int maximum = 2;
+					value = candidate >= 0 && candidate <= maximum ? candidate : defaultValue.load();
+					return;
+				}
+				if (path == "Application.Logging.RetentionDays" || path == "Application.Logging.MaxSizeMB"
+					|| path == "Application.Logging.Threshold")
+				{
+					// 0 表示永不清理/无限制；其余只接受窄整数且在各自上限内，非法类型或越界回默认值。
+					const int candidate = ReadNarrowInt(*jsonValue);
+					const int maximum = path == "Application.Logging.RetentionDays" ? 3650
+						: path == "Application.Logging.MaxSizeMB" ? 102400 : 4;
+					value = candidate >= 0 && candidate <= maximum ? candidate : defaultValue.load();
+					return;
+				}
+				if (path == "Storage.CanvasCache.Tier")
+				{
+					const int candidate = ReadNarrowInt(*jsonValue);
+					value = candidate >= static_cast<int>(Inkeys::CanvasCacheTier::Auto)
+						&& candidate <= static_cast<int>(Inkeys::CanvasCacheTier::Custom) ? candidate : defaultValue.load();
+					return;
+				}
+				if (path == "Storage.CanvasCache.CustomUndoMB" || path == "Storage.CanvasCache.CustomCompositionMB")
+				{
+					using Limits = Inkeys::CanvasCacheCustomLimits;
+					const bool undo = path == "Storage.CanvasCache.CustomUndoMB";
+					const int minimum = undo ? Limits::UndoMinMB : Limits::CompositionMinMB;
+					const int maximum = undo ? Limits::UndoMaxMB : Limits::CompositionMaxMB;
+					if (jsonValue->type() != Json::intValue && jsonValue->type() != Json::uintValue)
+						value = defaultValue.load();
+					else
+					{
+						// 先按原始整数宽度钳制；超出有符号 64 位的无符号值直接取上限。
+						value = jsonValue->isInt64()
+							? static_cast<int>(std::clamp<Json::Int64>(jsonValue->asInt64(), minimum, maximum)) : maximum;
+					}
 					return;
 				}
 				if (path == "PlugIn.PPTHelper.IdleFadeSeconds")
@@ -726,6 +866,13 @@ bool TryReadBarButtonSizeKind(const Json::Value& jsonValue, Inkeys::BarButtonSiz
 					const int minimum = multiplier ? 25 : 0;
 					const int maximum = multiplier ? 300 : path == "Drawing.PalmEraser.SizeMode" ? 2 : 3;
 					value = candidate >= minimum && candidate <= maximum ? candidate : defaultValue.load();
+					return;
+				}
+				if (path == "Drawing.Particles.Limit")
+				{
+					// 先校验原始整数类型和宽度，避免超宽数值窄化成合法档位。
+					const int candidate = ReadNarrowInt(*jsonValue);
+					value = candidate >= 0 && candidate <= 3 ? candidate : defaultValue.load();
 					return;
 				}
 				if (path == "Drawing.Cursor.DotHideOnContact")
@@ -947,10 +1094,40 @@ namespace Inkeys
 		return true;
 	}
 
+	Config::UpdateTarget Config::GetUpdateTarget() const
+	{
+		std::shared_lock lock(rwMutex);
+		return { Application.Update.Enable.load(), Application.Update.Channel, Application.Update.Architecture };
+	}
+
+	void Config::SetUpdateChannel(std::string channel)
+	{
+		std::unique_lock lock(rwMutex);
+		Application.Update.Channel = std::move(channel);
+	}
+
+	void Config::SetUpdateArchitecture(std::string architecture)
+	{
+		std::unique_lock lock(rwMutex);
+		Application.Update.Architecture = std::move(architecture);
+	}
+
+	void Config::SetPptHelperPositions(double bottomX, double bottomY, double middleX, double middleY, bool remember)
+	{
+		std::unique_lock lock(rwMutex);
+		auto& ppt = PlugIn.PPTHelper;
+		ppt.BottomBothWidth = bottomX;
+		ppt.BottomBothHeight = bottomY;
+		ppt.MiddleBothWidth = middleX;
+		ppt.MiddleBothHeight = middleY;
+		ppt.MemoryWidgetPosition = remember;
+	}
+
 	bool Config::ReadAll()
 	{
 		unique_lock<shared_mutex> lock(rwMutex);
 		const bool readOk = ReadImpl(std::vector<std::string>{});
+		compactLayoutPending = panelLayoutPending = readOk && hasLoadedDocument;
 		if (readOk && hasLoadedDocument)
 		{
 			readAllDocument = loadedDocument;
@@ -1040,11 +1217,51 @@ namespace Inkeys
 
 		Json::Value outputRoot = autoCleanEnabled ? Json::Value(Json::objectValue) : baseRoot;
 		OverlayDocument(outputRoot);
+		auto& draw3Node = outputRoot["Experimental"]["Inkeys3"]["Draw3"];
+		draw3Node.removeMember("EnableDirectComposition");
+		// 交换链类型已由呈现方式固定，旧偏好键不再写回。
+		draw3Node.removeMember("SwapChainMode");
+		// 即使保留未知配置，也只从白板位置分组移除已退役的两个键。
+		auto& workspace = outputRoot["UI"]["Bar"]["Workspace"];
+		if (workspace.isMember("Whiteboard") && workspace["Whiteboard"].isObject())
+		{
+			auto& whiteboard = workspace["Whiteboard"];
+			whiteboard.removeMember("AutoDockMask");
+			whiteboard.removeMember("Direction");
+		}
+		if (compactLayoutPending || panelLayoutPending)
+		{
+			// Bar 注册前也会写配置，保留新字段的原始缺失/错误状态供布局初始化处理。
+			auto& bar = outputRoot["UI"]["Bar"];
+			const auto preserve = [&](const char* key)
+			{
+				if (const auto* original = TryGetValueAtPath(readAllDocument, {"UI", "Bar"}, key))
+					bar[key] = *original;
+				else bar.removeMember(key);
+			};
+			if (compactLayoutPending)
+			{
+				preserve("CompactFixedButtonsA1");
+				preserve("CompactFixedButtonsA2");
+			}
+			if (panelLayoutPending) preserve("Panels");
+		}
 		// 边缘已改为输入设备固定策略；即使保留未知键，也不再写回已退役的三个开关。
 		auto& cursorNode = outputRoot["Drawing"]["Cursor"];
 		cursorNode.removeMember("MouseHighlightEdge");
 		cursorNode.removeMember("ScreenPenHighlightEdge");
 		cursorNode.removeMember("DigitizerHighlightEdge");
+		// 旧版 SecRandom 的三个内置组件已删除（改由 SecRandom 插件提供）：即使保留未知配置，也不再写回它们的旧开关。
+		auto& shortcutNode = outputRoot["UI"]["Bar"]["ShortcutButton"];
+		if (shortcutNode.isMember("RollCall") && shortcutNode["RollCall"].isObject())
+		{
+			auto& rollCall = shortcutNode["RollCall"];
+			rollCall.removeMember("SecRandom1");
+			rollCall.removeMember("SecRandom2");
+			rollCall.removeMember("SecRandom2Compat");
+		}
+		// 更新频道已迁至 Application.Update.Channel，不再写回旧的只读镜像。
+		if (outputRoot.isMember("$Info") && outputRoot["$Info"].isObject()) outputRoot["$Info"].removeMember("UpdateChannel");
 
 		if (!WriteDocumentToFile(GetFilePath(), outputRoot)) return false;
 
@@ -1077,7 +1294,9 @@ namespace Inkeys
 
 	void Config::ResetToDefaults()
 	{
+		std::unique_lock lock(rwMutex);
 		ApplyDefaults(std::vector<std::string>{});
+		compactLayoutPending = panelLayoutPending = false;
 	}
 
 	bool Config::ReadImpl(const std::vector<std::string>& paths, bool readOnly)
@@ -1101,6 +1320,104 @@ namespace Inkeys
 		loadedDocument = parsedRoot;
 		hasLoadedDocument = true;
 		return true;
+	}
+
+	BarLayoutConfigValues Config::GetBarLayout() const
+	{
+		std::shared_lock lock(rwMutex);
+		return { UI.Bar.FixedButtonsA1.Snapshot(), UI.Bar.FixedButtonsA2.Snapshot(),
+			UI.Bar.CompactFixedButtonsA1.Snapshot(), UI.Bar.CompactFixedButtonsA2.Snapshot(),
+			UI.Bar.ExtensionButtons.Snapshot() };
+	}
+
+	template<class Flags, class Visitor>
+	static void VisitLegacyBarComponents(Flags& flags, Visitor visit)
+	{
+		visit(BarComponentId::Explorer, flags.Appliance.Explorer);
+		visit(BarComponentId::Taskmgr, flags.Appliance.Taskmgr);
+		visit(BarComponentId::Control, flags.Appliance.Control);
+		visit(BarComponentId::Desktop, flags.System.Desktop);
+		visit(BarComponentId::LockWorkStation, flags.System.LockWorkStation);
+		visit(BarComponentId::Keyboardesc, flags.Keyboard.Keyboardesc);
+		visit(BarComponentId::KeyboardAltF4, flags.Keyboard.KeyboardAltF4);
+		visit(BarComponentId::NamePicker, flags.RollCall.NamePicker);
+		visit(BarComponentId::ClassislandSettings, flags.Linkage.ClassislandSettings);
+		visit(BarComponentId::ClassislandProfile, flags.Linkage.ClassislandProfile);
+		visit(BarComponentId::ClassislandClassswap, flags.Linkage.ClassislandClassswap);
+	}
+
+	std::vector<std::string> Config::GetLegacyBarComponents() const
+	{
+		std::shared_lock lock(rwMutex);
+		std::vector<std::string> enabled;
+		VisitLegacyBarComponents(UI.Bar.ShortcutButton, [&](const char* id, const auto& flag)
+		{
+			if (flag.load()) enabled.emplace_back(id);
+		});
+		return enabled;
+	}
+
+	bool Config::ReplaceBarLayout(BarLayoutConfigValues values, bool clearLegacy,
+		std::optional<Inkeys::UI::Bar::PanelLayoutValues> startupPanels)
+	{
+		// 与整份配置复制和保存互斥，避免读到部分导入的布局。
+		std::unique_lock lock(rwMutex);
+		UI.Bar.FixedButtonsA1.Replace(std::move(values.a1));
+		UI.Bar.ExtensionButtons.Replace(std::move(values.extension));
+		UI.Bar.FixedButtonsA2.Replace(std::move(values.a2));
+		UI.Bar.CompactFixedButtonsA1.Replace(std::move(values.compactA1));
+		UI.Bar.CompactFixedButtonsA2.Replace(std::move(values.compactA2));
+		compactLayoutPending = false;
+		if (startupPanels) ReplacePanelLayoutLocked(std::move(*startupPanels));
+		bool cleared = false;
+		if (clearLegacy)
+			VisitLegacyBarComponents(UI.Bar.ShortcutButton, [&](const char*, auto& flag) { cleared |= flag.exchange(false); });
+		return cleared;
+	}
+
+	Inkeys::UI::Bar::PanelLayoutValues Config::GetPanelLayout() const
+	{
+		using Inkeys::UI::Bar::PanelListId;
+		std::shared_lock lock(rwMutex);
+		Inkeys::UI::Bar::PanelLayoutValues values;
+		const auto& panels = UI.Bar.Panels;
+		// 2026-12-15 颜色改为行优先排列，字段由 Colors 改名 ColorRows：旧的列优先顺序不再读取，首次启动回到默认（外观同旧默认）。
+		values[PanelListId::DrawColors] = panels.Draw.ColorRows.Snapshot();
+		values[PanelListId::DrawPenTypes] = panels.Draw.PenTypes.Snapshot();
+		values[PanelListId::DrawThicknessBrush] = panels.Draw.ThicknessBrush.Snapshot();
+		values[PanelListId::DrawThicknessHighlighter] = panels.Draw.ThicknessHighlighter.Snapshot();
+		values[PanelListId::DrawThicknessLaser] = panels.Draw.ThicknessLaser.Snapshot();
+		values[PanelListId::GeometryPages] = panels.Geometry.Pages.Snapshot();
+		values[PanelListId::GeometryRegular] = panels.Geometry.Regular.Snapshot();
+		values[PanelListId::GeometrySolid] = panels.Geometry.Solid.Snapshot();
+		values[PanelListId::GeometryCoordinateFunction] = panels.Geometry.CoordinateFunction.Snapshot();
+		values[PanelListId::EraserSizes] = panels.Eraser.Sizes.Snapshot();
+		values[PanelListId::EraserActions] = panels.Eraser.Actions.Snapshot();
+		return values;
+	}
+
+	void Config::ReplacePanelLayout(Inkeys::UI::Bar::PanelLayoutValues values)
+	{
+		std::unique_lock lock(rwMutex);
+		ReplacePanelLayoutLocked(std::move(values));
+	}
+
+	void Config::ReplacePanelLayoutLocked(Inkeys::UI::Bar::PanelLayoutValues values)
+	{
+		using Inkeys::UI::Bar::PanelListId;
+		auto& panels = UI.Bar.Panels;
+		panels.Draw.ColorRows.Replace(std::move(values[PanelListId::DrawColors]));
+		panels.Draw.PenTypes.Replace(std::move(values[PanelListId::DrawPenTypes]));
+		panels.Draw.ThicknessBrush.Replace(std::move(values[PanelListId::DrawThicknessBrush]));
+		panels.Draw.ThicknessHighlighter.Replace(std::move(values[PanelListId::DrawThicknessHighlighter]));
+		panels.Draw.ThicknessLaser.Replace(std::move(values[PanelListId::DrawThicknessLaser]));
+		panels.Geometry.Pages.Replace(std::move(values[PanelListId::GeometryPages]));
+		panels.Geometry.Regular.Replace(std::move(values[PanelListId::GeometryRegular]));
+		panels.Geometry.Solid.Replace(std::move(values[PanelListId::GeometrySolid]));
+		panels.Geometry.CoordinateFunction.Replace(std::move(values[PanelListId::GeometryCoordinateFunction]));
+		panels.Eraser.Sizes.Replace(std::move(values[PanelListId::EraserSizes]));
+		panels.Eraser.Actions.Replace(std::move(values[PanelListId::EraserActions]));
+		panelLayoutPending = false;
 	}
 
 	bool Config::TryMigrateLegacyBarButtonLayout(Json::Value& root)
@@ -1175,6 +1492,19 @@ namespace Inkeys
 			else if (IsFixedButtonsA2Id(id)) fixedA2Json.append(makeFixedObject(id));
 			else extensionJson.append(makeExtensionObject(id, visible));
 			}
+
+		// 只有拆分旧数组时才识别旧出厂顺序；新区允许用户主动排成同一顺序。
+		const char* oldOrder[] = { BarButtonId::Select, BarButtonId::Draw, BarButtonId::Eraser,
+			BarButtonId::Geometry, BarButtonId::Recall, BarButtonId::Clean };
+		bool oldDefault = fixedA1Json.size() == std::size(oldOrder);
+		for (Json::ArrayIndex i = 0; oldDefault && i < fixedA1Json.size(); ++i)
+			oldDefault = fixedA1Json[i]["Id"].asString() == oldOrder[i];
+		if (oldDefault)
+		{
+			fixedA1Json.clear();
+			for (const auto& entry : MakeDefaultFixedButtonsA1().Snapshot())
+				fixedA1Json.append(makeFixedObject(entry.Id));
+		}
 
 		// 迁移结果写回文档节点；A 区是否合法由后续 Load 严校验决定。
 		barNode["FixedButtonsA1"] = fixedA1Json;

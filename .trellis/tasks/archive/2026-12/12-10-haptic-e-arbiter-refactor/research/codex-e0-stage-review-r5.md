@@ -1,0 +1,2 @@
+能。`check()` 只枚举 `Inkeys/` 下的改动（[g0_check.py:168](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/scripts/g0_check.py:168)），因此修改目录外 `uink_model.cpp` 中的 `UInkGuid::IsZero()` 会漏检，而该文件由产品项目直接编译（[Inkeys.vcxproj:1177](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys.vcxproj:1177)）。  
+结论：否，E0 尚不能冻结，E1 暂不开始。

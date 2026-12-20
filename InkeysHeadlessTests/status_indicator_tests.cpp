@@ -1,9 +1,12 @@
-#include "../Inkeys/Inkeys/UI/Bar/Bar.StatusIndicator.h"
-
+﻿#include <utility>
+#include <cstdint>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <string>
+
+import Inkeys.UI.Bar.StatusIndicatorModel;
 
 namespace
 {
@@ -482,6 +485,275 @@ int RunStatusIndicatorTests()
 		check(contained, "normal geometry never leaves baseBounds");
 		check(reserved, "overflow geometry stays inside the reserved envelope");
 		check(overflowSeen, "fan geometry reported as overflow");
+	}
+
+	// 紧凑主按钮下一帧才加宽，零时间的透明首帧就应该按实际文字宽度预约。
+	for (const double sign : { -1.0, 1.0 })
+	{
+		auto input = FoldedInput();
+		input.compact = true;
+		input.compactBaseCenterX = input.mainCenterX;
+		input.mainWidth = input.mainHeight = input.compactBaseWidth;
+		input.compactWidenSign = sign;
+		StatusIndicatorModel model;
+		model.Publish(Spec(1, Kind::Debug), 0);
+		model.SetTextWidth(1, 56);
+		model.Advance(0, 0, 1, true);
+		const auto motion = ResolveStatusIndicatorMotionBounds(model, input, false);
+		model.Advance(1, 1, 1, false);
+		const auto settled = ResolveStatusIndicatorLayout(model, input);
+		check(settled.compactExtraWidth > 0 && std::abs(motion.Width() - input.mainWidth - settled.compactExtraWidth) < 1e-6
+			&& (sign < 0 ? motion.right == input.mainCenterX + input.mainWidth/2 : motion.left == input.mainCenterX - input.mainWidth/2),
+			"Motion: compact entry widens on the requested side from the transparent first frame");
+		check(ResolveStatusIndicatorMotionBounds(model, input, false).Empty(),
+			"Motion: compact entry drops its reservation after settling");
+	}
+
+	// 队首和后排的测量宽度不同。用首个透明帧的预测检查交接后的真实胶囊。
+	{
+		StatusIndicatorModel model;
+		model.Publish(Spec(1, Kind::Debug), 0); model.SetTextWidth(1, 18);
+		model.Publish(Spec(2, Kind::Debug), 0); model.SetTextWidth(2, 170);
+		model.Advance(0, 0, 1, true);
+		const auto input = FoldedInput();
+		const auto first = ResolveStatusIndicatorMotionBounds(model, input, false);
+		double now = 0;
+		Run(model, now, Hold + .3);
+		const auto layout = ResolveStatusIndicatorLayout(model, input);
+		const auto* next = FindLayout(layout, 2);
+		check(model.FrontKey() == 2 && next && next->shape == StatusIndicatorShape::Capsule
+			&& next->bounds.Width() >= CapsuleMaxWidth - 1 && StatusIndicatorRectContains(first, next->bounds),
+			"Motion: queued capsule keeps its measured handoff width");
+	}
+
+	// 按实栏时序在下一帧消费文字宽度，连续跨过两次到期，不把自动交接算成新输入。
+	for (const double sign : { -1.0, 1.0 })
+	for (const double below : { 0.0, 1.0 })
+	{
+		auto input = FoldedInput();
+		input.compact = true; input.compactBaseCenterX = input.mainCenterX;
+		input.mainHeight = input.compactBaseWidth; input.mainN = 10;
+		input.compactWidenSign = sign; input.below = below;
+		// 与主栏相同，baseBounds 来自未加宽的按钮。200% 现场未计窗口 padding 前高 123 px。
+		const double half = input.compactBaseWidth / 2 + 6;
+		input.baseBounds = { input.mainCenterX - half, input.mainCenterY - 30.75, input.mainCenterX + half, input.mainCenterY + 30.75 };
+		const auto widen = [&](double extra)
+		{
+			input.mainCenterX = input.compactBaseCenterX + sign * extra / 2;
+			input.mainWidth = input.compactBaseWidth + extra;
+		};
+		widen(0);
+		StatusIndicatorModel model;
+		model.Publish(Spec(1, Kind::Debug), 0); model.SetTextWidth(1, 52);
+		model.Advance(0, 0, 1, true);
+		const auto single = ResolveStatusIndicatorMotionBounds(model, input, false);
+		model.Publish(Spec(2, Kind::Debug), 0); model.SetTextWidth(2, 170);
+		model.Advance(0, 0, 1, true);
+		const auto first = ResolveStatusIndicatorMotionBounds(model, input, false);
+		bool covered = true, handoff = false, landing = false, waiting = false;
+		double now = 0;
+		for (int frame = 1; frame <= 450; ++frame)
+		{
+			now = frame * kFrame;
+			model.Advance(now, kFrame, 1, true);
+			const auto layout = ResolveStatusIndicatorLayout(model, input);
+			const auto motion = ResolveStatusIndicatorMotionBounds(model, input, false);
+			const auto verifyBounds = [&](const char* what, const StatusIndicatorRect& actual)
+			{
+				if (!covered || StatusIndicatorRectContains(first, actual)) return;
+				std::cerr << "[StatusIndicator] sign=" << sign << " below=" << below << " frame=" << frame
+					<< " first=" << first.left << ',' << first.top << ',' << first.right << ',' << first.bottom
+					<< ' ' << what << '=' << actual.left << ',' << actual.top << ',' << actual.right << ',' << actual.bottom << '\n';
+				covered = false;
+			};
+			verifyBounds("motion", motion);
+			verifyBounds("overflow", layout.overflowBounds);
+			if (model.FrontKey() == 1 && motion.Empty())
+			{
+				const auto next = ResolveStatusIndicatorMotionBounds(model, input, false, true);
+				waiting |= StatusIndicatorRectContains(next, first);
+			}
+			for (const auto& item : layout.entries)
+			{
+				if (item.shape == StatusIndicatorShape::Text) verifyBounds("text", item.bounds);
+				if (item.key == 1 && item.shape == StatusIndicatorShape::Tile && model.FrontKey() == 2) handoff = true;
+				if (item.key == 2 && item.shape == StatusIndicatorShape::Tile && item.bounds.Width() > CompactDockSize + .01)
+					landing = true;
+			}
+			widen(layout.compactExtraWidth);
+		}
+		check(single.Width() < first.Width() && Near(single.Height(), first.Height()) && single.Height() > input.mainHeight,
+			"Motion: compact persistent item anticipates the flight before another item is queued");
+		check(waiting, "Motion: idle short text keeps its known wider handoff without animating");
+		check(handoff && landing && covered && model.DockedCount() == 2 && !model.FrontKey(),
+			"Motion: compact first frame covers both measured widths, flights and landing bounces");
+		check(ResolveStatusIndicatorMotionBounds(model, input, false).Empty()
+			&& ResolveStatusIndicatorMotionBounds(model, input, false, true).Empty(),
+			"Motion: docked tiles release the compact reservation");
+
+		StatusIndicatorModel notification;
+		notification.Publish(Spec(3, Kind::Debug, Life::Notification), 0); notification.SetTextWidth(3, 52);
+		notification.Advance(0, 0, 1, true);
+		const auto text = ResolveStatusIndicatorMotionBounds(notification, input, false);
+		check(Near(text.Height(), input.mainHeight) && Near(text.Width(), input.compactBaseWidth + 66),
+			"Motion: notification reserves text without a persistent flight");
+
+		// 普通通知和持久项交换次序。仅持久项落位，后排长文仍要在首次预约内完成交接。
+		for (const bool noticeFirst : {false, true})
+		{
+			StatusIndicatorModel mixed;
+			for (unsigned i = 0; i < 2; ++i)
+			{
+				const bool notice = (i == 0) == noticeFirst;
+				mixed.Publish(Spec(i+1, Kind::Debug, notice ? Life::Notification : Life::Persistent), 0);
+				mixed.SetTextWidth(i+1, notice ? 170 : 18);
+			}
+			mixed.Advance(0, 0, 1, true);
+			const auto initial = ResolveStatusIndicatorMotionBounds(mixed, input, false);
+			bool contained = true, noticeAlone = false;
+			for (int frame = 1; frame <= 450; ++frame)
+			{
+				mixed.Advance(frame * kFrame, kFrame, 1, true);
+				const auto view = ResolveStatusIndicatorLayout(mixed, input);
+				const auto motion = ResolveStatusIndicatorMotionBounds(mixed, input, false);
+				if (contained && (!StatusIndicatorRectContains(initial, motion) || !StatusIndicatorRectContains(initial, view.overflowBounds)))
+				{
+					const auto& over = view.overflowBounds;
+					std::cerr << "[Mixed] sign=" << sign << " below=" << below << " noticeFirst=" << noticeFirst << " frame=" << frame
+						<< " initial=" << initial.left << ',' << initial.top << ',' << initial.right << ',' << initial.bottom
+						<< " motion=" << motion.left << ',' << motion.top << ',' << motion.right << ',' << motion.bottom
+						<< " overflow=" << over.left << ',' << over.top << ',' << over.right << ',' << over.bottom << '\n';
+					contained = false;
+				}
+				if (!noticeFirst && mixed.FrontKey() == 2 && mixed.DockedCount() == 1 && motion.Empty())
+					noticeAlone |= Near(ResolveStatusIndicatorMotionBounds(mixed, input, false, true).Height(), input.mainHeight);
+				widen(view.compactExtraWidth);
+			}
+			check(contained, "Motion: mixed queue covers text and flight through both handoffs");
+			check(noticeFirst || noticeAlone, "Motion: notification releases flight after persistent item lands");
+			check(mixed.DockedCount() == 1 && mixed.Count() == 1 && mixed.Find(noticeFirst ? 2 : 1),
+				"Motion: mixed queue lands only the persistent item");
+		}
+
+		auto shift = model;
+		shift.Retire(2, now); shift.Advance(now + kFrame, kFrame, 1, true);
+		check(shift.DockedCount() == 1 && shift.Find(1) && !shift.Find(1)->dock.Settled(0)
+			&& ResolveStatusIndicatorLayout(shift, input).overflowBounds.Empty()
+			&& ResolveStatusIndicatorMotionBounds(shift, input, false).Empty(),
+			"Motion: dock-only slot shift cannot grow the window for a glow");
+
+		// 删除正在展开的选中项。它不再占停靠槽，仍会在冻结的原弧上画完退出动画。
+		model.ClickDocked(2, now); model.Advance(now, 0, 1, false);
+		model.ClickDocked(2, now); model.Advance(now, 0, 1, false);
+		model.Retire(2, now); model.Advance(now, 0, 1, true);
+		const auto closing = ResolveStatusIndicatorMotionBounds(model, input, false);
+		bool retiring = model.FrozenFanCount() == 2 && model.DockedCount() == 1 && !model.Selected();
+		for (int frame = 0; frame < 60; ++frame)
+		{
+			const auto layout = ResolveStatusIndicatorLayout(model, input);
+			retiring &= StatusIndicatorRectContains(closing, layout.overflowBounds);
+			if (!frame)
+			{
+				const auto* selected = FindLayout(layout, 2);
+				retiring &= selected && selected->shape == StatusIndicatorShape::Capsule;
+			}
+			Run(model, now, now + kFrame);
+		}
+		check(retiring && !model.Find(2) && !model.FrozenFanCount() && ResolveStatusIndicatorMotionBounds(model, input, false).Empty(),
+			"Motion: retiring fan selection keeps the frozen capsule covered through close");
+	}
+
+	// 固定首帧容量，再与整段真实越界及窗口预约比较，避免每帧拿自己的预约自证。
+	for (const double below : { 0.0, 1.0 })
+	{
+		auto input = FoldedInput();
+		input.below = below;
+		const auto window = [](const StatusIndicatorLayout& layout)
+		{
+			return UnionStatusIndicatorRect(layout.reserveBounds, layout.overflowBounds);
+		};
+		auto sample = [&](StatusIndicatorModel& model, double& now, bool turn, bool expectGap, const char* label)
+		{
+			const auto first = ResolveStatusIndicatorLayout(model, input);
+			const auto original = window(first);
+			const auto extra = ResolveStatusIndicatorCapacityBounds(model, input, first, turn);
+			const auto motion = ResolveStatusIndicatorMotionBounds(model, input, turn);
+			const auto trajectory = UnionStatusIndicatorRect(first.overflowBounds, motion);
+			bool inWindow = !motion.Empty();
+			const auto capacity = UnionStatusIndicatorRect(original, extra);
+			bool gap = false, covered = true;
+			for (int i = 1; i <= 120; ++i)
+			{
+				Run(model, now, now + SpringStep);
+				if (turn) input.below = StatusIndicatorCurve::Lerp(below, 1 - below, i / 120.0);
+				const auto current = ResolveStatusIndicatorLayout(model, input);
+				inWindow &= StatusIndicatorRectContains(trajectory, current.overflowBounds);
+				const auto frame = window(current);
+				gap |= !StatusIndicatorRectContains(original, frame);
+				covered &= StatusIndicatorRectContains(capacity, frame);
+			}
+			check(gap == expectGap && covered && extra.Empty() == !expectGap, label);
+			check(inWindow, "Motion: first frame covers subsequent visible overflow");
+			const auto last = ResolveStatusIndicatorLayout(model, input);
+			check(ResolveStatusIndicatorCapacityBounds(model, input, last, false).Empty(),
+				"Capacity: stationary indicators release the additional reservation");
+			check(ResolveStatusIndicatorMotionBounds(model, input, false).Empty(),
+				"Motion: settled geometry releases the window prediction");
+		};
+
+		StatusIndicatorModel stack;
+		double now = 0;
+		for (std::uint64_t key = 1; key <= 4; ++key)
+		{
+			stack.Publish(Spec(key, Kind::Debug), now);
+			stack.SetTextWidth(key, key * 30.0);
+		}
+		stack.Advance(now, 0, 1, true);
+		sample(stack, now, false, false, "Capacity: existing reservation covers stack entry");
+		stack.Publish(Spec(1, Kind::Debug), now);
+		stack.SetTextWidth(1, 175);
+		sample(stack, now, true, true, "Capacity: stack crosses to the opposite edge");
+		input.below = below;
+
+		for (const bool compact : { false, true })
+		{
+			if (compact)
+			{
+				input.compact = true;
+				input.mainWidth = input.mainHeight = input.compactBaseWidth;
+				input.compactBaseCenterX = input.mainCenterX;
+				input.mainN = 10;
+				input.baseBounds = { 472.75, 472.75, 527.25, 527.25 };
+			}
+			StatusIndicatorModel model;
+			model.Publish(Spec(1, Kind::Debug), now);
+			model.SetTextWidth(1, 52);
+			model.Advance(now, 0, 1, false);
+			model.ClickExpanded(1, now);
+			sample(model, now, false, compact, "Capacity: collapse and landing bounce");
+			model.ClickDocked(1, now);
+			sample(model, now, false, false, "Capacity: reverse flight from the dock");
+			model.ClickOutside(now);
+			model.Advance(now, 0, 1, false);
+
+			for (std::uint64_t key = 2; key <= (compact ? 19u : 25u); ++key)
+			{
+				model.Publish(Spec(key, Kind::Debug), now);
+				model.ClickExpanded(key, now);
+			}
+			model.Advance(now, 0, 1, false);
+			model.ClickDocked(1, now);
+			sample(model, now, false, true, "Capacity: multi-layer fan overshoot");
+			model.ClickOutside(now);
+			model.Advance(now, 0, 1, false);
+			if (below == 0) input.work.top = 450;
+			else input.work.bottom = 550;
+			model.ClickDocked(1, now);
+			sample(model, now, false, true, "Capacity: mirrored fan overshoot");
+			model.ClickOutside(now);
+			sample(model, now, false, true, "Capacity: mirrored fan returns to the dock");
+			input.work = FoldedInput().work;
+		}
 	}
 
 	// Compact fan: layers fill inward first, symmetric about straight up, newest at right, mirrored when inverted.
@@ -1114,6 +1386,89 @@ int RunStatusIndicatorTests()
 		Run(expanded, now, 2.0);
 		check(expanded.Find(2) == nullptr && expanded.Find(1)->phase == Phase::Docked, "dismissed notification removed");
 		check(!expanded.ClickExpanded(1, now), "click on docked unselected tile is not an expanded click");
+	}
+
+	// Compact：小尺寸不出胶囊，队首驱动主按钮变宽并在变宽区内画文字；停靠方块缩小，与大尺寸一样压在主按钮右上边框上。
+	for (const double widenSign : { -1.0, 1.0 })
+	{
+		auto compactInput = [&](double extra)
+		{
+			StatusIndicatorLayoutInput input;
+			input.mainCenterX = 500 + widenSign * extra / 2; input.mainCenterY = 500;
+			input.mainWidth = 42.5 + extra; input.mainHeight = 42.5; input.mainN = 10;
+			input.baseBounds = { 400, 400, 700, 600 }; input.work = { 0, 0, 1920, 1040 };
+			input.compact = true; input.compactBaseWidth = 42.5; input.compactWidenSign = widenSign; input.compactBaseCenterX = 500;
+			return input;
+		};
+		StatusIndicatorModel model; double now = 0;
+		model.Publish(Spec(1, Kind::PptSlideshow), now); model.SetTextWidth(1, 52);
+		Run(model, now, 1.0);
+		const double fullExtra = StatusIndicatorCompactExtraWidth(52);
+		auto shown = ResolveStatusIndicatorLayout(model, compactInput(0));
+		check(Near(shown.compactExtraWidth, fullExtra, 0.05), "Compact: expanded front widens the main button by text extra");
+		const auto layout = ResolveStatusIndicatorLayout(model, compactInput(fullExtra));
+		const auto* text = FindLayout(layout, 1);
+		check(text && text->shape == StatusIndicatorShape::Text && text->role == StatusIndicatorRole::Capsule,
+			"Compact: front status draws as clickable main-button text, not a capsule");
+		bool capsule = false;
+		for (const auto& entry : layout.entries) capsule |= entry.shape == StatusIndicatorShape::Capsule;
+		check(!capsule && layout.reserveBounds.Empty(), "Compact: no capsule or capsule overflow reservation");
+		if (text)
+		{
+			const double left = 500 + widenSign * fullExtra / 2 - (42.5 + fullExtra) / 2, right = left + 42.5 + fullExtra;
+			check(widenSign < 0 ? Near(text->textClip.left, left + 42.5 + CompactTextGap) && Near(text->textClip.right, right - CompactTextPadding)
+				: Near(text->textClip.left, left + CompactTextPadding) && Near(text->textClip.right, right - 42.5 - CompactTextGap),
+				"Compact: text sits between the outer main icon and the main bar side");
+		}
+		Run(model, now, now + Hold + 2.0);
+		const auto docked = ResolveStatusIndicatorLayout(model, compactInput(0));
+		const auto* tile = FindLayout(docked, 1);
+		check(Near(docked.compactExtraWidth, 0, 1e-3), "Compact: collapsed status returns the main button to its base width");
+		check(tile && tile->shape == StatusIndicatorShape::Tile && Near(tile->bounds.Width(), CompactDockSize, 1e-3)
+			&& tile->bounds.top < 500 - 21.25 && tile->bounds.bottom > 500 - 21.25 && tile->bounds.right <= 500 + 21.25
+			&& CenterX(*tile) > 500 && CenterY(*tile) < 500 && tile->role == StatusIndicatorRole::Dock,
+			"Compact: docked tile straddles the main button top-right border like the large size");
+		check(docked.overflowBounds.Empty(), "Compact: docked tile inside the window does not grow it");
+		{
+			// 窗口紧贴主按钮时，越出边框的方块仍被夹回窗口内。
+			auto tight = compactInput(0); tight.baseBounds = { 478.75, 478.75, 521.25, 521.25 };
+			const auto clamped = ResolveStatusIndicatorLayout(model, tight);
+			const auto* clampedTile = FindLayout(clamped, 1);
+			check(clampedTile && clampedTile->bounds.top >= 478.75 - 1e-6 && clampedTile->bounds.right <= 521.25 + 1e-6,
+				"Compact: docked tile is clamped into the window");
+		}
+		// 单个状态点击停靠方块：重新变宽显示文字，而不是展开胶囊。
+		model.ClickDocked(1, now); Run(model, now, now + 0.6);
+		const auto reexpanded = ResolveStatusIndicatorLayout(model, compactInput(fullExtra));
+		const auto* again = FindLayout(reexpanded, 1);
+		check(reexpanded.compactExtraWidth > fullExtra * 0.9 && again && again->shape == StatusIndicatorShape::Text,
+			"Compact: single dock click widens the main button again");
+	}
+	// Compact fan：扇形项尺寸与大尺寸一致，半径按 42.5×42.5 主按钮重算。
+	{
+		StatusIndicatorModel model; double now = 0;
+		model.Publish(Spec(1, Kind::PptSlideshow), now); model.Publish(Spec(2, Kind::SuperTop), now);
+		Run(model, now, 8.0); model.ClickDocked(1, now); Run(model, now, now + 0.6);
+		StatusIndicatorLayoutInput input;
+		input.mainCenterX = 500; input.mainCenterY = 500; input.mainWidth = 42.5; input.mainHeight = 42.5; input.mainN = 10;
+		input.baseBounds = { 400, 480, 700, 520 }; input.work = { 0, 0, 1920, 1040 };
+		input.compact = true; input.compactBaseWidth = 42.5; input.compactBaseCenterX = 500;
+		const auto fan = ResolveStatusIndicatorLayout(model, input);
+		const auto* item = FindLayout(fan, 1);
+		check(model.FanOpen() && item && Near(item->bounds.Width(), FanSize, 1e-3) && item->role == StatusIndicatorRole::Fan,
+			"Compact: fan items keep the large size");
+		if (item)
+		{
+			const double radius = std::hypot(CenterX(*item) - 500, CenterY(*item) - 500);
+			check(Near(radius, StatusIndicatorFanLayerRadius(42.5, 42.5, 10, 0), 0.05),
+				"Compact: fan radius is recomputed from the 42.5x42.5 main button");
+		}
+		// 状态文字展示期间打开扇形，圆心与半径仍以原主按钮为基准。
+		input.mainCenterX = 470; input.mainWidth = 102.5;
+		const auto wideFan = ResolveStatusIndicatorLayout(model, input);
+		const auto* wideItem = FindLayout(wideFan, 1);
+		check(item && wideItem && Near(CenterX(*wideItem), CenterX(*item), 1e-6) && Near(CenterY(*wideItem), CenterY(*item), 1e-6),
+			"Compact: widened main button does not move the fan");
 	}
 
 	return failures;

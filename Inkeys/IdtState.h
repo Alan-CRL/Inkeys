@@ -9,6 +9,7 @@
 #include <optional>
 #include <memory>
 #include "Inkeys/Business/PenWidthPolicy.hpp"
+#include "../inkStrokeModelerTest/draw3/shape_core.h"
 
 enum class StateModeSelectEnum
 {
@@ -41,10 +42,27 @@ enum class ShapeModeSelectEnum
 	IdtShapeDashedLine1,
 	IdtShapeTriangle1,
 	IdtShapeRectangle1,
-	IdtShapeCircle1
+	IdtShapeCircle1,
+	IdtShapeArrow1,
+	IdtShapeRoundedRectangle1,
+	IdtShapeEllipse1,
+	IdtShapeParallelogram1,
+	IdtShapeRhombus1,
+	IdtShapeTrapezoid1,
+	IdtShapeRegularPolygon1,
+	IdtShapePolyline1,
+	IdtShapePolygon1,
+	IdtShapeArc1,
+	IdtShapeSector1,
+	IdtShapeCuboid1,
+	IdtShapeCube1,
+	IdtShapeCylinder1,
+	IdtShapeCone1,
+	IdtShapePrism1,
+	IdtShapePyramid1
 };
 
-// 当前情况下 直线 和 矩形 绘制的样式跟随画笔
+// 开放图形与闭合图形分别复用现有直线、矩形的颜色和宽度槽。
 
 class StateModeClass
 {
@@ -118,6 +136,21 @@ public:
 	struct
 	{
 		ShapeModeSelectEnum ModeSelect;
+		// 创建方式、视觉样式与类别独立；仅会话记忆，不新增启动配置。
+		draw3::shapes::CreationMode circleMode = draw3::shapes::CreationMode::CenterRadius;
+		bool prismRight = false, pyramidRight = false;
+		draw3::shapes::PlanarConstraint triangleConstraint = draw3::shapes::PlanarConstraint::Free;
+		draw3::shapes::PlanarConstraint trapezoidConstraint = draw3::shapes::PlanarConstraint::Free;
+		std::uint32_t polygonSides = 6;
+		std::uint32_t prismSides = 6;
+		std::uint32_t pyramidSides = 6;
+		draw3::shapes::FillMode fillMode = draw3::shapes::FillMode::Outline;
+		draw3::shapes::LinePattern openPattern = draw3::shapes::LinePattern::Solid;
+		draw3::shapes::LinePattern closedPattern = draw3::shapes::LinePattern::Solid;
+		draw3::shapes::Auxiliary auxiliary = draw3::shapes::Auxiliary::None;
+		draw3::shapes::Auxiliary auxiliaryChoices = draw3::shapes::Auxiliary::None; // 每位首次选择前使用该模板默认值。
+		// 长按固定只属于当前选择，切换到其他图形即清除；仅会话内有效，不写入配置。
+		std::optional<draw3::shapes::PresetKind> pinnedPreset;
 
 		struct
 		{
@@ -154,12 +187,15 @@ struct CommittedWorkspaceStateSnapshot
 	StateModeClass state;
 };
 CommittedWorkspaceStateSnapshot GetCommittedWorkspaceStateSnapshot();
+// 主栏实例按所属工作区读取工具（白板栏 / 桌面栏），三处主栏互不借用对方工作区的实时工具。
+// 带场景的版本供渲染帧使用：场景与工具在同一次调用里取得。
+CommittedWorkspaceStateSnapshot GetBarWorkspaceStateSnapshot(bool whiteboard);
+StateModeClass GetBarWorkspaceStateModeSnapshot(bool whiteboard);
 std::uint64_t WorkspaceTransitionFailureRevision() noexcept;
 bool RetryWorkspaceTransitionIfRevision(std::uint64_t revision) noexcept;
 bool CancelFailedWhiteboardTransitionIfRevision(std::uint64_t revision) noexcept;
 bool RequestWhiteboardWindowView(bool minimized) noexcept;
 void RequestWhiteboardFromShortcut() noexcept;
-void NotifyWhiteboardWindowMinimizedChanged() noexcept;
 void NotifyWhiteboardWindowViewRequested(bool minimized) noexcept;
 void NotifyWhiteboardWindowCloseRequested() noexcept;
 bool PptScenePreparationAllowed() noexcept;
@@ -185,6 +221,7 @@ Inkeys::Business::PenWidth::Selection GetPenWidthSelection(const StateModeClass&
 Inkeys::Business::PenWidth::Family GetPenWidthFamily(const StateModeClass& snapshot) noexcept;
 Inkeys::Business::PenWidth::Metrics GetPenWidthMetrics(const StateModeClass& snapshot) noexcept;
 Inkeys::Business::PenWidth::Context GetPenWidthContext();
+Inkeys::Business::PenWidth::Context ReadPenWidthContext();
 bool ApplyPenWidthContext(Inkeys::Business::PenWidth::Context context);
 bool SetPenWidthPresetIfRevision(int index, std::uint64_t expectedRevision, bool setMemory = true);
 void RestorePenWidthSelections(Inkeys::Business::PenWidth::Selection brush,
@@ -224,16 +261,45 @@ bool ChangeStateModeToSelectionIfRevision(std::uint64_t expectedRevision,
 bool ChangeStateModeForShortcutIfRevision(bool restoreAnnotation,
 	std::uint64_t expectedRevision, std::uint64_t freezeRevision);
 bool ToggleFreezeForShortcutIfRevision(std::uint64_t expectedRevision);
+// 插件策略开关“进入批注”（annotation.enter）：被禁用期间，从当前工具切到 target 是否会被拒绝。
+// 规则：顶层工具只能保持不变或退到选择、穿透，不能变成另一个批注工具；不作用于白板。
+// 没有插件禁用时只有一次原子读。真正的拦截在各写入点的状态锁内，这里供提前跳过（快捷键、PPT 接管）。
+bool IsAnnotationEntryDenied(StateModeSelectEnum target);
 bool ChangeStateModeToPen();
+// 仅在“选择 / 穿透”时切到画笔（判断与切换在同一把锁内，不覆盖用户刚选的工具）；返回是否切换。
+bool ChangeStateModeToPenIfIdle();
 enum class PenToolSelectionEnum : std::uint8_t { SoftPen, HardPen, Highlighter, Laser };
 bool PenToolSelectionWouldChange(PenToolSelectionEnum tool);
 bool ChangeStateModeToPenTool(PenToolSelectionEnum tool);
 enum class PptAnnotationTool : int { Pen = 1, Laser = 2, Highlighter = 3 };
 bool ChangeStateModeToPptAnnotation(PptAnnotationTool tool, std::uint64_t expectedRevision);
 bool ChangeStateModeToShape();
+bool RestoreToolAfterShapeEditing(std::uint8_t workspace, std::uint64_t entryEpoch);
 bool SetShapeModeSelect(ShapeModeSelectEnum shape);
 bool SetShapeModeSelectIfRevision(ShapeModeSelectEnum shape,
 	std::uint64_t expectedRevision);
+draw3::shapes::ToolSpec GetShapeToolSpec(const StateModeClass& snapshot) noexcept;
+draw3::shapes::ShapeStyle GetShapeStyle(const StateModeClass& snapshot) noexcept;
+draw3::shapes::Auxiliary GetShapeAuxiliary(const StateModeClass& snapshot) noexcept;
+bool SetShapeAuxiliaryIfRevision(draw3::shapes::Auxiliary bit, bool enabled, std::uint64_t expectedRevision);
+draw3::shapes::FillMode GetShapeFillMode(const StateModeClass& snapshot) noexcept;
+bool IsOpenShapeTool(const StateModeClass& snapshot) noexcept;
+bool SetShapeToolPresetIfRevision(draw3::shapes::PresetKind preset, std::uint64_t expectedRevision);
+// 直线/箭头恒为固定工具；其它图形由几何面板长按固定当前选择。
+inline bool IsAlwaysPinnedShapePreset(draw3::shapes::PresetKind preset) noexcept
+{
+	return preset == draw3::shapes::PresetKind::Line || preset == draw3::shapes::PresetKind::Arrow;
+}
+bool IsShapeToolPinned(const StateModeClass& snapshot) noexcept;
+// 长按：选中该图形并固定；对已手动固定的同一图形再次长按取消固定，直线/箭头保持固定。
+bool ToggleShapeToolPinIfRevision(draw3::shapes::PresetKind preset, std::uint64_t expectedRevision);
+bool SetShapeFillModeIfRevision(draw3::shapes::FillMode mode, std::uint64_t expectedRevision);
+bool SetShapeLinePatternIfRevision(draw3::shapes::LinePattern pattern, std::uint64_t expectedRevision);
+bool SetShapeCircleModeIfRevision(draw3::shapes::CreationMode mode, std::uint64_t expectedRevision);
+bool SetShapeRightSolidIfRevision(bool right, std::uint64_t expectedRevision);
+bool SetShapePlanarConstraintIfRevision(draw3::shapes::PlanarConstraint constraint, std::uint64_t expectedRevision);
+bool SetShapePolygonSidesIfRevision(std::uint32_t sides, std::uint64_t expectedRevision);
+int RunShapeToolStateProductionTest() noexcept;
 bool ChangeStateModeToEraser();
 bool ChangeStateModeToTouchTest();
 // 将当前工具与显式选择模式发布到 Draw3 bridge。
@@ -243,7 +309,7 @@ Inkeys::Drawing::Draw3::SpeedEraser::InputSettings EraserPreferencesSnapshot();
 void SetGlobalEraserPreference(int baseDiameterDip = -1, int sensitivity = -1, int automatic = -1);
 void SetEraserCursorPreference(int shape = -1, int pattern = -1, int theme = -1);
 Inkeys::Drawing::Draw3::PalmEraser::Settings PalmEraserPreferencesSnapshot();
-bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options);
+bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options, bool save = true);
 bool AutomaticPenResponseAvailable() noexcept;
 int EraserWidthPreference(int entry);
 int EraserPenResponsePreference(int entry);
@@ -269,6 +335,7 @@ bool WhiteboardTransactionActive() noexcept;
 bool WhiteboardSwitching() noexcept;
 // 0 表示白板事务期间不可准入；非零身份仅随白板意图切换，普通翻页不退休它。
 std::uint64_t PptInputWorkspaceEpoch() noexcept;
+std::uint64_t PptNavigationWorkspaceEpoch() noexcept;
 // 仅场景事实允许在 Exiting 提前恢复；业务输入仍等待完整离场。
 std::uint64_t PptSceneWorkspaceEpoch() noexcept;
 void RequestWhiteboardPreviousPage() noexcept;

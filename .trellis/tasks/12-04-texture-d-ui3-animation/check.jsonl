@@ -1,0 +1,9 @@
+{"file": ".trellis/tasks/12-04-step3-layer-texture-size/research/findings.md", "reason": "父任务调查结论（§13）"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 约定"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "渲染与 UI 约定"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 层与动画"}
+{"file": ".trellis/spec/native-desktop/setting-motion.md", "reason": "动效设置"}
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "组件页预览"}
+{"file": ".trellis/tasks/12-04-step3-layer-texture-size/handoff.md", "reason": "交接：裁定摘要、顺序、待确认事项与踩坑"}
+{"file": ".trellis/tasks/12-04-step3-layer-texture-size/research/tooling.md", "reason": "构建、自检、快照与 Codex 命令"}
+{"file": ".trellis/tasks/12-04-step3-layer-texture-size/research/review-plan-codex.md", "reason": "Codex 规划审核原文（阻塞项与采纳见 findings §14）"}

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/ppt-interop/com-contract.md", "reason": "核对锁顺序、temporary 释放、接口追加与 TLB 同步"}
+{"file": ".trellis/spec/ppt-interop/native-session-ui3.md", "reason": "核对长按身份、页码/墨迹门禁与业务队列语义"}

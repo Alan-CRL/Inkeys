@@ -42,7 +42,9 @@ std::optional<RawCaptureReport> TakeRawCapture() noexcept;
 - 默认健康汇总关闭。异常或恢复聚合最多每秒尝试输出一次；sink 返回 false、拒绝入队或抛异常也消耗本次限频额度，并保留未被接收的聚合。
 - 异常后进入 idle 时只为待输出诊断设置到期等待；到期可以发日志，不得制造任何客户端渲染请求。没有待输出诊断时沿用原来的无限 idle 等待。
 - 不为诊断增加退出等待；Stop 仅尝试已到期的记录。因此立刻终止进程时，仍处冷却时间内的尾部记录不保证落盘。
-- sink 在调度器内部锁外执行。产品日志桥复用现有 file sink/thread pool，诊断专用 async logger 使用 `discard_new` 避免阻塞渲染；不改变普通 IDTLogger 的溢出策略或共享格式，不新增日志线程。
+- sink 在调度器内部锁外执行。产品日志桥（`IdtMain.cpp`）把聚合行交给统一日志服务的非阻塞入口 `Inkeys::Log::TryWrite`：拿不到锁或缓冲不足即丢弃并计数，不阻塞渲染；不新增日志线程，不改变统一日志的行格式与溢出策略（见 [errors-logging-and-resources.md](errors-logging-and-resources.md)）。
+- 调试框只有一份描边：Bar、PageControl、Draw3 层块都用 `UI3::StrokeDebugFrames`（红/绿框标本帧损伤，蓝框 `ResolveDebugBoundaryRect` 沿表面边界内缩半像素）。帧画刷缓存按颜色取用时会改写同一支画刷（Bar `GetFrameSolidColorBrush`），必须取一支、画一支，不能先取齐两支再画。帧损伤兜底统一用 `UI3::ResolveFrameDamage`（桌面主栏、PPT 翻页），保活与红框重涂仍由调用方判定。
+- 【2026-12-06，任务 12-06 A】调试覆盖层状态（开关观察、刷新待定、末帧锁存 `DebugFrameSleepLatch`、上一帧框/文字/窗口范围）收进 `UI3::SurfaceDebugOverlay`，由 `SurfaceFramePipeline` 的 `Classify`（开关切换刷新、末帧武装）、`ResolveDebugPresent`（新旧框、文字、开关刷新整窗、防御兜底并入提交范围）与 `Accept`（受理时记范围、关末帧）维护；保活资格、保活像素与绿框重涂判定在 `ResolvePresent`。桌面主栏已迁入；PPT 翻页在任务 12-06 D 迁入前仍持有自己的同名字段。
 - mask 的 hit/miss/create/failure 描述实际查询/创建边界；创建耗时只在 miss 时采样。`slices` 是实际 FillOpacityMask 提交次数（含 exact 烘焙和整图单次绘制），不是 Gaussian 创建数；空片/零透明度跳过不计。
 - exact fallback 原因只用于观察；拆分原因不能改变条件求值结果、缓存预算、失败 latch 或绘制质量。
 
@@ -127,7 +129,7 @@ failed = sample.presentFailed || result == FrameResult::DeviceLost;
 - SVG分段复用实际Parse/Raster/Upload/Draw钩子，calls表示真实执行次数；Draw仅为CPU提交，Raster包含lunasvg内部工作，UTF转换/换色等前置CPU工作不在四段内，不将四段之和称为完整SVG函数或全部WARP耗时。
 - 转场数值sidecar预先分配32768个固定帧槽，按Bar callback ordinal/frame_ticks/phase关联；Stop/join后写`*-svg.csv`，缺配、溢出或验真scope变化使fixture失败。RawCaptureReport原schema不变，metadata另记numericSvgTiming/svgStageCount/svgTimingDropped；新旧二进制证据分别保存。
 - RawCaptureReport仍用既有schema。原始结果在忽略目录 `TestResults/ui3-workspace-transition/`，每个版本另存目录、EXE哈希、执行环境/倍率/光效/实际cycles；采样之间不并行构建或运行其它重负载。
-- 当前fixture直接发布测试workspace，未覆盖真实Draw3/原生窗口协调、WhiteboardFreeze全屏背景或fresh容量；metadata必须明确这些边界，不能把场景直接切换称为完整业务请求到ACK的总延迟。首次新峰值扩容须另查实际尺寸序列，warm无resize不能外推cold。
+- 当前fixture直接发布测试workspace，未覆盖真实Draw3/原生窗口协调、WhiteboardFreeze全屏背景或fresh容量；metadata必须明确这些边界，不能把场景直接切换称为完整业务请求到ACK的总延迟。首次新峰值扩容须另查实际尺寸序列，warm无resize不能外推cold。（2026-12-03：UI3 `Client::WhiteboardFreeze` 及其全屏背景已在第 3 步 S4d 随 Freeze 窗口删除，白板背景改由 Draw3 绘制；本场景中的“WhiteboardFreeze／Freeze”指删除前的边界，仅作历史记录。）
 - 像素读回/文件写出仅在测试标志启用且指定帧发生，不进入默认产品帧；同一确定时间轨迹按实际source/viewport比较BGRA，不能只比较bitmap尺寸或裁剪中心。读回发生在ULW sink内、EndDraw之前，失败attempt的图片不能冒充成功帧。差异必须定位原因，不能以平均差很低自动宣称等价。
 
 ### 4. Validation & Error Matrix
@@ -255,3 +257,53 @@ Wrong：因有三点或零Recovery日志便断定没有Status，或因选了Anim
 Correct：记录真实Scene策略、原setter返回、同快照数字与前后数值；结合用户观察和实际帧边界判定，缺乏timeline/提交证据时明确unknown。
 
 当前角标显示合同已改为每面Page右上角一组3点/1branch，旧双箭头6点/2branch仅为历史样本；方向仍是业务事实，不作为两个视觉marker。content-policy的content_current_page/total_page取实际视觉override后数字，控制currentPage另有身份语义，不能互换。详见PPT规范“恢复进度页码角标与稳定数字”。
+
+## Scenario: Draw3 层调试框
+
+### Signatures
+
+UI3.DirtyRegion 导出 DebugTextureBoundaryColor。DrawTileDebugFrames 使用 ResolveDebugDamage、ResolveDebugFrameRect 和 ResolveDebugFrameColor，以物理像素绘制。
+
+### Contracts
+
+UI 调试显示开启时，红框表示本帧实际光栅化的块内容范围。只移动位置或只有相邻块重画时，清除旧框。休眠前的最终帧显示绿框。蓝线 RGB(0,120,255) 标出实际分配的纹理容量。块的可见内容小于容量时，两条边界可以相距多个像素。DComp 在块 surface 的图集偏移处绘制，手动后端在输出上覆盖相交块；布局命中仍使用编辑提供者已提交的几何。
+
+### Validation & Error Matrix
+
+| 状态 | 结果 |
+| --- | --- |
+| 一个活动提交结束 | 下一个层期限可提交一次最终帧 |
+| 最终帧被拒 | 已提交版本保留，最终帧仍待处理 |
+| 最终帧成功，内容静止 | 撤销该层期限；其他层可独立活动 |
+| 手动输出 | cleanCanvas 相同位置保持画布像素 |
+
+### Tests Required
+
+LayerFinalFrameRequiresAcceptance 覆盖几何、到期、拒收与恢复。`--draw3-layers-test` 在形状编辑和光标块上抽取红、绿、蓝像素，并读取手动合成的底图作对照。
+
+## Scenario: 绘制小对象创建计数（纹理尺寸 C，2026-12-05）
+
+- `InkRenderer::DrawObjects()` 返回单调累计的 `DrawObjectCounters{d2dTargetBitmaps, renderTargetViews}`，每次实际新建时加一（命中缓存不计）。
+- `[Draw3Diag][layers]` 行末输出 `d2dTargets=`、`rtvs=`，即上次报告以来的差值。基线在呈现器绑定渲染器时与诊断开启时重取；渲染器换绑导致计数回落时，基线归零。环境切换期间新旧会话共用同一渲染器，旧会话的末次报告可能计入候选会话首帧的创建，这只影响诊断口径。
+- 测试要求：`--draw3-layers-test` 断言对齐临时纹理预热后 RTV 保持同一对象；手动合成预热时新建位图数等于新建块纹理数（单位图），轮换备用纹理的连续重画中两项计数都不增长；原生光标块连续重画不新建 RTV；带 HWND 的 D2D 互操作（`--draw3-renderer-pixel-test`）断言 flip 交换链后备缓冲经 D2D 绘制后仍能 `Resize`；D2D 互操作自检断言后备缓冲位图同代次命中、`D2DERR_RECREATE_TARGET` 后恰好重建一次；状态指示器离屏自检（`--bar-eraser-offscreen-test`）断言布局不变的连续帧 `drawObjectsCreated_` 不增长，主按钮平移后沿用缓存的绘制与清空缓存重画逐像素一致。
+- DComp 路径每次更新仍新建 1 张位图（光标图集分支为 1 个 RTV），这是接口约定所致的预期结果，不算回归。
+
+## 白板控件帧节拍诊断
+
+### 范围与入口
+
+涉及白板控件的 Draw3 期限、候选或呈现统计时适用。Draw3 启动时读取 `INKEYS_WHITEBOARD_PACING=1`。统计由绘制线程持有，使用 QPC 毫秒和固定大小的数值采样，`ReportWhiteboardPacing(double nowMs, bool flush)` 约每秒汇总 `[WhiteboardPacing]`，退出或重建时可刷新。诊断关闭时跳过新增计时和日志。
+
+### 字段与边界
+
+- `manualSubmits` 统计手动合成实际提交成功的次数（含纯画布）。按本次提交的上层变化分类，`manualCursorOnly` 仅光标层变化，`manualWithControls` 含控件层变化，均可与画布同帧。顺延层不计入变化，纯光标窗口也输出汇总。
+- `totalManualDamagePx` / `maxManualDamagePx` 是输出损伤的累计面积和单次最大面积（像素），按裁剪、合并、补入重试与当前 flip 缓冲欠更新区域后的矩形求和。
+- `totalManualComposeMs` / `maxManualComposeMs` 是从底图恢复到相交块混合结束的 CPU 侧累计及单次最大耗时。`totalManualPresentMs` / `maxManualPresentMs` 单独统计 `Present1`（同步 ULW 为 `UpdateLayeredWindowIndirect`）调用的累计及单次提交最大耗时，单位均为毫秒。两项只统计成功提交，均不代表屏幕显示延迟。该开关只在白板目标上启用，白板不走 ULW；ULW 异步读回批次在帧外完成，不保证计入，也可能与本帧采样错配，不能用于 ULW 的定量对照。
+- `deadlineWakeSamples` 和 `maxDeadlineLateMs` 采集确实选中控件期限且自然超时的等待。输入提前唤醒、判断时已到期及其他期限唤醒不计入。零样本表示本窗口没有观测到符合条件的等待。
+- `inkBatchAdmissionMs` 是候选从到期到开始准备的历时。`inkBatchWorkMs` 是同一轮整批准备的耗时。`inkBatchPlanMs`、`inkBatchRasterMs` 与 `inkBatchMaxTileRasterMs` 是实际工作中的细项，块光栅为 CPU 侧历时并包含 surface 或纹理准备。`inkBatchSubmitMs` 是就绪到受理的历时。
+- `inkUiGapSamples` 只取同一次接触内相邻、确有画面变化的 UI 受理，覆盖独立提交与随画布合成提交。对应的最长间隔和阶段记录通过 `worstInkUiRevision` 关联。空批次跳过，接触结束断开间隔链，报告窗口切换保留同一次接触的前次受理。
+- `canvasGapP95Ms`、`canvasGapP99Ms` 取同一次接触内的成功画布提交。`firstCanvasLag*` 从 Draw3 识别接触开始计时。分位数按每个报告窗口的 1 ms 固定桶估算，超过 128 ms 的尾桶使用实测最大值作上界。应用受理与屏幕显示是不同测量点。
+
+### 验证与判读
+
+无窗口 `--composition-clock-only` 覆盖整批准备计时、空批次排除、接触边界、最慢接触内候选和有限分位桶。开启诊断时按同一输入对照画布与 UI；读取同一修订的阶段数据。候选失败或取消走原回收路径，阶段累计可进入当前窗口，失败或未受理的候选不进入可见 UI 间隔。接触内性能验收使用 `inkUiGap*` 与样本数，`maxUiGapMs` 仅作辅助排查，跨窗口相邻受理可能横跨空闲。准备耗时可结合 `inkBatchMaxTileRasterMs` 判断单块成本。

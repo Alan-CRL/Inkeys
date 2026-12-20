@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "核对背景同帧与平移合同"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "核对白板任务栏、最小化、关闭与设置 owner"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "Win7 SP1 + PU 兼容（HWND 交换链、Present1）"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "验证与门禁口径"}

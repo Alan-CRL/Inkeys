@@ -343,6 +343,7 @@ namespace Inkeys::Drawing::Draw3
 		HRESULT penFactoryResult = E_PENDING;
 		uint64_t lastDiagnosticGeneration = 0;
 		bool continuousFeedbackStarted = false;
+		bool continuousStopFailed = false; // 连续波形的停止命令失败过：解绑时仍需再试一次 Stop
 		bool inputHapticsSupported = false;
 		bool pointerIntensitySupported = false;
 		bool pointerPlayCountSupported = false;
@@ -399,7 +400,7 @@ namespace Inkeys::Drawing::Draw3
 			if (!IsAvailable())
 				LogUnavailableOnce("no supported pen haptics API was found");
 			else if (HapticDiagnostics::Enabled())
-				DiagnosticOutput::Line() << "[PenHaptics] event=backend pen_device_api=" <<
+				DiagnosticOutput::Line(HapticDiagnostics::BackendTarget) << "[PenHaptics] event=backend pen_device_api=" <<
 					(penDeviceStatics ? "true" : "false") <<
 					" input_manager_api=" <<
 					(inputHapticsSupported ? "true" : "false") << std::endl;
@@ -425,6 +426,7 @@ namespace Inkeys::Drawing::Draw3
 			pointerPlayCountSupported = false;
 			pointerDurationSupported = false;
 			lastContinuousTickMs = 0;
+			continuousStopFailed = false;
 		}
 
 		bool IsAvailable() const noexcept
@@ -485,13 +487,16 @@ namespace Inkeys::Drawing::Draw3
 			CachePointerController(controller.Get());
 			attachedPointerId = pointerId;
 			if (HapticDiagnostics::Enabled())
-				DiagnosticOutput::Line() << "[PenHaptics] event=backend attached pointer_id=" << pointerId << std::endl;
+				DiagnosticOutput::Line(HapticDiagnostics::BackendTarget) << "[PenHaptics] event=backend attached pointer_id=" << pointerId << std::endl;
 			return pointerController != nullptr;
 		}
 
 		void DetachPointer() noexcept
 		{
-			StopFeedback();
+			// 离散交互波形（Click 等）播完自行结束、无需配对 Stop，而 Stop 会截断仍在播放的波形（微软 Pen haptics 文档）。
+			// 解绑只在配置过连续波形（悬停预设 / 书写）或其停止失败过时停止，否则只释放引用，避免截断刚发出的 Click。
+			if (continuousFeedbackStarted || continuousStopFailed) StopFeedback();
+			continuousStopFailed = false; // 旧 controller 随后释放，无法再重试
 			pointerController.Reset();
 			pointerFeedback = {};
 			attachedPointerId = lastAttachAttemptPointerId = 0;
@@ -507,7 +512,7 @@ namespace Inkeys::Drawing::Draw3
 			const bool pointerSent = SendPointerDiscrete(waveform, fallback, intensity);
 			const bool sent = pointerSent || SendInputManagerDiscrete(waveform, fallback, intensity);
 			if (HapticDiagnostics::Enabled())
-				DiagnosticOutput::Line() << "[PenHaptics] event=backend discrete waveform=0x" << std::hex << waveform
+				DiagnosticOutput::Line(HapticDiagnostics::BackendTarget) << "[PenHaptics] event=backend discrete waveform=0x" << std::hex << waveform
 					<< " fallback=0x" << fallback << std::dec
 					<< " sent=" << (sent ? "true" : "false")
 					<< " pointer_controller=" << (pointerController ? "true" : "false")
@@ -548,18 +553,21 @@ namespace Inkeys::Drawing::Draw3
 			{
 				hasPointerContinuousDebugState = false;
 				if (lastContinuousTickMs != 0)
-					DiagnosticOutput::Line() << "[PenHaptics] event=backend stop continuous elapsed_ms="
+					DiagnosticOutput::Line(HapticDiagnostics::BackendTarget) << "[PenHaptics] event=backend stop continuous elapsed_ms="
 						<< NowMilliseconds() - lastContinuousTickMs << std::endl;
 			}
 			lastContinuousTickMs = 0;
 			activeContinuousWaveform = 0;
 			activeContinuousFallback = 0;
+			const bool hadContinuous = continuousFeedbackStarted || continuousStopFailed;
 			continuousFeedbackStarted = false;
+			continuousStopFailed = false;
 			hasContinuousDebugState = false;
 			if (pointerController)
 			{
 				const HRESULT result = pointerController->StopFeedback();
 				HapticDiagnostics::Log("send", "kind=stop hr=0x%08x", static_cast<unsigned>(result));
+				continuousStopFailed = hadContinuous && FAILED(result);
 			}
 			if (inputHapticsManager)
 			{
@@ -578,7 +586,7 @@ namespace Inkeys::Drawing::Draw3
 				now - lastDebugLogMs < kHapticDebugLogIntervalMs)
 				return;
 			lastDebugLogMs = now;
-			DiagnosticOutput::Line line;
+			DiagnosticOutput::Line line(HapticDiagnostics::BackendTarget);
 			line << "[PenHaptics] event=backend " << reason << " waveform=0x" << std::hex
 				<< waveform << " fallback=0x" << fallback;
 			if (result != S_OK)
@@ -600,7 +608,7 @@ namespace Inkeys::Drawing::Draw3
 			lastContinuousWaveform = waveform;
 			lastContinuousFallback = fallback;
 			lastContinuousDebugLogMs = now;
-			DiagnosticOutput::Line line;
+			DiagnosticOutput::Line line(HapticDiagnostics::BackendTarget);
 			line << "[PenHaptics] event=backend continuous waveform=0x" << std::hex << waveform
 				<< " fallback=0x" << fallback << std::dec
 				<< " sent=" << (sent ? "true" : "false")
@@ -652,7 +660,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			if (unavailableLogged || !HapticDiagnostics::Enabled()) return;
 			unavailableLogged = true;
-			DiagnosticOutput::Line() << "[PenHaptics] event=backend unavailable: " << reason << std::endl;
+			DiagnosticOutput::Line(HapticDiagnostics::BackendTarget) << "[PenHaptics] event=backend unavailable: " << reason << std::endl;
 		}
 
 		void CachePointerController(ISimpleHapticsController* controller) noexcept
@@ -696,7 +704,7 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const auto feedbackCount = std::count_if(pointerFeedback.begin(), pointerFeedback.end(),
 					[](const FeedbackEntry& entry) { return entry.feedback != nullptr; });
-				DiagnosticOutput::Line line;
+				DiagnosticOutput::Line line(HapticDiagnostics::BackendTarget);
 				line << "[PenHaptics] event=backend pointer controller feedback_count="
 					<< feedbackCount
 					<< " intensity=" << (pointerIntensitySupported ? "true" : "false")
@@ -705,7 +713,20 @@ namespace Inkeys::Drawing::Draw3
 					<< " waveforms=";
 				for (const FeedbackEntry& entry : pointerFeedback)
 					if (entry.feedback) line << "0x" << std::hex << entry.waveform << " ";
-				line << std::dec << std::endl;
+				// 设备声明的波形时长（ms，连续波形为 0），用于判断 Click 是否可能被后续 Stop 截断；仅诊断开启时查询。
+				line << std::dec << " durations_ms=";
+				for (const FeedbackEntry& entry : pointerFeedback)
+				{
+					if (!entry.feedback) continue;
+					TimeSpanAbi duration{};
+					line << "0x" << std::hex << entry.waveform << std::dec << ":";
+					if (SUCCEEDED(entry.feedback->get_Duration(&duration)))
+						line << static_cast<double>(duration.Duration) / 10000.0;
+					else
+						line << "?";
+					line << " ";
+				}
+				line << std::endl;
 			}
 		}
 

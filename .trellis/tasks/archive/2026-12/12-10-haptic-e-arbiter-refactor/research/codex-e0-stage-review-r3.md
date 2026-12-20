@@ -1,0 +1,3 @@
+1. **Settle 和 M18 已关闭。** Settle 确认绘制线程停在循环顶部或已退出才返回成功。S32 的 M18 成功结果由紧随的 `B20 Stop` 确认，未配对会使场景失败。**G0 仍未关闭。** 现有 JSON 会拒绝在无花括号的 `if` 与 `StopFeedback()` 之间插入 `ClickPass`。我在内存中用 `--freeze` 重新生成清单后，同一变异通过了 `check()`。 [变异位置](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33878) · [freeze](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/scripts/g0_check.py:191)
+2. **覆盖处理可接受。** X5、N5 调试探针、X9、S34c 的回执已补齐。N5 的加载拒绝和 `skip recovery` 可接受静态审查。S33 已覆盖强制 seal、重建请求和持续挂起，目标替换后的恢复须在 E2a 开工前补录。
+3. **否。** E1 前只剩 G0：锁定已审核的清单，使候选改动无法通过重新生成清单获得放行，并复验上述变异会被拒绝。

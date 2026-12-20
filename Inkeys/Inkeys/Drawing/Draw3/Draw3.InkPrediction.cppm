@@ -16,11 +16,14 @@
 #include <DirectXMath.h>
 #include <ink_stroke_modeler/stroke_modeler.h>
 
+#include "Draw3.HighlighterNib.h"
 #include "Draw3.SpeedEraser.h"
+#include "../../../../inkStrokeModelerTest/draw3/shape_core.h"
 
 export module Inkeys.Drawing.Draw3.ink_prediction;
 
 import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Drawing.Draw3.dirty_region;
 import Inkeys.Drawing.Draw3.ink_document;
 import Inkeys.Drawing.Draw3.renderer;
 
@@ -84,7 +87,7 @@ export namespace Inkeys::Drawing::Draw3
 	inline constexpr uint32_t kInterruptedStrokeReconnectSimulationMaximumIntervalMs = 520;
 	inline constexpr uint32_t kInterruptedStrokeReconnectSimulationMinimumDropMs = 20;
 	inline constexpr uint32_t kInterruptedStrokeReconnectSimulationMaximumDropMs = 70;
-	inline constexpr float kHighlighterNibAspectRatio = 8.0f;
+	using HighlighterNib::kHighlighterNibAspectRatio;
 	inline constexpr double kInterruptedStrokeReconnectWindowSeconds = 0.080;
 	inline constexpr float kInterruptedStrokeReconnectDirectionLookbackPx = 12.0f;
 	inline constexpr float kInterruptedStrokeReconnectMinimumDirectionPx = 4.0f;
@@ -113,7 +116,8 @@ export namespace Inkeys::Drawing::Draw3
 		Inactive,
 		Active,
 		Hold,
-		Fade
+		Fade,
+		Dissolve
 	};
 
 	// 保存整组激光轨迹的 contact 计数和最后一次全部抬笔时刻。
@@ -122,8 +126,29 @@ export namespace Inkeys::Drawing::Draw3
 		LaserTrailPhase phase = LaserTrailPhase::Inactive;
 		uint32_t activeContactCount = 0;
 		int64_t lastAllUpQpc = 0;
+		int64_t latestTerminalQpc = 0;
+		int64_t metricLastAllUpQpc = 0; // 沿用按消费顺序结束整批的真实终态。
 		double minimumHoldDurationSeconds = 0.0;
+		int64_t dissolveStartQpc = 0;
+		int64_t fallbackFadeStartQpc = 0;
+		float fallbackFadeOpacity = 1.0f;
 	};
+
+	constexpr bool LaserTrailVisible(LaserTrailPhase phase, bool hasActiveParticles) noexcept
+	{
+		return phase != LaserTrailPhase::Inactive || hasActiveParticles;
+	}
+
+	// 激光主体还在（书写、留存、渐隐）时主栏保持完整；只剩随风飘散的粒子时主栏可以先收起，窗口等粒子飘完再隐藏。
+	constexpr bool LaserTrailHoldsBar(LaserTrailPhase phase) noexcept
+	{
+		return phase != LaserTrailPhase::Inactive && phase != LaserTrailPhase::Dissolve;
+	}
+
+	constexpr bool KeepLaserResources(bool laserSelected, bool laserVisible) noexcept
+	{
+		return laserSelected || laserVisible;
+	}
 
 	// 同一帧可多次求值；只在帧首到最终生命周期结果的边沿退休瞬态资源。
 	constexpr bool LaserTrailExpiredThisFrame(
@@ -188,7 +213,7 @@ export namespace Inkeys::Drawing::Draw3
 	// 新 contact 在完全消失前会恢复整组满亮并重新进入 Active。
 	void BeginLaserContact(LaserTrailLifecycle& lifecycle) noexcept;
 	// 只有最后一根 Laser 抬起时才开始 Hold 计时。
-	void EndLaserContact(LaserTrailLifecycle& lifecycle, int64_t upQpc) noexcept;
+	void EndLaserContact(LaserTrailLifecycle& lifecycle, int64_t upQpc, bool syntheticTerminal = false) noexcept;
 	// 当前批次实际发射粒子后，主体 Hold 不得早于粒子寿命结束。
 	void RequireLaserMinimumHold(
 		LaserTrailLifecycle& lifecycle, double minimumSeconds) noexcept;
@@ -196,7 +221,15 @@ export namespace Inkeys::Drawing::Draw3
 		const LaserTrailLifecycle& lifecycle, double configuredSeconds) noexcept;
 	// 根据当前设置即时重算 Hold/Fade，并返回平滑后的整组 opacity。
 	float EvaluateLaserTrailOpacity(LaserTrailLifecycle& lifecycle,
-		int64_t nowQpc, int64_t qpcFrequency, double holdDurationSeconds) noexcept;
+		int64_t nowQpc, int64_t qpcFrequency, double holdDurationSeconds,
+		bool dissolveEnabled = false, bool deferDissolve = false) noexcept;
+	void StartLaserDissolveFallback(LaserTrailLifecycle& lifecycle, int64_t nowQpc, float opacity) noexcept;
+	float LaserDissolveProgress(int64_t startQpc, int64_t nowQpc, int64_t qpcFrequency) noexcept;
+	float LaserDissolveGatherProgress(int64_t startQpc, int64_t nowQpc, int64_t qpcFrequency) noexcept;
+	constexpr LaserTrailPhase LaserDissolvePhaseAt(float progress) noexcept
+	{
+		return progress < 1.0f ? LaserTrailPhase::Dissolve : LaserTrailPhase::Inactive;
+	}
 	// 最后一个 contact 结束且仍有未烘干层时，才允许进入批次烘干。
 	bool ShouldBakeLaserBatch(
 		const LaserTrailLifecycle& lifecycle, size_t pendingLayerCount) noexcept;
@@ -232,7 +265,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool drawingCursorDuringContactEnabled = false; // 默认落笔时隐藏应用光标；外部可显式开启。
 		bool translucentInkCursorEnabled = false; // 默认使用不透明 Ink 光标；开启后恢复半透明外观。
 		bool mouseUsesSystemCursor = true; // 普通绘制工具默认使用系统箭头；Eraser/Laser 始终保留专用光标。
-		bool laserParticlesEnabled = false; // 保留配置兼容字段；当前产品在 Controller 强制关闭粒子。
+		uint32_t laserParticleOptions = LaserParticleOptions::Defaults;
 		bool laserMultiTouchDrawingEnabled = false; // 默认只接受第一根 Touch，外部可显式启用激光笔多指绘图。
 		LaserParticleConfig laserParticleConfig = {};
 		double laserHoldDurationSeconds = 1.0; // 最后一根激光笔抬起后的满亮留存时间。
@@ -348,9 +381,6 @@ export namespace Inkeys::Drawing::Draw3
 		const ink::stroke_model::KalmanPredictorParams& kalmanPredictorParams,
 		InkPredictionMode mode = kActivePredictionMode);
 	// 为普通笔 contact 按设备设置解析本笔固定的宽度来源。
-	// HardwarePressure 普通笔禁用 L0 实时笔锋；其余宽度模式沿用配置时长。
-	double ResolveLiveTipTaperDurationSeconds(StrokeWidthMode widthMode,
-		double configuredLiveTipDurationSeconds) noexcept;
 	StrokeWidthMode ResolveStrokeWidthMode(InputDeviceType deviceType,
 		InputWidthModeSettings settings, float downPressure) noexcept;
 	// 判断倒转 Pen 是否请求把当前可绘制工具覆盖为橡皮。
@@ -438,6 +468,21 @@ export namespace Inkeys::Drawing::Draw3
 		bool geometryChanged = false;
 	};
 
+	// 普通笔抬笔时的收尾方式（C2.4）。抬笔不向 modeler 发 Up：惯性收尾会把笔尖甩到弯道外侧。
+	enum class PenTerminalDecision : uint8_t
+	{
+		None,      // 尚未处理抬笔
+		Continued, // 补上“模型笔尖到抬笔点”的追赶段（有预测用预测，否则用追赶曲线）
+		Settled    // 抬笔前已停在抬笔点：原地收敛后钉到真实抬笔点
+	};
+
+	struct PenTerminalResult
+	{
+		PenTerminalDecision decision = PenTerminalDecision::None;
+		size_t acceptedResultCount = 0;
+		bool endpointPinned = false;
+	};
+
 	// 标记当前几何切片是否包含整笔的真实起点或可见终点。
 	// 保存一个 contact 的模型结果、预测结果和三层提交状态。
 	struct TailRawSample
@@ -448,6 +493,55 @@ export namespace Inkeys::Drawing::Draw3
 	};
 
 	// 仅显式诊断启用时由消费者写入；固定数值状态不延长 contact 生命周期。
+	// 直线识别用的运动采集。建模流记录真正交给 Modeler 的那次更新产生的输出；物理事件流记录每帧消费到的真实快照。
+	// 抬笔补帧（Save/Restore 之间）与预测结果不采集；合成的终态快照只做标记，不当作真实抬起。
+	enum class MotionCapturePhase : uint8_t
+	{
+		Down = 0,
+		Move,
+		// 抬起（普通笔发 Move）或终点门禁下的更新。
+		Terminal,
+		// 断触续接：这次更新的输出含 Modeler 对空档的插值，不是人手运动。
+		ReconnectBridge,
+		// 停笔推进：以停住的位置重复喂入，模型在收敛。
+		Settle
+	};
+
+	struct MotionCaptureSample
+	{
+		float x = 0.0f, y = 0.0f;
+		float velocityX = 0.0f, velocityY = 0.0f;
+		float accelerationX = 0.0f, accelerationY = 0.0f;
+		// 模型时间（秒）与生成时的 modelTimeOffset；段内真实相对时间 = modelTime + timeOffset。
+		double modelTime = 0.0;
+		float timeOffset = 0.0f;
+		MotionCapturePhase phase = MotionCapturePhase::Move;
+		// 物理接触段：断触续接后加一，禁止跨段积分或差分。
+		uint8_t segment = 0;
+	};
+
+	enum class InputCapturePhase : uint8_t
+	{
+		Down = 0,
+		Move,
+		Up,
+		Cancelled,
+		// 断触续接后新接触的落下。
+		Reconnect
+	};
+
+	struct InputCaptureSample
+	{
+		float x = 0.0f, y = 0.0f; // 客户区 px
+		int64_t qpc = 0;
+		InputCapturePhase phase = InputCapturePhase::Move;
+		// 切工具等合成的终态：只闭合模型，不是真实抬起。
+		bool synthetic = false;
+		uint8_t segment = 0;
+	};
+
+	inline constexpr size_t kMotionCaptureLimit = 16384;
+
 	struct TailInputDiagnostic
 	{
 		bool enabled = false;
@@ -479,12 +573,29 @@ export namespace Inkeys::Drawing::Draw3
 		bool upFallback = false, upEndpointPinned = false;
 	};
 
+	// 空帧追赶只影响 L0，下一份真实输入决定丢弃还是接纳这段尾迹。
+	struct PenSettlingPreview
+	{
+		bool active = false;
+		bool settled = false;
+		bool motionTruncated = false;
+		double modelTime = 0.0;
+		double frameIntervalSeconds = 0.0;
+		StrokeWidthEstimator width;
+		ink::stroke_model::Result latest = {};
+		std::vector<InkPoint> points;
+		std::vector<ink::stroke_model::Result> motion;
+		std::vector<InkPoint> visibleTail;
+		// 同位变压等真实样本也要进入试算，撤回时按原输入时间重放。
+		std::vector<ink::stroke_model::Input> stylusInputs;
+	};
+
 	struct ActiveStroke
 	{
 		ink::stroke_model::StrokeModeler modeler;
-		// 落笔时锁存；设置切换与断触续接均不能改写本笔的预测和完成态修正。
+		// 落笔时锁存；设置切换与断触续接均不能改写本笔的预测方式。
 		InkPredictionMode predictionMode = kActivePredictionMode;
-		bool penTailCorrectionEnabled = true;
+		bool liveTaperEnabled = true; // 落笔时按设备锁存，实时显示和最终保存共用。
 		EraserShape eraserShape = EraserShape::Circle;
 		TailInputDiagnostic tailInputDiagnostic;
 		std::vector<ink::stroke_model::Result> modeledResults;
@@ -507,6 +618,16 @@ export namespace Inkeys::Drawing::Draw3
 		HighlighterGeometry committedHighlighterGeometry;
 		size_t convertedResultCount = 0;
 		size_t committedIndex = 0;
+		// L1 前缀指纹（阶段 B 路径 A）：记录实际画进 L1 的点。抬笔时定稿点列的前缀与它逐点相同，
+		// 才能直接沿用 L1 里的前缀像素；不能拿定稿结果与抬笔时的 realPoints 比（末点可能被回改、整笔可能被替换）。
+		uint64_t l1PrefixHash = 0;        // 已画进 L1 的点（x、y、r 位模式）的累计哈希
+		size_t l1PrefixPointCount = 0;    // 计入哈希的点数；与 committedIndex + 1 不符即视为不匹配
+		InkPoint l1PrefixLast = {};       // 最后一个计入的点：下一批追加必须从它接续
+		bool l1PrefixExact = false;       // 一点圆橡皮是待替换的例外，其余前缀须与线段栅格一致。
+		uint64_t l1PrefixEpoch = 0;       // 起笔（或整段重画）时的 L1 内容世代；之后世代变化说明 L1 被清过或被别的内容写过
+		DirtyRegion l1WriteRegion;
+		bool l1WriteRegionKnown = true;
+		bool l1PrefixSharedStart = false;
 		RECT lastL0Rect = { 0, 0, 0, 0 };
 		RECT currentL0Rect = { 0, 0, 0, 0 };
 		StrokeWidthEstimator widthEstimator;
@@ -531,6 +652,16 @@ export namespace Inkeys::Drawing::Draw3
 		size_t terminalFirstPoint = 0;
 		DirectX::XMFLOAT2 terminalRawMove = {};
 		DirectX::XMFLOAT2 terminalRawUp = {};
+		// 抬笔续写结果先放在这里：断触等待期只作临时尾段显示，确认不被接续后才并入 realPoints。
+		std::vector<ink::stroke_model::Result> terminalContinuation;
+		PenTerminalDecision terminalDecision = PenTerminalDecision::None;
+		// 续写段并入后在 realPoints 中的起点；仅供调试反色和诊断记录使用。
+		std::optional<size_t> terminalContinuationFirstPoint;
+		// 续写诊断：估计速度（px/s）、转弯速率（rad/s）、喂入帧数、续写末点到真实抬笔点的距离。
+		float terminalContinuationSpeed = 0.0f;
+		float terminalContinuationTurnRate = 0.0f;
+		uint32_t terminalContinuationFrames = 0;
+		float terminalContinuationEndGap = 0.0f;
 		bool captureTerminalTrace = false;
 		size_t terminalModelCount = 0;
 		size_t terminalAcceptedCount = 0;
@@ -542,7 +673,34 @@ export namespace Inkeys::Drawing::Draw3
 		bool useDisplayTime = false;
 		ink::stroke_model::Result latestModeledResult = {};
 		EndpointAdmissionState endpointAdmission = {};
+		PenSettlingPreview settlingPreview;
 		bool hasLatestModeledResult = false;
+		// 本笔近期真实移动间隔（秒）：空帧超过其中位数的若干倍才算停笔，避免报点抖动误触发收敛。
+		std::array<double, 16> movementIntervals = {};
+		size_t movementIntervalCount = 0;
+		size_t movementIntervalNext = 0;
+		// 进入停笔收敛前最后一次 Tracking 预测的笔锋参考时间；收敛期预测只给位置，不能刷新笔锋年龄。
+		double settlingTaperReferenceTime = 0.0;
+		// 停笔片段诊断计数；片段结束时由控制器按 InputTrace 通道输出一行。
+		struct SettleEpisodeDiagnostic
+		{
+			bool active = false;
+			bool settled = false;
+			bool pinned = false;
+			bool restored = false;
+			double ageSeconds = 0.0;
+			double holdSeconds = 0.0;
+			size_t samples = 0;
+			float pinJumpPx = 0.0f;
+			uint32_t recoveryDropped = 0;
+			uint32_t frames = 0;
+		} settleEpisode;
+		// 直线识别的运动采集：落笔时按“直线拉直开启且是普通笔/硬笔”打开；关闭时两个向量保持为空。
+		bool motionCaptureEnabled = false;
+		bool motionCaptureTruncated = false;
+		uint8_t motionCaptureSegment = 0;
+		std::vector<MotionCaptureSample> motionCapture;
+		std::vector<InputCaptureSample> inputCapture;
 
 		ActiveStroke(float baseDiameter, float expectedSpeed,
 			StrokeWidthMode widthModeValue = StrokeWidthMode::SimulatedPressure,
@@ -552,6 +710,58 @@ export namespace Inkeys::Drawing::Draw3
 			StrokeWidthMode widthModeValue = StrokeWidthMode::SimulatedPressure,
 			bool highlighterValue = false);
 	};
+
+	// 落笔时打开运动采集并预留容量，避免短笔反复扩容；预留失败只是不预留。
+	inline void BeginMotionCapture(ActiveStroke& stroke, bool enabled) noexcept
+	{
+		stroke.motionCaptureEnabled = enabled;
+		stroke.motionCaptureTruncated = false;
+		stroke.motionCaptureSegment = 0;
+		stroke.motionCapture.clear();
+		stroke.inputCapture.clear();
+		if (!enabled) return;
+		try
+		{
+			stroke.motionCapture.reserve(512);
+			stroke.inputCapture.reserve(256);
+		}
+		catch (...) {}
+	}
+
+	// 一次成功的 Modeler 更新之后调用：outputs 是这次更新新产生的输出。超限或分配失败时停止追加并标记截断。
+	inline void CaptureModelOutputs(ActiveStroke& stroke,
+		std::span<const ink::stroke_model::Result> outputs, MotionCapturePhase phase) noexcept
+	{
+		if (!stroke.motionCaptureEnabled || stroke.motionCaptureTruncated) return;
+		try
+		{
+			for (const auto& result : outputs)
+			{
+				if (stroke.motionCapture.size() >= kMotionCaptureLimit)
+				{
+					stroke.motionCaptureTruncated = true;
+					return;
+				}
+				stroke.motionCapture.push_back({ result.position.x, result.position.y,
+					result.velocity.x, result.velocity.y, result.acceleration.x, result.acceleration.y,
+					result.time.Value(), static_cast<float>(stroke.modelTimeOffset), phase, stroke.motionCaptureSegment });
+			}
+		}
+		catch (...) { stroke.motionCaptureTruncated = true; }
+	}
+
+	inline void CaptureInputSample(ActiveStroke& stroke, float x, float y, int64_t qpc,
+		InputCapturePhase phase, bool synthetic) noexcept
+	{
+		if (!stroke.motionCaptureEnabled || stroke.motionCaptureTruncated) return;
+		if (stroke.inputCapture.size() >= kMotionCaptureLimit)
+		{
+			stroke.motionCaptureTruncated = true;
+			return;
+		}
+		try { stroke.inputCapture.push_back({ x, y, qpc, phase, synthetic, stroke.motionCaptureSegment }); }
+		catch (...) { stroke.motionCaptureTruncated = true; }
+	}
 
 	// 将中心线转换为固定竖直矩形沿路径扫掠的几何；单点生成一个点击矩形。
 	HighlighterGeometry BuildHighlighterGeometry(const std::vector<InkPoint>& points);
@@ -600,6 +810,7 @@ export namespace Inkeys::Drawing::Draw3
 	}
 
 	// 描述 Stored Stroke 栅格化目标；origin 是目标左上角对应的 Canvas 坐标。
+	// scale 为目标像素/画布像素（C2a 缩放就绪约束 4）：精绘恒为 1，低分辨率概览使用 1/8 等比例的近似路径。
 	struct StoredStrokeRasterTarget
 	{
 		const OperatorLayerResources* operatorLayer = nullptr;
@@ -607,6 +818,10 @@ export namespace Inkeys::Drawing::Draw3
 		float originY = 0.0f;
 		int width = 0;
 		int height = 0;
+		float scale = 1.0f;
+		// 只绑定 Add 目标（概览直接应用路径，C2a S9）：此时 operatorLayer 可以没有 Retain 目标，
+		// 由调用方设置的双源混合把每个图元的 Retain 乘到目标上；参数图形不支持此模式。
+		bool singleTarget = false;
 	};
 
 	struct StoredStrokeRasterResult
@@ -633,6 +848,15 @@ export namespace Inkeys::Drawing::Draw3
 		const StoredStrokeRasterTarget& target, std::vector<InkPoint>& pointScratch,
 		HighlighterGeometry& highlighterScratch);
 
+	// 编辑焦点层：把一项画进调用方操作层（L2 不含该项）。普通墨迹与图形都可；transientShape 非空时
+	// 以一次性候选图形代替其显示，不进入长期图形缓存。调用方负责先清空目标层。
+	StoredStrokeRasterResult DrawFocusLayerItem(const InkStroke& stroke,
+		const ::draw3::shapes::ShapeObject* transientShape, InkRenderer& renderer,
+		const StoredStrokeRasterTarget& target, std::vector<InkPoint>& pointScratch,
+		HighlighterGeometry& highlighterScratch);
+	// 落定：焦点层与单位 L0 按完成笔画首次提交的同一仿射算子解析到 L2。
+	bool ResolveFocusLayerToL2(InkRenderer& renderer, const OperatorLayerResources& focusLayer, RECT dirty);
+
 	// 将矩形并入已有脏区。
 	void UnionRectInPlace(RECT& target, const RECT& addition);
 	// 判断矩形是否为空。
@@ -643,6 +867,9 @@ export namespace Inkeys::Drawing::Draw3
 	RECT GetFullCanvasRect(int width, int height);
 	// 计算一段墨迹点覆盖的脏矩形。
 	RECT RectFromStrokePoints(std::span<const InkPoint> points, int width, int height,
+		StrokeShape shape = StrokeShape::RoundCapsule);
+	// 同 RectFromStrokePoints，但单点按 DrawStrokeOrDot 实际绘制的右伸短胶囊求包围盒。
+	RECT RectFromStrokeOrDotPoints(std::span<const InkPoint> points, int width, int height,
 		StrokeShape shape = StrokeShape::RoundCapsule);
 	RECT RectFromEraserPoints(std::span<const InkPoint> points, EraserShape shape, int width, int height);
 	int DrawEraserStrokeOrDot(InkRenderer& renderer, std::span<const InkPoint> points,
@@ -659,9 +886,22 @@ export namespace Inkeys::Drawing::Draw3
 	bool IsModeledTipSettled(
 		std::span<const ink::stroke_model::Result> modeledResults,
 		DirectX::XMFLOAT2 rawEndpoint, double frameIntervalSeconds) noexcept;
-	// 首个短暂空帧继续保留运动期 prediction，超过一个目标帧才进入停笔收敛。
+	// 空帧样本年龄不超过 max(目标帧, 保持门槛) 时仍是 Tracking 并保留运动期 prediction，超过才进入停笔收敛。
 	bool ShouldStartEndpointSettling(
-		double sampleAgeSeconds, double frameIntervalSeconds) noexcept;
+		double sampleAgeSeconds, double frameIntervalSeconds, double holdSeconds = 0.0) noexcept;
+	// 记录一次真实位置变化相对上次真实移动的间隔；停顿/冻结/断档（>=50ms）不入样本。
+	void RecordPenMovementInterval(ActiveStroke& stroke, double intervalSeconds) noexcept;
+	// 保持门槛 = clamp(2.5 × 近期移动间隔中位数, 目标帧, 40ms)；样本不足 4 个时取 min(2.5 × 目标帧, 40ms)。
+	double ResolveEndpointSettlingHoldSeconds(
+		const ActiveStroke& stroke, double frameIntervalSeconds) noexcept;
+	// 首次补送同点 Move 时保存模型。下一次移动或终态入模前决定是否撤回。
+	void BeginPenSettlingPreview(ActiveStroke& stroke, DirectX::XMFLOAT2 endpoint,
+		double lastModelTime, double frameIntervalSeconds);
+	bool UpdatePenSettlingStylus(ActiveStroke& stroke, ink::stroke_model::Input input);
+	bool ResolvePenSettlingPreview(ActiveStroke& stroke, DirectX::XMFLOAT2 position,
+		double realTime, bool terminal, double& lastModelTime);
+	// 收敛/恢复期过滤 prediction：收敛中按终点门禁只读副本截断，钉住后不预测，恢复中只留沿新方向前进的部分。
+	void FilterSettlingPredictedResults(ActiveStroke& stroke, DirectX::XMFLOAT2 rawEndpoint) noexcept;
 	// 保存最近一次成功 Update 的末端状态，scratch 清空后仍可判断内部收敛。
 	void CaptureLatestModeledResult(ActiveStroke& stroke,
 		std::span<const ink::stroke_model::Result> modeledResults) noexcept;
@@ -676,15 +916,30 @@ export namespace Inkeys::Drawing::Draw3
 		ActiveStroke& stroke,
 		std::span<const ink::stroke_model::Result> modeledResults,
 		float inputSpeed, double endpointTime, bool pinEndpointAtEnd = false);
+	// 抬笔点的 Move 已喂给 modeler，results 是它的输出。按抬笔时的运动状态决定收尾方式：
+	// 运动中抬笔把输出照常并入并生成续写缓冲；已停在抬笔点时沿用门禁。调用前后 modeler 状态相同。
+	PenTerminalResult AppendPenTerminalMovePoints(ActiveStroke& stroke,
+		std::span<const ink::stroke_model::Result> results, DirectX::XMFLOAT2 rawUp,
+		const ink::stroke_model::Input& upMoveInput, float inputSpeed,
+		double frameIntervalSeconds, float dpiScale);
+	// 笔画确定结束（不会再被接续）时把续写缓冲并入 realPoints；每次抬笔至多生效一次。
+	void CommitPenTerminalContinuation(ActiveStroke& stroke);
 	// 恢复正常 Tracking 后解除终点门禁，但保留 scratch 容量和最新内部状态。
 	void ClearEndpointAdmission(ActiveStroke& stroke) noexcept;
 	// 固定旧可见停点，过滤恢复运动中的残余回摆前缀，不补新的 raw 直线。
 	void AppendRecoveryModeledPoints(ActiveStroke& stroke,
 		std::span<const ink::stroke_model::Result> results,
 		DirectX::XMFLOAT2 rawEndpoint, float inputSpeed);
-	// 只压缩已收敛的静止段，保持送入模型的时间严格单调。
+	// 给低频远控留出跨多个报点的余量。只有届时模型也已停稳，才按长停衔接。
+	inline constexpr double kPenLongStopSeconds = 0.250;
+	// 画布长时间没有出帧时，单次 Update 仍须在当前采样预算内。试算不改正式时间轴。
+	inline double BoundPenModelTime(double requested, double previous, const StrokeTimingProfile& profile) noexcept
+	{
+		return (requested - previous) * profile.min_output_rate > profile.max_outputs_per_call
+			? previous + kPenLongStopSeconds : requested;
+	}
 	double ResolvePenModelInputTime(ActiveStroke& stroke, double realTime,
-		double lastModelTime, double frameIntervalSeconds) noexcept;
+		double lastModelTime, const StrokeTimingProfile& profile) noexcept;
 	// 模型与视觉均稳定后冻结停笔输入。
 	void UpdateIdleFreezeState(ActiveStroke& stroke, bool rawMoved,
 		bool modelSettled, double liveTipDurationSeconds);
@@ -708,9 +963,34 @@ export namespace Inkeys::Drawing::Draw3
 	LiveRasterSubmission CommitStablePrefixToL1(ActiveStroke& stroke, double liveTipDurationSeconds,
 		double predictionDurationSeconds, DirectX::XMFLOAT4 color, StrokeShape shape,
 		InkRenderer& renderer, int width, int height);
-	// 橡皮不保留 L0，直接把新增真实点（含单击圆点）提交到 L1。
-	LiveRasterSubmission CommitEraserRealPointsToL1(ActiveStroke& stroke, StrokeShape shape,
+	LiveRasterSubmission DrawProvisionalRoundEraserCircleToL1(ActiveStroke& stroke, const InkPoint& point,
 		InkRenderer& renderer, int width, int height);
+	// 橡皮不保留 L0，直接把新增真实点提交到 L1。只有调用方确认独占 L1 时才可替换暂存圆。
+	LiveRasterSubmission CommitEraserRealPointsToL1(ActiveStroke& stroke, StrokeShape shape,
+		InkRenderer& renderer, int width, int height, bool ownsStableLayer = false);
+	// 维护 L1 前缀指纹。batch 是本次画进 L1 的逻辑点列：restart 为真表示从笔画起点整段（重）画；
+	// 否则 batch[0] 必须是上一批的最后一点。exactGeometry 为假表示画出的不是这些点的线段。
+	// 世代、空层和来源状态在绑定 L1 之前取得；已知来源的共享前缀仍要在抬笔时验证区域。
+	void NoteL1PrefixDrawn(ActiveStroke& stroke, std::span<const InkPoint> batch,
+		bool restart, bool exactGeometry, uint64_t layerEpoch, bool layerWasEmpty, bool layerContactOwned) noexcept;
+	uint64_t HashL1PrefixPoints(std::span<const InkPoint> points) noexcept;
+	// 路径 A 的尾段绘制结果。eligible 为假表示条件不满足且没有绘制，调用方改走整笔重画（路径 B）。
+	struct CompletedTailRasterResult
+	{
+		bool eligible = false;
+		bool succeeded = false;
+		RECT dirty = {}; // 整笔（含已在 L1 的前缀）的外包矩形
+		RECT tailDirty = {};
+	};
+	// 抬笔路径 A：L1 已含这一笔的前缀且与定稿点列的前缀逐点相同时，只把最终尾段画进 liveLayer。
+	// finalPoints 是定稿后的画布局部坐标点列（笔为拟合、收尖后的结果；荧光笔和橡皮为真实点）。
+	// originX/originY 是入库时使用的画布偏移：入库坐标 = 局部坐标 + 偏移，重放时再减回。往返不能逐点还原时
+	// （偏移较大或带小数），L1 里按局部坐标画的前缀与日后的整笔重放会有可见差异，此时不走路径 A。
+	// liveLayer 必须已清空。regionalOk 允许试画共享起笔的尾段，调用方须在合成前完成区域检查。
+	CompletedTailRasterResult DrawCompletedStrokeTail(const ActiveStroke& stroke, const StoredInkStyle& style,
+		std::span<const InkPoint> finalPoints, InkRenderer& renderer, const OperatorLayerResources& liveLayer,
+		float originX, float originY, int width, int height, HighlighterGeometry& highlighterScratch,
+		bool regionalOk = false);
 	// 清空并重绘当前 L0 实时内容。
 	bool DrawL0LiveComposite(ActiveStroke& stroke, DirectX::XMFLOAT4 color,
 		StrokeShape shape, InkRenderer& renderer, bool clearLayer = true);

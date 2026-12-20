@@ -1,4 +1,4 @@
-#include "UiPointerInput.h"
+﻿#include "UiPointerInput.h"
 #include "UiPointerDiagnostics.h"
 #include "UiTouchRouting.h"
 #include "../Window/Window.MessageDispatch.h"
@@ -873,14 +873,14 @@ namespace Inkeys::Input::UiPointer::Touch
                 packet.messageTime,target&&target->local&&target->local->preparing,
                 static_cast<unsigned long long>(target&&target->local?target->local->semantic:0));
         }
-        void CancelTarget(Target target,Identity expected) noexcept
+        void CancelTarget(Target target,Identity expected,bool windowCleanup=false) noexcept
         {
             if(!target.local||expected.registration!=target.registration||!target.local->Current(expected))return;
             // 先退休这一窗的代次，再执行可能同步重入的客户端清理。
             target.local->retired=target.local->latest;target.local->hasRetired=true;
             target.local->active=false;target.local->preparing=false;++target.local->mutation;
             Diagnostics::Log("touch_route",target.window,"route_cancel","retired",WM_CANCELMODE,nullptr,"registration=%llu route_generation=%llu",static_cast<unsigned long long>(expected.registration),static_cast<unsigned long long>(expected.generation));
-            if(target.adapter.cancel)target.adapter.cancel(target.user,expected);
+            if(target.adapter.cancel)target.adapter.cancel(target.user,expected,windowCleanup);
         }
         void Continue(Target target,Packet packet) noexcept
         {
@@ -914,8 +914,11 @@ namespace Inkeys::Input::UiPointer::Touch
     void Cancel(Context& local,Identity expected) noexcept
     {if(auto* target=Find(expected.window);target&&target->local==&local)CancelTarget(*target,expected);}
     void CancelTargetWindow(HWND window) noexcept
-    {if(auto* target=Find(window);target&&target->local)CancelTarget(*target,target->local->identity);}
-    void CancelWindow(HWND window) noexcept
+    {if(auto* target=Find(window);target&&target->local)CancelTarget(*target,target->local->identity,true);}
+    void CancelWindowRoutes(HWND window,bool windowCleanup) noexcept;
+    void CancelWindow(HWND window) noexcept { CancelWindowRoutes(window,true); }
+    // windowCleanup=false：读包失败 / 解码异常复用整窗撤销，但属输入失败，客户端按 Hard 处理（E3）。
+    void CancelWindowRoutes(HWND window,bool windowCleanup) noexcept
     {
         // 即使源窗尚无活动接触，也要退休WindowFromPoint/probe中的旧事务。
         if(auto* source=Find(window);source&&source->local)++source->local->sourceEpoch;
@@ -923,7 +926,7 @@ namespace Inkeys::Input::UiPointer::Touch
         std::array<Identity,TargetCount> identities{};
         for(std::size_t i=0;i<snapshot.size();++i)if(snapshot[i].local)identities[i]=snapshot[i].local->identity;
         for(std::size_t i=0;i<snapshot.size();++i){const auto& target=snapshot[i];
-            if(target.local&&(target.window==window||target.local->downOrigin==window))CancelTarget(target,identities[i]);}
+            if(target.local&&(target.window==window||target.local->downOrigin==window))CancelTarget(target,identities[i],windowCleanup);}
     }
     void RetireTarget(HWND window) noexcept
     {
@@ -937,7 +940,7 @@ namespace Inkeys::Input::UiPointer::Touch
             target={};
         }
         for(std::size_t i=0;i<snapshot.size();++i){const auto& target=snapshot[i];
-            if(target.local&&(target.window==window||target.local->downOrigin==window))CancelTarget(target,identities[i]);}
+            if(target.local&&(target.window==window||target.local->downOrigin==window))CancelTarget(target,identities[i],true);}
     }
     void RequestCancel(Identity identity) noexcept
     {
@@ -1041,72 +1044,95 @@ namespace Inkeys::Input::UiPointer::Touch
         }
     }
     bool PointerMode() noexcept { return PointerInfoQuery()!=nullptr&&!LegacyForced(); }
+    PointerDecode DecodePointer(UINT message,WPARAM wParam,DecodedPointer& out) noexcept
+    {
+        out={};
+        if(message!=WM_POINTERDOWN&&message!=WM_POINTERUPDATE&&message!=WM_POINTERUP&&message!=WM_POINTERCAPTURECHANGED)return PointerDecode::NotHandled;
+        // 查询不得污染调用方正在检查的错误状态。
+        struct ErrorGuard{DWORD value=GetLastError();~ErrorGuard(){SetLastError(value);}} preserve;
+        out.id=GET_POINTERID_WPARAM(wParam);
+        if(message==WM_POINTERCAPTURECHANGED)return PointerDecode::CaptureChanged;
+        const auto query=PointerInfoQuery();
+        POINTER_INFO info{};
+        if(!query||!query(out.id,&info))return PointerDecode::QueryFailed;
+        if(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN)return PointerDecode::NotHandled;
+        // 取消标志可能只在 wParam 或只在查询结果中，任一成立都是取消。
+        const bool canceled=IS_POINTER_CANCELED_WPARAM(wParam)||(info.pointerFlags&POINTER_FLAG_CANCELED)!=0;
+        // 悬停（未接触）保持原路径，由 DefWindowProc 处理；已离开接触的取消 Update 不是悬停，仍须撤销路由。
+        if(message==WM_POINTERUPDATE&&!(info.pointerFlags&POINTER_FLAG_INCONTACT)&&!canceled)return PointerDecode::NotHandled;
+        // 以值型 TOUCHINPUT 承载 Pointer 接触：device=sourceDevice、id=pointerId、时间/坐标与触觉观察同源。
+        auto& input=out.input;
+        input.hSource=info.sourceDevice;input.dwID=out.id;input.dwTime=info.dwTime;
+        input.x=info.ptPixelLocationRaw.x*100;input.y=info.ptPixelLocationRaw.y*100;
+        input.dwFlags=message==WM_POINTERDOWN?TOUCHEVENTF_DOWN:message==WM_POINTERUP?TOUCHEVENTF_UP:TOUCHEVENTF_MOVE;
+        if(info.pointerFlags&POINTER_FLAG_PRIMARY)input.dwFlags|=TOUCHEVENTF_PRIMARY;
+        if(info.pointerType==PT_PEN)input.dwFlags|=TOUCHEVENTF_PEN;
+        auto& sample=out.sample;
+        sample.source=info.pointerType==PT_PEN?Source::Pen:Source::Touch;
+        sample.kind=message==WM_POINTERDOWN?Kind::Down:message==WM_POINTERUP?Kind::Up:Kind::Move;
+        sample.screen=info.ptPixelLocationRaw;sample.messageTime=info.dwTime;sample.device=reinterpret_cast<std::uintptr_t>(info.sourceDevice);sample.contact=out.id;
+        out.pointerFlags=info.pointerFlags;out.performanceCount=info.PerformanceCount;
+        // 异常终止：撤销该接触，不生成成功 Up。
+        if(canceled)return PointerDecode::Canceled;
+        if(message==WM_POINTERDOWN){
+            constexpr UINT32 otherButtons=POINTER_FLAG_SECONDBUTTON|POINTER_FLAG_THIRDBUTTON|POINTER_FLAG_FOURTHBUTTON|POINTER_FLAG_FIFTHBUTTON;
+            // 第二键/笔桶键等价于右键类输入：吞掉但不进业务。
+            if(!(info.pointerFlags&POINTER_FLAG_FIRSTBUTTON)||(info.pointerFlags&otherButtons))return PointerDecode::Swallow;
+        }
+        return PointerDecode::Contact;
+    }
     bool HandlePointer(HWND origin,UINT message,WPARAM wParam) noexcept
     {
         if(message!=WM_POINTERDOWN&&message!=WM_POINTERUPDATE&&message!=WM_POINTERUP&&message!=WM_POINTERCAPTURECHANGED)return false;
         if(!PointerMode())return false;
         // 查询和日志不得污染调用方正在检查的错误状态。
         struct ErrorGuard{DWORD value=GetLastError();~ErrorGuard(){SetLastError(value);}} preserve;
-        const UINT32 id=GET_POINTERID_WPARAM(wParam);
-        const auto cancelId=[id]()noexcept{
+        DecodedPointer decoded;
+        const auto result=DecodePointer(message,wParam,decoded);
+        const UINT32 id=decoded.id;
+        // windowCleanup：捕获变化属窗口级清理（客户端只撤销未激活触觉凭据）；查询失败为输入失败，Hard（E3，design §10.6）。
+        const auto cancelId=[id](bool windowCleanup)noexcept{
             const auto snapshot=targets;
             for(const auto& target:snapshot)
-                if(target.local&&target.local->active&&target.local->latest.input.dwID==id)CancelTarget(target,target.local->identity);
+                if(target.local&&target.local->active&&target.local->latest.input.dwID==id)CancelTarget(target,target.local->identity,windowCleanup);
         };
-        // 系统手势或其他窗口接管捕获后不会再有该 id 的 Up：撤销其路由并释放业务状态；仍交给旁观者与 DefWindowProc。
-        if(message==WM_POINTERCAPTURECHANGED)
+        auto input=decoded.input;auto sample=decoded.sample;
+        switch(result)
         {
+        case PointerDecode::NotHandled:return false;
+        case PointerDecode::CaptureChanged:
+            // 系统手势或其他窗口接管捕获后不会再有该 id 的 Up：撤销其路由并释放业务状态；仍交给旁观者与 DefWindowProc。
             Diagnostics::Log("pointer_route",origin,"pointer_capture_changed","cancel_contact",message,nullptr,"pointer=%u",id);
-            cancelId();
+            cancelId(true);
             return false;
-        }
-        const auto query=PointerInfoQuery();
-        POINTER_INFO info{};
-        if(!query(id,&info))
-        {
+        case PointerDecode::QueryFailed:
             // 抬起/移动的查询失败时无法确认接触状态：撤销按该 id 持有的路由，避免残留活动接触挡住后续 Down。
-            if(message!=WM_POINTERDOWN)cancelId();
+            if(message!=WM_POINTERDOWN)cancelId(false);
             return false;
-        }
-        if(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN)return false;
-        // 悬停（未接触）保持原路径，由 DefWindowProc 处理。
-        if(message==WM_POINTERUPDATE&&!(info.pointerFlags&POINTER_FLAG_INCONTACT))return false;
-        // 以值型 TOUCHINPUT 承载 Pointer 接触：device=sourceDevice、id=pointerId、时间/坐标与触觉观察同源。
-        TOUCHINPUT input{};
-        input.hSource=info.sourceDevice;input.dwID=id;input.dwTime=info.dwTime;
-        input.x=info.ptPixelLocationRaw.x*100;input.y=info.ptPixelLocationRaw.y*100;
-        input.dwFlags=message==WM_POINTERDOWN?TOUCHEVENTF_DOWN:message==WM_POINTERUP?TOUCHEVENTF_UP:TOUCHEVENTF_MOVE;
-        if(info.pointerFlags&POINTER_FLAG_PRIMARY)input.dwFlags|=TOUCHEVENTF_PRIMARY;
-        if(info.pointerType==PT_PEN)input.dwFlags|=TOUCHEVENTF_PEN;
-        Sample sample;sample.source=info.pointerType==PT_PEN?Source::Pen:Source::Touch;
-        sample.kind=message==WM_POINTERDOWN?Kind::Down:message==WM_POINTERUP?Kind::Up:Kind::Move;
-        sample.screen=info.ptPixelLocationRaw;sample.messageTime=info.dwTime;sample.device=reinterpret_cast<std::uintptr_t>(info.sourceDevice);sample.contact=id;
-        if(info.pointerFlags&POINTER_FLAG_CANCELED){
-            // 异常终止：撤销该接触，不生成成功 Up。
+        case PointerDecode::Canceled:
             if(auto* owner=Owner(input))CancelTarget(*owner,owner->local->identity);
-            Diagnostics::Log("pointer_route",origin,"pointer_cancel","canceled_flag",message,&sample,"pointer_flags=0x%x",info.pointerFlags);
+            Diagnostics::Log("pointer_route",origin,"pointer_cancel","canceled_flag",message,&sample,"pointer_flags=0x%x",decoded.pointerFlags);
             return true;
+        default:break;
         }
         if(message==WM_POINTERDOWN){
             // 同一 pointerId 在范围内持续；若上次 Up 丢失，先撤销旧路由（即使本次 Down 随后被拒绝）。
             if(auto* stale=Owner(input)){
-                Diagnostics::Log("pointer_route",origin,"pointer_down","stale_owner_cancelled",message,&sample,"pointer_flags=0x%x",info.pointerFlags);
+                Diagnostics::Log("pointer_route",origin,"pointer_down","stale_owner_cancelled",message,&sample,"pointer_flags=0x%x",decoded.pointerFlags);
                 CancelTarget(*stale,stale->local->identity);
             }
-            constexpr UINT32 otherButtons=POINTER_FLAG_SECONDBUTTON|POINTER_FLAG_THIRDBUTTON|POINTER_FLAG_FOURTHBUTTON|POINTER_FLAG_FIFTHBUTTON;
-            // 第二键/笔桶键等价于右键类输入：吞掉但不进业务。
-            if(!(info.pointerFlags&POINTER_FLAG_FIRSTBUTTON)||(info.pointerFlags&otherButtons)){
-                Diagnostics::Log("pointer_route",origin,"pointer_down","non_primary_button",message,&sample,"pointer_flags=0x%x",info.pointerFlags);
+            if(result==PointerDecode::Swallow){
+                Diagnostics::Log("pointer_route",origin,"pointer_down","non_primary_button",message,&sample,"pointer_flags=0x%x",decoded.pointerFlags);
                 return true;
             }
             // 手指每次接触的 pointerId 都不同：同一设备出现新的主接触，说明旧主接触已丢失终态（系统手势/捕获丢失），
             // 否则它会一直占用 Active() 并拒绝之后所有主 Down。正在准备（捕获重入）的接触不撤销。
-            if(info.pointerFlags&POINTER_FLAG_PRIMARY){
+            if(decoded.pointerFlags&POINTER_FLAG_PRIMARY){
                 const auto snapshot=targets;
                 for(const auto& target:snapshot)
                     if(target.local&&target.local->active&&!target.local->preparing&&target.local->primary
                         &&target.local->latest.input.hSource==input.hSource&&target.local->latest.input.dwID!=id){
-                        Diagnostics::Log("pointer_route",origin,"pointer_down","lost_primary_cancelled",message,&sample,"pointer_flags=0x%x",info.pointerFlags);
+                        Diagnostics::Log("pointer_route",origin,"pointer_down","lost_primary_cancelled",message,&sample,"pointer_flags=0x%x",decoded.pointerFlags);
                         CancelTarget(target,target.local->identity);
                     }
             }
@@ -1128,11 +1154,11 @@ namespace Inkeys::Input::UiPointer::Touch
             std::vector<TOUCHINPUT> inputs(count);
             if(!count||!GetTouchInputInfo(close.handle,count,inputs.data(),sizeof(TOUCHINPUT))){
                 const auto error=GetLastError();Diagnostics::Log("touch_route",origin,"touch_read",count?"GetTouchInputInfo_failed":"empty_batch",WM_TOUCH,nullptr,"count=%u error=%lu",count,error);
-                CancelWindow(origin);return 0;}
+                CancelWindowRoutes(origin,false);return 0;}
             Sample batch;batch.source=Source::Touch;batch.kind=Kind::Move;
             Diagnostics::Log("touch_route",origin,"touch_read","success",WM_TOUCH,&batch,"count=%u batch=%llu",count,static_cast<unsigned long long>(Diagnostics::rawSequence));
             DispatchDecoded(origin,inputs,static_cast<DWORD>(GetMessageTime()));
-        } catch(...) {Diagnostics::Log("touch_route",origin,"touch_read","decode_exception",WM_TOUCH,nullptr,"count=%u",count);CancelWindow(origin);}
+        } catch(...) {Diagnostics::Log("touch_route",origin,"touch_read","decode_exception",WM_TOUCH,nullptr,"count=%u",count);CancelWindowRoutes(origin,false);}
         return 0;
     }
 #ifdef DRAW3_CONTACT_TESTING

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板窗口与环境切换事务产品侧合同（§3.5 交接顺序、§3.6 回滚）"}
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "Draw3 环境交接与帧确认合同"}

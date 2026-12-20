@@ -1,0 +1,18 @@
+; S10 haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 1
+#1 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 drawing haptics off
+s2 B7 Stop
+  sections=2 b6=2 leave0=2 click0=2
+#3 drawing haptics on
+s2 B15 Tick Ink -> 1
+  sections=2 b6=2 leave0=2 click0=2
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

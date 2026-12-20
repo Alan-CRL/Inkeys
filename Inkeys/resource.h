@@ -46,7 +46,6 @@
 #define IDR_TTF3                        258
 #define IDB_PNG33                       259
 #define IDB_PNG34                       261
-#define IDR_TTF4                        262
 #define IDB_PNG35                       263
 #define IDB_PNG37                       265
 #define IDB_PNG39                       268
@@ -66,16 +65,14 @@
 #define IDR_UI7                         292
 #define IDB_PNG40                       293
 #define IDB_PNG43                       294
-#define IDR_TTF5                        295
-#define IDR_TTF6                        296
 #define IDR_TTF7                        297
 #define IDR_TTF8                        298
 #define IDR_SHADERS1                    299
 #define IDR_SHADERS2                    300
 #define IDR_DRAW3_INK_PIXEL_SHADER      301
 #define IDR_DRAW3_INK_VERTEX_SHADER     302
-#define IDR_DRAW3_LASER_UPDATE_CS       303
-#define IDR_DRAW3_LASER_EMIT_CS         304
+#define IDR_DRAW3_LASER_PARTICLE_VS     303
+#define IDR_DRAW3_LASER_PARTICLE_PS     304
 #define IDR_MESSAGE_BOX_ERROR           305
 #define IDR_SETTING_ERASER_DEMO_FINE     307
 #define IDR_SETTING_ERASER_DEMO_SWEEP    308
@@ -107,11 +104,20 @@
 #define IDR_EN_GB                       331
 #define IDI_ICON2                       332
 
+#define IDR_DRAW3_SHAPE_PIXEL_SHADER    333
+#define IDR_DRAW3_SHAPE_VERTEX_SHADER   334
+#define IDR_DRAW3_LASER_PARTICLE_SPAWN_CS 335
+
+#define IDC_WHITEBOARD_HAND_OPEN         336
+#define IDC_WHITEBOARD_HAND_GRAB         337
+#define IDR_SETTING_SEARCH_ALIASES       338
+#define IDR_SETTING_SEARCH_SYNONYMS      339
+
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        333
+#define _APS_NEXT_RESOURCE_VALUE        340
 #define _APS_NEXT_COMMAND_VALUE         40001
 #define _APS_NEXT_CONTROL_VALUE         1001
 #define _APS_NEXT_SYMED_VALUE           101

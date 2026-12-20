@@ -1,9 +1,11 @@
-#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Bridge.h"
+﻿#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Bridge.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Shortcut.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Host.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.PresentationState.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Presentation.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.Win7DwmPolicy.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.TimerPeriod.h"
+#include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.CanvasFrameView.h"
 
 #include <atomic>
 #include <chrono>
@@ -49,6 +51,20 @@ namespace
 	{
 		if (!condition) std::cerr << "[Draw3Bridge] failed: " << name << '\n';
 		return condition;
+	}
+
+	void TestCacheBudgetPublication(int& failures)
+	{
+		StateBridge bridge;
+		const CacheBudget low{32ull << 20, 10, 96ull << 20};
+		const auto before = bridge.Snapshot();
+		const bool changed = bridge.PublishCacheBudget(low);
+		const auto after = bridge.Snapshot();
+		if (!Expect(changed && after.revision == before.revision + 1 && after.cacheBudget == low &&
+			!bridge.PublishCacheBudget(low) && bridge.Snapshot().revision == after.revision,
+			"both budgets share one revision and duplicate publication is idle")) ++failures;
+		bridge.PublishState(before);
+		if (!Expect(bridge.Snapshot().cacheBudget == low, "tool publication preserves cache budget")) ++failures;
 	}
 
 	void TestProductState(int& failures)
@@ -304,6 +320,81 @@ namespace
 			command.presentationTarget &&
 			command.presentationTarget->key == targetA.key,
 			"A Redo keeps the A scene before the latest B target")) ++failures;
+	}
+
+	// 编辑拖动：同一手势的预览 latest-wins，终结意图与其他手势保序不丢。
+	void TestShapePreviewCoalescing(int& failures)
+	{
+		using Inkeys::Drawing::Draw3::ShapeUiAction;
+		using Inkeys::Drawing::Draw3::ShapeUiActionKind;
+		StateBridge bridge(8);
+		ShapeUiAction begin;
+		begin.kind = ShapeUiActionKind::BeginEdit;
+		begin.identity.session = 7;
+		begin.identity.generation = 3;
+		begin.handleId = 2;
+		begin.down = { 10, 20 };
+		bool coalesced = true;
+		if (!Expect(bridge.PublishShapeAction(begin, &coalesced) == CommandResult::Accepted && !coalesced,
+			"begin intent enters FIFO without coalescing")) ++failures;
+		ShapeUiAction preview = begin;
+		preview.kind = ShapeUiActionKind::PreviewEdit;
+		unsigned merged = 0;
+		for (int index = 0; index < 500; ++index)
+		{
+			preview.point = { static_cast<float>(index), static_cast<float>(index * 2) };
+			if (bridge.PublishShapeAction(preview, &coalesced) != CommandResult::Accepted)
+			{
+				++failures; Expect(false, "high-frequency preview is never rejected by queue capacity");
+				break;
+			}
+			merged += coalesced ? 1u : 0u;
+		}
+		if (!Expect(merged == 499, "499 of 500 previews overwrite the pending latest slot")) ++failures;
+		ShapeUiAction commit = preview;
+		commit.kind = ShapeUiActionKind::CommitEdit;
+		commit.point = { 600, 700 };
+		if (!Expect(bridge.PublishShapeAction(commit, &coalesced) == CommandResult::Accepted && !coalesced,
+			"commit is appended in order")) ++failures;
+		// 终结之后的同身份预览不得跨越 Commit 合并到前一条。
+		preview.point = { 1, 1 };
+		if (!Expect(bridge.PublishShapeAction(preview, &coalesced) == CommandResult::Accepted && !coalesced,
+			"preview after a terminal starts a new slot")) ++failures;
+		ShapeUiAction other = preview;
+		other.handleId = 9;
+		if (!Expect(bridge.PublishShapeAction(other, &coalesced) == CommandResult::Accepted && !coalesced,
+			"different gesture keeps its own preview")) ++failures;
+		// 普通画布命令之后的预览不得跨越它合并到更早位置。
+		if (!Expect(bridge.Publish(CommandType::Undo) == CommandResult::Accepted, "undo enters between previews")) ++failures;
+		other.point = { 3, 3 };
+		if (!Expect(bridge.PublishShapeAction(other, &coalesced) == CommandResult::Accepted && !coalesced,
+			"preview after a canvas command is not merged across it")) ++failures;
+		Command command{};
+		const ShapeUiActionKind expected[] = { ShapeUiActionKind::BeginEdit, ShapeUiActionKind::PreviewEdit,
+			ShapeUiActionKind::CommitEdit, ShapeUiActionKind::PreviewEdit, ShapeUiActionKind::PreviewEdit,
+			ShapeUiActionKind::PreviewEdit, ShapeUiActionKind::PreviewEdit };
+		std::uint64_t previousSequence = 0;
+		for (unsigned index = 0; index < 7; ++index)
+		{
+			if (!Expect(bridge.TryConsume(command), "coalesced queue keeps every command")) { ++failures; break; }
+			if (index == 5)
+			{
+				if (!Expect(command.type == CommandType::Undo && command.sequence > previousSequence,
+					"canvas command keeps its position")) ++failures;
+				previousSequence = command.sequence;
+				continue;
+			}
+			if (!Expect(command.type == CommandType::ShapeInteraction &&
+				command.shapeAction && command.shapeAction->kind == expected[index] && command.sequence > previousSequence,
+				"coalesced queue preserves terminal order")) { ++failures; break; }
+			previousSequence = command.sequence;
+			if (index == 1 && !Expect(command.shapeAction->point.x == 499 && command.shapeAction->point.y == 998 &&
+				command.shapeAction->enqueueMicroseconds != 0, "surviving preview is the newest point and carries enqueue time")) ++failures;
+			if (index == 2 && !Expect(command.shapeAction->point.x == 600, "commit carries the final gesture point")) ++failures;
+			if (index == 4 && !Expect(command.shapeAction->handleId == 9 && command.shapeAction->point.x == 1, "second gesture preview is not merged")) ++failures;
+			if (index == 6 && !Expect(command.shapeAction->point.x == 3, "post-command preview stays after the canvas command")) ++failures;
+		}
+		if (!Expect(!bridge.TryConsume(command), "no extra command remains after coalescing")) ++failures;
 	}
 
 	void TestUnsupportedAndLifecycle(int& failures)
@@ -660,6 +751,43 @@ namespace
 			"late completion permits the next retirement")) ++failures;
 	}
 
+	void TestWin7DwmPolicy(int& failures)
+	{
+		using namespace Inkeys::Drawing::Draw3;
+		struct Environment
+		{
+			int major, minor, build;
+			HRESULT compositionHr;
+			BOOL enabled;
+			HRESULT colorHr;
+			BOOL opaque;
+			HRESULT expected;
+			unsigned expectedCalls;
+		};
+		const HRESULT unsupported = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+		const Environment cases[]{
+			{ 10, 0, 26100, S_OK, TRUE, S_OK, FALSE, unsupported, 0 },
+			{ 6, 2, 9200, S_OK, TRUE, S_OK, FALSE, unsupported, 0 },
+			{ 6, 1, 7600, S_OK, TRUE, S_OK, FALSE, unsupported, 0 },
+			{ 6, 1, 7601, E_ACCESSDENIED, TRUE, S_OK, FALSE, E_ACCESSDENIED, 1 },
+			{ 6, 1, 7601, S_OK, FALSE, S_OK, FALSE, DWM_E_COMPOSITIONDISABLED, 1 },
+			{ 6, 1, 7601, S_OK, TRUE, E_FAIL, FALSE, E_FAIL, 2 },
+			{ 6, 1, 7601, S_OK, TRUE, S_OK, TRUE, unsupported, 2 },
+			{ 6, 1, 7601, S_OK, TRUE, S_OK, FALSE, S_OK, 2 },
+		};
+		for (const auto& input : cases)
+		{
+			unsigned calls = 0;
+			const char* stage = nullptr;
+			const HRESULT result = CheckWin7DwmEnvironment(input.major, input.minor, input.build, stage,
+				[&](BOOL* enabled) { ++calls; *enabled = input.enabled; return input.compositionHr; },
+				[&](DWORD*, BOOL* opaque) { ++calls; *opaque = input.opaque; return input.colorHr; });
+			if (!Expect(result == input.expected && calls == input.expectedCalls && stage,
+				"Win7Dwm checks platform, composition and glass color in order")) ++failures;
+		}
+
+	}
+
 	void TestDCompHandoffBarrier(int& failures)
 	{
 		using Inkeys::Drawing::Draw3::DCompHandoffBarrierState;
@@ -722,6 +850,58 @@ namespace
 			"only the latest target revision completes its handoff barrier")) ++failures;
 	}
 
+	void TestInkWindowHandoff(int& failures)
+	{
+		using namespace Inkeys::Drawing::Draw3;
+		using A = InkHandoffAction;
+		const int before = failures;
+		for (auto target : { HostOutputTarget::PrimaryDrawpad, HostOutputTarget::SelectionUlw })
+		{
+			HostRuntimeSnapshot runtime{};
+			runtime.workspace = Workspace::Presentation;
+			runtime.presentationReady.emplace();
+			runtime.readyOutputTarget = target;
+			const auto key = DrawpadShownFrameKey(runtime, 7, 2, 3, 4);
+			ShownFrameRequest receipt(key);
+			if (!Expect(PlanInkHandoff(key, false, nullptr, 0, false) == A::ShowAndRequest &&
+				PlanInkHandoff(key, true, nullptr, 0, false) == A::ShowAndRequest &&
+				PlanInkHandoff(key, true, &receipt, 1, false) == A::Wait,
+				"prepared ink and successful show still require a post-show receipt")) ++failures;
+			receipt.status = ShownFrameStatus::Confirmed;
+			if (!Expect(PlanInkHandoff(key, true, &receipt, 1, false) == A::RetireSource &&
+				PlanInkHandoff(key, false, &receipt, 1, false) == A::ShowAndRequest,
+				"only a visible target with matching confirmation can retire the source")) ++failures;
+			auto changed = key;
+			++changed.page->targetRevision;
+			auto reversed = key;
+			reversed.target = target == HostOutputTarget::PrimaryDrawpad ?
+				HostOutputTarget::SelectionUlw : HostOutputTarget::PrimaryDrawpad;
+			auto resized = key; ++resized.resizeCount;
+			auto output = key; ++output.outputRevision;
+			auto content = key; ++content.contentRevision;
+			auto restarted = key; ++restarted.hostGeneration;
+			auto recreated = key; ++recreated.auxiliaryGeneration;
+			auto scene = key; ++scene.workspaceRevision;
+			auto intent = key; ++intent.modeRevision;
+			auto product = key; ++product.productRevision;
+			auto recovery = key; ++recovery.recoveryRevision;
+			for (const auto& current : { changed, reversed, resized, output, content, restarted, recreated, scene, intent, product, recovery })
+				if (!Expect(PlanInkHandoff(current, true, &receipt, 0, false) == A::ShowAndRequest &&
+					PlanInkHandoff(current, true, &receipt, 3, true) == A::Exhausted,
+					"superseded receipt cannot retire the source")) ++failures;
+			receipt.status = ShownFrameStatus::Failed;
+			if (!Expect(PlanInkHandoff(key, false, nullptr, 3, false) == A::Exhausted &&
+				PlanInkHandoff(key, true, &receipt, 1, false) == A::ShowAndRequest &&
+				PlanInkHandoff(key, true, &receipt, 3, false) == A::Exhausted,
+				"show or composition failure bounds retries and never retires by itself")) ++failures;
+			receipt.status = ShownFrameStatus::Pending;
+			if (!Expect(PlanInkHandoff(key, true, &receipt, 2, true) == A::ShowAndRequest &&
+				PlanInkHandoff(key, true, &receipt, 3, true) == A::Exhausted,
+				"timeout cannot substitute for composition confirmation")) ++failures;
+		}
+		std::cout << "[InkWindowHandoff] failures=" << failures - before << '\n';
+	}
+
 	void TestDrawpadPresentationPlan(int& failures)
 	{
 		using namespace Inkeys::Drawing::Draw3;
@@ -781,23 +961,63 @@ namespace
 		if (!Expect(!DrawpadPresentationReady(desired, ready),
 			"new PPT target rejects old same-mode ready identity")) ++failures;
 
-		if (!Expect(SelectionUsesAuxiliaryOutput(true, Workspace::Desktop)
-			&& SelectionUsesAuxiliaryOutput(true, Workspace::Presentation)
-			&& !SelectionUsesAuxiliaryOutput(true, Workspace::Whiteboard)
-			&& !SelectionUsesAuxiliaryOutput(false, Workspace::Whiteboard),
+		if (!Expect(SelectionUsesAuxiliaryOutput(true, Workspace::Desktop, true)
+			&& SelectionUsesAuxiliaryOutput(true, Workspace::Presentation, true)
+			&& !SelectionUsesAuxiliaryOutput(true, Workspace::Whiteboard, true)
+			&& !SelectionUsesAuxiliaryOutput(false, Workspace::Whiteboard, true),
 			"whiteboard selection stays on the primary drawpad")) ++failures;
-		if (!Expect(ResolveDrawpadPresentationSurface(true, false, true) ==
+		if (!Expect(!SelectionUsesAuxiliaryOutput(true, Workspace::Desktop, false)
+			&& !SelectionUsesAuxiliaryOutput(true, Workspace::Presentation, false)
+			&& HostModeUsesAuxiliarySelection(HostPresentationMode::DirectCompositionVisualTree)
+			&& HostModeUsesAuxiliarySelection(HostPresentationMode::DwmBlurBehind)
+			&& HostModeUsesAuxiliarySelection(HostPresentationMode::Automatic)
+			&& !HostModeUsesAuxiliarySelection(HostPresentationMode::UlwDirtyRect),
+			"ULW presenter keeps desktop/ppt selection on the primary drawpad")) ++failures;
+		{
+			ProductState desired;
+			desired.selectionMode = true;
+			desired.workspace = Workspace::Desktop;
+			HostRuntimeSnapshot ulw;
+			ulw.firstFrameReady = true;
+			ulw.selectionMode = true;
+			ulw.workspace = Workspace::Desktop;
+			ulw.presentationMode = HostPresentationMode::UlwDirtyRect;
+			ulw.requestedOutputTarget = ulw.readyOutputTarget = HostOutputTarget::PrimaryDrawpad;
+			if (!Expect(DrawpadPresentationReady(desired, ulw),
+				"ULW single-window selection is ready on the primary target")) ++failures;
+			ulw.requestedOutputTarget = ulw.readyOutputTarget = HostOutputTarget::SelectionUlw;
+			if (!Expect(!DrawpadPresentationReady(desired, ulw),
+				"stale auxiliary ready is rejected once ULW owns selection")) ++failures;
+		}
+		// 只有白板移动模式平移画布；桌面/PPT 的 Selection 与所有绘制工具都不平移。
+		if (!Expect(MoveModePansCanvas(true, Workspace::Whiteboard)
+			&& !MoveModePansCanvas(false, Workspace::Whiteboard)
+			&& !MoveModePansCanvas(true, Workspace::Desktop)
+			&& !MoveModePansCanvas(true, Workspace::Presentation)
+			&& !MoveModePansCanvas(false, Workspace::Desktop)
+			&& !MoveModePansCanvas(false, Workspace::Presentation),
+			"only whiteboard Move mode pans the canvas")) ++failures;
+		if (!Expect(ResolveDrawpadPresentationSurface(true, false, false, true, true) ==
 			DrawpadPresentationSurface::Hidden,
 			"clean empty selection hides both drawpad surfaces")) ++failures;
-		if (!Expect(ResolveDrawpadPresentationSurface(true, false, false) ==
+		if (!Expect(ResolveDrawpadPresentationSurface(true, false, false, false, true) ==
 			DrawpadPresentationSurface::Presentation,
 			"empty selection waits for full-frame clean")) ++failures;
-		if (!Expect(ResolveDrawpadPresentationSurface(true, true, false) ==
+		if (!Expect(ResolveDrawpadPresentationSurface(true, true, false, false, true) ==
 			DrawpadPresentationSurface::Presentation,
 			"content selection uses the auxiliary surface")) ++failures;
-		if (!Expect(ResolveDrawpadPresentationSurface(false, false, true) ==
+		// 仅有激光轨迹时同样由辅助窗接力，轨迹消失并验证全透明后才隐藏。
+		if (!Expect(ResolveDrawpadPresentationSurface(true, false, true, true, true) ==
+			DrawpadPresentationSurface::Presentation,
+			"laser-only selection keeps the auxiliary surface")) ++failures;
+		if (!Expect(ResolveDrawpadPresentationSurface(false, false, false, true, true) ==
 			DrawpadPresentationSurface::Primary,
 			"drawing mode uses the primary surface")) ++failures;
+		if (!Expect(ResolveDrawpadPresentationSurface(true, false, false, true, false) ==
+			DrawpadPresentationSurface::Primary
+			&& ResolveDrawpadPresentationSurface(true, true, false, false, false) ==
+			DrawpadPresentationSurface::Primary,
+			"ULW selection keeps the click-through primary drawpad visible")) ++failures;
 	}
 
 	void TestPageRuntimeRevisionPolicy(int& failures)
@@ -894,6 +1114,37 @@ namespace
 		if (!Expect(result.wait_for(std::chrono::milliseconds(750)) == std::future_status::ready && result.get(),
 			"native retirement wakes stopped-host coordinator without the 250ms sleep")) ++failures;
 		waiter.join();
+	}
+
+	// C3b：画布性质由工作区唯一决定，且与原来散落在渲染路径中的 5 处工作区判断逐一等价。
+	void TestCanvasFrameTraits(int& failures)
+	{
+		using Inkeys::Drawing::Draw3::CanvasBackground;
+		namespace D3 = Inkeys::Drawing::Draw3;
+		for (const Workspace workspace : { Workspace::Desktop, Workspace::Whiteboard, Workspace::Presentation })
+		{
+			const bool whiteboard = workspace == Workspace::Whiteboard;
+			const auto traits = D3::ResolveCanvasFrameTraits(workspace, whiteboard);
+			if (!Expect(!whiteboard || traits.background == CanvasBackground::Stack,
+				"whiteboard uses the bound background stack")) ++failures;
+			if (!Expect(whiteboard || traits.background == CanvasBackground::None,
+				"desktop and presentation canvases have no background")) ++failures;
+			// publishWorkspaceReadyAfterPresent：SetCanvasPanWorkspace(workspace == Whiteboard)。
+			if (!Expect(traits.movePansCanvas == whiteboard, "canvas traits match pan workspace")) ++failures;
+			for (const bool selectionMode : { false, true })
+			{
+				if (!Expect((traits.movePansCanvas && selectionMode) == MoveModePansCanvas(selectionMode, workspace),
+					"canvas traits match move-mode pan")) ++failures;
+				// 帧循环开头的选择态输出目标。
+				for (const bool auxiliary : { false, true })
+					if (!Expect(D3::CanvasSelectionUsesAuxiliaryOutput(traits, selectionMode, auxiliary) ==
+						SelectionUsesAuxiliaryOutput(selectionMode, workspace, auxiliary),
+						"canvas traits match selection output target")) ++failures;
+				// 设备性能看板：selectionMode && activeWorkspace != Whiteboard。
+				if (!Expect(D3::CanvasSelectionIsPassThrough(traits, selectionMode) == (selectionMode && !whiteboard),
+					"canvas traits match pass-through selection")) ++failures;
+			}
+		}
 	}
 
 	void TestPptWaitObservationBoundary(int& failures)
@@ -1248,11 +1499,89 @@ namespace
 			"Stop retires pending completions and prevents new commands")) ++failures;
 	}
 
+	void TestEnvironmentSceneFacts(int& failures)
+	{
+		EnvironmentSceneChannel channel;
+		EnvironmentSceneFacts desktop;
+		desktop.pageGuid[0] = 1;
+		desktop.pageEpoch = 1;
+		desktop.pageCount = 1;
+		const auto readDesktop = [&] { return channel.Read(SceneEnvironment::Desktop); };
+		const auto readWhiteboard = [&] { return channel.Read(SceneEnvironment::Whiteboard); };
+		const auto emptyWhiteboard = readWhiteboard();
+		if (!Expect(channel.Publish(desktop) && readDesktop().active && readWhiteboard() == emptyWhiteboard,
+			"desktop scene publishes independently of the whiteboard subscriber")) ++failures;
+		const auto emptyDesktop = readDesktop();
+		desktop.hasContent = true;
+		desktop.canUndo = true;
+		++desktop.contentRevision;
+		if (!Expect(channel.Publish(desktop) && readDesktop().revision == emptyDesktop.revision + 1 &&
+			!channel.Publish(desktop) && readWhiteboard() == emptyWhiteboard,
+			"desktop ink advances only its scene revision and identical facts are deduplicated")) ++failures;
+
+		const auto beforeUndo = readDesktop();
+		desktop.canRedo = true;
+		++desktop.contentRevision;
+		channel.Publish(desktop);
+		const auto afterUndo = readDesktop();
+		if (!Expect(SceneActionMatches(beforeUndo, afterUndo, SceneActionScope::Page) &&
+			!SceneActionMatches(beforeUndo, afterUndo, SceneActionScope::Revision),
+			"same-page undo keeps the next history click valid while retiring stale Clear")) ++failures;
+		++desktop.contentRevision;
+		channel.Publish(desktop);
+		if (!Expect(ControlFactsFor(afterUndo) == ControlFactsFor(readDesktop()),
+			"a revision-only content edit leaves the control projection unchanged")) ++failures;
+
+		EnvironmentSceneFacts whiteboard;
+		whiteboard.workspace = Workspace::Whiteboard;
+		whiteboard.pageGuid[0] = 2;
+		whiteboard.pageEpoch = 2;
+		whiteboard.pageCount = 4;
+		channel.Publish(whiteboard);
+		const auto inactiveDesktop = readDesktop();
+		const auto firstWhiteboard = readWhiteboard();
+		whiteboard.hasContent = true;
+		whiteboard.laserVisible = true;
+		channel.Publish(whiteboard);
+		if (!Expect(!inactiveDesktop.active && inactiveDesktop.facts == desktop &&
+			readDesktop() == inactiveDesktop && readWhiteboard().revision == firstWhiteboard.revision + 1 &&
+			!SceneActionMatches(beforeUndo, readDesktop(), SceneActionScope::Environment),
+			"whiteboard changes preserve the parked desktop and reject its delayed actions")) ++failures;
+		const auto lastWhiteboard = readWhiteboard();
+		desktop.workspace = Workspace::Presentation;
+		desktop.presentation.emplace();
+		desktop.presentation->sessionRevision = 21;
+		desktop.presentation->slideId = 42;
+		++desktop.pageEpoch;
+		channel.Publish(desktop);
+		const auto inactiveWhiteboard = readWhiteboard();
+		++desktop.contentRevision;
+		channel.Publish(desktop);
+		if (!Expect(!inactiveWhiteboard.active && readWhiteboard() == inactiveWhiteboard &&
+			ControlFactsFor(lastWhiteboard) == ControlFactsFor(readWhiteboard()) &&
+			readDesktop().facts.presentation == desktop.presentation &&
+			!SceneActionMatches(lastWhiteboard, readWhiteboard(), SceneActionScope::Environment),
+			"PPT shares the desktop slot and retains SlideID without dirtying whiteboard controls")) ++failures;
+
+		const auto priorSlide = readDesktop();
+		++desktop.pageEpoch;
+		desktop.presentation->slideId = 43;
+		channel.Publish(desktop);
+		if (!Expect(SceneActionMatches(priorSlide, readDesktop(), SceneActionScope::Environment) &&
+			!SceneActionMatches(priorSlide, readDesktop(), SceneActionScope::Page),
+			"slide identity changes retire page actions while shared tool actions remain eligible")) ++failures;
+		channel.Deactivate();
+		if (!Expect(!readDesktop().active && readDesktop().facts == desktop && readWhiteboard() == inactiveWhiteboard,
+			"Host exit deactivates the active scene and retains both final snapshots")) ++failures;
+	}
+
 }
 
 int RunDraw3BridgeTests()
 {
 	int failures = 0;
+	TestEnvironmentSceneFacts(failures);
+	TestCacheBudgetPublication(failures);
 	TestProductState(failures);
 	TestConditionalShortcutCommands(failures);
 	TestWhiteboardShortcutCommandOrder(failures);
@@ -1260,11 +1589,14 @@ int RunDraw3BridgeTests()
 	TestMouseCursorToolProjection(failures);
 	TestPresentationSessionIdentity(failures);
 	TestCommandQueue(failures);
+	TestShapePreviewCoalescing(failures);
 	TestUnsupportedAndLifecycle(failures);
 	TestEraserModeMapping(failures);
 	TestTimerPeriodController(failures);
 	TestDCompRetirement(failures);
+	TestWin7DwmPolicy(failures);
 	TestDCompHandoffBarrier(failures);
+	TestInkWindowHandoff(failures);
 	TestDrawpadPresentationPlan(failures);
 	TestSceneReadyHandoff(failures);
 	TestSceneDispatchResponsibility(failures);
@@ -1275,5 +1607,6 @@ int RunDraw3BridgeTests()
 	TestDrawingActivityLifecycle(failures);
 	TestAcceptedStrokeNoticeLifecycle(failures);
 	TestPptWaitObservationBoundary(failures);
+	TestCanvasFrameTraits(failures);
 	return failures;
 }

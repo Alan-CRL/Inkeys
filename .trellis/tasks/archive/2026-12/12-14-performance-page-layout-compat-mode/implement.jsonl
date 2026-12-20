@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/native-desktop/settings-performance-and-drawing.md", "reason": "性能页行顺序、RenderAcceleration 取值与回退、不置灰与 Notice 约定"}
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "Draw3 设备选择策略与兆芯兼容上传门禁"}
+{"file": ".trellis/spec/native-desktop/setting-motion.md", "reason": "InlineRowContent visibilityId 条件收起动画合同"}
+{"file": ".trellis/spec/native-desktop/settings-attention-notes.md", "reason": "SettingRow 说明与 i 提示 note 几何"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "SettingRow 卡片绘制、ItemSize 登记与设置设计测试"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "配置读取与 20 语言 i18n 生成链"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 编码约定"}

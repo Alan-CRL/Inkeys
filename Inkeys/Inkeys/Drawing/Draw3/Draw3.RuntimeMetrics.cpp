@@ -146,6 +146,7 @@ namespace Inkeys::Drawing::Draw3
 			case DrawingTool::DashedLine: return "DashedLine";
 			case DrawingTool::OutlineRectangle: return "OutlineRectangle";
 			case DrawingTool::FilledRectangle: return "FilledRectangle";
+			case DrawingTool::Shape: return "Shape";
 			default: return "Unknown";
 			}
 		}
@@ -398,6 +399,7 @@ namespace Inkeys::Drawing::Draw3
 		uint64_t durationDropped = 0;
 		uint64_t presentDropped = 0;
 		uint64_t presentInvalid = 0;
+		uint64_t latencyWaitTimeouts = 0, latencyWaitTripped = 0;
 		uint64_t presentUnknown = 0;
 		bool currentPresentSucceeded = false;
 		bool frameSerialExhausted = false;
@@ -675,7 +677,8 @@ namespace Inkeys::Drawing::Draw3
 		++impl_->counters.framesSeen;
 		if (sample.frameSerial == 0 || sample.frameSerial != impl_->counters.frameSerial ||
 			!ValidDuration(sample.frameStartMs) || !ValidDuration(sample.wallMs) ||
-			!ValidDuration(sample.presentWallMs) || (sample.presentSucceeded && !sample.presentAttempted))
+			!ValidDuration(sample.presentWallMs) || !ValidDuration(sample.latencyWaitMs) ||
+			(sample.presentSucceeded && !sample.presentAttempted))
 		{
 			++impl_->counters.framesInvalid;
 			++impl_->counters.invalid;
@@ -695,6 +698,12 @@ namespace Inkeys::Drawing::Draw3
 		if (impl_->frames.size() == impl_->maximumSamples) { ++impl_->counters.framesDropped; return; }
 		impl_->frames.push_back(sample);
 		++impl_->counters.framesRetained;
+	}
+
+	void RuntimeMetricsSession::RecordLatencyWait(bool timedOut, bool tripped) noexcept
+	{
+		if (timedOut) ++impl_->latencyWaitTimeouts;
+		if (tripped) ++impl_->latencyWaitTripped;
 	}
 
 	RuntimeMetricsSnapshot RuntimeMetricsSession::Snapshot() const noexcept
@@ -886,6 +895,8 @@ namespace Inkeys::Drawing::Draw3
 			<< ", \"durationDropped\": " << impl_->durationDropped
 			<< ", \"retentionComplete\": " << (impl_->RetentionComplete() ? "true" : "false")
 			<< ", \"complete\": " << (impl_->CoverageComplete() ? "true" : "false") << "},\n";
+		stream << "  \"latencyWait\": {\"timeouts\": " << impl_->latencyWaitTimeouts
+			<< ", \"tripped\": " << impl_->latencyWaitTripped << "},\n";
 		stream << "  \"summary\": {\"legacyThresholdMet\": " << (MeetsStrictThresholds() ? "true" : "false")
 			<< ", \"landingCount\": " << latencies.size() << ", \"landingMedianMs\": ";
 		if (latencies.empty()) stream << "null"; else stream << Median(latencies);
@@ -1104,9 +1115,12 @@ namespace Inkeys::Drawing::Draw3
 			stream << "    {\"frameSerial\": " << frame.frameSerial << ", \"frameStartMs\": " << frame.frameStartMs
 				<< ", \"wallMs\": " << frame.wallMs << ", \"presentWallMs\": " << frame.presentWallMs
 				<< ", \"reasonFlags\": " << frame.reasonFlags << ", \"physicalBefore\": " << frame.physicalBefore
+				<< ", \"canvasCompositePixels\": " << frame.canvasCompositePixels
 				<< ", \"physicalAfter\": " << frame.physicalAfter << ", \"terminalCount\": " << frame.terminalCount
 				<< ", \"presentAttempted\": " << (frame.presentAttempted ? "true" : "false")
-				<< ", \"presentSucceeded\": " << (frame.presentSucceeded ? "true" : "false") << ", \"presentReturnQpc\": ";
+				<< ", \"presentSucceeded\": " << (frame.presentSucceeded ? "true" : "false")
+				<< ", \"latencyWaitMs\": " << frame.latencyWaitMs
+				<< ", \"latencyWaitState\": " << static_cast<uint32_t>(frame.latencyWaitState) << ", \"presentReturnQpc\": ";
 			if (frame.presentReturnQpc > 0) stream << frame.presentReturnQpc; else stream << "null";
 			stream << ", \"costs\": "; WriteCosts(stream, frame.costs);
 			stream << ", \"priorIngressWallMs\": "; WriteOptional(stream, (frame.priorIngressAvailableMask & 1u) != 0, frame.priorIngressWallMs);
@@ -1124,6 +1138,7 @@ namespace Inkeys::Drawing::Draw3
 				case LaserTrailPhase::Active: phaseName = "Active"; break;
 				case LaserTrailPhase::Hold: phaseName = "Hold"; break;
 				case LaserTrailPhase::Fade: phaseName = "Fade"; break;
+				case LaserTrailPhase::Dissolve: phaseName = "Dissolve"; break;
 				}
 				const char* coverageName = "Unknown";
 				switch (static_cast<LaserCoverageMode>(l.coverageMode))

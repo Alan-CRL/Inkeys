@@ -163,19 +163,5 @@ int RunMouseHookTransportTests()
 		accumulator.Reset();
 		check(accumulator.Consume(2, 90) == 0, "explicit mode retirement clears remainder");
 	}
-	{
-		PptEndShowGate gate;
-		const auto first = route.session;
-		auto second = first;
-		++second.localSession;
-		check(gate.TryBegin(first) && !gate.TryBegin(first), "EndShow has at most one pending/in-flight per token");
-		check(gate.TryBegin(second), "new session can retire an old EndShow admission");
-		gate.Complete(first);
-		check(!gate.TryBegin(second), "old completion cannot release new session admission");
-		gate.Complete(second);
-		check(gate.TryBegin(second), "completion, failure or stale retirement permits a future request");
-		gate.Reset();
-		check(gate.TryBegin(second), "stop releases EndShow admission");
-	}
 	return failures;
 }

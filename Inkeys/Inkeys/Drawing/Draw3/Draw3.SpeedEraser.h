@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <array>
 #include <cstddef>
@@ -164,6 +164,27 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 		InvalidAxisResolution, InvalidSpanResolution, InvalidAxisRange, InvalidSpanRange,
 		InvalidPositionScale, ConversionNonFinite, InvalidDigitizerScale
 	};
+	// 接触尺寸取自哪条采集路径（C3d）：决定 rawContactSize 的单位，与换算结果 ContactAreaUnits 分开记录。
+	enum class ContactAreaPath : uint32_t
+	{
+		Unknown,            // 未采集：笔、鼠标或合成快照。
+		PointerFormulaE,    // WM_POINTER：HID 宽高按公式 E 换算；raw 为 HID 逻辑计数（设备原生方向）。
+		PointerRawFallback, // WM_POINTER：设备不报 HID 宽高或读取失败，退回 rcContactRaw；raw 为像素。
+		PointerNotReported, // WM_POINTER：本帧未报告接触面积。
+		RtsPacket,          // RTS：包内报告了宽和/或高；raw 为 RTS 包原值，换算结果或无效原因见 ContactAreaUnits（只报一轴时为 Missing）。
+		RtsNotReported,     // RTS 触摸：本包宽高都未报告。
+	};
+	enum class RawContactUnits : uint8_t { Unknown, HidLogical, Pixels, RtsPacket };
+	constexpr RawContactUnits RawContactUnitsOf(ContactAreaPath path) noexcept
+	{
+		switch (path)
+		{
+		case ContactAreaPath::PointerFormulaE: return RawContactUnits::HidLogical;
+		case ContactAreaPath::PointerRawFallback: return RawContactUnits::Pixels;
+		case ContactAreaPath::RtsPacket: return RawContactUnits::RtsPacket;
+		default: return RawContactUnits::Unknown;
+		}
+	}
 	enum class ContactAreaReason { Disabled, NotScreenTouch, MappingUnknown, Missing, UnitsUnknown,
 		OutsideMetrics, NonFinite, NonPositive, TooSmall, TooLarge, AspectRatio, Outlier, WaitingForMove, Confirming, Ready, Expired,
 		MissingAxis, AxisUnitsMissing, SpanUnitsMissing, UnsupportedLengthUnits, InvalidResolution, InvalidRange, InvalidTransform };
@@ -207,13 +228,16 @@ namespace Inkeys::Drawing::Draw3::SpeedEraser
 	};
 	struct ContactLengthTransform
 	{
-		double spanToAxis = 0, spanToCanvas = 0;
+		double spanToAxis = 0, spanToCanvas = 0; // spanToAxis：位置轴逻辑跨度 ÷ 宽高逻辑跨度（公式 E）
+		double hidScale = 1; // |raw→HID|，范围检查在 HID 计数域进行
 		int32_t logicalMin = 0, logicalMax = 0;
 		ContactAreaUnits status = ContactAreaUnits::Unverified;
-		bool unitConverted = false, resolutionAdjusted = false;
 	};
+	// 公式 E：宽高逻辑满量程对应整块屏。HID = raw × hidScale（实测为原生 X 轴的 C），
+	// 再按本轴位置换算 |S / C轴| 映射到画布；不依赖声明的物理单位与分辨率。
 	ContactLengthTransform ResolveContactLengthTransform(const ContactLengthMetrics& axis,
-		const ContactLengthMetrics& span, float inkToCanvasScale, float inkToDigitizerScale) noexcept;
+		const ContactLengthMetrics& span, float inkToCanvasScale, float hidScale,
+		float inkToDigitizerScale) noexcept;
 	ContactAreaSample ConvertContactArea(float rawWidth, float rawHeight,
 		const ContactLengthTransform& width, const ContactLengthTransform& height) noexcept;
 	ContactAreaReason ContactAreaMetadataReason(ContactAreaUnits units) noexcept;

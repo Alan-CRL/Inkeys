@@ -22,10 +22,13 @@
 #include <iostream>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <windows.h>
 
 module Inkeys.Drawing.Draw3.diagnostics;
+
+import Inkeys.Drawing.Draw3.shape_recognition;
 
 namespace Inkeys::Drawing::Draw3
 {
@@ -34,7 +37,16 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic<bool> startupEnvironmentDiagnosticsEnabled = false;
 		constexpr size_t kCursorDiagnosticCapacity = DiagnosticOutput::RecordCapacity;
 		std::atomic<bool> cursorDiagnosticsEnabled = false;
+		std::atomic<bool> canvasPanDiagnosticsEnabled = false;
+		std::atomic<uint64_t> canvasPanDiagnosticSequence = 0;
 		std::atomic<uint64_t> cursorDiagnosticSequence = 0;
+		// 受设置页调试开关控制的诊断写入对应日志通道（标准流模式仍按原 stream 输出）。
+		constexpr DiagnosticOutput::Target kCursorTarget{ DiagnosticOutput::Stream::Output,
+			Inkeys::Log::Channel::Cursor, Inkeys::Log::Module::Input };
+		constexpr DiagnosticOutput::Target kCanvasPanTarget{ DiagnosticOutput::Stream::Output,
+			Inkeys::Log::Channel::CanvasPan, Inkeys::Log::Module::Input };
+		constexpr DiagnosticOutput::Target kDraw3ChannelTarget{ DiagnosticOutput::Stream::Output,
+			Inkeys::Log::Channel::Draw3, Inkeys::Log::Module::Draw3, Inkeys::Log::Level::Info };
 
 		void WriteFastConsoleLine(const char* text, DWORD length)
 		{
@@ -131,7 +143,9 @@ namespace Inkeys::Drawing::Draw3
 		void WriteRtsTraceLine(const char* text, size_t length) noexcept
 		{
 			if (!text || length == 0) return;
-			DiagnosticOutput::Write(DiagnosticOutput::Stream::Output, text, static_cast<std::streamsize>(length));
+			// 命令行显式开启的 RTS 跟踪走 InputTrace 调试通道，不受默认日志等级过滤。
+			DiagnosticOutput::Write({ DiagnosticOutput::Stream::Output, Inkeys::Log::Channel::InputTrace,
+				Inkeys::Log::Module::Input }, text, length);
 			DiagnosticOutput::Wake();
 		}
 
@@ -716,7 +730,7 @@ namespace Inkeys::Drawing::Draw3
 
 	void RecordCursorDiagnostic(const char* format, ...) noexcept
 	{
-		if (!CursorDiagnosticsEnabled() || !format || !DiagnosticOutput::Available()) return;
+		if (!CursorDiagnosticsEnabled() || !format || !DiagnosticOutput::Available(kCursorTarget)) return;
 		const DWORD previousError = GetLastError();
 		const uint64_t tick = GetTickCount64();
 		const DWORD thread = GetCurrentThreadId();
@@ -733,7 +747,7 @@ namespace Inkeys::Drawing::Draw3
 				std::memcpy(message + sizeof(message) - sizeof(suffix), suffix, sizeof(suffix));
 			}
 			// 保留生产者的时间、线程与序号；唯一输出 worker 承担所有 sink 等待。
-			DiagnosticOutput::Printf(DiagnosticOutput::Stream::Output,
+			DiagnosticOutput::Printf(kCursorTarget,
 				"[CURSOR_TRACE] seq=%llu tick=%llu thread=%lu %s\r\n",
 				static_cast<unsigned long long>(cursorDiagnosticSequence.fetch_add(1, std::memory_order_relaxed) + 1),
 				static_cast<unsigned long long>(tick), static_cast<unsigned long>(thread), message);
@@ -811,42 +825,65 @@ namespace Inkeys::Drawing::Draw3
 #endif
 	}
 
+	void SetCanvasPanDiagnosticsEnabled(bool enabled) noexcept
+	{
+		if (canvasPanDiagnosticsEnabled.exchange(enabled, std::memory_order_acq_rel) == enabled) return;
+		const DWORD previousError = GetLastError();
+		if (enabled)
+		{
+			LARGE_INTEGER frequency{};
+			QueryPerformanceFrequency(&frequency);
+			LogCanvasPan("enabled schema=1 qpc-frequency=%lld capacity=%zu timestamp=callback-arrival unit=DIP build=%s-%s",
+				frequency.QuadPart, DiagnosticOutput::RecordCapacity, __DATE__, __TIME__);
+		}
+		else DiagnosticOutput::Text(kCanvasPanTarget, "[CanvasPan] disabled\r\n", true);
+		SetLastError(previousError);
+	}
+
+	bool CanvasPanDiagnosticsEnabled() noexcept
+	{
+		return canvasPanDiagnosticsEnabled.load(std::memory_order_acquire) &&
+			DiagnosticOutput::Available(kCanvasPanTarget, true);
+	}
+
 	void LogCanvasPan(const char* format, ...) noexcept
 	{
-	#if defined(DRAW3_RTS_DIAGNOSTICS)
-		if (!rtsTraceEnabled.load(std::memory_order_acquire)) return;
-		if (!format) return;
-		char buffer[768] = {};
-		constexpr char prefix[] = "[CanvasPan] ";
-		std::memcpy(buffer, prefix, sizeof(prefix) - 1);
+		// 产品独立开关：关闭或无输出端时不取时钟、不格式化，也不依赖旧RTS编译宏。
+		if (!format || !CanvasPanDiagnosticsEnabled()) return;
+		const DWORD previousError = GetLastError();
+		LARGE_INTEGER now{};
+		QueryPerformanceCounter(&now);
+		char buffer[DiagnosticOutput::TextCapacity] = {};
+		const int prefix = std::snprintf(buffer, sizeof(buffer), "[CanvasPan] seq=%llu qpc=%lld tid=%lu ",
+			static_cast<unsigned long long>(canvasPanDiagnosticSequence.fetch_add(1, std::memory_order_relaxed) + 1),
+			now.QuadPart, static_cast<unsigned long>(GetCurrentThreadId()));
+		if (prefix <= 0 || static_cast<size_t>(prefix) >= sizeof(buffer) - 3)
+		{ SetLastError(previousError); return; }
+		const size_t prefixLength = static_cast<size_t>(prefix);
+		const size_t bodyCapacity = sizeof(buffer) - prefixLength - 3;
 		va_list arguments;
 		va_start(arguments, format);
-		constexpr size_t prefixLength = sizeof(prefix) - 1;
-		constexpr size_t bodyCapacity = sizeof(buffer) - prefixLength - 3;
 		const int bodyLength = std::vsnprintf(buffer + prefixLength,
 			bodyCapacity + 1, format, arguments);
 		va_end(arguments);
-		if (bodyLength < 0) return;
-		const size_t used = prefixLength + (std::min)(
-			bodyCapacity, static_cast<size_t>(bodyLength));
-		buffer[used] = '\r';
-		buffer[used + 1] = '\n';
-		buffer[used + 2] = '\0';
-		DiagnosticOutput::Write(DiagnosticOutput::Stream::Output, buffer, used + 2, true);
-	#else
-		(void)format;
-	#endif
+		if (bodyLength < 0) { SetLastError(previousError); return; }
+		const size_t used = prefixLength + (std::min)(bodyCapacity, static_cast<size_t>(bodyLength));
+		buffer[used] = '\r'; buffer[used + 1] = '\n'; buffer[used + 2] = '\0';
+		// 保留真实截断信号，复用输出器的[truncated]与丢弃统计，不静默截短记录。
+		DiagnosticOutput::Write(kCanvasPanTarget, buffer,
+			static_cast<size_t>(bodyLength) > bodyCapacity ? sizeof(buffer) : used + 2, true);
+		SetLastError(previousError);
 	}
 
 	void LogHResult(const char* step, HRESULT result)
 	{
-		DiagnosticOutput::Line() << step << " failed. HRESULT=0x" << std::hex
+		DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << step << " failed. HRESULT=0x" << std::hex
 			<< static_cast<unsigned long>(result) << std::dec << std::endl;
 	}
 
 	void LogWin32Error(const char* step, DWORD error)
 	{
-		DiagnosticOutput::Line() << step << " failed. GetLastError=" << error << std::endl;
+		DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << step << " failed. GetLastError=" << error << std::endl;
 	}
 
 	const char* BoolText(BOOL value)
@@ -874,7 +911,7 @@ namespace Inkeys::Drawing::Draw3
 		const HRESULT result = DwmGetColorizationColor(&colorizationColor, &opaqueBlend);
 		if (FAILED(result))
 		{
-			DiagnosticOutput::Line() << "[" << modeName << "] " << stage
+			DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "[" << modeName << "] " << stage
 				<< " DwmGetColorizationColor failed. HRESULT=0x" << std::hex
 				<< static_cast<unsigned long>(result) << std::dec << std::endl;
 			return false;
@@ -946,7 +983,7 @@ namespace Inkeys::Drawing::Draw3
 		HRESULT result = adapter->GetDesc(&description);
 		if (SUCCEEDED(result))
 		{
-			DiagnosticOutput::Line() << "DXGI adapter: " << WideToUtf8(description.Description)
+			DiagnosticOutput::Line(kDraw3ChannelTarget) << "DXGI adapter: " << WideToUtf8(description.Description)
 				<< " VendorId=0x" << std::hex << description.VendorId
 				<< " DeviceId=0x" << description.DeviceId
 				<< " SubSysId=0x" << description.SubSysId
@@ -964,7 +1001,7 @@ namespace Inkeys::Drawing::Draw3
 		result = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driverVersion);
 		if (SUCCEEDED(result))
 		{
-			DiagnosticOutput::Line() << "DXGI adapter UMD driver version raw: high=0x" << std::hex
+			DiagnosticOutput::Line(kDraw3ChannelTarget) << "DXGI adapter UMD driver version raw: high=0x" << std::hex
 				<< static_cast<unsigned long>(driverVersion.HighPart) << " low=0x"
 				<< static_cast<unsigned long>(driverVersion.LowPart) << std::dec << std::endl;
 		}

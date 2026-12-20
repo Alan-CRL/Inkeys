@@ -6,8 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <memory>
 #include <span>
 #include <vector>
+#include "../../../../inkStrokeModelerTest/draw3/shape_core.h"
 
 export module Inkeys.Drawing.Draw3.ink_document;
 
@@ -55,6 +57,8 @@ export namespace Inkeys::Drawing::Draw3
 		float scale = 1.0f;
 	};
 
+	bool IsValidViewport(const InkViewport& viewport) noexcept;
+
 	enum class StoredInkType : uint8_t
 	{
 		Pen = 0,
@@ -63,7 +67,8 @@ export namespace Inkeys::Drawing::Draw3
 		SolidLine = 3,
 		DashedLine = 4,
 		OutlineRectangle = 5,
-		FilledRectangle = 6
+		FilledRectangle = 6,
+		Shape = 7 // 参数化图形；既有枚举值保持不变。
 	};
 
 	constexpr bool IsStoredShapeType(StoredInkType type) noexcept
@@ -88,23 +93,34 @@ export namespace Inkeys::Drawing::Draw3
 		EraserShape eraserShape = EraserShape::Circle;
 	};
 
-	// 一条不可变的最终墨迹，只保存重放显示所需的数据。
+	// 最终墨迹只保存重放数据；条件渲染标记是独立于 Undo 的持久元数据。
 	class InkStroke
 	{
 	public:
 		InkStroke(StoredInkStyle style, std::vector<StoredInkPoint> points,
-			std::optional<size_t> debugTailSegmentStart = std::nullopt) noexcept;
+			std::optional<size_t> debugTailSegmentStart = std::nullopt,
+			std::optional<draw3::shapes::ShapeObject> shape = std::nullopt,
+			bool renderOnlyWhenLatest = false);
 		// 临时诊断元数据随内存 Stroke 重绘，不写入文档或改变持久样式。
 		std::optional<size_t> DebugTailSegmentStart() const noexcept;
 
 		const StoredInkStyle& Style() const noexcept;
+		const std::optional<draw3::shapes::ShapeObject>& Shape() const noexcept;
+		const draw3::shapes::GeometryResult* ShapeGeometry() const noexcept;
 		std::span<const StoredInkPoint> Points() const noexcept;
+		bool RenderOnlyWhenLatest() const noexcept;
+		void SetRenderOnlyWhenLatest(bool enabled) noexcept;
 		bool IsValid() const noexcept;
 
 	private:
 		StoredInkStyle style_ = {};
 		std::vector<StoredInkPoint> points_;
 		std::optional<size_t> debugTailSegmentStart_;
+		std::optional<draw3::shapes::ShapeObject> shape_;
+		std::shared_ptr<const draw3::shapes::GeometryResult> shapeGeometry_;
+		bool shapeValid_ = false;
+		bool legacyIdentityFailed_ = false;
+		bool renderOnlyWhenLatest_ = false;
 	};
 
 	class InkCanvas
@@ -118,6 +134,14 @@ export namespace Inkeys::Drawing::Draw3
 
 		// 非法 Stroke 不改变容器；成功时返回不会随扩容变化的索引。
 		std::optional<size_t> AppendStroke(InkStroke stroke);
+		bool SetStrokeRenderOnlyWhenLatest(size_t strokeIndex, bool enabled) noexcept;
+		// 仅供尚未提交 history 的事务回滚，且只能移除刚追加的尾项。
+		bool RollbackLastStroke(size_t expectedIndex) noexcept;
+		// 仅接收一次性创建命令；编辑命令将在选择系统阶段接入历史。
+		std::optional<size_t> AppendShape(const draw3::shapes::ShapeCommand& command);
+		// 同层位替换仅允许同一稳定图形身份；非法候选不改变原项。
+		bool ReplaceStroke(size_t index, InkStroke replacement);
+		bool ReplaceShape(size_t index, const draw3::shapes::ShapeCommand& command);
 		// 清空当前 Canvas 的全部最终 Stroke；viewport 保持不变。
 		void ClearStrokes() noexcept;
 

@@ -1,4 +1,4 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <Windows.h>
@@ -28,6 +28,7 @@
 #include <fstream>
 #include <utility>
 #include <vector>
+#include "../Inkeys/Inkeys/UI/Setting/Setting.ComponentEditor.h"
 
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -172,7 +173,7 @@ namespace
 			const auto color=ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
 			Design::FrameSubmissionKey key;
 			key.output=state && state->preparation.keyValid ? state->preparation.key
-				: Design::MakeHomeEntryFrameKey({0,Design::Pixels(32),static_cast<float>(targetWidth),static_cast<float>(targetHeight)},0,
+				: Design::MakeHomeEntryFrameKey({0,Design::Pixels(Inkeys::UI::Setting::TitleBarHeightDip),static_cast<float>(targetWidth),static_cast<float>(targetHeight)},0,
 					1,1,0,ImGui::GetIO().Fonts->Fonts[0],nullptr,nullptr,solidClear ? 1 : 0);
 			key.clear={solidClear ? color.x*color.w : 0,solidClear ? color.y*color.w : 0,
 				solidClear ? color.z*color.w : 0,solidClear ? color.w : 0};
@@ -318,11 +319,21 @@ namespace
 		return true;
 	}
 
+	struct EntrySearchProbe
+	{
+		Inkeys::UI::Setting::TitleBarGeometry bar=Inkeys::UI::Setting::ResolveTitleBarGeometry(Width,1,46,56,80);
+		std::string query;
+		bool pressed=false, active=false, hovered=false, titlePressed=false;
+		Design::NavigationActionKind action=Design::NavigationActionKind::None;
+		std::array<Inkeys::UI::Setting::LayoutRect, 4> footer{};
+	};
+
 	struct EntryLayoutProbe
 	{
 		ImVec2 viewport{static_cast<float>(Width),static_cast<float>(Height)};
 		const char* root="##home-warp-production-root";
 		bool animated=true, settle=true, blockInput=false;
+		EntrySearchProbe* search=nullptr;
 	};
 
 	std::array<float,8> LayoutDiagnostics(ImGuiWindow* window)
@@ -341,10 +352,10 @@ namespace
 		auto& io = ImGui::GetIO(); io.DisplaySize = layout ? layout->viewport : ImVec2(static_cast<float>(Width), static_cast<float>(Height));
 		io.DisplayFramebufferScale = { 1, 1 }; io.DeltaTime = 1.0F / 60.0F;
 		io.AddMouseSourceEvent(ImGuiMouseSource_Mouse); io.AddMousePosEvent(mouse.x, mouse.y);
-		io.AddMouseButtonEvent(0, false);
+		auto* search=layout ? layout->search : nullptr;
+		io.AddMouseButtonEvent(0, search && search->pressed);
 		ImGui_ImplDX11_NewFrame(); ImGui::NewFrame(); Design::ConfigureRowAnimations(layout ? io.DeltaTime : 0, layout && layout->animated, rate);
 		if (motion) Design::ConfigureHomeMotion(*motion, true, serial, delta, enabled, rate);
-		const bool entryBlocked=(motion && Design::CancelHomeEntryOnInput(*motion)) || (layout && layout->blockInput);
 		ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize);
 		const bool rootSuppressed=suppressRoot && motion && Design::CanOmitHomeEntryRootBackground(*motion,
 			solidBackdrop,ImGui::GetStyle().Alpha,ImGui::GetStyle().Colors[ImGuiCol_WindowBg]);
@@ -356,8 +367,31 @@ namespace
 		Design::NavigationState navigation; navigation.animationsEnabled=false;
 		Design::AdvanceNavigationAnimations(navigation,0,false,1);
 		const auto shell=Design::ResolveShellGeometry(io.DisplaySize.x/Design::Pixels(1),io.DisplaySize.y/Design::Pixels(1),navigation);
-		ImGui::GetWindowDrawList()->AddRectFilled({0,0},{static_cast<float>(Width),Design::Pixels(32)},Design::AppBase);
+		const bool entryBlocked=(motion && Design::CancelHomeEntryOnInput(*motion,search ? &search->bar : nullptr,
+			search ? &shell : nullptr)) || (layout && layout->blockInput);
+		ImGui::GetWindowDrawList()->AddRectFilled({0,0},{static_cast<float>(Width),Design::Pixels(Inkeys::UI::Setting::TitleBarHeightDip)},Design::AppBase);
 		auto* rootDraw=ImGui::GetWindowDrawList();
+		ImDrawList* titleDraw=nullptr;
+		if (search && ImFluent::BeginTitleBar(nullptr,search->bar.height))
+		{
+			titleDraw=ImGui::GetWindowDrawList();
+			const bool blocked=entryBlocked || (motion && Design::HomeEntryBlocksTitle(*motion));
+			ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1);
+			ImGui::BeginDisabled(blocked);
+			const auto& field=search->bar.search;
+			ImGui::SetCursorScreenPos({field.left,field.top});
+			ImGui::SetNextItemWidth(field.Width());
+			const bool focus=!blocked && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F, ImGuiInputFlags_RouteGlobal);
+			ImFluent::SearchBox("##settings-search",search->query,"Search","No match",focus,nullptr,nullptr);
+			search->active=ImGui::IsItemActive();
+			search->hovered=ImGui::IsItemHovered();
+			search->titlePressed=Design::RenderFeedbackButton(search->bar.feedback,false,navigation);
+			search->hovered|=ImGui::IsItemHovered();
+			search->titlePressed|=Design::RenderDebugButton(search->bar.debug,false,navigation);
+			search->hovered|=ImGui::IsItemHovered();
+			ImGui::EndDisabled(); ImGui::PopStyleVar();
+			ImFluent::EndTitleBar();
+		}
 		bool skipped=false;
 		if (optimized && motion)
 		{
@@ -383,7 +417,7 @@ namespace
 		ImGui::PopStyleVar();
 		ImGui::PopStyleColor();
 		const auto outerClip=ImGui::GetCurrentWindow()->ClipRect;
-		if (motion) Design::ConfigureHomeEntryViewport(*motion,{0,Design::Pixels(32),io.DisplaySize.x,io.DisplaySize.y},
+		if (motion) Design::ConfigureHomeEntryViewport(*motion,{0,Design::Pixels(Inkeys::UI::Setting::TitleBarHeightDip),io.DisplaySize.x,io.DisplaySize.y},
 			{outerClip.Min.x,outerClip.Min.y,outerClip.Max.x,outerClip.Max.y});
 		const float available = ImGui::GetContentRegionAvail().x; contentWidth=available;
 		const float pageWidth=(std::min)(available,Design::Pixels(Design::PageMaximumWidth));
@@ -397,13 +431,18 @@ namespace
 		ImGui::EndChild();
 		if (motion) Design::CompleteHomeEntryLayout(*motion);
 		ImGui::EndChild();
-		ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1); ImGui::BeginDisabled(entryBlocked);
-		Design::RenderNavigationPane(shell,navigation,Design::NavigationDestination{});
-		ImGui::EndDisabled(); ImGui::PopStyleVar();
 		}
 		if (motion) Design::RenderHomeEntryOverlay(*motion);
+		// 开屏交互夹具包含真实的前景按钮。字标网格消融夹具只提交它需要的图层。
+		if (!skipped || search)
+		{
+			ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1); ImGui::BeginDisabled(entryBlocked);
+			const auto action=Design::RenderNavigationPane(shell,navigation,Design::NavigationDestination{},false,false,search ? motion : nullptr);
+			if (search) { search->action=action.kind; search->footer=navigation.footerBounds; }
+			ImGui::EndDisabled(); ImGui::PopStyleVar();
+		}
 		ImGui::End(); ImGui::Render();
-		if (optimized && motion) Design::FilterHomeEntryDrawData(*motion,ImGui::GetDrawData(),rootDraw,nullptr,ImGui::GetForegroundDrawList());
+		if (optimized && motion) Design::FilterHomeEntryDrawData(*motion,ImGui::GetDrawData(),rootDraw,titleDraw,ImGui::GetForegroundDrawList());
 		if (clearOmitted)
 		{
 			auto* data=ImGui::GetDrawData(); auto* background=ImGui::GetBackgroundDrawList();
@@ -775,6 +814,94 @@ namespace
 	}
 
 	// 整块透明度：组内重叠控件先按原 alpha 合成，再整体乘透明度；参考值为“无块背景”与“完整块”逐通道插值。
+	void CheckPreviewBlend(Checks& checks, Offscreen& renderer)
+	{
+		// 半透明红色先预乘到 BGRA 纹理，再与直接绘制的同色方块逐通道对照。
+		const uint32_t texel=0x80800000;
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width=desc.Height=desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+		desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+		desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA data{&texel,4,0};
+		ComPtr<ID3D11Texture2D> texture;
+		ComPtr<ID3D11ShaderResourceView> view;
+		if (!checks.Result(renderer.device->CreateTexture2D(&desc,&data,&texture),"preview premultiplied texture")
+			|| !checks.Result(renderer.device->CreateShaderResourceView(texture.Get(),nullptr,&view),"preview sample view")) return;
+		ImGui_ImplDX11_NewFrame(); ImGui::NewFrame();
+		auto* list=ImGui::GetForegroundDrawList();
+		list->AddRectFilled({0,0},{60,20},IM_COL32(0,128,255,255));
+		list->AddRectFilled({0,0},{20,20},IM_COL32(255,0,0,128));
+		list->AddCallback(ImGui_ImplDX11_PremultipliedBegin,nullptr);
+		list->AddImage((ImTextureID)(uintptr_t)view.Get(),{20,0},{40,20});
+		list->AddCallback(ImGui_ImplDX11_PremultipliedEnd,nullptr);
+		list->AddRectFilled({40,0},{60,20},IM_COL32(255,0,0,128));
+		ImGui::Render();
+		Pixels pixels;
+		if (renderer.Submit(checks,ImGui::GetDrawData(),&pixels))
+			checks.Expect(pixels[10*Width+10]==pixels[10*Width+30] && pixels[10*Width+30]==pixels[10*Width+50]
+				&& (pixels[10*Width+30]&255)==128,"premultiplied image matches direct draw and restores blend");
+
+		// 同一预乘纹理经过真实入场块与旧页透明度；分别验证组与逐顶点退路的像素。
+		auto& io = ImGui::GetIO();
+		const auto oldFlags = io.BackendFlags;
+		Design::PageMotionState motion;
+		auto capture = [&](float elapsed, float exitOpacity, bool fallback, Pixels& result, float& top)
+		{
+			if (fallback) io.BackendFlags &= ~ImGuiBackendFlags_RendererHasVtxOffset;
+			ImGui_ImplDX11_NewFrame();
+			ImGui::NewFrame();
+			Design::ConfigureRowAnimations(0, true, 1);
+			ImGui::SetNextWindowPos({0, 0});
+			ImGui::SetNextWindowSize(io.DisplaySize);
+			ImGui::Begin("##preview-fade-root", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+			ImGui::GetWindowDrawList()->AddRectFilled({75, 75}, {130, 130}, IM_COL32(0, 128, 255, 255));
+			ImGui::BeginChild("##preview-fade-body", {200, 200}, ImGuiChildFlags_None,
+				ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+			Design::ConfigurePageMotion(motion, 1, false);
+			motion.elapsed = elapsed;
+			Design::BeginPageMotion(motion);
+			ImGui::SetCursorScreenPos({80, 80});
+			Design::PageBlockScope block("##preview-fade-block");
+			auto* draw = ImGui::GetWindowDrawList();
+			const int first = draw->VtxBuffer.Size;
+			draw->AddCallback(ImGui_ImplDX11_PremultipliedBegin, nullptr);
+			draw->AddImage((ImTextureID)(uintptr_t)view.Get(), {80, 80}, {120, 120});
+			draw->AddCallback(ImGui_ImplDX11_PremultipliedEnd, nullptr);
+			const int last = draw->VtxBuffer.Size;
+			ImGui::Dummy({40, 40});
+			Inkeys::UI::Setting::ComponentEditor::FinishPreviewBlock(block, *draw, first, last, exitOpacity);
+			top = draw->VtxBuffer[first].pos.y;
+			if (exitOpacity < 1) Design::ApplyGroupOpacity(ImGui::GetCurrentWindow(), exitOpacity);
+			Design::EndPageMotion();
+			ImGui::EndChild();
+			ImGui::End();
+			ImGui::Render();
+			const bool ok = renderer.Submit(checks, ImGui::GetDrawData(), &result);
+			io.BackendFlags = oldFlags;
+			return ok;
+		};
+		Pixels full, grouped, fallback;
+		float fullY = 0, groupedY = 0, fallbackY = 0;
+		if (!capture(Design::PageMotionTiming::Total, 1, false, full, fullY)
+			|| !capture(Design::PageMotionTiming::Fade / 2, .5f, false, grouped, groupedY)
+			|| !capture(Design::PageMotionTiming::Fade / 2, .5f, true, fallback, fallbackY)) return;
+		const auto sample = 100 * Width + 100;
+		const auto red = [&](const Pixels& image) { return static_cast<int>(image[sample] & 255); };
+		checks.Expect(red(full) == 128 && std::abs(red(grouped) - 32) <= 2,
+			"preview page block and exit opacity multiply premultiplied pixels");
+		checks.Expect(std::abs(red(fallback) - 32) <= 2 && groupedY > fullY && fallbackY == groupedY,
+			"preview fallback matches block position and premultiplied opacity");
+		// 红通道只反映纹理 RGB，青底 G/B 的衰减量单独验证纹理 alpha。
+		const auto attenuatesCyan = [&](const Pixels& image)
+		{
+			const auto pixel = image[sample];
+			return std::abs(static_cast<int>((pixel >> 8) & 255) - 112) <= 2
+				&& std::abs(static_cast<int>((pixel >> 16) & 255) - 223) <= 2;
+		};
+		checks.Expect(attenuatesCyan(grouped) && attenuatesCyan(fallback),
+			"preview grouped and fallback opacity attenuate cyan background");
+	}
+
 	void CheckOpacityGroups(Checks& checks, Offscreen& renderer)
 	{
 		auto& io = ImGui::GetIO();
@@ -1157,7 +1284,7 @@ namespace
 			checks.Expect(control==optimized,"production Solid clear with suppressed root exactly equals full root at every entrance phase including title/border");
 			bool edges=true;
 			for (UINT y=0;y<Height;++y) for (UINT x=0;x<Width;++x)
-				if (y<32 || x<2 || y<2 || x>=Width-2 || y>=Height-2)
+				if (y<Inkeys::UI::Setting::TitleBarHeightDip || x<2 || y<2 || x>=Width-2 || y>=Height-2)
 				{ ++edgePixels; edges &= control[static_cast<size_t>(y)*Width+x]==optimized[static_cast<size_t>(y)*Width+x]; }
 			checks.Expect(edges,"root alpha suppression leaves titlebar and rounded outside border pixels exactly unchanged");
 			++comparisons;
@@ -1232,6 +1359,97 @@ namespace
 		ImGui::GetStyle().Alpha=originalAlpha; ImGui::GetStyle().Colors[ImGuiCol_WindowBg]=originalBackground;
 		renderer.pageCache.Reset();
 		std::cout<<"[HomeWARP] cache-materials=6 phases-per-material=3 comparison=exact-RGBA\n";
+	}
+
+	void CheckEntrySearch(Checks& checks, Offscreen& renderer)
+	{
+		Design::HomeMotionState state;
+		EntrySearchProbe search;
+		EntryLayoutProbe layout; layout.root="##entry-search"; layout.search=&search;
+		const auto& field=search.bar.search;
+		ImVec2 mouse{field.left+field.Width()*.5F,field.top+field.Height()*.5F};
+		auto frame=[&]() { return Frame(&state,mouse,0,true,43,true,1,false,false,OverlaySubset::All,false,&layout); };
+
+		// 同时检查首帧和省略正文的书写帧，避免开屏过滤 DrawList 时丢掉输入框。
+		FrameInfo info;
+		for (int i=0;i<8 && !info.skipped;++i)
+		{
+			if (state.preparation.ready) state.entryElapsed=Design::HomeEntryTiming::Wait+Design::HomeEntryTiming::Writing*.5F;
+			info=frame();
+			Pixels pixels;
+			if (!SubmitPrepared(checks,renderer,state,&pixels)) return;
+			bool ink=false;
+			for (int y=static_cast<int>(field.top)+4;y<field.bottom-4;++y)
+				for (int x=static_cast<int>(field.left)+8;x<field.right-8;++x)
+					ink|=pixels[y*Width+x]!=pixels[y*Width+static_cast<int>(mouse.x)];
+			checks.Expect(ink && state.EntryActive() && !search.hovered && !search.active,
+				"search stays visible without hover or focus during opening");
+		}
+		checks.Expect(info.skipped,"search stays visible when the covered page is skipped");
+		auto& io=ImGui::GetIO();
+		const auto step=[&](bool down, Pixels* pixels=nullptr) {
+			search.pressed=down;
+			info=frame();
+			SubmitPrepared(checks,renderer,state,pixels);
+		};
+		for (const auto& rect : { field, search.bar.version, search.bar.themeToggle, search.bar.feedback, search.bar.debug })
+		{
+			mouse={rect.left+rect.Width()*.5F,rect.top+rect.Height()*.5F};
+			step(false); step(true);
+			checks.Expect(state.EntryActive() && info.skipped && !search.active && !search.hovered,
+				"pressing an inert title control keeps the opening animation playing");
+			step(false);
+			checks.Expect(!search.titlePressed && !search.active && !search.hovered,"title release cannot activate a route");
+		}
+		io.AddKeyEvent(ImGuiMod_Ctrl,true); io.AddKeyEvent(ImGuiKey_F,true); step(false);
+		io.AddKeyEvent(ImGuiKey_F,false); io.AddKeyEvent(ImGuiMod_Ctrl,false); step(false);
+		io.AddInputCharacter(0x06); step(false);
+		checks.Expect(state.EntryActive() && !search.active,"Ctrl+F neither skips opening nor focuses search");
+
+		for (int index : { 2, 3 })
+		{
+			// 重启在书写帧验证，关闭在复用快照的淡退帧验证。
+			if (index==3)
+			{
+				state.entryElapsed=Design::HomeEntryTiming::WritingEnd;
+				for (int i=0;i<6 && !state.preparation.revealReady;++i) step(false);
+				checks.Expect(state.preparation.revealReady && renderer.pageCache.Ready(),"footer remains live after background capture");
+				state.entryElapsed=(Design::HomeEntryTiming::DockStart+Design::HomeEntryTiming::SettleStart)*.5F;
+			}
+			const auto rect=search.footer[index];
+			mouse=Away;
+			Pixels normal,hovered;
+			step(false,&normal);
+			mouse={rect.left+rect.Width()*.5F,rect.top+rect.Height()*.5F};
+			for (int i=0;i<6;++i) step(false);
+			step(false,&hovered);
+			int ink=0, changed=0;
+			for (int y=static_cast<int>(rect.top)+1;y<rect.bottom-1;++y)
+				for (int x=static_cast<int>(rect.left)+1;x<rect.right-1;++x)
+				{
+					ink+=normal[y*Width+x]!=normal[y*Width+static_cast<int>(rect.left)+1];
+					changed+=normal[y*Width+x]!=hovered[y*Width+x];
+				}
+			checks.Expect(ink>10 && changed>10,"restart and exit show text or icons and respond to hover above the mask");
+			step(true);
+			checks.Expect(info.skipped && search.action==Design::NavigationActionKind::None,"footer press waits for release");
+			step(false);
+			checks.Expect(state.EntryActive() && search.action==(index==2 ? Design::NavigationActionKind::Restart
+				: Design::NavigationActionKind::Exit),"each live footer item dispatches its own action on release");
+			step(false);
+			checks.Expect(search.action==Design::NavigationActionKind::None,"footer actions dispatch only once");
+		}
+		mouse={field.left+field.Width()*.5F,field.top+field.Height()*.5F};
+		step(false); step(true);
+		Design::FinishHomeEntry(state);
+		step(false);
+		checks.Expect(!search.active,"holding search across the end of opening does not focus on release");
+		step(true); step(false);
+		io.AddInputCharactersUTF8("abc"); frame(); SubmitPrepared(checks,renderer,state);
+		checks.Expect(search.active && search.query=="abc" && !GImGui->OpenPopupStack.empty(),
+			"search accepts text and opens suggestions after entry completion");
+		io.AddKeyEvent(ImGuiKey_Escape,true); frame(); SubmitPrepared(checks,renderer,state);
+		io.AddKeyEvent(ImGuiKey_Escape,false); frame(); SubmitPrepared(checks,renderer,state);
 	}
 
 	void CheckPreparedKeyboard(Checks& checks, Offscreen& renderer)
@@ -2004,6 +2222,7 @@ int RunSettingHomeWarpProbe(ImFont* regular, ImFont* strong, ImFont* icons)
 	CheckBackendFailures(checks, renderer);
 	CheckAlpha8Uploads(checks, renderer, regular);
 	CheckIndependentPixelShader(checks, renderer);
+	CheckPreviewBlend(checks, renderer);
 	CheckOpacityGroups(checks, renderer);
 	CheckEntryScrollbarContinuity(checks,renderer);
 	for (bool dark : { false, true })
@@ -2033,7 +2252,7 @@ int RunSettingHomeWarpProbe(ImFont* regular, ImFont* strong, ImFont* icons)
 			for (UINT y=0;y<Height;++y) for (UINT x=0;x<Width;++x)
 			{
 				const auto index=static_cast<size_t>(y)*Width+x;
-				if (changed[index]!=baseline[index]) { outside+=y<32; navChanged+=x<200 && y>=32; }
+				if (changed[index]!=baseline[index]) { outside+=y<Inkeys::UI::Setting::TitleBarHeightDip; navChanged+=x<200 && y>=Inkeys::UI::Setting::TitleBarHeightDip; }
 			}
 			checks.Expect(outside==0,"full-window foreground excludes titlebar exactly");
 			if (time<Design::HomeEntryTiming::SettleStart) checks.Expect(navChanged>100,"entry cover includes actual navigation, not only hero background");
@@ -2067,6 +2286,7 @@ int RunSettingHomeWarpProbe(ImFont* regular, ImFont* strong, ImFont* icons)
 		CheckClearAndCopyCandidates(checks,renderer);
 		CheckOverlayDecomposition(checks,renderer);
 	}
+	CheckEntrySearch(checks,renderer);
 	CheckPreparedKeyboard(checks,renderer);
 	CheckLiveControls(checks,renderer);
 	Design::ApplyPalette(false);

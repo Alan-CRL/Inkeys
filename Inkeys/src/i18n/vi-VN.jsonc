@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Hoàn tác",
-      "Recall": "Khôi phục",
       "Freeze": "Đóng băng",
       "Pierce": "Nhấp xuyên"
     },
@@ -120,7 +119,8 @@
         "RollCallLabel": "Chọn tên",
         "ClassIslandSettingsLabel": "Thiết lập CI",
         "ClassIslandProfileLabel": "Hồ sơ",
-        "ClassIslandSwapLabel": "Đổi tiết"
+        "ClassIslandSwapLabel": "Đổi tiết",
+        "UnknownLabel": "Không rõ"
       },
       "DrawAttributes":
       {
@@ -139,10 +139,92 @@
         "ThicknessOverflowTitle": "Nét mực dày hơn vùng xem trước",
         "ThicknessOverflowBody": "Độ dày xem trước có thể khác với nét vẽ thực tế."
       },
+      "ShapeConstruction":
+      {
+        "NextVertex": "Đặt đỉnh tiếp theo",
+        "RadiusStep": "Xác định tâm và bán kính",
+        "SweepStep": "Xác định phạm vi cung",
+        "FrontStep": "Xác định mặt trước",
+        "DepthStep": "Xác định chiều sâu",
+        "BaseStep": "Xác định đáy",
+        "HeightStep": "Xác định chiều cao",
+        "Complete": "Hoàn tất",
+        "Back": "Quay lại",
+        "CancelAction": "Hủy",
+        "StepFormat": "Bước {0} · {1}",
+        "PointCountFormat": "Đã đặt {0} điểm · {1}",
+        "BackName": "Bước trước",
+        "BackTooltip": "Hoàn tác bước đã xác nhận gần nhất",
+        "ForwardName": "Bước tiếp",
+        "ForwardTooltip": "Khôi phục bước vừa hoàn tác",
+        "CompleteName": "Kết thúc vẽ",
+        "CompleteTooltip": "Hoàn tất đường gấp khúc hoặc khép kín đa giác",
+        "CancelName": "Hủy",
+        "CancelTooltip": "Hủy lần vẽ này"
+      },
       "GeometryAttributes":
       {
+        "CategoryRegularLabel": "Chung",
+        "CategorySolidLabel": "3D",
+        "CategoryCoordinateFunctionLabel": "Tọa độ và hàm số",
+        "AuxCircleCenterLabel": "Tâm đường tròn",
+        "AuxCenterLabel": "Tâm",
+        "AuxFociLabel": "Tiêu điểm",
+        "AuxDiagonalsLabel": "Đường chéo",
+        "ConstraintFreeLabel": "Tự do",
+        "ConstraintIsoscelesLabel": "Cân",
+        "ConstraintEquilateralLabel": "Đều",
+        "FlipHorizontalLabel": "Lật ngang",
+        "FlipVerticalLabel": "Lật dọc",
+        "Rotate45Label": "Xoay 45° theo chiều kim đồng hồ",
+        "Rotate90Label": "Xoay 90° theo chiều kim đồng hồ",
+        "RightPrismLabel": "Lăng trụ đứng",
+        "RightPyramidLabel": "Hình chóp đứng",
         "StraightLineLabel": "Đường",
-        "RectangleLabel": "Chữ nhật"
+        "ArrowLabel": "Mũi tên",
+        "RectangleLabel": "Chữ nhật",
+        "RoundedRectangleLabel": "Chữ nhật bo góc",
+        "CircleLabel": "Hình tròn",
+        "EllipseLabel": "Elip",
+        "TriangleLabel": "Tam giác",
+        "ParallelogramLabel": "Hình bình hành",
+        "RhombusLabel": "Hình thoi",
+        "TrapezoidLabel": "Hình thang",
+        "RegularPolygonLabel": "Đa giác đều",
+        "PolylineLabel": "Đường gấp khúc",
+        "PolygonLabel": "Đa giác",
+        "ArcLabel": "Cung tròn",
+        "SectorLabel": "Hình quạt",
+        "AngleLabel": "Góc",
+        "ParallelLabel": "Song song",
+        "PerpendicularLabel": "Vuông góc",
+        "CuboidLabel": "Hộp chữ nhật",
+        "CubeLabel": "Lập phương",
+        "CylinderLabel": "Hình trụ",
+        "ConeLabel": "Hình nón",
+        "PrismLabel": "Lăng trụ",
+        "PyramidLabel": "Hình chóp",
+        "NumberLineLabel": "Trục số",
+        "CartesianLabel": "Hệ trục",
+        "GridLabel": "Lưới",
+        "CoordinatePointLabel": "Điểm",
+        "ParabolaLabel": "Parabol",
+        "ReciprocalLabel": "Tỉ lệ nghịch",
+        "HyperbolaLabel": "Hyperbol",
+        "SineLabel": "Sin",
+        "CosineLabel": "Cos",
+        "TangentLabel": "Tan",
+        "ExponentialLabel": "Hàm mũ",
+        "LogarithmicLabel": "Logarit",
+        "CircleCenterLabel": "Tâm và bán kính",
+        "CircleBoundsLabel": "Vuông ngoại tiếp",
+        "OutlineLabel": "Viền",
+        "FillLabel": "Tô màu",
+        "OutlineFillLabel": "Viền và tô màu",
+        "SolidLabel": "Nét liền",
+        "DashedLabel": "Nét đứt",
+        "DottedLabel": "Nét chấm",
+        "DashDotLabel": "Nét gạch chấm"
       },
       "ColorPicker":
       {
@@ -211,12 +293,27 @@
     },
     "Crash":
     {
-      "Body": "Inkeys đã gặp sự cố. Chọn OK để khởi động lại Inkeys và thử khôi phục."
+      "Body": "Inkeys đã gặp sự cố. Chọn OK để khởi động lại Inkeys và thử khôi phục.",
+      "RepeatBody": "Inkeys lại gặp sự cố ngay sau khi khởi động lại. Khởi động lại Inkeys?"
+    },
+    "InkRecovery":
+    {
+      "Title": "Khôi phục nét mực",
+      "Desktop": "Lần trước Inkeys không thoát bình thường. Khôi phục nét mực trên khung vẽ màn hình nền?\nLưu lần cuối: {}",
+      "Whiteboard": "Lần trước Inkeys không thoát bình thường. Khôi phục nét mực trên bảng trắng?\nLưu lần cuối: {}",
+      "Yes": "Khôi phục",
+      "No": "Không khôi phục"
     }
   },
   "SettingsUI":
   {
     "N": "Tùy chọn Inkeys",
+    "Search":
+    {
+      "Hint": "Tìm thiết lập",
+      "Empty": "Không tìm thấy thiết lập phù hợp",
+      "Requires": "Hãy bật “{0}” trước"
+    },
     "Design":
     {
       "NavigationTitle": "Thiết lập",
@@ -264,17 +361,31 @@
       "CompatibilitySection": "Tương thích",
       "GeneralBasic": "Cơ bản",
       "GeneralAppearance": "Giao diện và hiệu ứng",
-      "GeneralInteraction": "Hành vi và an toàn",
-      "GeneralStorage": "Lưu trữ và cấu hình",
+      "NavWindowDisplay": "Cửa sổ và màn hình",
+      "WindowLayout": "Cửa sổ",
+      "WindowDesktopScene": "Màn hình nền",
+      "WindowPresentationScene": "Trình chiếu",
+      "WindowBehavior": "Hành vi",
+      "WindowDisplay": "Màn hình",
+      "NavKeysShortcuts": "Phím và phím tắt",
+      "NavLogsConfig": "Nhật ký và cấu hình",
+      "LogsLog": "Nhật ký",
+      "LogsConfiguration": "Cấu hình",
+      "DrawEffects": "Hiệu ứng vẽ",
+      "DrawInteraction": "Tương tác và cử chỉ",
+      "DrawSave": "Lưu",
       "OperationModeSection": "Chế độ thao tác",
       "IconArrangementSection": "Bố trí biểu tượng",
       "AnimationSection": "Hiệu ứng",
       "LightingSection": "Ánh sáng",
       "ScalingSection": "Tỷ lệ",
       "ThemeSection": "Chủ đề",
+      "StyleSection": "Kiểu",
+      "InkEffectsSection": "Hiệu ứng nét mực",
       "OpacitySection": "Độ mờ đục",
       "WindowBehaviorSection": "Hành vi cửa sổ",
-      "SafetyRecoverySection": "An toàn và khôi phục",
+      "OtherOptionsSection": "Tùy chọn khác",
+      "SafetyRecoverySection": "Chế độ an toàn khi dạy học",
       "ShortcutGlobalSection": "Thao tác toàn cục",
       "ShortcutEditingSection": "Chỉnh sửa chú thích",
       "ShortcutAuxiliarySection": "Thao tác phụ",
@@ -329,6 +440,8 @@
     "Language":
     {
       "N": "Ngôn ngữ",
+      "Harmony": "Phần mềm này sử dụng phông chữ HarmonyOS Sans.",
+      "Noto": "Tiếng Nhật dùng Noto Sans JP và tiếng Hàn dùng Noto Sans KR.",
       "UI":
       {
         "N": "Ngôn ngữ giao diện",
@@ -357,8 +470,6 @@
       "CanvasSave":
       {
         "N": "Lưu trang vẽ",
-        "Enable": "Tự động lưu trang vẽ màn hình",
-        "EnableE": "Tự động lưu trang vẽ màn hình có nét mực khi xóa hết hoặc thoát ứng dụng, để có thể khôi phục từ lịch sử trang vẽ.",
         "SaveTime":
         {
           "N": "Thời gian giữ lịch sử",
@@ -372,9 +483,87 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Lưu trữ",
+      "CacheSection": "Bộ nhớ đệm",
+      "Tier":
+      {
+        "N": "Mức bộ nhớ đệm",
+        "Auto": "Tự động",
+        "Low": "Thấp",
+        "Medium": "Trung bình",
+        "High": "Cao",
+        "Custom": "Tùy chỉnh"
+      },
+      "Undo": "Bộ nhớ đệm hoàn tác",
+      "Composition": "Bộ nhớ đệm tổng hợp",
+      "E": "Bộ nhớ đệm lớn hơn giúp di chuyển trang vẽ và hoàn tác mượt hơn, nhưng dùng nhiều bộ nhớ đồ họa hơn.",
+      "Unit": "MB"
+    },
+    "Logs":
+    {
+      "OutputSection": "Đầu ra nhật ký",
+      "Level":
+      {
+        "N": "Mức nhật ký",
+        "E": "Nhật ký dưới mức đã chọn sẽ không được ghi vào tệp. Có hiệu lực ngay; các đầu ra chẩn đoán đã bật không bị ảnh hưởng.",
+        "Debug": "Gỡ lỗi",
+        "Info": "Thông tin",
+        "Warn": "Cảnh báo",
+        "Error": "Lỗi",
+        "Off": "Tắt"
+      },
+      "Folder":
+      {
+        "N": "Mở thư mục nhật ký",
+        "E": "Mở thư mục Inkeys\\Logs chứa nhật ký trong File Explorer.",
+        "Button": "Mở"
+      },
+      "CleanSection": "Dọn dẹp nhật ký",
+      "Retention":
+      {
+        "N": "Thời hạn tự động dọn dẹp",
+        "E": "Khi khởi động và sau khi thay đổi cài đặt dọn dẹp, xóa các tệp nhật ký cũ hơn thời hạn đã chọn.",
+        "1d": "1 ngày",
+        "3d": "3 ngày",
+        "7d": "7 ngày",
+        "14d": "14 ngày",
+        "30d": "30 ngày",
+        "Never": "Không bao giờ",
+        "CustomLabel": "Số ngày tùy chỉnh (1-3650)"
+      },
+      "MaxSize":
+      {
+        "N": "Giới hạn dung lượng nhật ký",
+        "E": "Khi thư mục nhật ký vượt quá giới hạn, nhật ký cũ nhất sẽ bị xóa trước. Nhật ký hiện tại không bao giờ bị xóa.",
+        "Unlimited": "Không giới hạn",
+        "CustomLabel": "Dung lượng tùy chỉnh theo MB (1-102400)"
+      },
+      "Custom": "Tùy chỉnh"
+    },
     "Version":
     {
       "N": "Phiên bản phần mềm",
+      "Overview":
+      {
+        "Date": "Ngày phiên bản",
+        "Channel": "Kênh cập nhật",
+        "Arch": "Kiến trúc ứng dụng / hệ thống",
+        "Build": "Chế độ dựng / nguồn",
+        "Release": "Phát hành",
+        "Debug": "Gỡ lỗi",
+        "Manual": "Thủ công",
+        "Latest": "Đã cập nhật",
+        "Available": "Có phiên bản mới",
+        "Ahead": "Mới hơn phiên bản mới nhất trên máy chủ",
+        "Changes": "Nhật ký thay đổi",
+        "Download": "Tải từ trang chính thức",
+        "Details": "Chi tiết bản dựng",
+        "AutoDescription": "Tự động tải bản cập nhật dưới nền.",
+        "ArchDescription": "Chọn kiến trúc cần tải.",
+        "Transfer": "Đang tải (tuyến {})"
+      },
       "ManualUpdate":
       {
         "N": "Có phiên bản mới",
@@ -547,6 +736,14 @@
           "N": "Độ mờ đục nội dung thanh",
           "E": "Điều chỉnh độ mờ đục của biểu tượng và chữ trên thanh chính, nút chính và điều khiển trang."
         },
+        "SettingBackdropBlur":
+        {
+          "N": "Làm mờ nền động cho cửa sổ cài đặt",
+          "E": "Chỉ khả dụng trên Windows 10 trở lên.",
+          "Off": "Tắt",
+          "Standard": "Độ trong suốt tiêu chuẩn (khuyến nghị)",
+          "High": "Độ trong suốt cao"
+        },
         "Theme":
         {
           "N": "Chủ đề thanh",
@@ -554,10 +751,17 @@
           "Dark": "Chế độ tối",
           "Light": "Chế độ sáng"
         },
+        "UiSize":
+        {
+          "N": "Kích thước giao diện",
+          "E": "Ở cỡ nhỏ, thanh chính và điều khiển trang cao 42,5 DIP, các nút chỉ hiện biểu tượng; di chuột lên để xem tên. Có hiệu lực ngay.",
+          "Large": "Lớn",
+          "Small": "Nhỏ"
+        },
         "TaskbarScaleBase":
         {
           "N": "Cơ sở tỷ lệ thanh tác vụ",
-          "E": "Ở tỷ lệ 100%, Cỡ cơ sở thanh tác vụ đặt chiều cao thanh chính cố định là 48 DIP; Cỡ thực thanh tác vụ điều chỉnh theo độ dày thanh tác vụ.",
+          "E": "Ở tỷ lệ 100%, \"Cỡ cơ sở thanh tác vụ\" đặt chiều cao thanh chính là 48 DIP ở cỡ lớn và 35 DIP ở cỡ nhỏ; \"Cỡ thực thanh tác vụ\" khớp chiều cao với độ dày thanh tác vụ.",
           "Off": "Tắt",
           "Base": "Cỡ cơ sở thanh tác vụ",
           "Actual": "Cỡ thực thanh tác vụ"
@@ -586,6 +790,8 @@
         },
         "RightClickClose": "Nhấp chuột phải biểu tượng chính để thoát Inkeys",
         "RightClickCloseE": "Hiển thị hộp thoại xác nhận.",
+        "DesktopCanvasNonFullscreen": "Dùng cửa sổ không toàn màn hình khi vẽ trên canvas màn hình nền",
+        "DesktopCanvasNonFullscreenE": "Khi bật, các cử chỉ chạm của hệ thống Windows (như vuốt từ cạnh màn hình) sẽ không bị chặn khi vẽ.",
         "DrawingRetract": "Thu gọn thanh chính khi vẽ",
         "ErasingRetract": "Thu gọn thanh chính khi tẩy",
         "DraggingRetract": "Thu gọn thanh chính khi kéo",
@@ -599,11 +805,15 @@
         {
           "N": "Xử lý sự cố",
           "E": "Chọn thao tác khi ứng dụng gặp sự cố.",
-          "Mode1": "Hiện thông báo lỗi và khởi động lại",
+          "Mode1": "Thông báo và khởi động lại",
           "Mode2": "Khởi động lại im lặng",
-          "Mode3": "Để hệ thống xử lý",
-          "Mode4": "Thoát ngay",
+          "Mode3": "Thoát ngay",
           "Note": "Lỗi khi khởi động vẫn hiển thị thông báo."
+        },
+        "RecoverInk":
+        {
+          "N": "Tự khôi phục nét mực sau khi khởi động lại do sự cố",
+          "E": "Khi mở lại sau sự cố hoặc thoát bất thường, khôi phục nét mực chưa được lưu lần trước."
         },
         "AllowMultipleInstances":
         {
@@ -615,18 +825,82 @@
     "Draw":
     {
       "N": "Vẽ",
+      "WhiteboardSection": "Bảng trắng",
+      "ShapeRecognitionSection": "Nhận dạng hình",
+      "SmartDrawing":
+      {
+        "Name": "Vẽ thông minh",
+        "Entry": "Thiết lập chỉnh đường, hình, thao tác giữ và ưu tiên nhận dạng.",
+        "LineHint": "Vẽ theo một hướng. Giảm tốc ở cuối nét và dừng một chút trước khi nhấc bút để dễ nhận dạng đường thẳng.",
+        "StraightTip": "Vẽ theo một hướng",
+        "DashTip": "Ít nhất ba đoạn cách đều",
+        "ArrowTip": "Thêm hai cánh ở một đầu",
+        "AgainTitle": "Thêm nét để nhận dạng lại",
+        "AgainHint": "Ngay cả khi ba cạnh đã được làm thẳng, thêm cạnh thứ tư vẫn có thể tạo thành một hình chữ nhật duy nhất.",
+        "ThreeSides": "Vẽ ba cạnh",
+        "FourthSide": "Thêm cạnh thứ tư",
+        "RectangleResult": "Hình chữ nhật",
+        "OrderTitle": "Vẽ theo thứ tự bất kỳ",
+        "OrderHint": "Vẽ nửa cạnh trên rồi vẽ góc dưới bên phải bằng một nét. Nối phần còn lại thành hình chữ nhật.",
+        "HalfSide": "Nửa cạnh",
+        "CornerStep": "Góc vuông",
+        "CloseOutline": "Khép kín hình",
+        "OverlapTitle": "Các nét có thể chồng lên nhau tùy ý",
+        "OverlapHint": "Khi vẽ hình tròn bằng nhiều nét, bạn có thể tô lại đường viền tùy ý. Ngay cả khi tô lại cả cung nhiều lần, vẫn có thể nhận dạng một hình tròn.",
+        "FirstArc": "Vẽ cung",
+        "TraceArc": "Tô lại cung",
+        "CircleResult": "Hình tròn",
+        "Gallery": "Hình được hỗ trợ",
+        "RightTriangle": "Tam giác vuông",
+        "ConvexQuad": "Tứ giác lồi",
+        "Pentagon": "Ngũ giác đều",
+        "Hexagon": "Lục giác đều",
+        "HoldHint": "Thao tác giữ hoạt động độc lập. Kéo đầu mút của đoạn thẳng hoặc dừng gần điểm điều khiển của hình rồi kéo để chỉnh.",
+        "KeepDown": "Chưa nhấc bút",
+        "OneSecond": "Giữ khoảng 1 giây",
+        "AdjustEnd": "Kéo đầu mút"
+      },
       "General":
       {
-        "N": "Chung",
         "MultiTouch":
         {
           "N": "Vẽ bằng nhiều ngón",
-          "E": "Viết hoặc vẽ bằng nhiều ngón tay cùng lúc. Khi tắt, chỉ nhận nét vẽ bằng một ngón."
+          "E": "Viết hoặc vẽ bằng nhiều ngón tay cùng lúc. Có thể điều chỉnh riêng cho từng công cụ.",
+          "Pen": "Vẽ",
+          "Highlighter": "Bút nhớ dòng",
+          "Laser": "Bút laser",
+          "Eraser": "Tẩy",
+          "Shape": "Hình (một nét)"
         },
-        "PenTailCorrection":
+        "LiveTaper":
         {
-          "N": "Chỉnh nét cuối khi nhấc bút",
-          "E": "Giảm các đoạn gấp đột ngột ở cuối nét khi nhấc bút, giúp nét kết thúc tự nhiên hơn."
+          "N": "Thon đầu nét trực tiếp",
+          "E": "Đầu nét bút thon dần khi di chuyển và trở lại bình thường khi dừng. Có thể bật hoặc tắt riêng cho từng thiết bị đầu vào.",
+          "Mouse": "Chuột",
+          "Touch": "Cảm ứng",
+          "Pen": "Bút"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Chỉnh sửa hình",
+          "E": "Chuyển đường viền kín gồm một hoặc nhiều nét thành hình hình học khi nhấc bút."
+        },
+        "LineStraightening":
+        {
+          "N": "Chỉnh đường",
+          "E": "Làm thẳng đường và chỉnh nét đứt, mũi tên khi nhấc bút."
+        },
+        "DwellCorrection":
+        {
+          "N": "Giữ để chỉnh",
+          "E": "Giữ yên bút khoảng 1 giây mà không nhấc lên để chỉnh đường hoặc hình."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Mức ưu tiên nhận dạng nền",
+          "E": "Áp dụng cho chỉnh đường và hình.",
+          "Low": "Thấp",
+          "Standard": "Tiêu chuẩn"
         },
         "InkPrediction":
         {
@@ -635,20 +909,44 @@
           "Precise": "Chính xác",
           "Fast": "Nhanh",
           "Disabled": "Tắt"
+        },
+        "CanvasPanInertia":
+        {
+          "N": "Quán tính kéo bảng trắng",
+          "E": "Bảng tiếp tục trượt sau khi thả trong chế độ kéo. Có thể điều chỉnh riêng cho từng loại đầu vào.",
+          "TouchpadRequirement": "Cử chỉ bàn di chuột yêu cầu Windows 8.1 trở lên và bàn di chuột chính xác.",
+          "RtsNotice": "Hiện đang dùng nhập thông điệp RealTimeStylus, không tương thích với việc kéo bảng trắng bằng bàn di chuột.",
+          "RtsGestureUnavailable": "Cử chỉ này không khả dụng ở chế độ RealTimeStylus trên hệ thống hoặc thiết bị hiện tại.",
+          "Mouse": "Chuột",
+          "Touchpad": "Bàn di chuột",
+          "Touch": "Cảm ứng",
+          "Pen": "Bút",
+          "PenTail": "Bút (đầu tẩy)"
         }
       },
       "Laser":
       {
-        "N": "Bút laser",
-        "MultiTouch":
-        {
-          "N": "Laser nhiều ngón",
-          "E": "BETA: Dùng bút laser bằng nhiều ngón tay cùng lúc."
-        },
+        "N": "Hiệu ứng bảng vẽ",
         "Particles":
         {
-          "N": "Hạt hiệu ứng laser",
-          "E": "BETA: Hiển thị các hạt xung quanh vệt laser."
+          "N": "Hiệu ứng hạt của bảng vẽ",
+          "E": "Nét mực hóa thành bụi mịn rồi tan theo gió.",
+          "Direction": "Hướng bay",
+          "DirectionLeftUp": "Lên trên bên trái",
+          "DirectionRightUp": "Lên trên bên phải",
+          "Limit": "Giới hạn số lượng hạt",
+          "LimitLow": "Thấp",
+          "LimitMedium": "Trung bình",
+          "LimitHigh": "Cao",
+          "LimitExtreme": "Tối đa",
+          "Trail": "Hạt vệt của bút laser",
+          "Dissolve": "Tan biến của bút laser",
+          "Clear": "Tan biến khi xóa hết"
+        },
+        "ClickWave":
+        {
+          "N": "Sóng khi nhấp của bút laser",
+          "E": "Chạm nhanh sẽ tạo một vòng sóng lan ra từ điểm đó."
         }
       },
       "Haptics":
@@ -769,6 +1067,11 @@
           "SizeWarningTitle": "Không có kích thước màn hình đáng tin cậy",
           "SizeWarningDescription": "Không có kích thước vật lý đáng tin cậy của màn hình vẽ hiện tại. Cảm ứng và bút màn hình sẽ dùng ước lượng DPI nên cỡ tẩy có thể không đúng ý định."
         },
+        "ShapeEntry":
+        {
+          "N": "Hình dạng tẩy",
+          "E": "Đặt hình dạng, họa tiết và chế độ sáng tối của tẩy."
+        },
         "PalmEraser":
         {
           "N": "Tẩy bằng lòng bàn tay",
@@ -787,13 +1090,20 @@
           "PreviewDescription": "Vùng trong viền biểu thị ngưỡng điểm ảnh của màn hình vẽ hiện tại. Đổi tỷ lệ xem trước để xem các hình dạng khác. Kích thước vật lý có thể khác trên màn hình khác.",
           "PreviewEstimated": "Ngưỡng điểm ảnh ước lượng này dùng diện tích cơ sở 100×100 DIP hệ thống và tỷ lệ hiện tại. Chọn tỷ lệ để đổi hình dạng; kích thước vật lý có thể khác.",
           "PreviewUnavailable": "Chưa có thước đo của màn hình vẽ hiện tại nên chưa thể hiển thị ví dụ diện tích.",
+          "PreviewTestHint": "Đặt lòng bàn tay bên dưới để kiểm tra diện tích",
+          "TestInput": "Đầu vào: {}",
+          "TestAreaPixels": "Diện tích: {:.0f}px²",
+          "TestAreaPhysical": "Diện tích: {:.2f}cm²",
+          "TestAreaUnavailable": "Không có diện tích",
+          "TestStatusUnmeasured": "Đặt lòng bàn tay để bắt đầu kiểm tra",
+          "TestStatusNotActivated": "Tẩy lòng bàn tay chưa kích hoạt",
+          "TestStatusActivated": "Tẩy lòng bàn tay đã kích hoạt",
           "EnabledTools": "Công cụ áp dụng",
-          "ParallelWritingMultiTouchNote": "Đã tắt vẽ nhiều ngón nên không thể vừa viết vừa tẩy.",
-          "ParallelWritingLaserMultiTouchNote": "Đã tắt laser nhiều ngón nên không thể vừa viết vừa tẩy với bút laser.",
+          "ParallelWritingMultiTouchNote": "Hãy bật vẽ nhiều ngón, nếu không tính năng vừa xóa vừa viết sẽ không hoạt động.",
           "ParallelWriting": "Bật vừa viết vừa tẩy",
           "ParallelWritingDescription": "Khi bật tẩy bằng lòng bàn tay, chỉ nét viết cảm ứng ở gần bị kết thúc và các lần chạm mới quanh đó bị chặn; ở vị trí khác vẫn có thể viết tiếp. (Dành cho hai hoặc nhiều người cùng viết.)",
           "CursorNoticeTitle": "Chế độ sáng tối và họa tiết theo cài đặt con trỏ",
-          "CursorNoticeDescription": "Con trỏ tẩy bằng lòng bàn tay dùng chế độ sáng tối và họa tiết đã đặt trong “Vẽ › Con trỏ › Con trỏ tẩy”. Tại đây chỉ có thể chọn riêng hình dạng.",
+          "CursorNoticeDescription": "Con trỏ tẩy bằng lòng bàn tay dùng chế độ sáng tối và họa tiết đã đặt trong “Vẽ › Tương tác và cử chỉ › Hình dạng tẩy”. Tại đây chỉ có thể chọn riêng hình dạng.",
           "Shape": "Hình dạng tẩy bằng lòng bàn tay",
           "ShapeDescription": "Hình dạng cũng quyết định vùng thực sự bị tẩy bằng lòng bàn tay. “Theo mặc định” dùng cùng hình dạng với tẩy thông thường.",
           "FollowDefault": "Theo mặc định",
@@ -826,7 +1136,8 @@
           "MouseRight": "Nút chuột phải",
           "Touch": "Cảm ứng",
           "PenTip": "Đầu bút",
-          "PenTail": "Đuôi bút"
+          "PenTail": "Đuôi bút",
+          "Unknown": "Đầu vào không xác định"
         },
         "Kind":
         {
@@ -850,10 +1161,7 @@
     },
     "Position":
     {
-      "N": "Vị trí",
-      "DesktopSection": "Màn hình nền",
-      "PptSection": "Trình chiếu",
-      "WhiteboardSection": "Bảng trắng",
+      "PptSection": "Thanh chính",
       "StartupE": "Chọn vị trí thanh công cụ xuất hiện ở lần khởi động tiếp theo. Thanh trên ở giữa chỉ là vị trí ban đầu và không bám dính.",
       "TypeBottomBar": "Thanh dưới ở giữa",
       "TypeTopBar": "Thanh trên ở giữa",
@@ -866,14 +1174,31 @@
       "FloatBottomCenter": "Giữa phía dưới",
       "PptAutoDock": "Tự động vào chế độ thanh dưới ở giữa khi bắt đầu trình chiếu",
       "PptAutoDockE": "Nếu trước đó thanh công cụ ở trạng thái đã chọn, thanh sẽ tự chuyển thành thanh dưới ở giữa đã mở rộng khi bắt đầu trình chiếu và được khôi phục khi kết thúc.",
-      "WhiteboardAutoDock": "Tự động vào chế độ thanh dưới ở giữa khi vào bảng trắng",
-      "WhiteboardAutoDockE": "Nếu trước đó thanh công cụ ở trạng thái đã chọn, thanh sẽ tự chuyển thành thanh dưới ở giữa đã mở rộng khi vào bảng trắng và được khôi phục khi thoát.",
       "StateBottom": "Trạng thái thanh dưới",
       "StateBottomFolded": "Trạng thái thanh dưới (thu gọn)",
       "StateFloating": "Trạng thái cửa sổ nổi",
       "StateFloatingFolded": "Trạng thái cửa sổ nổi (thu gọn)",
       "MainButtonDirection": "Hướng nút chính",
       "DirectionKeep": "Không thay đổi"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Chưa hỗ trợ vẽ trên nhiều màn hình",
+        "E": "Khi kết nối nhiều màn hình, hiện chưa thể vẽ xuyên qua các màn hình. Các phiên bản sau sẽ dần hoàn thiện."
+      },
+      "Section": "Thông tin màn hình",
+      "Title": "Màn hình {}",
+      "PrimaryTitle": "Màn hình {} (chính)",
+      "Name": "Tên",
+      "UnknownName": "Màn hình không xác định",
+      "WindowsName": "Tên trong Windows",
+      "Resolution": "Độ phân giải",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Kích thước vật lý",
+      "Unavailable": "Không khả dụng",
+      "SnapshotUnavailable": "Tạm thời không thể lấy thông tin màn hình."
     },
     "Preset":
     {
@@ -902,17 +1227,145 @@
         "E": "Điều chỉnh tần suất làm mới trang vẽ khi viết. Tốc độ khung hình cao hơn giúp nét mượt hơn nhưng dùng nhiều tài nguyên hơn."
       },
       "RenderingSection": "Kết xuất và tương thích",
-      "DirectComposition":
+      "RenderAcceleration":
       {
-        "N": "Ưu tiên DirectComposition",
-        "E": "Dùng cơ chế tổng hợp của hệ thống để hiển thị trang vẽ trên thiết bị hỗ trợ, tự chuyển sang cách tương thích khi không khả dụng."
+        "N": "Tăng tốc kết xuất trang vẽ",
+        "Automatic": "Tự động",
+        "Hardware": "Tăng tốc phần cứng",
+        "HardwareCompatibility": "Tăng tốc phần cứng (tương thích 1)",
+        "Software": "Kết xuất phần mềm",
+        "Info": "Nếu nét vẽ bị giật, hãy thử chuyển sang chế độ tương thích hoặc kết xuất phần mềm."
+      },
+      "AdapterPreference":
+      {
+        "N": "Ưu tiên GPU",
+        "E": "Card đồ họa mà trang vẽ ưu tiên khi dùng tăng tốc phần cứng. Nếu loại đã chọn không khả dụng, các card khác sẽ được thử lần lượt.",
+        "Automatic": "Tự động",
+        "Integrated": "Ưu tiên đồ họa tích hợp",
+        "Discrete": "Ưu tiên đồ họa rời"
+      },
+      "GpuSchedulingPriority":
+      {
+        "N": "Mức ưu tiên lập lịch GPU",
+        "E": "Tăng mức ưu tiên thời gian GPU cho Inkeys khi chương trình khác đang dùng card đồ họa, giúp giảm độ trễ nét vẽ.",
+        "Standard": "Tiêu chuẩn",
+        "Balanced": "Cân bằng",
+        "Performance": "Hiệu năng cao",
+        "Info": "Nếu chưa tắt giới hạn điện năng, Windows có thể coi Inkeys là chương trình nền và hạ mức ưu tiên của nó, nên mức đã chọn có thể không có hiệu lực.",
+        "PerformanceNotice": "Hiệu năng cao có thể lấy bớt thời gian GPU của các chương trình quay màn hình, trình chiếu và tương tự. Không khuyến nghị khi đang quay."
+      },
+      "PowerThrottling":
+      {
+        "N": "Tắt giới hạn điện năng",
+        "E": "Ngăn Windows coi Inkeys là chương trình nền và giảm hiệu năng của nó. Có hiệu lực trên Windows 10 1709 trở lên."
+      },
+      "AdvancedSection": "Cài đặt nâng cao",
+      "LowLevelSection": "Cài đặt cấp thấp",
+      "InputMode":
+      {
+        "N": "Phương thức nhập",
+        "E": "Xác định cách nhận đầu vào từ thiết bị. Một số tùy chọn có thể xung đột với cử chỉ bàn di chuột.",
+        "RtsTouchpadNotice": "Phương thức nhập hiện tại (RealTimeStylus) không hỗ trợ cử chỉ bàn di chuột trên Windows 8.1 và Windows 10.",
+        "PointerUnsupported": "Windows 7 không hỗ trợ WM_POINTER. RealTimeStylus sẽ được dùng tự động.",
+        "MouseCompatibilityNotice": "Phương thức nhập hiện tại (nhập tương thích chuột) không hỗ trợ vẽ nhiều ngón. Các thuộc tính mở rộng của cảm ứng và bút (như lực nhấn và đầu tẩy của bút) không khả dụng, và phản hồi chạm của hệ thống không bị ẩn.",
+        "MouseCompatibility": "Nhập tương thích chuột",
+        "RtsExtended": "RealTimeStylus (thuộc tính mở rộng)",
+        "RtsBasicXY": "RealTimeStylus (X/Y cơ bản)",
+        "Unavailable": "Không khả dụng",
+        "FallbackFormat": "Đã chuyển từ {0} sang {1}.",
+        "PointerUnavailableOnOs": "Hệ thống hiện tại không hỗ trợ WM_POINTER.",
+        "PointerInitFailed": "Khởi tạo WM_POINTER không thành công.",
+        "RtsExtendedFailed": "Khởi tạo thuộc tính mở rộng RealTimeStylus không thành công.",
+        "RtsFailed": "Khởi tạo RealTimeStylus không thành công.",
+        "MouseFailed": "Khởi tạo nhập tương thích chuột không thành công."
+      },
+      "PresentationMode":
+      {
+        "N": "Phương thức hiển thị trong suốt của khung vẽ trên màn hình nền",
+        "Automatic": "Tự động",
+        "DcompUnsupported": "Windows 7 không hỗ trợ DirectComposition. UpdateLayeredWindow sẽ được dùng tự động.",
+        "Win7dwmUnsupportedFormat": "Windows {0} không hỗ trợ Win7dwm. UpdateLayeredWindow sẽ được dùng tự động.",
+        "Win7dwmAeroRequired": "Win7dwm chỉ khả dụng khi bật chủ đề Aero. Nếu không, UpdateLayeredWindow sẽ được dùng tự động."
+      },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Phương thức hiển thị bảng trắng",
+        "Manual": "Tổng hợp thủ công",
+        "DcompUnsupported": "Windows 7 không hỗ trợ DirectComposition. Chế độ tổng hợp thủ công sẽ được dùng tự động."
+      },
+      "CompositionAlign":
+      {
+        "N": "Đồng bộ thời điểm tổng hợp màn hình",
+        "Always": "Luôn bật",
+        "Off": "Tắt",
+        "UlwOnly": "Chỉ UpdateLayeredWindow",
+        "Win7dwmOnly": "Chỉ Win7dwm",
+        "DcompOnly": "Chỉ DirectComposition"
+      },
+      "WaitableWait":
+      {
+        "N": "Bật chờ trong chế độ Waitable",
+        "E": "Trên Windows 8.1 trở lên, ngăn độ trễ do dồn khung hình."
+      },
+      "UlwAsyncReadback":
+      {
+        "N": "Đọc ngược bất đồng bộ ở chế độ UpdateLayeredWindow"
+      },
+      "UlwMultiStepCommit":
+      {
+        "N": "Tổng hợp nhiều bước trong mỗi khung hình ở chế độ UpdateLayeredWindow",
+        "E": "Các thay đổi ở những vùng cách xa nhau trên màn hình được gửi riêng để giảm tải và độ trễ khi viết bằng nhiều ngón tay. Các vùng khác nhau có thể hiển thị lệch nhau một khung hình."
+      },
+      "UnthrottledMouseMove":
+      {
+        "N": "Không giới hạn chuyển động chuột theo tốc độ khung hình trang vẽ khi vẽ",
+        "E": "Khi bật, mỗi lần di chuyển chuột trong lúc giữ nút để vẽ sẽ làm mới trang vẽ ngay lập tức. Nét chuột được lấy mẫu dày hơn nhưng tải CPU và GPU tăng rõ rệt. Khi tắt, trang vẽ làm mới theo tốc độ khung hình trang vẽ."
+      },
+      "Dashboard":
+      {
+        "Title": "Hiệu năng thiết bị",
+        "Expand": "Chi tiết",
+        "Collapse": "Thu gọn",
+        "LoadLabel": "Tải trung bình",
+        "RenderFpsFormat": "Tốc độ kết xuất trung bình khoảng {0} FPS",
+        "SecondaryFpsFormat": "Tốc độ tính toán khoảng {0} FPS · Kết xuất không giới hạn khoảng {1} FPS",
+        "DisplayLimitFormat": "Màn hình hiện tại giới hạn tốc độ khung hình ở {0} FPS",
+        "EmptyHint": "Sau vài nét vẽ, mục này sẽ cho biết thiết bị vẽ trang vẽ nhẹ nhàng đến mức nào.",
+        "PreviousTag": "Trước khi đổi cài đặt",
+        "PausedTag": "Đã tạm dừng ghi",
+        "NoDimensionData": "Chưa có dữ liệu",
+        "DimensionFpsFormat": "Khoảng {0} FPS",
+        "Level":
+        {
+          "Ample": "Dư dả",
+          "Moderate": "Vừa phải",
+          "Tight": "Hơi căng",
+          "Overloaded": "Quá tải"
+        },
+        "Conclusion":
+        {
+          "Ample": "Thiết bị rất nhẹ nhàng, còn nhiều dư địa ở tốc độ khung hình hiện tại.",
+          "Moderate": "Tải thiết bị vừa phải, tốc độ khung hình hiện tại chạy ổn định.",
+          "Tight": "Tải thiết bị khá cao, đôi khi có thể rớt khung hình trong cảnh phức tạp.",
+          "Overloaded": "Thiết bị không theo kịp tốc độ khung hình hiện tại, nét viết có thể giật hoặc trễ."
+        },
+        "Dimension":
+        {
+          "Writing": "Viết",
+          "Highlighter": "Bút nhớ dòng",
+          "Eraser": "Tẩy",
+          "Laser": "Bút laser",
+          "Shape": "Hình",
+          "Pan": "Di chuyển",
+          "Particles": "Hạt"
+        },
+        "Recording":
+        {
+          "N": "Ghi dữ liệu hiệu năng thiết bị"
+        },
+        "Clear": "Xóa dữ liệu",
+        "ClearConfirm": "Xác nhận xóa"
       }
-    },
-    "Linkage":
-    {
-      "N": "Liên kết",
-      "PPT": "Liên kết PPT",
-      "CoreVersion": "Phiên bản lõi {}"
     },
     "Experimental":
     {
@@ -927,12 +1380,6 @@
       },
       "Draw3":
       {
-        "HardwareAcceleration":
-        {
-          "N": "Bật tăng tốc phần cứng khi vẽ",
-          "E": "Dùng GPU để vẽ trang vẽ; khi tắt sẽ dùng kết xuất phần mềm.",
-          "Note": "Thử tắt nếu nét vẽ bị lỗi hoặc rất chậm. Khởi động lại Inkeys để áp dụng."
-        },
         "ZhaoxinCompatibility":
         {
           "N": "Bật chế độ tương thích Zhaoxin",
@@ -944,44 +1391,182 @@
         "Haptics":
         {
           "N": "Chẩn đoán phản hồi xúc giác bút",
-          "E": "Ghi đầu vào bút, yêu cầu nút và kết quả gửi đến thiết bị xúc giác để tìm nguyên nhân không rung."
+          "E": "Ghi dữ liệu nhập của bút, yêu cầu nút và kết quả gửi tới thiết bị xúc giác vào tệp nhật ký để giúp tìm nguyên nhân không rung."
         },
         "TouchArea":
         {
-          "N": "Đầu ra bảng điều khiển chẩn đoán đầu vào và tẩy",
-          "E": "Xuất ảnh chụp trạng thái có giới hạn tần suất về EDID, độ phân giải và DPI màn hình, diện tích chạm, tọa độ đầu vào, loại thiết bị và cỡ tẩy."
+          "N": "Nhật ký chẩn đoán đầu vào và tẩy",
+          "E": "Ghi vào tệp nhật ký các ảnh chụp giới hạn tần suất về EDID, độ phân giải và DPI của màn hình, diện tích chạm, tọa độ nhập, loại thiết bị và kích thước tẩy."
         },
         "PptCOM":
         {
-          "N": "Đầu ra bảng điều khiển PptCOM",
-          "E": "Xuất thông tin chẩn đoán PptCOM ra bảng điều khiển."
+          "N": "Nhật ký PptCOM",
+          "E": "Ghi chẩn đoán PptCOM vào tệp nhật ký."
         },
         "Draw3":
         {
-          "N": "Đầu ra bảng điều khiển Draw3",
-          "E": "Xuất thông tin thiết bị và trình điều khiển Draw3 ra bảng điều khiển."
+          "N": "Nhật ký Draw3",
+          "E": "Ghi thông tin thiết bị và trình điều khiển Draw3 vào tệp nhật ký."
         },
         "Cursor":
         {
           "N": "Chẩn đoán con trỏ",
-          "E": "Xuất nguồn sở hữu đầu vào con trỏ và hình ảnh đã vẽ ra bảng điều khiển."
+          "E": "Ghi quyền sở hữu đầu vào của con trỏ và kết quả vẽ thực tế vào tệp nhật ký."
+        },
+        "CanvasPan":
+        {
+          "N": "Chẩn đoán kéo và quán tính bảng trắng",
+          "E": "Ghi dữ liệu kéo bằng chuột và cảm ứng, tốc độ, quán tính và lý do dừng vào tệp nhật ký để điều tra vấn đề chuyển động."
+        },
+        "ContactArea":
+        {
+          "N": "Báo cáo diện tích chạm",
+          "E": "Ghi thuộc tính chiều rộng, chiều cao của thiết bị cảm ứng và hệ số quy đổi, cùng kích thước thô và kích thước điểm ảnh sau quy đổi của mỗi lần chạm vào tệp nhật ký để kiểm tra độ chính xác của diện tích chạm."
+        },
+        "InputTrace":
+        {
+          "N": "Điểm đầu vào và nối nét bị ngắt",
+          "E": "Ghi các điểm chạm xuống, di chuyển, nhấc lên của mỗi tiếp xúc, cùng các ứng viên, kết quả và lý do từ chối khi nối nét bị ngắt vào tệp nhật ký để điều tra các vấn đề như nét vẽ nhiều ngón bị nối nhầm."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Nhật ký chẩn đoán nhận dạng hình",
+          "E": "Ghi các nét vẽ, chỉ số của các hình ứng viên và kết quả phán định của mỗi lần nhận dạng hình khi nhấc bút vào tệp nhật ký để điều chỉnh ngưỡng chỉnh sửa hình."
         }
       }
     },
     "PlugIn":
     {
       "N": "Tiện ích",
+      "ThirdParty":
+      {
+        "N": "Tiện ích bên thứ ba",
+        "RiskTitle": "Hãy hiểu rõ rủi ro trước khi bật tiện ích bên thứ ba",
+        "Risk": "Tiện ích bên thứ ba chạy ngay trong tiến trình của Inkeys và có đầy đủ quyền như Inkeys: có thể đọc, ghi tệp của bạn và truy cập mạng; khi SuperTop được bật, tiện ích cũng có luôn các quyền tương ứng. Lỗi trong tiện ích có thể khiến Inkeys gặp sự cố. Chỉ bật những tiện ích từ nguồn đáng tin cậy.",
+        "Acknowledge": "Tôi đã hiểu rủi ro, bật",
+        "EnableTitle": "Bật tiện ích bên thứ ba",
+        "EnableDescription": "Khi tắt, sẽ không tải bất kỳ tiện ích bên thứ ba nào.",
+        "SkippedTitle": "Lần khởi động này không tải tiện ích",
+        "SkippedSafeMode": "Lần này Inkeys khởi động ở chế độ an toàn nên không tải tiện ích nào. Tiện ích sẽ được tải lại khi khởi động bình thường.",
+        "SkippedCrash": "Lần chạy trước kết thúc bất thường và không xác định được tiện ích nào gây ra, nên lần này không tải tiện ích nào. Tiện ích sẽ được tải lại từ lần khởi động bình thường tiếp theo.",
+        "FolderTitle": "Thư mục tiện ích",
+        "FolderDescription": "Mỗi tiện ích nằm trong một thư mục con đặt tên theo ID tiện ích. Đặt thư mục tiện ích vào đây rồi mở lại trang này là sẽ thấy.",
+        "Open": "Mở",
+        "DotnetDownload": "Tải xuống .NET 10",
+        "Scanning": "Đang đọc thư mục tiện ích…",
+        "Empty": "Không tìm thấy tiện ích nào.",
+        "DeveloperTag": "chế độ phát triển",
+        "BuiltinSection": "Tiện ích tích hợp sẵn",
+        "ServiceTitle": "Dịch vụ tiện ích bên thứ ba",
+        "Import": "Nhập tiện ích",
+        "Disable": "Tắt tiện ích bên thứ ba",
+        "Introduction": "Tiện ích bên thứ ba bổ sung tính năng mới cho Inkeys, chẳng hạn thêm nút trên thanh chính hoặc liên kết với phần mềm dạy học khác. Chúng do nhà phát triển khác tạo ra; khi một tiện ích được đặt vào thư mục tiện ích, bạn có thể xem, bật và thiết lập nó tại đây.",
+        "RestartTitle": "Có hiệu lực sau khi khởi động lại",
+        "Restart": "Các thay đổi về tiện ích bên thứ ba có hiệu lực sau khi khởi động lại Inkeys.",
+        "RestartNow": "Khởi động lại ngay",
+        "State":
+        {
+          "Disabled": "Chưa bật",
+          "PendingRestart": "Đã bật, sẽ tải sau khi khởi động lại",
+          "Loaded": "Đã tải",
+          "LoadedUpdatable": "Đã tải (có bản cập nhật)",
+          "Blocked": "Không thể tải",
+          "AutoDisabled": "Đã bị tắt tự động",
+          "RuntimeFailed": "Tải thất bại",
+          "Quarantined": "Gặp lỗi khi chạy, đã dừng",
+          "NotInstalled": "Chưa cài đặt"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "Không tìm thấy hoặc không đọc được plugin.json",
+          "ManifestInvalid": "Nội dung plugin.json không hợp lệ",
+          "IdMismatch": "ID trong plugin.json không khớp với tên thư mục",
+          "HostTooOld": "Cần phiên bản Inkeys mới hơn",
+          "ArchitectureUnsupported": "Không hỗ trợ kiến trúc của chương trình hiện tại",
+          "EntryMissing": "Không tìm thấy tệp chương trình của tiện ích",
+          "AbiIncompatible": "Phiên bản SDK mà tiện ích dùng không tương thích với Inkeys hiện tại",
+          "ManagedUnsupported": "Tiện ích này cần Windows 10 trở lên",
+          "DependencyMissing": "Tiện ích cần thiết chưa được cài, chưa bật hoặc không thể tải",
+          "DependencyTooOld": "Phiên bản của tiện ích cần thiết quá cũ",
+          "DependencyCycle": "Có phụ thuộc vòng giữa các tiện ích",
+          "BuiltinConflict": "Trùng ID với một tiện ích tích hợp sẵn",
+          "UpdateIncomplete": "Bản cập nhật thất bại giữa chừng và không thể khôi phục phiên bản trước",
+          "LoadFailed": "Hệ thống không tải được tệp chương trình của tiện ích",
+          "CreateFailed": "Khởi tạo tiện ích thất bại",
+          "StartupFailed": "Khởi động tiện ích thất bại",
+          "StartupTimedOut": "Tiện ích khởi động quá thời gian chờ",
+          "RuntimeMissing": "Tiện ích này cần thời gian chạy .NET 10. Hãy cài phiên bản cùng kiến trúc với Inkeys rồi khởi động lại Inkeys",
+          "RuntimeFailed": "Không thể khởi động thời gian chạy .NET 10",
+          "BootstrapFailed": "Không thể giải nén hoặc khởi động thành phần khởi tạo tiện ích .NET đi kèm Inkeys",
+          "RuntimeTimedOut": "Khởi động thời gian chạy .NET 10 quá thời gian chờ",
+          "CrashedInCallback": "Tiện ích này đang chạy khi lần chạy trước kết thúc bất thường",
+          "CrashAttributed": "Sự cố lần trước do tiện ích này gây ra",
+          "FaultIsolated": "Tiện ích này gặp lỗi khi chạy"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Bật tiện ích này",
+          "EnableDescription": "Khi bật lại một tiện ích đã bị tắt tự động, bản ghi về việc tắt sẽ bị xóa.",
+          "SettingsTab": "Thiết lập của tiện ích",
+          "PropertiesTab": "Thuộc tính tiện ích",
+          "UpdateSkippedTitle": "Bản cập nhật gần nhất chưa được áp dụng",
+          "UpdateSkipped": "Một bản cập nhật trong thư mục tiện ích chưa được áp dụng. Phiên bản trước vẫn đang được sử dụng.",
+          "Status": "Trạng thái",
+          "Id": "ID tiện ích",
+          "Version": "Phiên bản",
+          "Author": "Tác giả",
+          "Website": "Trang web",
+          "Sdk": "Phiên bản SDK",
+          "MinHost": "Phiên bản Inkeys tối thiểu",
+          "Capabilities": "Khả năng được yêu cầu",
+          "Folder": "Thư mục chứa",
+          "PackageTitle": "Cài đặt tiện ích",
+          "PackageNotInstalled": "Inkeys có sẵn bản cài đặt của tiện ích này. Sau khi cài đặt, bạn có thể bật nó.",
+          "PackageInstalled": "Gỡ cài đặt sẽ xóa các tệp chương trình của tiện ích, bạn có thể chọn có giữ dữ liệu người dùng hay không. Nâng cấp hoặc hạ cấp sẽ thay phiên bản cục bộ bằng phiên bản đi kèm Inkeys và giữ nguyên dữ liệu người dùng.",
+          "Install": "Cài đặt",
+          "Uninstall": "Gỡ cài đặt",
+          "Upgrade": "Nâng cấp",
+          "Downgrade": "Hạ cấp",
+          "Working": "Đang xử lý…",
+          "BundledTitle": "Tiện ích bên thứ ba đi kèm",
+          "BundledVersion": "Phiên bản đi kèm",
+          "LocalVersion": "Phiên bản cục bộ",
+          "BundledNote": "Phiên bản đang chạy là phiên bản cục bộ. Tiện ích có thể tự cập nhật lên phiên bản mới hơn bản đi kèm, vì vậy Inkeys không bao giờ tự động ghi đè phiên bản cục bộ.",
+          "PendingUpdateTitle": "Bản cập nhật sẽ có hiệu lực ở lần khởi động tới",
+          "PendingUpdate": "Thư mục của tiện ích có một bản cập nhật đang chờ áp dụng. Bản cập nhật có hiệu lực sau khi khởi động lại Inkeys.",
+          "PendingUninstallTitle": "Sẽ được gỡ cài đặt ở lần khởi động tới",
+          "PendingUninstall": "Tiện ích đang chạy và các tệp của nó đang được sử dụng. Các tệp sẽ bị xóa sau khi khởi động lại Inkeys.",
+          "OperationFailed": "Thao tác chưa hoàn tất. Chi tiết đã được ghi vào nhật ký.",
+          "UninstallDialogTitle": "Gỡ cài đặt tiện ích",
+          "UninstallDialogBody": "Giữ lại dữ liệu người dùng của “{}”?"
+        },
+        "Settings":
+        {
+          "Empty": "Tiện ích này không có cài đặt nào.",
+          "BuiltinConflict": "Thư mục này trùng ID với một tiện ích tích hợp sẵn. Hãy thay đổi cài đặt trong tiện ích tích hợp sẵn.",
+          "InvalidTitle": "Không thể hiển thị thiết lập của tiện ích này",
+          "Invalid": "Tệp khai báo thiết lập của tiện ích có lỗi nên tạm thời chưa thể hiển thị các thiết lập. Các chức năng khác của tiện ích không bị ảnh hưởng. Vui lòng liên hệ tác giả của tiện ích.",
+          "NotInstalled": "Hãy cài đặt tiện ích này để thay đổi thiết lập của nó."
+        }
+      },
       "PPTHelper":
       {
         "N": "Trợ lý trình chiếu PPT 3 Lite",
-        "E": "Cung cấp nút điều khiển trình chiếu và bút trong khi trình chiếu. Mỗi trang có vùng vẽ riêng để nét mực gắn với trang. Không ảnh hưởng chức năng sẵn có hay thiết bị ngoài.",
+        "E": "Cung cấp liên kết và tương tác cho các bản trình chiếu PowerPoint và WPS đang chạy. Vẫn hoạt động khi môi trường COM bị hỏng, không cần cài tiện ích bổ sung trong PowerPoint hay WPS.",
         "VersionError": "Không rõ phiên bản (lỗi tiện ích)",
         "Solve": "Giải pháp",
         "Sync": "Điều chỉnh đồng bộ",
         "Reset": "Đặt lại",
-        "Tip": "Chạy Inkeys và PowerPoint/WPS với cùng mức quyền để nhận diện tiến trình trình chiếu. Nếu vẫn gặp lỗi, hãy xem giải pháp.",
+        "TipTitle": "Lưu ý về quyền",
+        "Tip": "Inkeys và PowerPoint/WPS phải chạy cùng mức quyền mới liên kết được. Nếu một bên chạy với quyền quản trị còn bên kia thì không, bản trình chiếu sẽ không được phát hiện. Nếu gặp sự cố, hãy xem giải pháp.",
+        "WarnTitle": "Cảnh báo về quyền",
         "Warn": "Phát hiện PowerPoint/WPS được đặt luôn chạy với quyền quản trị viên. Inkeys cũng cần quyền quản trị viên để nhận diện tiến trình trình chiếu và bật liên kết PPT. Nếu không muốn phần mềm trình chiếu luôn chạy với quyền quản trị viên, hãy xem giải pháp.",
         "Error": "Không tải được tiện ích. Có thể chưa cài .NET Framework 4.x hoặc môi trường COM gặp lỗi.\nChi tiết: ",
+        "UseSection": "Sử dụng tiện ích",
+        "EnableTitle": "Bật tiện ích",
+        "EnableDescription": "Khi tắt, các bản trình chiếu PowerPoint và WPS sẽ không còn được phát hiện.",
+        "PresentationSceneDescription": "Thiết lập cách hiển thị, vị trí và tỉ lệ của nút lật trang và thanh chính khi trình chiếu.",
+        "Details": "Giới thiệu chi tiết",
         "BasicLogic":
         {
           "N": "Lô-gic cơ bản",
@@ -1112,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Tùy chỉnh bố cục thanh chính",
+      "SuperTop": "SuperTop",
+      "Device": "Thiết bị viết",
+      "Performance": "Hiệu năng vẽ",
+      "Position": "Vị trí thanh chính",
+      "Collapse": "Tự động thu gọn thanh chính",
+      "Cache": "Bộ nhớ đệm của khung vẽ",
+      "Animation": "Tốc độ hiệu ứng",
+      "Section": "Cài đặt liên quan",
+      "EditBar": "Chỉnh sửa thanh chính",
+      "EditHelp": "Kéo các nút trên thanh chính để đổi thứ tự. Nếu có thể xóa một nút, hãy kéo nút đó vào vùng xóa rồi thả ra."
+    },
     "Component":
     {
-      "N": "Thành phần",
+      "N": "Thành phần và cài đặt sẵn",
       "SoftwareSection": "Ứng dụng",
       "SystemSection": "Hệ thống",
       "KeyboardSection": "Mô phỏng bàn phím",
@@ -1127,21 +1726,61 @@
       "LockScreenTitle": "Khóa màn hình",
       "EscapeTitle": "Nhấn Esc",
       "AltF4Title": "Nhấn Alt+F4",
-      "IslandCaller1Title": "IslandCaller 1: gọi tên ngẫu nhiên",
-      "IslandCaller2Title": "IslandCaller 2: gọi một người",
-      "SecRandom1Title": "SecRandom 1: chọn nhanh",
-      "SecRandom2Title": "SecRandom 2: chọn nhanh",
-      "SecRandom2CompatTitle": "SecRandom 2: chọn nhanh (tương thích)",
       "NamePickerTitle": "NamePicker: tên ngẫu nhiên",
       "ClassIslandSettingsTitle": "Thiết lập ClassIsland",
       "ClassIslandProfileTitle": "Trình sửa hồ sơ ClassIsland",
       "ClassIslandSwapTitle": "Đổi tiết nhanh ClassIsland",
-      "IslandCallerRequirement": "Cần cài tiện ích IslandCaller trong ClassIsland và đăng ký giao thức URL ClassIsland.",
-      "SecRandomUrlRequirement": "Cần đăng ký giao thức URL SecRandom.",
-      "SecRandomIpcRequirement": "Cần đăng ký giao thức IPC SecRandom.",
       "NamePickerRequirement": "Cần đăng ký giao thức URL NamePicker.",
       "ClassIslandProtocolNote": "Đăng ký giao thức điều hướng URL trong thiết lập ClassIsland.",
-      "ClassIslandSwapNote": "Thành phần này không có tác dụng khi ClassIsland chưa tải thời khóa biểu."
+      "ClassIslandSwapNote": "Thành phần này không có tác dụng khi ClassIsland chưa tải thời khóa biểu.",
+      "ShortcutTitle": "Kích thước và thứ tự thanh chính",
+      "ShortcutDescription": "Chuyển thanh chính giữa cỡ lớn và cỡ nhỏ, đồng thời sắp xếp thứ tự các nút.",
+      "ResetTitle": "Khôi phục bố cục mặc định",
+      "ResetDescription": "Các nút trên thanh chính sẽ trở về thứ tự ban đầu; các thành phần và đường phân cách đã thêm sẽ bị gỡ bỏ.",
+      "ResetButton": "Đặt lại",
+      "ResetConfirm": "Xác nhận đặt lại",
+      "AddSection": "Thêm thành phần",
+      "TabAll": "Tất cả",
+      "TabDesktop": "Điều khiển màn hình nền",
+      "BuiltinSection": "Thành phần tích hợp",
+      "PluginSection": "Tiện ích",
+      "UnknownHint": "Thành phần không xác định: {}",
+      "AddTooltip": "Thêm vào thanh chính",
+      "RemoveTooltip": "Gỡ tất cả khỏi thanh chính",
+      "DividerTitle": "Đường phân cách",
+      "DividerShort": "Nhóm các nút trên thanh chính",
+      "DividerDescription": "Thêm một đường phân cách vào thanh chính để nhóm các nút. Có thể đặt ở vùng A1, B1, A2 và cho phép nhiều đường liền nhau.",
+      "ExplorerShort": "Mở Trình khám phá tệp",
+      "ExplorerDescription": "Khi nhấn, mở Trình khám phá tệp của Windows.",
+      "TaskManagerShort": "Mở Trình quản lý tác vụ",
+      "TaskManagerDescription": "Khi nhấn, mở Trình quản lý tác vụ của Windows để xem hoặc kết thúc các chương trình đang chạy.",
+      "ControlPanelShort": "Mở Bảng điều khiển",
+      "ControlPanelDescription": "Khi nhấn, mở Bảng điều khiển của Windows.",
+      "ShowDesktopShort": "Thu nhỏ mọi cửa sổ",
+      "ShowDesktopDescription": "Khi nhấn, hiện màn hình nền bằng cách thu nhỏ mọi cửa sổ.",
+      "LockScreenShort": "Khóa máy tính",
+      "LockScreenDescription": "Khi nhấn, khóa máy tính ngay lập tức và quay về màn hình khóa.",
+      "EscapeShort": "Mô phỏng nhấn phím Esc",
+      "EscapeDescription": "Khi nhấn, gửi phím Esc tới cửa sổ hiện tại; có thể dùng để thoát toàn màn hình hoặc đóng hộp thoại.",
+      "AltF4Short": "Mô phỏng nhấn Alt+F4",
+      "AltF4Description": "Khi nhấn, gửi Alt+F4 tới cửa sổ hiện tại; có thể dùng để đóng cửa sổ đó.",
+      "NamePickerShort": "Gọi tên ngẫu nhiên",
+      "NamePickerDescription": "Gọi NamePicker qua giao thức URL để gọi tên ngẫu nhiên.",
+      "ClassIslandSettingsShort": "Mở thiết lập ứng dụng",
+      "ClassIslandSettingsDescription": "Mở thiết lập ứng dụng của ClassIsland qua giao thức URL.",
+      "ClassIslandProfileShort": "Mở trình sửa hồ sơ",
+      "ClassIslandProfileDescription": "Mở trình sửa hồ sơ của ClassIsland qua giao thức URL.",
+      "ClassIslandSwapShort": "Mở đổi tiết nhanh",
+      "ClassIslandSwapDescription": "Mở tính năng đổi tiết nhanh của ClassIsland qua giao thức URL.",
+      "DragInsert": "Thả vào đây",
+      "DragStore": "Cất vào mục Thêm",
+      "DragDelete": "Thả ra để xóa",
+      "DragCancelAdd": "Thả ra để hủy thêm",
+      "TrashLabel": "Kéo vào đây để xóa",
+      "DragNotAllowed": "Nút này chỉ có thể di chuyển trong vùng ban đầu",
+      "DragFixed": "Không thể di chuyển đường phân cách cố định",
+      "DragNotHere": "Không thể thả ở đây",
+      "DragSwap": "Đổi chỗ tại đây"
     },
     "StatusIndicator":
     {
@@ -1236,6 +1875,18 @@
         "N": "Gỡ lỗi canvas",
         "E": "Hiển thị tốc độ khung hình, tải phần cứng và thông tin điểm nhập bên dưới canvas, đồng thời thêm nút gỡ lỗi trực quan vào thanh chính."
       },
+      "PerformancePreview":
+      {
+        "N": "Xem trước bảng hiệu năng",
+        "E": "Xem trước các trạng thái của bảng ở đầu trang Hiệu năng bằng dữ liệu ảo. Chỉ thay đổi phần hiển thị; việc ghi và thống kê thực tế không bị ảnh hưởng. Trở về Mặc định sau khi khởi động lại.",
+        "Off": "Mặc định",
+        "Empty": "Chưa có dữ liệu",
+        "Ample": "Dư dả",
+        "Moderate": "Vừa phải",
+        "Tight": "Hơi căng",
+        "Overloaded": "Quá tải",
+        "Previous": "Trước khi đổi cài đặt"
+      },
       "DelayWaiting":
       {
         "N": "Trì hoãn thao tác chờ",
@@ -1249,8 +1900,28 @@
         "Add": "Thêm trạng thái ngẫu nhiên",
         "Remove": "Xóa một trạng thái"
       },
-      "ConsoleSection": "Đầu ra bảng điều khiển",
+      "CrashTest":
+      {
+        "Section": "Kiểm tra khôi phục sau sự cố",
+        "N": "Gây lỗi",
+        "E": "Được xử lý theo cách xử lý sự cố hiện tại; dùng để kiểm tra khởi động lại tự động và khôi phục nét mực. \"Mô phỏng giao diện bị treo\" không kích hoạt khi đang gắn trình gỡ lỗi.",
+        "WildPointer": "Sự cố con trỏ hoang",
+        "Draw3Fatal": "Mô phỏng lỗi nghiêm trọng khi vẽ",
+        "UiHang": "Mô phỏng giao diện bị treo",
+        "ConfirmWildPointer": "Sẽ truy cập ngay con trỏ hoang khiến ứng dụng gặp sự cố, rồi xử lý theo cách hiện tại. Tiếp tục?",
+        "ConfirmDraw3Fatal": "Sẽ khiến luồng vẽ ném lỗi nghiêm trọng và dừng; ứng dụng được xử lý theo cách hiện tại. Tiếp tục?",
+        "ConfirmUiHang": "Sẽ làm luồng giao diện treo 20 giây; sau khoảng 15 giây sẽ xử lý theo cách hiện tại. Tiếp tục?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Ảnh chụp trạng thái cửa sổ",
+        "Record": "Ghi ảnh chụp trạng thái cửa sổ",
+        "Pending": "Sẽ ghi sau 5 giây"
+      },
+      "ConsoleSection": "Đầu ra nhật ký gỡ lỗi",
       "CanvasInformation": "Thông tin khởi tạo trang vẽ",
+      "PresentationFallback": "Phương thức hiển thị dự phòng của khung vẽ trên màn hình nền",
+      "InputFallback": "Phương thức nhập dự phòng",
       "DisplayInformation": "Màn hình và EDID"
     },
     "Update":

@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "插件宿主规范：目录、暂存更新、内置插件（3.8）、线程与重解析点规则"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "配置、i18n 键与资源嵌入规则"}
+{"file": ".trellis/spec/native-desktop/index.md", "reason": "原生桌面规范索引与开发前检查"}

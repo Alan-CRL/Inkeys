@@ -1,0 +1,12 @@
+; N3b haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 1
+#1 queued click then buttons off
+  sections=1 b6=1 leave0=1 click0=1
+#2 button haptics on
+  sections=1 b6=1 leave0=1 click0=1
+#3 wake
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

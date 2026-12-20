@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-14-shape-color-sync/research/current-state.md", "reason": "形状颜色现状调查与代码锚点"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "形状对象、样式字段与编辑浮条合同"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 命名、模块与注释约定"}
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "组件页预览 editorPreview 隐藏属性行"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "Log 通道诊断约定"}

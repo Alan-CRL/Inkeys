@@ -240,6 +240,7 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 			case InputPath::RtsExtended: name = "RTS"; break;
 			case InputPath::RtsBasicXY: name = "RTS-XY"; break;
 			case InputPath::Win32Mouse: name = "Win32"; break;
+			case InputPath::Pointer: name = "WM_POINTER"; break;
 			default: break;
 			}
 			std::snprintf(out, n, "%s", name);
@@ -362,7 +363,7 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		{
 			int y = m.padding;
 			y += m.lineHeight + m.gap;            // 标题
-			y += 3 * m.lineHeight + m.gap;        // 性能三行（含输入通路）
+			y += 4 * m.lineHeight + m.gap;        // 性能四行（含输入通路）
 			y += m.chartHeight + m.gap;           // 曲线
 			if (rows > 0)
 			{
@@ -657,11 +658,18 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		return false;
 	}
 
-	void Overlay::OnFrame(double workMs, bool counted) noexcept
+	void Overlay::OnFrame(double costMs, bool rendered, bool displayed, bool paced, int displayHz) noexcept
 	{
-		if (!counted || !std::isfinite(workMs) || workMs < 0.0) return;
+		if (paced) ++computeCount_;
+		if (displayHz > 0)
+		{
+			windowDisplayMinHz_ = windowDisplayMinHz_ == 0 ? displayHz : std::min(windowDisplayMinHz_, displayHz);
+			windowDisplayMaxHz_ = std::max(windowDisplayMaxHz_, displayHz);
+		}
+		if (!rendered || !std::isfinite(costMs) || costMs < 0.0) return;
 		++frameCount_;
-		workSumMs_ += workMs;
+		if (displayed) ++displayedCount_;
+		costSumMs_ += costMs;
 	}
 
 	bool Overlay::ConsumePlateUpload() noexcept
@@ -750,12 +758,16 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		if (elapsedMs < kSnapshotIntervalMs) return;
 
 		const double seconds = elapsedMs / 1000.0;
-		fps_ = static_cast<double>(frameCount_) / seconds;
-		unlimitedFps_ = (frameCount_ > 0 && workSumMs_ > 0.0)
-			? static_cast<double>(frameCount_) / (workSumMs_ / 1000.0) : 0.0;
+		fps_ = static_cast<double>(displayedCount_) / seconds;
+		computeFps_ = static_cast<double>(computeCount_) / seconds;
+		unlimitedFps_ = (frameCount_ > 0 && costSumMs_ > 0.0)
+			? static_cast<double>(frameCount_) / (costSumMs_ / 1000.0) : 0.0;
+		// 与设备性能看板一致：耗时按画布帧间隔计（帧循环按画布帧率推进，显示器不放宽预算）。
 		const double interval = targetFps > 0.0 ? 1000.0 / targetFps : 1000.0 / 60.0;
 		loadPercent_ = frameCount_ > 0
-			? (workSumMs_ / static_cast<double>(frameCount_)) / interval * 100.0 : 0.0;
+			? (costSumMs_ / static_cast<double>(frameCount_)) / interval * 100.0 : 0.0;
+		displayMinHz_ = windowDisplayMinHz_;
+		displayMaxHz_ = windowDisplayMaxHz_;
 		sampleCpu();
 
 		// 长时间被阻塞（没有调用）时按 0.5s 补足样本，保持曲线横轴等于真实时间。
@@ -772,11 +784,16 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		}
 		windowStartMs_ = nowMs;
 		frameCount_ = 0;
-		workSumMs_ = 0.0;
+		displayedCount_ = 0;
+		computeCount_ = 0;
+		costSumMs_ = 0.0;
+		windowDisplayMinHz_ = 0;
+		windowDisplayMaxHz_ = 0;
 		// 只有显示精度（0.1）内的数值或曲线真的变化时才需要重绘板子。
-		const std::array<long, 4> shown = {
+		const std::array<long, 7> shown = {
 			std::lround(std::min(fps_, 99999.9) * 10.0), std::lround(std::min(unlimitedFps_, 99999.9) * 10.0),
-			std::lround(std::min(loadPercent_, 999.9) * 10.0), std::lround(std::min(cpuPercent_, 999.9) * 10.0) };
+			std::lround(std::min(loadPercent_, 999.9) * 10.0), std::lround(std::min(cpuPercent_, 999.9) * 10.0),
+			std::lround(std::min(computeFps_, 99999.9) * 10.0), displayMinHz_, displayMaxHz_ };
 		if (shown != shownPerf_ || chartCount_ != shownChartCount_ || chart_ != shownChart_)
 		{
 			shownPerf_ = shown;
@@ -820,12 +837,26 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		y += m.lineHeight + m.gap;
 
 		char text[64];
-		// 两行性能数据：固定列起点 0/4/14/24，数值右对齐，位数变化不错位。
+		// 三行性能数据：固定列起点 0/4/14/24，数值右对齐，位数变化不错位。
 		std::snprintf(text, sizeof(text), "%7.1f", std::min(fps_, 99999.9));
 		DrawGlyphs(surface, coverage, cw, ch, left, y, "FPS", kDim);
 		DrawGlyphs(surface, coverage, cw, ch, left + 4 * cw, y, text, kText);
 		DrawGlyphs(surface, coverage, cw, ch, left + 14 * cw, y, "Unlimited", kDim);
 		std::snprintf(text, sizeof(text), "%8.1f", std::min(unlimitedFps_, 99999.9));
+		DrawGlyphs(surface, coverage, cw, ch, left + 24 * cw, y, text, kText);
+		y += m.lineHeight;
+		// 计算帧率（帧循环推进速度）与窗口内测得的显示器刷新率范围。
+		std::snprintf(text, sizeof(text), "%7.1f", std::min(computeFps_, 99999.9));
+		DrawGlyphs(surface, coverage, cw, ch, left, y, "Calc", kDim);
+		DrawGlyphs(surface, coverage, cw, ch, left + 4 * cw, y, text, kText);
+		DrawGlyphs(surface, coverage, cw, ch, left + 14 * cw, y, "Display", kDim);
+		{
+			char range[24];
+			if (displayMinHz_ <= 0) std::snprintf(range, sizeof(range), "--");
+			else if (displayMinHz_ == displayMaxHz_) std::snprintf(range, sizeof(range), "%dHz", displayMinHz_);
+			else std::snprintf(range, sizeof(range), "%d-%dHz", displayMinHz_, displayMaxHz_);
+			std::snprintf(text, sizeof(text), "%8s", range);
+		}
 		DrawGlyphs(surface, coverage, cw, ch, left + 24 * cw, y, text, kText);
 		y += m.lineHeight;
 		DrawGlyphs(surface, coverage, cw, ch, left, y, "Load", kDim);
@@ -842,6 +873,7 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 			case InputPath::RtsExtended: path = "RTS extended"; break;
 			case InputPath::RtsBasicXY: path = "RTS basic X/Y"; break;
 			case InputPath::Win32Mouse: path = "Win32 mouse"; break;
+			case InputPath::Pointer: path = "WM_POINTER"; break;
 			default: break;
 			}
 			DrawGlyphs(surface, coverage, cw, ch, left, y, "Input", kDim);
@@ -1048,9 +1080,10 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		}
 	}
 
-	RECT Overlay::Update(const FrameParams& params)
+	RECT Overlay::Update(const FrameParams& params, bool* separateMarkerDamage)
 	{
 		RECT dirty = {};
+		if (separateMarkerDamage) *separateMarkerDamage = false;
 		if (params.canvasWidth <= 0 || params.canvasHeight <= 0) return dirty;
 		const float dpi = (Finite(params.dpiScale) && params.dpiScale > 0.0f) ? params.dpiScale : 1.0f;
 		bool needRaster = false;
@@ -1058,7 +1091,8 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		if (atlas_.dpi <= 0.0f || std::abs(atlas_.dpi - dpi) > 0.001f)
 		{
 			// DPI 变化会重置板子/标记几何；旧范围仍要并入脏区，避免旧像素残留。
-			staleBounds = VisibleBounds();
+			staleBounds = separateMarkerDamage ? committedPlateRect_ : VisibleBounds();
+			if (separateMarkerDamage) *separateMarkerDamage = true;
 			BuildAtlas(dpi);
 			needRaster = true;
 		}
@@ -1166,6 +1200,7 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 					current.labelY == previous.labelY && current.labelWidth == previous.labelWidth &&
 					current.labelHeight == previous.labelHeight && current.labelRevision == previous.labelRevision));
 			if (same) continue;
+			if (separateMarkerDamage) { *separateMarkerDamage = true; continue; }
 			if (previous.active) UnionInto(dirty, previous.bounds);
 			if (current.active) UnionInto(dirty, current.bounds);
 		}
@@ -1173,5 +1208,138 @@ namespace Inkeys::Drawing::Draw3::CanvasDebug
 		committedMarkerBounds_ = markerBounds_;
 		UnionInto(dirty, staleBounds);
 		return dirty;
+	}
+
+	namespace
+	{
+		bool EmptyRect(const RECT& rect) noexcept { return rect.left >= rect.right || rect.top >= rect.bottom; }
+
+		bool SameDirtyRect(const RECT& a, const RECT& b) noexcept
+		{
+			if (EmptyRect(a) || EmptyRect(b)) return EmptyRect(a) && EmptyRect(b);
+			return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+		}
+
+		double RectArea(const RECT& rect) noexcept
+		{
+			return EmptyRect(rect) ? 0.0
+				: static_cast<double>(rect.right - rect.left) * static_cast<double>(rect.bottom - rect.top);
+		}
+	}
+
+	void DirtyStatsProbe::BeginFrame(bool enabled) noexcept
+	{
+		if (enabled != enabled_)
+		{
+			// 开关切换时丢弃半个窗口，避免把关闭期间的空白算进平均值。
+			window_ = {};
+			windowStartMs_ = 0;
+			rawSum_ = regionsSum_ = boundsSum_ = regionSum_ = multiBoundsSum_ = multiRegionSum_ = 0.0;
+			enabled_ = enabled;
+		}
+		count_ = 0;
+		mirror_ = {};
+	}
+
+	void DirtyStatsProbe::Add(const RECT& frameDirty, const RECT& rect) noexcept
+	{
+		Reconcile(frameDirty);
+		if (EmptyRect(rect)) return;
+		UnionInto(mirror_, rect);
+		if (count_ < kCapacity) { rects_[count_++] = rect; return; }
+		// 容量用尽：并进最后一个槽，统计结果只会偏保守。
+		UnionInto(rects_[kCapacity - 1], rect);
+		++window_.overflow;
+	}
+
+	void DirtyStatsProbe::Reconcile(const RECT& frameDirty) noexcept
+	{
+		if (SameDirtyRect(frameDirty, mirror_)) return;
+		mirror_ = frameDirty;
+		++window_.untracked;
+		if (EmptyRect(frameDirty)) return;
+		if (count_ < kCapacity) rects_[count_++] = frameDirty;
+		else UnionInto(rects_[kCapacity - 1], frameDirty);
+	}
+
+	bool DirtyStatsProbe::EndFrame(bool forcedFull, int canvasWidth, int canvasHeight,
+		std::uint64_t nowMs, DirtyStatsSummary& summary) noexcept
+	{
+		if (!enabled_) return false;
+		if (windowStartMs_ == 0) windowStartMs_ = nowMs;
+		const double canvasArea = static_cast<double>(std::max(canvasWidth, 0)) * static_cast<double>(std::max(canvasHeight, 0));
+		if (forcedFull) ++window_.fullFrames;
+		else if (canvasArea > 0.0)
+		{
+			// 裁剪到画布并去掉空矩形。
+			std::array<RECT, kCapacity> regions = {};
+			std::size_t regionCount = 0;
+			RECT bounds = {};
+			for (std::size_t index = 0; index < count_; ++index)
+			{
+				const RECT clipped = ClampRect(rects_[index], canvasWidth, canvasHeight);
+				if (EmptyRect(clipped)) continue;
+				regions[regionCount++] = clipped;
+				UnionInto(bounds, clipped);
+			}
+			if (regionCount != 0)
+			{
+				const std::size_t rawCount = regionCount;
+				// 相交的矩形合并为外接矩形，直到两两不相交（与首版合并规则一致）。
+				bool merged = true;
+				while (merged)
+				{
+					merged = false;
+					for (std::size_t a = 0; a < regionCount && !merged; ++a)
+						for (std::size_t b = a + 1; b < regionCount; ++b)
+						{
+							RECT overlap = {};
+							if (!IntersectRect(&overlap, &regions[a], &regions[b])) continue;
+							UnionInto(regions[a], regions[b]);
+							regions[b] = regions[--regionCount];
+							merged = true;
+							break;
+						}
+				}
+				double regionArea = 0.0;
+				for (std::size_t index = 0; index < regionCount; ++index) regionArea += RectArea(regions[index]);
+				const double boundsPercent = RectArea(bounds) * 100.0 / canvasArea;
+				const double regionPercent = regionArea * 100.0 / canvasArea;
+				++window_.frames;
+				rawSum_ += static_cast<double>(rawCount);
+				regionsSum_ += static_cast<double>(regionCount);
+				boundsSum_ += boundsPercent;
+				regionSum_ += regionPercent;
+				window_.regionsMax = std::max(window_.regionsMax, static_cast<std::uint32_t>(regionCount));
+				if (regionCount >= 2)
+				{
+					++window_.multiFrames;
+					multiBoundsSum_ += boundsPercent;
+					multiRegionSum_ += regionPercent;
+				}
+			}
+		}
+		if (nowMs - windowStartMs_ < 1000) return false;
+		const bool hasData = window_.frames != 0 || window_.fullFrames != 0;
+		if (hasData)
+		{
+			summary = window_;
+			if (window_.frames != 0)
+			{
+				summary.rawAvg = rawSum_ / window_.frames;
+				summary.regionsAvg = regionsSum_ / window_.frames;
+				summary.boundsPercent = boundsSum_ / window_.frames;
+				summary.regionPercent = regionSum_ / window_.frames;
+			}
+			if (window_.multiFrames != 0)
+			{
+				summary.multiBoundsPercent = multiBoundsSum_ / window_.multiFrames;
+				summary.multiRegionPercent = multiRegionSum_ / window_.multiFrames;
+			}
+		}
+		window_ = {};
+		windowStartMs_ = nowMs;
+		rawSum_ = regionsSum_ = boundsSum_ = regionSum_ = multiBoundsSum_ = multiRegionSum_ = 0.0;
+		return hasData;
 	}
 }

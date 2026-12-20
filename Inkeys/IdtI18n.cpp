@@ -368,6 +368,21 @@ int IdtTest::RunI18nLocaleTests()
 		formatted(I18nKey.SettingsUI.Draw.Eraser.PalmEraser.ThresholdSizePixels, "125", pxWidth, pxHeight);
 		formatted(I18nKey.SettingsUI.PlugIn.PPTHelper.WidgetScale.Ind, "1.25", scale);
 		formatted(I18nKey.SettingsUI.Update.Downloading, "42", downloadSourceLine);
+		formatted(I18nKey.SettingsUI.Version.Overview.Transfer, "42", downloadSourceLine);
+		std::string backend = "WM_POINTER", fallbackBackend = "RealTimeStylus";
+		formatted(I18nKey.SettingsUI.Performance.InputMode.FallbackFormat, backend.c_str(), backend, fallbackBackend);
+		formatted(I18nKey.SettingsUI.Performance.InputMode.FallbackFormat, fallbackBackend.c_str(), backend, fallbackBackend);
+		std::string windowsName = "8.1";
+		formatted(I18nKey.SettingsUI.Performance.PresentationMode.Win7dwmUnsupportedFormat, "8.1", windowsName);
+		{
+			// 设备性能看板：与 Setting.PerformanceDashboard.cpp 的实参类型一致（帧率文本为 std::string，可为“--”）。
+			int compute = 120, unlimited = 240;
+			std::string fps = "118", range = "60-120";
+			formatted(I18nKey.SettingsUI.Performance.Dashboard.RenderFpsFormat, "118", fps);
+			formatted(I18nKey.SettingsUI.Performance.Dashboard.SecondaryFpsFormat, "240", compute, unlimited);
+			formatted(I18nKey.SettingsUI.Performance.Dashboard.DisplayLimitFormat, "120", range);
+			formatted(I18nKey.SettingsUI.Performance.Dashboard.DimensionFpsFormat, "118", fps);
+		}
 		try
 		{
 			const std::wstring wideNumber = L"17";
@@ -378,9 +393,6 @@ int IdtTest::RunI18nLocaleTests()
 				"actual wide frame-rate formatting preserves both typed numeric arguments");
 		}
 		catch (const std::format_error&) { expect(false, "wide UI format syntax and argument types"); }
-		const auto recall = IW(I18nKey.UI.Operate.Recall);
-		expect(recall.find(L'%') == std::wstring::npos && recall.size() + 18 < 100,
-			"legacy swprintf label cannot introduce conversions or overflow its fixed timestamp buffer");
 		std::cout << "[I18n] checked " << locale.codeUtf8 << '\n';
 	}
 	// 并发业务线程必须拿到同一版本的语言码与LANGID，而非分别加锁的混合快照。

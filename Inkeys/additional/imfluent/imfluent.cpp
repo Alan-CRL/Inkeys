@@ -1,9 +1,10 @@
-#include "imfluent.h"
+﻿#include "imfluent.h"
 #include "imfluent_icons.h"
 #include "imfluent_internal.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "../../Inkeys/UI/Setting/Setting.Scroll.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -218,6 +219,7 @@ struct ImFluentContext
     ImFluentBackdropState Backdrop;
     ImFluentTextStyleFont Fonts[ ImFluentTextStyle_COUNT ];
     ImFont * IconFont = NULL; // INKEYS PATCH: 图标与正文的度量分离。
+    float IconGlyphScale = 1.0f; // INKEYS PATCH: 图标字体 em 留白补偿，size_dip 表示字形可见尺寸。
 
     ImFluentNextItemData NextItem;
     ImFluentNextAutoSuggestData NextAutoSuggest;
@@ -270,6 +272,7 @@ struct ImFluentContext
     } ComboTypeAhead;
     ImVector< ImFluentSplitViewState > SplitViewStack;
     ImVector< ImFluentAutoSuggestScoredItem > AutoSuggestVisible;
+    ImVector< ImFluentSuggestion > SearchResults;
 
     ImFluentNavViewState NavView;
 
@@ -1093,14 +1096,14 @@ namespace ImFluent
         g_Ctx.TextFrameSplitter.SetCurrentChannel( dl, 1 );
     }
 
-    static void EndTextControlFrame()
+    static void EndTextControlFrame( bool keep_focus = false )
     {
         using namespace ImFluent;
         const ImFluentStyle & style = ImFluent::GetStyle();
         ImDrawList * dl             = ImGui::GetWindowDrawList();
         const ImRect bb             = ImGui::GetCurrentContext()->LastItemData.Rect;
         const bool disabled         = IsCurrentItemDisabled();
-        const bool active           = ImGui::IsItemActive();
+        const bool active           = keep_focus || ImGui::IsItemActive();
         const float r               = FluentDpx( style.ControlCornerRadius );
 
         ImFluentCol fill = ImFluentCol_ControlFillDefault;
@@ -2491,24 +2494,78 @@ void ImFluent::SetFluentTextStyleFont( ImFluentTextStyle style, ImFont * font, f
 }
 
 // INKEYS PATCH: 只调整图标位置，字形仍由 ImGui 字体 atlas 绘制。
-void ImFluent::SetIconFont( ImFont * font )
+void ImFluent::SetIconFont( ImFont * font, float glyph_scale )
 {
     g_Ctx.IconFont = font;
+    g_Ctx.IconGlyphScale = glyph_scale > 0.0f ? glyph_scale : 1.0f;
 }
 
 void ImFluent::DrawIcon( const char * glyph, const ImVec2 & min,
     const ImVec2 & max, float size_dip, ImU32 color )
 {
-    if ( !glyph || !*glyph ) return;
-    ImGui::PushFont( g_Ctx.IconFont ? g_Ctx.IconFont : ImGui::GetFont(), size_dip );
+    DrawIcon( ImGui::GetWindowDrawList(), glyph, min, max, size_dip, color );
+}
+
+// INKEYS PATCH: Fluent System Icons 的 glyf 头把 xMin/yMin 写成 0，stb_truetype 直接采用该头部包围盒，
+// 比实际墨迹多出左下留白，按它居中会让图标偏右上。这里改从字图集读取已光栅化的像素求墨迹范围。
+bool ImFluent::GetGlyphInkBounds( ImFont * font, float size, unsigned int codepoint, ImVec2 * out_min, ImVec2 * out_max )
+{
+    if ( !font || !out_min || !out_max ) return false;
+    ImFontBaked * baked = font->GetFontBaked( size );
+    const ImFontGlyph * glyph = baked ? baked->FindGlyph( ( ImWchar )codepoint ) : NULL;
+    if ( !glyph || !glyph->Visible ) return false;
+    *out_min = ImVec2( glyph->X0, glyph->Y0 );
+    *out_max = ImVec2( glyph->X1, glyph->Y1 );
+    ImFontAtlas * atlas = font->OwnerAtlas;
+    ImTextureData * tex = atlas ? atlas->TexData : NULL;
+    const ImTextureRect * rect = ( tex && tex->Pixels && glyph->PackId >= 0 ) ? ImFontAtlasPackGetRectSafe( atlas, glyph->PackId ) : NULL;
+    if ( !rect || rect->w == 0 || rect->h == 0 ) return true;
+    // 每帧都会绘制图标，按烘焙字号、码位、打包槽和纹理缓存结果；字图集重建或重排后键不再匹配，自动重新扫描。
+    struct InkEntry { const ImFontBaked * baked; unsigned int codepoint; int pack_id; int tex_id; ImVec2 min, max; };
+    static ImVector<InkEntry> cache;
+    for ( const InkEntry & entry : cache )
+        if ( entry.baked == baked && entry.codepoint == codepoint && entry.pack_id == glyph->PackId && entry.tex_id == tex->UniqueID )
+        {
+            *out_min = entry.min; *out_max = entry.max;
+            return true;
+        }
+    if ( cache.Size >= 512 ) cache.resize( 0 );
+    // 字图在纹理中的像素矩形与 X0..X1/Y0..Y1 一一对应（含光栅密度），按比例换回字形坐标。
+    const int alpha_offset = tex->Format == ImTextureFormat_Alpha8 ? 0 : 3;
+    int left = rect->w, top = rect->h, right = -1, bottom = -1;
+    for ( int y = 0; y < rect->h; y++ )
+    {
+        const unsigned char * row = ( const unsigned char * )tex->GetPixelsAt( rect->x, rect->y + y );
+        for ( int x = 0; x < rect->w; x++ )
+        {
+            if ( row[ x * tex->BytesPerPixel + alpha_offset ] == 0 ) continue;
+            left = ImMin( left, x ); right = ImMax( right, x );
+            top = ImMin( top, y ); bottom = ImMax( bottom, y );
+        }
+    }
+    if ( right < 0 ) return true;
+    const float sx = ( glyph->X1 - glyph->X0 ) / rect->w, sy = ( glyph->Y1 - glyph->Y0 ) / rect->h;
+    *out_min = ImVec2( glyph->X0 + left * sx, glyph->Y0 + top * sy );
+    *out_max = ImVec2( glyph->X0 + ( right + 1 ) * sx, glyph->Y0 + ( bottom + 1 ) * sy );
+    cache.push_back( { baked, codepoint, glyph->PackId, tex->UniqueID, *out_min, *out_max } );
+    return true;
+}
+
+// 指定绘制列表：前景/背景层上的图标需要与同层底板保持先后顺序。
+void ImFluent::DrawIcon( ImDrawList * draw_list, const char * glyph, const ImVec2 & min,
+    const ImVec2 & max, float size_dip, ImU32 color )
+{
+    if ( !draw_list || !glyph || !*glyph ) return;
+    ImGui::PushFont( g_Ctx.IconFont ? g_Ctx.IconFont : ImGui::GetFont(), size_dip * g_Ctx.IconGlyphScale );
     unsigned int codepoint = 0;
     ImTextCharFromUtf8( &codepoint, glyph, NULL );
-    const ImFontGlyph * shape = ImGui::GetFontBaked()->FindGlyph( ( ImWchar )codepoint );
-    if ( shape )
+    ImVec2 ink_min, ink_max;
+    if ( GetGlyphInkBounds( ImGui::GetFont(), ImGui::GetFontSize(), codepoint, &ink_min, &ink_max ) )
     {
-        const ImVec2 origin( ( min.x + max.x - shape->X0 - shape->X1 ) * 0.5f,
-            ( min.y + max.y - shape->Y0 - shape->Y1 ) * 0.5f );
-        ImGui::GetWindowDrawList()->AddText( ImGui::GetFont(), ImGui::GetFontSize(), origin, color, glyph );
+        // 按真实墨迹居中，并取整到像素，避免细线图标跨像素发虚。
+        const ImVec2 origin( ImTrunc( ( min.x + max.x - ink_min.x - ink_max.x ) * 0.5f + 0.5f ),
+            ImTrunc( ( min.y + max.y - ink_min.y - ink_max.y ) * 0.5f + 0.5f ) );
+        draw_list->AddText( ImGui::GetFont(), ImGui::GetFontSize(), origin, color, glyph );
     }
     ImGui::PopFont();
 }
@@ -3733,6 +3790,27 @@ void ImFluent::SetNextTextInputTextCallback( ImGuiInputTextCallback callback, vo
     g_Ctx.NextTextBox.HasUserCallback  = ( callback != NULL );
 }
 
+// 搜索框在同一个 Fluent 外框内为右侧按钮预留空间，让长文本和光标在按钮前滚动。
+static bool FramedTextInput( const char * label, char * buf, size_t buf_size, const char * hint, ImGuiInputTextFlags flags,
+    ImGuiInputTextCallback cb, void * cb_user, float trailing_width = 0.f, bool keep_focus = false )
+{
+    using namespace ImFluent;
+    BeginTextControlFrame( FluentDpx( GetStyle().ControlHeight ) );
+    if ( trailing_width > 0.f )
+        ImGui::SetNextItemWidth( ImMax( 1.f, ImGui::CalcItemWidth() - trailing_width ) );
+    TextInputEscapeKeepsText( ImGui::GetID( label ) );
+    const bool changed = hint ? ImGui::InputTextWithHint( label, hint, buf, buf_size, flags, cb, cb_user ) : ImGui::InputText( label, buf, buf_size, flags, cb, cb_user );
+    if ( trailing_width > 0.f )
+    {
+        ImGuiWindow * window = ImGui::GetCurrentWindow();
+        GImGui->LastItemData.Rect.Max.x += trailing_width;
+        window->DC.CursorMaxPos.x = ImMax( window->DC.CursorMaxPos.x, GImGui->LastItemData.Rect.Max.x );
+        window->DC.CursorPosPrevLine.x += trailing_width;
+    }
+    EndTextControlFrame( keep_focus );
+    return changed;
+}
+
 bool ImFluent::TextBox( const char * label, char * buf, size_t buf_size, const char * hint, ImGuiInputTextFlags extra_flags, ImFluentTextBoxFlags fluent_flags, int max_length )
 {
     ImGuiWindow * w = ImGui::GetCurrentWindow();
@@ -3741,8 +3819,6 @@ bool ImFluent::TextBox( const char * label, char * buf, size_t buf_size, const c
     RenderAndConsumePendingHeader();
 
     const ImFluentStyle & style = ImFluent::GetStyle();
-    BeginTextControlFrame( FluentDpx( style.ControlHeight ) );
-
     const ImGuiID input_id_predicted = ImGui::GetID( label );
     ImGuiStorage * storage           = ImGui::GetStateStorage();
     const ImGuiID clear_pending_key  = input_id_predicted ^ 0xC1EA8C1Eu;
@@ -3766,8 +3842,7 @@ bool ImFluent::TextBox( const char * label, char * buf, size_t buf_size, const c
     void * cb_user;
     PrepareTextInputCallback( buf, max_length, consume_clear, extra_flags, chain, cb, cb_user );
 
-    TextInputEscapeKeepsText( input_id_predicted );
-    bool changed = hint ? ImGui::InputTextWithHint( label, hint, buf, buf_size, extra_flags, cb, cb_user ) : ImGui::InputText( label, buf, buf_size, extra_flags, cb, cb_user );
+    bool changed = FramedTextInput( label, buf, buf_size, hint, extra_flags, cb, cb_user );
 
     // SetKeyboardFocusHere has a one-frame latency: nav-activate Enter on the clear
     // button schedules the focus, but the InputText doesn't actually become active
@@ -3775,8 +3850,6 @@ bool ImFluent::TextBox( const char * label, char * buf, size_t buf_size, const c
     // (still true), re-arm the storage flag so DeleteChars fires once focus resolves.
     if ( chain.ClearPending )
         storage->SetBool( clear_pending_key, true );
-
-    EndTextControlFrame();
 
     // Snapshot the InputText's LastItemData so caller-side IsItem*() queries keep
     // working — the clear button's ItemAdd, the counter's TextUnformatted, and the
@@ -4163,6 +4236,37 @@ static void CommitAutoSuggestSelection( char * buf, size_t buf_size, const char 
         state.ReloadUserBufAndMoveToEnd();
 }
 
+static int AutoSuggestSelection( ImGuiID popup_id, int count, bool reset, bool navigate, bool & moved )
+{
+    ImGuiStorage * storage = ImGui::GetStateStorage();
+    const ImGuiID key      = popup_id ^ AUTOSUGGEST_SEL_IDX_KEY_SALT;
+    int index              = reset ? 0 : storage->GetInt( key, 0 );
+    moved = false;
+    if ( navigate && count > 0 )
+    {
+        const int step = ImGui::IsKeyPressed( ImGuiKey_DownArrow, true ) ? 1 : ImGui::IsKeyPressed( ImGuiKey_UpArrow, true ) ? -1 : 0;
+        if ( step )
+        {
+            index = ( index + step + count ) % count;
+            moved = true;
+        }
+    }
+    index = count ? ImClamp( index, 0, count - 1 ) : 0;
+    storage->SetInt( key, index );
+    return index;
+}
+
+template< typename DrawRow >
+static void AutoSuggestRows( int count, int selected, float height, DrawRow draw_row )
+{
+    ImGuiListClipper clipper;
+    clipper.Begin( count, height + ImGui::GetStyle().ItemSpacing.y );
+    clipper.IncludeItemByIndex( selected );
+    while ( clipper.Step() )
+        for ( int n = clipper.DisplayStart; n < clipper.DisplayEnd; ++n )
+            draw_row( n, n == selected );
+}
+
 bool ImFluent::AutoSuggestBox( const char * label, char * buf, size_t buf_size, const char * const items[], int items_count, int * selected_index, const char * hint, ImGuiInputTextFlags flags, ImGuiComboFlags combo_flags )
 {
     RenderAndConsumePendingHeader();
@@ -4238,34 +4342,11 @@ bool ImFluent::AutoSuggestBox( const char * label, char * buf, size_t buf_size, 
         }
 
         ImGuiStorage * storage   = ImGui::GetStateStorage();
-        const ImGuiID sel_key    = popup_id ^ AUTOSUGGEST_SEL_IDX_KEY_SALT;
         const ImGuiID scroll_key = popup_id ^ AUTOSUGGEST_SCROLL_KEY_SALT;
-        int selected_visible     = storage->GetInt( sel_key, 0 );
-        bool nav_key_pressed     = false;
-
-        if ( input_activated || input_edited )
-            selected_visible = 0;
-
+        bool nav_key_pressed;
+        const int selected_visible = AutoSuggestSelection( popup_id, visible.Size, input_activated || input_edited, popup_open && input_active, nav_key_pressed );
         const bool input_held = input_active || input_deactivated;
         const bool key_enter  = popup_open && input_held && visible.Size > 0 && ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) || ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) );
-        if ( popup_open && input_active && visible.Size > 0 )
-        {
-            if ( ImGui::IsKeyPressed( ImGuiKey_DownArrow, true ) )
-            {
-                selected_visible = ( selected_visible + 1 ) % visible.Size;
-                nav_key_pressed  = true;
-            }
-            else if ( ImGui::IsKeyPressed( ImGuiKey_UpArrow, true ) )
-            {
-                selected_visible = ( selected_visible - 1 + visible.Size ) % visible.Size;
-                nav_key_pressed  = true;
-            }
-        }
-        if ( visible.Size > 0 )
-            selected_visible = ImClamp( selected_visible, 0, visible.Size - 1 );
-        else
-            selected_visible = 0;
-        storage->SetInt( sel_key, selected_visible );
         if ( nav_key_pressed )
             storage->SetInt( scroll_key, 1 );
 
@@ -4306,32 +4387,24 @@ bool ImFluent::AutoSuggestBox( const char * label, char * buf, size_t buf_size, 
             else
             {
                 const bool scroll_to_selected = storage->GetInt( scroll_key, 0 ) != 0;
-                const float row_advance       = h + ImGui::GetStyle().ItemSpacing.y;
-                ImGuiListClipper clipper;
-                clipper.Begin( visible.Size, row_advance );
-                clipper.IncludeItemByIndex( selected_visible );
-                while ( clipper.Step() )
+                AutoSuggestRows( visible.Size, selected_visible, h, [&]( int n, bool is_highlighted )
                 {
-                    for ( int n = clipper.DisplayStart; n < clipper.DisplayEnd; ++n )
+                    const int i = visible[ n ].Index;
+                    ImGui::PushID( i );
+                    if ( is_highlighted && scroll_to_selected )
+                        ImGui::SetScrollHereY();
+                    if ( ImFluent::Selectable( items[ i ], is_highlighted, NULL, h ) )
                     {
-                        const int i               = visible[ n ].Index;
-                        const bool is_highlighted = ( n == selected_visible );
-                        ImGui::PushID( i );
-                        if ( is_highlighted && scroll_to_selected )
-                            ImGui::SetScrollHereY();
-                        if ( ImFluent::Selectable( items[ i ], is_highlighted, NULL, h ) )
-                        {
-                            CommitAutoSuggestSelection( buf, buf_size, items[ i ], i, selected_index, input_id, changed );
-                            ImGui::CloseCurrentPopup();
-                        }
-                        if ( is_highlighted && g.NavId == input_id && g.NavCursorVisible )
-                        {
-                            const ImRect sel_bb( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
-                            RenderNavFocusRing( sel_bb, FluentDpx( style.ControlCornerRadius ) );
-                        }
-                        ImGui::PopID();
+                        CommitAutoSuggestSelection( buf, buf_size, items[ i ], i, selected_index, input_id, changed );
+                        ImGui::CloseCurrentPopup();
                     }
-                }
+                    if ( is_highlighted && g.NavId == input_id && g.NavCursorVisible )
+                    {
+                        const ImRect sel_bb( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+                        RenderNavFocusRing( sel_bb, FluentDpx( style.ControlCornerRadius ) );
+                    }
+                    ImGui::PopID();
+                } );
                 storage->SetInt( scroll_key, 0 );
             }
             ImGui::EndPopup();
@@ -4364,6 +4437,299 @@ bool ImFluent::AutoSuggestBox( const char * label, std::string & str, const char
         str.resize( ImStrlen( str.c_str() ) );
 
     return changed;
+}
+
+static bool HasSearchText( const char * text )
+{
+    while ( *text )
+    {
+        unsigned int c;
+        text += ImTextCharFromUtf8( &c, text, NULL );
+        if ( !ImCharIsBlankW( c ) && !( c >= 9 && c <= 13 ) && c != 0x85 && c != 0xA0 && c != 0x1680
+            && !( c >= 0x2000 && c <= 0x200A ) && c != 0x2028 && c != 0x2029 && c != 0x202F && c != 0x205F )
+            return true;
+    }
+    return false;
+}
+
+static void DrawSearchHighlights( ImDrawList * list, ImVec2 pos, const ImVec2 & max_pos, const char * text, const char * end,
+    const int * ranges, int count )
+{
+    ImFont * font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize();
+    const ImU32 normal = ImGui::GetColorU32( ImGuiCol_Text );
+    const ImU32 accent = ImGui::GetColorU32( ImFluent::GetColorU32( ImFluentCol_AccentTextPrimary ) );
+    const ImVec4 clip( pos.x, pos.y, max_pos.x, max_pos.y );
+    // 与 RenderTextEllipsis 一致，按整行计算可见末尾和省略号位置，避免逐段取整改变截断点。
+    const ImVec2 extent = ImGui::CalcTextSize( text, end, false );
+    const bool ellipsis = extent.x > max_pos.x - pos.x;
+    ImVec2 dots = pos;
+    if ( ellipsis )
+    {
+        const float width = ImGui::GetFontBaked()->GetCharAdvance( font->EllipsisChar ) * list->_Data->FontScale;
+        dots.x += font->CalcTextSizeA( size, ImMax( max_pos.x - width - pos.x, 1.f ), 0.f, text, end, &end ).x;
+    }
+
+    // 各段共享整行的裁剪框，由 AddText 再与弹层滚动区求交。空格或被裁掉的字形不一定生成顶点。
+    const bool fine_clip = pos.x + extent.x >= max_pos.x || pos.y + extent.y >= max_pos.y;
+    const char * cursor = text;
+    while ( cursor < end )
+    {
+        const char * next = end;
+        bool hit = false;
+        for ( int i = 0; i < count; ++i )
+        {
+            const char * first = text + ranges[ 2 * i ];
+            const char * last = text + ranges[ 2 * i + 1 ];
+            if ( first > cursor )
+                next = ImMin( next, first );
+            else if ( last > cursor )
+            {
+                hit = true;
+                next = ImMin( next, last );
+            }
+        }
+        list->AddText( font, size, pos, hit ? accent : normal, cursor, next, 0.f, fine_clip ? &clip : NULL );
+        if ( next < end )
+            pos.x += font->CalcTextSizeA( size, FLT_MAX, 0.f, cursor, next ).x;
+        cursor = next;
+    }
+    if ( ellipsis )
+        font->RenderChar( list, size, dots, normal, font->EllipsisChar, &clip );
+}
+
+static void SearchLine( const char * text, ImFluentTextStyle font, ImFluentCol color, const ImRect & bounds,
+    const int * ranges = nullptr, int count = 0 )
+{
+    if ( !text || !*text || bounds.GetWidth() <= 0.f )
+        return;
+    ImFluent::PushFont( font );
+    ImGui::PushStyleColor( ImGuiCol_Text, ImFluent::GetColorU32( color ) );
+    const float y = ImTrunc( bounds.GetCenter().y - ImGui::GetFontSize() * 0.5f );
+    // 显式传入末尾，插件名称中的 ## 也是可见文字。每行由当前字体按完整字符独立省略。
+    const char * end = text + strcspn( text, "\r\n" );
+    if ( ranges && count > 0 )
+        DrawSearchHighlights( ImGui::GetWindowDrawList(), ImVec2( bounds.Min.x, y ), bounds.Max, text, end, ranges, count );
+    else
+        ImGui::RenderTextEllipsis( ImGui::GetWindowDrawList(), ImVec2( bounds.Min.x, y ), bounds.Max, bounds.Max.x, text, end, NULL );
+    ImGui::PopStyleColor();
+    ImFluent::PopFont();
+}
+
+// 点击到释放之间列表可能刷新。只记住当前行的显示内容指纹，不跨帧保存调用方的字符串地址。
+static ImGuiID SearchRowKey( const ImVector< ImFluentSuggestion > & results, int index )
+{
+    if ( results.empty() )
+        return 0;
+    const ImFluentSuggestion & row = results[ index ];
+    ImGuiID key = ImHashData( &index, sizeof( index ), ( ImGuiID )results.Size );
+    if ( row.Key )
+        key = ImHashData( row.Key, ImStrlen( row.Key ), key );
+    if ( row.Title )
+        key = ImHashData( row.Title, ImStrlen( row.Title ), key );
+    if ( row.Path )
+        key = ImHashData( row.Path, ImStrlen( row.Path ), key );
+    return key;
+}
+
+static int SearchPopup( ImGuiID popup_id, const ImRect & input, const ImVector< ImFluentSuggestion > & results,
+    const char * empty_text, int selected, bool reset, bool moved )
+{
+    using namespace ImFluent;
+    const ImFluentStyle & style = GetStyle();
+    const ImGuiViewport * vp = ImGui::GetMainViewport();
+    const float width = ImMin( vp->WorkSize.x, ImMax( input.GetWidth(), ImCeil( FluentDpx( 360.f ) ) ) );
+    const float left = ImClamp( ImTrunc( input.GetCenter().x - width * 0.5f ), vp->WorkPos.x, vp->WorkPos.x + vp->WorkSize.x - width );
+    const float top = ImCeil( input.Max.y + FluentDpx( style.SpacingSmall ) );
+    const float row_height = ImCeil( FluentDpx( results.empty() ? style.ControlHeight : 52.f ) );
+    const float padding = ImCeil( FluentDpx( style.SpacingSmall ) );
+    const float content_height = row_height * ImMax( results.Size, 1 );
+    const float height = ImMin( vp->WorkPos.y + vp->WorkSize.y - top, ImMin( content_height, row_height * ResolveComboPopupMaxItems( 0 ) ) + 2.f * padding );
+    if ( width <= 0.f || height <= 0.f )
+    {
+        ClosePopupById( *GImGui, popup_id );
+        return -1;
+    }
+
+    // 弹层单独布局，固定本帧的内容尺寸，避免结果突变时沿用上一帧的高度和滚动范围。
+    ImGui::SetNextWindowPos( ImVec2( left, top ) );
+    ImGui::SetNextWindowSize( ImVec2( width, height ) );
+    ImGui::SetNextWindowContentSize( ImVec2( 0.f, content_height ) );
+    if ( reset )
+        ImGui::SetNextWindowScroll( ImVec2( 0.f, 0.f ) );
+    PushOverlayWindowStyle( style.SpacingSmall, style.SpacingSmall );
+    ImGui::PushStyleVar( ImGuiStyleVar_ItemSpacing, ImVec2( 0.f, 0.f ) );
+    ImGui::PushStyleVar( ImGuiStyleVar_PopupBorderSize, ImMax( 1.f, FluentDpx( 1.f ) ) );
+    int chosen = -1;
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove
+        | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    if ( ImGui::BeginPopupEx( popup_id, flags ) )
+    {
+        ImGui::BringWindowToDisplayFront( ImGui::GetCurrentWindow() );
+        const float inset = FluentDpx( style.SpacingLarge );
+        if ( results.empty() )
+        {
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            SearchLine( empty_text ? empty_text : LocalizeGetMsg( ImFluentLocKey_AutoSuggestNoSuggestions ),
+                ImFluentTextStyle_Body, ImFluentCol_TextSecondary, ImRect( pos.x + inset, pos.y, pos.x + ImGui::GetContentRegionAvail().x - inset, pos.y + row_height ) );
+        }
+        else
+        {
+            AutoSuggestRows( results.Size, selected, row_height, [&]( int n, bool highlighted )
+            {
+                const ImFluentSuggestion & row = results[ n ];
+                ImGui::PushID( ( int )SearchRowKey( results, n ) );
+                if ( Selectable( "##suggestion", highlighted, NULL, row_height ) )
+                {
+                    chosen = n;
+                    ImGui::CloseCurrentPopup();
+                }
+                if ( ImGui::IsItemActive() )
+                    Inkeys::UI::Setting::Scroll::RegisterContentDrag( ImGui::GetCurrentWindow(), ImGui::GetItemID() );
+                const ImRect bb( ImGui::GetItemRectMin(), ImGui::GetItemRectMax() );
+                if ( highlighted && moved )
+                    ImGui::ScrollToRect( ImGui::GetCurrentWindow(), bb, ImGuiScrollFlags_KeepVisibleEdgeY );
+                if ( ImGui::IsItemVisible() )
+                {
+                    const float icon_left = bb.Min.x + inset;
+                    const float text_left = icon_left + FluentDpx( 16.f + style.SpacingMedium );
+                    const float right = bb.Max.x - inset;
+                    const float middle = bb.GetCenter().y + FluentDpx( 1.f );
+                    DrawIcon( row.Glyph, ImVec2( icon_left, middle - FluentDpx( 20.f ) ), ImVec2( icon_left + FluentDpx( 16.f ), middle ), 16.f, GetColorU32( ImFluentCol_TextPrimary ) );
+                    SearchLine( row.Title, ImFluentTextStyle_Body, ImFluentCol_TextPrimary, ImRect( text_left, middle - FluentDpx( 20.f ), right, middle ),
+                        row.TitleHighlights, row.TitleHighlightCount );
+                    const int prefix[] = { 0, row.SubtitleHighlightBytes };
+                    SearchLine( row.Path, ImFluentTextStyle_Caption, ImFluentCol_TextSecondary, ImRect( text_left, middle, right, middle + FluentDpx( 18.f ) ),
+                        prefix, row.SubtitleHighlightBytes > 0 ? 1 : 0 );
+                }
+                ImGui::PopID();
+            } );
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar( 2 );
+    PopOverlayWindowStyle();
+    return chosen;
+}
+
+int ImFluent::SearchBox( const char * label, std::string & query, const char * hint, const char * empty_text, bool request_focus,
+    void ( *collect )( const char *, void *, ImVector< ImFluentSuggestion > & ), void * user_data )
+{
+    ImGuiWindow * window = ImGui::GetCurrentWindow();
+    if ( window->SkipItems )
+        return -1;
+    ImGuiContext & g = *GImGui;
+    const ImFluentStyle & style = GetStyle();
+    const ImGuiID id = window->GetID( label );
+    const ImGuiID popup_id = id ^ AUTOSUGGEST_POPUP_ID_SALT;
+    const int level = FindOpenPopupLevel( g, popup_id );
+    ImGuiWindow * popup = level >= 0 ? g.OpenPopupStack[ level ].Window : NULL;
+    const bool disabled = IsCurrentItemDisabled() || ImGui::GetTopMostPopupModal() != NULL;
+    const bool was_active = g.ActiveId == id;
+    const bool in_popup = popup && g.HoveredWindow == popup;
+    const bool click = ImGui::IsMouseClicked( ImGuiMouseButton_Left );
+    // 高速惯性被按停时，滚动层直接捕获按下，结果行没有机会为弹层取得焦点。
+    if ( popup && g.ActiveIdWindow == popup && g.NavWindow != popup && !disabled && !g.IO.AppFocusLost )
+        ImGui::FocusWindow( popup );
+    const bool popup_pointer = popup && ( g.ActiveIdWindow == popup || g.NavWindow == popup );
+    const bool resume = popup_pointer && !disabled && !g.ActiveId && !ImGui::IsMouseDown( ImGuiMouseButton_Left );
+    // 结果行或滚动条暂时接管活动 ID 时，搜索框仍显示焦点底色和下划线。
+    const bool popup_input = click ? in_popup : popup_pointer;
+    const bool popup_focus = popup_input && !disabled && !g.IO.AppFocusLost;
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float width = ImGui::CalcItemWidth();
+    const float right = pos.x + width;
+    const float button_width = ImTrunc( ImMin( FluentDpx( style.RevealButtonWidth ), width * 0.33f ) );
+    const ImRect button( right - button_width, pos.y, right, pos.y + FluentDpx( style.ControlHeight ) );
+    const bool hovered = !disabled && IsMouseOverWindowRect( button );
+    const bool clear = hovered && click && !query.empty();
+
+    // 上屏字符和 Enter 可能在同一帧送达。由结果层接管确认键，编辑发生时只更新列表。
+    const bool enter = was_active && !disabled && ( ImGui::IsKeyPressed( ImGuiKey_Enter, false ) || ImGui::IsKeyPressed( ImGuiKey_KeypadEnter, false ) );
+    if ( enter )
+    {
+        ImGui::SetKeyOwner( ImGuiKey_Enter, popup_id, ImGuiInputFlags_LockUntilRelease );
+        ImGui::SetKeyOwner( ImGuiKey_KeypadEnter, popup_id, ImGuiInputFlags_LockUntilRelease );
+    }
+
+    // 用 InputText 自身的激活路径初始化编辑缓冲区，清除也走原有 DeleteChars 回调，保持光标和撤销栈一致。
+    const ImGuiID reactivate = g.InputTextReactivateId;
+    const bool focus = request_focus && !disabled;
+    if ( focus || resume || ( hovered && click ) )
+        g.InputTextReactivateId = id;
+    if ( focus && was_active )
+        g.InputTextState.SelectAll();
+    ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackHistory;
+    if ( focus )
+        flags |= ImGuiInputTextFlags_AutoSelectAll;
+    if ( clear )
+        flags |= ImGuiInputTextFlags_CallbackAlways;
+    ImFluentStdStringResizeChain resize{ &query, NULL, NULL };
+    ImFluentTextInputChainCb chain{ query.c_str(), 0, ImFluentStdStringResizeCb, &resize, clear };
+    ImGui::PushOverrideID( id );
+    const bool edited = FramedTextInput( "", ( char * )query.c_str(), query.capacity() + 1, hint, flags, ImFluentTextInputChainCbProc, &chain, button_width, popup_focus );
+    ImGui::PopID();
+    g.InputTextReactivateId = reactivate;
+    const ImGuiLastItemData input = g.LastItemData;
+    const bool active = ImGui::IsItemActive();
+    if ( active )
+        ImGui::SetKeyOwner( ImGuiKey_Escape, id );
+    if ( active || popup_focus )
+    {
+        const float radius = FluentDpx( style.ControlCornerRadius );
+        window->DrawList->AddRectFilled( ImVec2( input.Rect.Min.x + radius, input.Rect.Max.y - FluentDpx( style.SpacingXSmall ) ),
+            ImVec2( input.Rect.Max.x - radius, input.Rect.Max.y ), GetColorU32( ImFluentCol_ElevationTextControlFocusedBottom ) );
+    }
+    if ( hovered && !query.empty() )
+    {
+        ImRect fill = button;
+        fill.Expand( -FluentDpx( style.SpacingXSmall ) );
+        window->DrawList->AddRectFilled( fill.Min, fill.Max, GetColorU32( ImGui::IsMouseDown( 0 ) ? ImFluentCol_SubtleFillTertiary : ImFluentCol_SubtleFillSecondary ), FluentDpx( style.ControlCornerRadius ) );
+    }
+    // 设置页绑定的 Fluent System Icons 与 ImFluent 默认图标码位不同。
+    DrawIcon( query.empty() ? "\uf68f" : "\uf369", button.Min, button.Max, 14.f, GetColorU32( ImFluentCol_TextSecondary ) );
+
+    if ( disabled || g.IO.AppFocusLost || ( !active && !popup_input ) || !HasSearchText( query.c_str() ) )
+    {
+        if ( active && ( disabled || g.IO.AppFocusLost ) )
+            ImGui::ClearActiveID();
+        if ( level >= 0 && level + 1 == g.OpenPopupStack.Size )
+            ImGui::ClosePopupToLevel( level, g.NavWindow == popup );
+        return -1;
+    }
+
+    ImVector< ImFluentSuggestion > & results = g_Ctx.SearchResults;
+    results.resize( 0 );
+    if ( collect )
+        collect( query.c_str(), user_data, results );
+    const bool reset = level < 0 || edited || ( ImGui::IsItemActivated() && !resume ) || focus;
+    bool moved;
+    const int selected = AutoSuggestSelection( popup_id, results.Size, reset, active && !reset, moved );
+    ImGuiStorage * storage = ImGui::GetStateStorage();
+    const ImGuiID row_key = ImHashStr( "##search-selection", 0, popup_id );
+    const int signature = ( int )SearchRowKey( results, selected );
+    const bool unchanged = storage->GetInt( row_key ) == signature;
+    storage->SetInt( row_key, signature );
+    int chosen = -1;
+    if ( enter && active && !reset && unchanged && !results.empty() )
+    {
+        chosen = selected;
+        ImGui::ClearActiveID();
+        ClosePopupById( g, popup_id );
+    }
+    else
+    {
+        if ( level < 0 )
+            ImGui::OpenPopupEx( popup_id, ImGuiPopupFlags_None );
+        else if ( reset )
+            Inkeys::UI::Setting::Scroll::ResetWindow( popup );
+        else
+            Inkeys::UI::Setting::Scroll::ConsumePendingScroll( popup );
+        chosen = SearchPopup( popup_id, input.Rect, results, empty_text, selected, reset, moved );
+    }
+    results.resize( 0 );
+    g.LastItemData = input;
+    return chosen;
 }
 
 void ImFluent::TextBlock( const char * text, ImFluentTextStyle style )

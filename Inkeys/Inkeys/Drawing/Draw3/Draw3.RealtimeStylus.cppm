@@ -44,6 +44,7 @@ export namespace Inkeys::Drawing::Draw3
 			Shutdown::FailedCleanupSignal failedCleanup = {});
 		// 先停止回调、移除插件，再取消生产者持有的 contact 并释放 COM。
 		void Shutdown() noexcept;
+		void Shutdown(Shutdown::FailedCleanupSignal failedCleanup) noexcept;
 		bool IsInitialized() const noexcept;
 		bool UsesBasicPacketDescription() const noexcept;
 		// 生命周期 owner 在 Initialize 返回后复制至 Host，不暴露 COM 或逐点诊断。
@@ -59,6 +60,10 @@ export namespace Inkeys::Drawing::Draw3
 			bool basicPacketDescription);
 		std::unique_ptr<RealTimeStylusInputImpl> impl_;
 	};
+
+	// 窗口线程收到 WM_DISPLAYCHANGE 时调用：旋转后 RTS 不及时发 UpdateMapping，
+	// 由 RTS 插件在下一次无活动接触的落下时重建 context decoder（S、C、宽高属性与屏幕方向）。
+	void NotifyRtsDisplayChanged() noexcept;
 
 #if defined(DRAW3_TESTING)
 	bool RtsSourceRoutingForTesting() noexcept;

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <algorithm>
 #include <cmath>
@@ -10,10 +10,15 @@ namespace Inkeys::UI::Setting
 	inline constexpr float DefaultHeightDip = 700.0F;
 	inline constexpr float MinimumWidthDip = 720.0F;
 	inline constexpr float MinimumHeightDip = 520.0F;
-	inline constexpr float TitleBarHeightDip = 32.0F;
+	inline constexpr float TitleBarHeightDip = 40.0F;
+	inline constexpr float TitleBarSearchHeightDip = 32.0F;
+	inline constexpr float TitleBarSearchMinimumWidthDip = 150.0F;
+	inline constexpr float TitleBarSearchMaximumWidthDip = 360.0F;
 	inline constexpr float TitleBarCaptionButtonWidthDip = 46.0F;
 	inline constexpr float TitleBarThemeButtonWidthDip = 32.0F;
 	inline constexpr float TitleBarCaptionGlyphSizeDip = 10.0F;
+	// 原 Segoe 标题栏字形撑满 em，经合并比例 36/30 显示为 12 DIP；新字形按包围盒长边对齐此尺寸。
+	inline constexpr float TitleBarCaptionGlyphExtentDip = 12.0F;
 	inline constexpr float TitleBarIconSizeDip = 16.0F;
 	inline constexpr float TitleBarHorizontalInsetDip = 16.0F;
 	inline constexpr float TitleBarContentSpacingDip = 16.0F;
@@ -43,7 +48,8 @@ namespace Inkeys::UI::Setting
 	{
 		LayoutRect icon;
 		LayoutRect identity;
-		LayoutRect drag;
+		LayoutRect drag; // 标题与右侧控件之间的整段区域，命中时优先排除可见的 search。
+		LayoutRect search;
 		LayoutRect version;
 		LayoutRect themeToggle;
 		LayoutRect feedback;
@@ -53,6 +59,13 @@ namespace Inkeys::UI::Setting
 		LayoutRect close;
 		float height = 0.0F;
 		bool versionVisible = false;
+
+		[[nodiscard]] bool HitsClientControl(float x, float y) const noexcept
+		{
+			// 开屏期间仍留在客户区，由控件屏蔽输入，避免点击变成拖窗或双击最大化。
+			return search.Contains(x, y) || themeToggle.Contains(x, y) || feedback.Contains(x, y)
+				|| debug.Contains(x, y) || (versionVisible && version.Contains(x, y));
+		}
 	};
 
 	// HWND 外框和客户区共用物理像素几何；系统边框不乘设置界面的用户倍率。
@@ -346,31 +359,33 @@ namespace Inkeys::UI::Setting
 		const float themeRight = (std::max)(0.0F, result.feedback.left - rightHeaderSpacing);
 		result.themeToggle = { (std::max)(0.0F,
 			themeRight - TitleBarThemeButtonWidthDip * scale), 0.0F, themeRight, height };
-		const float identityLeft = result.icon.right + spacing;
-		const float rightHeaderEnd = (std::max)(identityLeft,
-			result.themeToggle.left - rightHeaderSpacing);
-		const float identityDesiredRight = identityLeft + titleWidth;
-		const float identityMaximumRight = (std::max)(identityLeft,
-			rightHeaderEnd - minimumDragWidth);
-		result.identity = { result.icon.left, 0.0F,
-			(std::min)(identityDesiredRight, identityMaximumRight), height };
+		if (result.icon.right > result.themeToggle.left) result.icon = {};
 
-		// 极窄物理预算先让标题/版本让位；保留三入口后，拖动区只能使用剩余空间。
-		// 常规 720-DIP 最小窗仍可保留完整的 96-DIP 拖动区。
-		const float dragStart = (std::max)(result.icon.right, (std::min)(
-			(std::max)(identityLeft, result.identity.right), rightHeaderEnd - minimumDragWidth));
-		result.identity.right = (std::min)(result.identity.right, dragStart);
+		// 先收窄搜索框，再隐藏版本号，最后裁剪标题。允许客户区按像素取整造成的半像素误差。
+		const float titleRight = result.icon.right + spacing + titleWidth;
+		const float minimumMiddleWidth = minimumDragWidth + TitleBarSearchMinimumWidthDip * scale;
+		const float versionRight = result.themeToggle.left - rightHeaderSpacing;
+		const float versionLeft = versionRight - versionWidth;
 		result.versionVisible = versionTextWidthPixels > 0.0F
-			&& rightHeaderEnd - dragStart >= minimumDragWidth + versionWidth;
+			&& versionLeft - titleRight + 0.5F >= minimumMiddleWidth;
 		if (result.versionVisible)
+			result.version = { versionLeft, 0.0F, versionRight, height };
+
+		const float dragEnd = result.versionVisible ? result.version.left : result.themeToggle.left;
+		// 工作区小于最小窗口时，若连图标、搜索框和拖动区也放不下，保留按钮和拖窗空间。
+		const bool showSearch = dragEnd - result.icon.right + 0.5F >= minimumMiddleWidth;
+		const float reserved = showSearch ? minimumMiddleWidth : minimumDragWidth;
+		const float dragStart = std::clamp(dragEnd - reserved, result.icon.right, titleRight);
+		result.identity = { result.icon.left, 0.0F, dragStart, height };
+		result.drag = { dragStart, 0.0F, dragEnd, height };
+		if (showSearch)
 		{
-			result.version = { rightHeaderEnd - versionWidth, 0.0F,
-				rightHeaderEnd, height };
-			result.drag = { dragStart, 0.0F, result.version.left, height };
-		}
-		else
-		{
-			result.drag = { dragStart, 0.0F, rightHeaderEnd, height };
+			// 两侧均分可拖动留白，建议面板的宽度和开合状态不参与标题栏布局。
+			const float searchWidth = (std::min)(TitleBarSearchMaximumWidthDip * scale,
+				result.drag.Width() - minimumDragWidth);
+			const float gap = (result.drag.Width() - searchWidth) * 0.5F;
+			const float insetY = (height - TitleBarSearchHeightDip * scale) * 0.5F;
+			result.search = { dragStart + gap, insetY, dragEnd - gap, height - insetY };
 		}
 		return result;
 	}

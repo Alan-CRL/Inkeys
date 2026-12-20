@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -56,9 +56,12 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <VcpkgEnabled>false</VcpkgEnabled>
+    <VcpkgEnabled>true</VcpkgEnabled>
+    <VcpkgConfiguration Condition="'$(Configuration)'=='Debug'">Release</VcpkgConfiguration>
+    <!-- Debug 测试同样链接 Release 版 vcpkg 依赖（/MT，与 OpenCV 一致），因此不使用 d 后缀库。 -->
     <SettingFreeTypeLibrary>freetype.lib</SettingFreeTypeLibrary>
-    <SettingFreeTypeLibrary Condition="'$(Configuration)'=='Debug'">freetyped.lib</SettingFreeTypeLibrary>
+    <!-- 日志服务使用 vcpkg 的编译版 fmt；spdlog 按 header-only 使用。 -->
+    <LogFmtLibrary>fmt.lib</LogFmtLibrary>
     <OutDir>$(SolutionDir)Build\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)Cache\$(Platform)\$(Configuration)\</IntDir>
     <TargetName>InkeysHeadlessTests</TargetName>
@@ -69,9 +72,11 @@
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreaded</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PreprocessorDefinitions Condition="'$(Configuration)'=='Release'">NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <UndefinePreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">_DEBUG;%(UndefinePreprocessorDefinitions)</UndefinePreprocessorDefinitions>
 	  <PreprocessorDefinitions>INKEYS_MESSAGE_BOX_TESTING;DRAW3_CONTACT_TESTING;INKEYS_IMGUI_DX11_TESTING;INKEYS_DISPLAY_TESTING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PreprocessorDefinitions Condition="'$(Platform)'=='ARM64'">IMGUI_DISABLE_SSE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -80,25 +85,63 @@
       <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
       <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
       <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\Inkeys\additional;$(ProjectDir)..\Inkeys\additional\imgui;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\Inkeys\additional;$(ProjectDir)..\Inkeys\additional\imgui;$(VcpkgInstalledDir)$(VcpkgTriplet)\include\opencv4;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories Condition="'$(Configuration)'=='Debug'">$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- 识别测试使用 /MT，与 OpenCV 一起选择 Release 版依赖库。 -->
+      <AdditionalLibraryDirectories Condition="'$(Configuration)'=='Debug'">$(VcpkgInstalledDir)$(VcpkgTriplet)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalLibraryDirectories Condition="'$(Configuration)'=='Release'">$(VcpkgInstalledDir)$(VcpkgTriplet)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>$(SettingFreeTypeLibrary);jsoncpp.lib;setupapi.lib;d3d11.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(SettingFreeTypeLibrary);$(LogFmtLibrary);jsoncpp.lib;setupapi.lib;d3d11.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Animation.cpp" />
-    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Animation.cppm" />
+    <ClInclude Include="..\Inkeys\Inkeys\UI\Bar\Bar.RoutedInput.h" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.BottomDock.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.AutoCollapse.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.MainLayoutPolicy.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.LayoutModel.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PanelLayoutModel.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.DisplayTransition.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.WindowGeometry.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PresentDecision.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PresentationAlpha.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PresentationSource.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.A2.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.I18nFormat.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Haptics.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.StatusIndicatorModel.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\StartupPlacement.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Metrics.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.ListLayout.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.PanelStack.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.ListLayout.cpp" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PenPreviewMotion.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Animation.cpp" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Animation.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Material.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.LogoAppearance.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.DirtyRegion.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.VisualDirty.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Superellipse.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.LoadingIndicator.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Interaction.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Interaction.cpp" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Progress.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.Progress.cpp" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.PresentationProbe.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Metrics.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.SurfaceLayout.cppm" />
-	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Scene.cppm" />
-    <ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.FramePacing.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.FramePacing.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.SurfaceCapacity.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.SurfaceFrame.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.AnimationRange.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.PanelMotion.cppm" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.DragSession.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.ToggleClickCoalescer.cppm" />
-	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.WakeSignal.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Atomic.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.WakeSignal.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\RenderPipeline\RenderPipeline.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\RenderPipeline\RenderPipeline.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Conv\Conv.Text.cppm">
@@ -110,8 +153,23 @@
 	<ClCompile Include="..\Inkeys\Inkeys\Other\Other.Config.cpp">
 	  <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
 	</ClCompile>
+	<ClCompile Include="..\Inkeys\Inkeys\Helper\Helper.ProcessScheduling.cppm">
+	  <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+	</ClCompile>
 	<ClCompile Include="..\Inkeys\Inkeys\Startup\Startup.Progress.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Startup\Startup.Progress.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Manifest.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Manifest.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Catalog.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Catalog.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Guard.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Guard.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.BarCatalog.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.BarCatalog.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Settings.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Settings.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Policy.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Plugin\Plugin.Policy.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.State.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.State.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\UI\StartupPreview\StartupPreview.cppm" />
@@ -132,15 +190,52 @@
 	<ClCompile Include="ppt_session_tests.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ContactInput.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ContactInput.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ContactMeasurement.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ContactMeasurement.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DiagnosticOutput.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Log\Log.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasDebug.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasDebug.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DirtyRegion.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DirtyRegion.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkDocument.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkDocument.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_model.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_model.cpp" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec.cpp" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec_encode.cpp" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_store.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_store.cpp" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_v11.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_v11.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasCommand.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Environments.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Background.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cpp" />
+	<ClCompile Include="draw3_environment_tests.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkHistory.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.InkHistory.cppm" />
+	<ClCompile Include="..\inkStrokeModelerTest\draw3\shape_core.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasNavigation.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasNavigation.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PenCursor.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PenCursor.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\ShapeRecognition.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\ShapeRecognition.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\LineRecognition.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\CV\LineRecognition.cppm" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cppm" />
     <ClCompile Include="..\Inkeys\Inkeys\Graphics\Surface.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Message\Message.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Message\Message.cppm" />
 	<ClCompile Include="..\Inkeys\Inkeys\Helper\FailedCleanupDeadline.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Helper\Helper.Fatal.State.cpp" />
+	<ClCompile Include="fatal_watchdog_tests.cpp" />
 	<!-- 直接验证发布构建的提前拒绝入口，不启动产品窗口或授权 runner。 -->
 	<ClCompile Include="..\Inkeys\Inkeys\Helper\Ui3PresentationFixtureAuth.cpp">
 	  <PreprocessorDefinitions>INKEYS_ENABLE_UI3_PRESENTATION_HARNESS=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -148,8 +243,8 @@
 	<ClCompile Include="ui3_harness_disabled_tests.cpp">
 	  <PreprocessorDefinitions>INKEYS_ENABLE_UI3_PRESENTATION_HARNESS=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
 	</ClCompile>
-	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PresentationProbe.cpp" />
-	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.Presentation.Source.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\UI\UI3\UI3.PresentationProbe.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\UI\Bar\Bar.PresentationSource.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Window\Window.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Window\Window.cppm" />
     <ClCompile Include="setting_home_warp_tests.cpp" />
@@ -171,6 +266,7 @@
     </ClCompile>
     <ClCompile Include="animation_tests.cpp" />
     <ClCompile Include="ui_pointer_tests.cpp" />
+    <ClCompile Include="setting_pointer_input_tests.cpp" />
     <ClCompile Include="auto_collapse_tests.cpp">
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
@@ -182,7 +278,10 @@
     <ClCompile Include="mouse_hook_transport_tests.cpp" />
     <ClCompile Include="keyboard_shortcut_input_tests.cpp" />
     <ClCompile Include="..\Inkeys\Inkeys\Input\UiPointerInput.cpp" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Setting\Setting.PointerInput.cpp" />
+    <ClCompile Include="..\Inkeys\Inkeys\UI\Setting\Setting.Scroll.cpp" />
 	<ClCompile Include="dirty_region_tests.cpp" />
+	<ClCompile Include="visual_dirty_tests.cpp" />
 	<ClCompile Include="window_geometry_tests.cpp" />
     <ClCompile Include="frame_pacing_tests.cpp" />
 	<ClCompile Include="toggle_click_coalescer_tests.cpp" />
@@ -196,6 +295,7 @@
 	<ClCompile Include="bar_theme_tests.cpp" />
 	<ClCompile Include="bar_logo_tests.cpp" />
 	<ClCompile Include="setting_session_state_tests.cpp" />
+	<ClCompile Include="setting_search_tests.cpp" />
 	<ClCompile Include="setting_font_benchmark_tests.cpp" />
 	<ClCompile Include="setting_design_tests.cpp">
 	  <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -217,12 +317,21 @@
 	  <PreprocessorDefinitions>DRAW3_HAPTIC_TESTING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
 	</ClCompile>
 	<ClCompile Include="draw3_contact_tests.cpp" />
+	<ClCompile Include="draw3_shape_recognition_tests.cpp" />
 	<ClCompile Include="draw3_rts_startup_tests.cpp" />
 	<ClCompile Include="draw3_mouse_input_tests.cpp" />
 	<ClCompile Include="update_security_tests.cpp" />
 	<ClCompile Include="speed_eraser_tests.cpp" />
 	<ClCompile Include="palm_eraser_tests.cpp" />
 	<ClCompile Include="canvas_debug_tests.cpp" />
+	<ClCompile Include="draw3_dirty_region_tests.cpp" />
+	<ClCompile Include="draw3_spatial_index_tests.cpp" />
+	<ClCompile Include="draw3_canvas_pan_tests.cpp" />
+	<ClCompile Include="draw3_frame_latency_gate_tests.cpp" />
+	<ClCompile Include="draw3_ulw_readback_pacing_tests.cpp" />
+	<ClCompile Include="draw3_composition_clock_tests.cpp" />
+	<ClCompile Include="draw3_device_performance_tests.cpp" />
+	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DevicePerformanceLedger.cpp" />
 	<ClCompile Include="pen_width_tests.cpp" />
 	<ClCompile Include="eraser_attribute_tests.cpp" />
 	<ClCompile Include="recall_attribute_tests.cpp" />
@@ -238,14 +347,21 @@
 	<ClCompile Include="surface_tests.cpp" />
 	<ClCompile Include="message_tests.cpp" />
 	<ClCompile Include="ui3_input_tests.cpp" />
+	<ClCompile Include="ui3_gesture_tests.cpp" />
+	<ClCompile Include="ui3_progress_tests.cpp" />
+	<ClCompile Include="bar_layout_model_tests.cpp" />
+	<ClCompile Include="plugin_tests.cpp" />
+    <ClCompile Include="panel_layout_model_tests.cpp" />
+	<ClCompile Include="drag_session_tests.cpp" />
+	<ClCompile Include="ui3_list_layout_tests.cpp" />
+	<ClCompile Include="ui3_panel_stack_tests.cpp" />
 	<ClCompile Include="window_tests.cpp" />
 	<ClCompile Include="message_box_tests.cpp" />
     <ClCompile Include="wake_signal_tests.cpp" />
   </ItemGroup>
 	<ItemGroup>
-	  <ClInclude Include="..\Inkeys\Inkeys\UI\Bar\Bar.PresentationAlpha.h" />
-	  <ClInclude Include="..\Inkeys\Inkeys\UI\Bar\Bar.StatusIndicator.h" />
 	  <ResourceCompile Include="message_box_test.rc" />
+	  <ResourceCompile Include="whiteboard_cursor_test.rc" />
 	  <ResourceCompile Include="setting_home_warp_tests.rc">
 	    <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
 	  </ResourceCompile>
@@ -253,7 +369,10 @@
 	</ItemGroup>
   <ItemGroup>
 	<ClInclude Include="..\Inkeys\Inkeys\Input\UiPointerInput.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Log\Log.h" />
     <ClInclude Include="..\Inkeys\Inkeys\Window\Window.MessageDispatch.h" />
+    <ClInclude Include="..\Inkeys\Inkeys\Window\Window.Whiteboard.inl" />
+    <ClInclude Include="..\Inkeys\Inkeys\Window\Window.DiagnosticSnapshot.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\UI\RenderPipeline\RenderPipeline.Diagnostics.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\UI\Setting\Setting.SessionState.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\UI\Setting\Setting.Design.h" />
@@ -262,8 +381,15 @@
 	<ClInclude Include="..\Inkeys\Inkeys\UI\Setting\Setting.Motion.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\UI\Setting\Setting.PageTransition.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Bridge.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CacheRetirement.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CursorSettings.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.EraserCursor.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.FrameOverlay.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.CanvasFrameView.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.EnvironmentTarget.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PresentationLayers.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.EnvironmentTransaction.h" />
+	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.HighlighterNib.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.PresentationState.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Presentation.h" />
 	<ClInclude Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.TimerPeriod.h" />

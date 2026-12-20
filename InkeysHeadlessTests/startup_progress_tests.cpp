@@ -1,4 +1,4 @@
-#include <atomic>
+﻿#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <thread>
@@ -26,6 +26,9 @@ int RunStartupProgressTests()
 	if (!Expect(enabledPlan.Contains(Milestone::PreviewGeometryReady)
 		&& enabledPlan.Weight(Milestone::PreviewGeometryReady) == 20,
 		"preview geometry contributes the former 20-unit slot")) ++failures;
+	if (!Expect(enabledPlan.Weight(Milestone::Draw3FirstFrameCommitted) == 70
+		&& disabledPlan.Weight(Milestone::Draw3FirstFrameCommitted) == 70,
+		"Draw3 first frame carries the retired background frame weight")) ++failures;
 	if (!Expect(disabledPlan.totalUnits == 940
 		&& !disabledPlan.Contains(Milestone::PreviewGeometryReady)
 		&& !disabledPlan.Contains(Milestone::PreviewOwnerReady)

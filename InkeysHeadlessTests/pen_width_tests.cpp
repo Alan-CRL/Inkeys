@@ -1,4 +1,4 @@
-#include "../Inkeys/Inkeys/Business/PenWidthPreferences.hpp"
+﻿#include "../Inkeys/Inkeys/Business/PenWidthPreferences.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -64,8 +64,9 @@ int RunPenWidthTests()
             }
     Context fractional{ 1, 0, 264, 2560, 1440 };
     const auto middle = Resolve({}, Family::Brush, fractional);
-    check(near(middle.resolvedWidthDip, 64.0 / 33.0) && near(middle.idealCanvasWidthPx, 16.0 / 3.0)
-        && RoundPositiveCanvasPx(middle.idealCanvasWidthPx) == 5, "1440p 275 percent no early DIP round");
+    // 5.333px ÷ 2.75 = 1.939 DIP，只在策略层量化一次到 0.1 DIP（1.9），再乘缩放得到画布宽度。
+    check(near(middle.resolvedWidthDip, 1.9) && near(middle.idealCanvasWidthPx, 1.9 * 2.75)
+        && RoundPositiveCanvasPx(middle.idealCanvasWidthPx) == 5, "1440p 275 percent rounds once to 0.1 DIP");
     check(RoundPositiveCanvasPx(4.5) == 5 && RoundPositiveCanvasPx(8.25) == 8
         && RoundPositiveCanvasPx(0.5) == 1, "positive half up and odd diameters");
     check(Resolve({}, Family::Laser, fractional).resolvedWidthDip == 5
@@ -86,9 +87,9 @@ int RunPenWidthTests()
     check(RoundPositiveCanvasPx(nan) == 1 && RoundPositiveCanvasPx(inf) == 1
         && RoundPositiveCanvasPx(1e300) == static_cast<int>(MaximumCanvasPx), "integer conversion overflow protection");
     Context unusual = fractional; unusual.pixelWidth = 2560; unusual.pixelHeight = 1080;
-    check(near(Resolve({}, Family::Brush, unusual).idealCanvasWidthPx, 4), "non 16 by 9 limiting content dimension");
+    check(near(Resolve({}, Family::Brush, unusual).idealCanvasWidthPx, 1.5 * 2.75), "non 16 by 9 limiting content dimension");
     unusual.pixelWidth = 0;
-    check(near(Resolve({}, Family::Brush, unusual).idealCanvasWidthPx, 4), "bad output safe 1080 reference");
+    check(near(Resolve({}, Family::Brush, unusual).idealCanvasWidthPx, 1.5 * 2.75), "bad output safe 1080 reference");
     unusual.pixelWidth = (std::numeric_limits<int>::max)(); unusual.pixelHeight = unusual.pixelWidth;
     check(std::isfinite(Resolve({}, Family::Highlighter, unusual).appliedCanvasWidthPx), "huge dimensions finite bounded output");
     unusual = { 1, 0, 1536, 320, 180 };

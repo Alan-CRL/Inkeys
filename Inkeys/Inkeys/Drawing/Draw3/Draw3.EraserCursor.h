@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <algorithm>
 #include <cmath>
@@ -140,8 +140,9 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
+	template<typename Cancelled>
 	inline EraserCursorRaster RasterizeEraserCursor(EraserCursorAppearance appearance,
-		uint32_t shortSidePx, float cornerRadiusPx)
+		uint32_t shortSidePx, float cornerRadiusPx, Cancelled cancelled)
 	{
 		EraserCursorRaster result;
 		if (shortSidePx == 0 || shortSidePx > 1024 || !std::isfinite(cornerRadiusPx)) return result;
@@ -158,7 +159,8 @@ namespace Inkeys::Drawing::Draw3
 		const float ring = (dark ? 110.0f : 207.0f) / 255.0f;
 		// 所有纹样统一使用描边灰。
 		const float mark = ring;
-		for (uint32_t j = 0; j < level.height; ++j)
+		// 后台配方失效时在行边界退出；同步入口的谓词恒为假。
+		for (uint32_t j = 0; j < level.height && !cancelled(); ++j)
 		for (uint32_t i = 0; i < level.width; ++i)
 		{
 			using namespace EraserCursorDetail;
@@ -182,6 +184,7 @@ namespace Inkeys::Drawing::Draw3
 			level.bgra[offset] = level.bgra[offset + 1] = level.bgra[offset + 2] = c;
 			level.bgra[offset + 3] = a;
 		}
+		if (cancelled()) return {};
 		result.levels.push_back(std::move(level));
 		while (result.levels.back().width > 1 || result.levels.back().height > 1)
 		{
@@ -190,7 +193,7 @@ namespace Inkeys::Drawing::Draw3
 			mip.width = (std::max)(1u, source.width / 2); mip.height = (std::max)(1u, source.height / 2);
 			mip.bgra.resize(static_cast<size_t>(mip.width) * mip.height * 4);
 			// 按源像素面积做盒式平均，奇数边长也保持对称且不丢边缘。
-			for (uint32_t y = 0; y < mip.height; ++y)
+			for (uint32_t y = 0; y < mip.height && !cancelled(); ++y)
 			for (uint32_t x = 0; x < mip.width; ++x)
 			{
 				const double x0 = static_cast<double>(x) * source.width / mip.width;
@@ -211,8 +214,15 @@ namespace Inkeys::Drawing::Draw3
 						static_cast<uint8_t>(std::lround(sum / ((x1 - x0) * (y1 - y0))));
 				}
 			}
+			if (cancelled()) return {};
 			result.levels.push_back(std::move(mip));
 		}
 		return result;
+	}
+
+	inline EraserCursorRaster RasterizeEraserCursor(EraserCursorAppearance appearance,
+		uint32_t shortSidePx, float cornerRadiusPx)
+	{
+		return RasterizeEraserCursor(appearance, shortSidePx, cornerRadiusPx, [] { return false; });
 	}
 }

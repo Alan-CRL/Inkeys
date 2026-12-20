@@ -25,7 +25,7 @@ import Inkeys.Drawing.Draw3.canvas_debug;
 namespace Inkeys::Drawing::Draw3
 {
 	using renderer_detail::GlobalShaderConstants;
-	using renderer_detail::TrustedL2SnapshotShaderConstants;
+	using renderer_detail::TextureRectShaderConstants;
 
 	// 本实现单元只服务画布调试覆盖层：板子（L2 之下）与标记标签/形状（光标之后）。
 	// 全部复用既有 shape 20（矩形采样）与 shape 16..19 着色器，不新增 HLSL。
@@ -89,7 +89,7 @@ namespace Inkeys::Drawing::Draw3
 		if (ok)
 		{
 			D3D11_BUFFER_DESC bufferDescription = {};
-			bufferDescription.ByteWidth = sizeof(TrustedL2SnapshotShaderConstants);
+			bufferDescription.ByteWidth = sizeof(TextureRectShaderConstants);
 			bufferDescription.Usage = D3D11_USAGE_DYNAMIC;
 			bufferDescription.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			bufferDescription.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -190,14 +190,14 @@ namespace Inkeys::Drawing::Draw3
 		context->Unmap(globalCB.Get(), 0);
 
 		if (FAILED(context->Map(debugOverlayCB_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
-		auto* constants = static_cast<TrustedL2SnapshotShaderConstants*>(mapped.pData);
+		auto* constants = static_cast<TextureRectShaderConstants*>(mapped.pData);
 		const float inverseWidth = 1.0f / static_cast<float>(sourceWidth);
 		const float inverseHeight = 1.0f / static_cast<float>(sourceHeight);
 		constants->targetRect = { static_cast<float>(target.left), static_cast<float>(target.top),
 			static_cast<float>(target.right), static_cast<float>(target.bottom) };
 		constants->sourceUvRect = { sourceLeft * inverseWidth, sourceTop * inverseHeight,
 			(sourceLeft + width) * inverseWidth, (sourceTop + height) * inverseHeight };
-		constants->blurUv = { 0.0f, 0.0f, 0.0f, 0.0f }; // 零模糊：单次采样。
+		constants->padding = {};
 		context->Unmap(debugOverlayCB_.Get(), 0);
 
 		SetOMTarget(backBufferRTV.Get());
@@ -328,6 +328,7 @@ namespace Inkeys::Drawing::Draw3
 			fill(20, top + 20, 60, top + 60, 0xFF00C800u);
 			fill(100, top + 20, 140, top + 60, 0x80800000u);
 			fill(300, 10, 340, 50, 0xFF0000FFu);
+			renderer.NormalizeL2();
 			context->UpdateSubresource(renderer.layerL2Texture.Get(), 0, nullptr, l2.data(), W * 4, 0);
 
 			description.Usage = D3D11_USAGE_STAGING;

@@ -11,7 +11,7 @@
 - `MouseHook::{Start,Stop,PublishRoute,TryPop,DispatchWheel,PollPptWheel}`；交互 owner 负责发布路由和消费。
 - `HookTransport::{RoutePublisher,Bridge,SpscRing,WheelAccumulator}`：无分配的生产传输及纯准入。
 - `PptSessionToken` 位于轻量头 PptSessionToken.h；typed wheel 将捕获的 token 原样传入最终业务请求。
-- `config.UI.Bar.AutoCollapse.{Drawing,Erasing,Dragging,OutsideClick}`，默认 `1/0/0/0`，均为 NoUpload。
+- `config.UI.Bar.AutoCollapse.{Drawing,Erasing,Dragging,OutsideClick}`，默认 `0/0/0/0`（2026-12-09 起四项默认均关闭），均为 NoUpload。
 - `ShouldAutoCollapse(int, BarBottomDockMode)`、`DragCollapseGate`、`OutsideCollapsePending`。
 - `Bridge::AcceptedStrokeBegin`、`HostAcceptedStrokeState`、`Host::IsAcceptedStrokeCurrent()`、`Bar::NotifyCanvasStrokeAccepted()`。
 
@@ -21,10 +21,11 @@
 - 路由载荷全为原子，Hook 只尝试一次稳定读取；不稳直接链传。事件复制点位、时间、delta、来源、路由/生命周期代次和 PPT token，不保留系统 lParam 指针。SPSC 256 槽有效容量255，满/owner超过250ms未续租/停止/零delta/提升wheel不接管；提升点击仍可作为链传的栏外候选。
 - 入队提交是 wheel 抑制的唯一线性化点；失败不得留下稍后执行的副本。Bar 顶层和 Seek/颜色/粗细等续接共用有限批量 drain，由唯一交互 worker 消费。生产 worker 最长每100ms续租/收包，活动 Bar 手势最多每8ms检查 Raw/桌面；离屏 worker 仍按邮箱/手势期限等待，这些收包不请求渲染。
 - 本地 PageControl 原生 wheel 保留 targetVisible/inputLocked/workspace wheel 门禁及 Selection 语义，进入独立64项有界 mailbox，不能充当 Hook SPSC 的第二 producer。WhiteboardExpanded.wheel=false，不得将旧 PPT wheel 回落白板 callback。
-- 两路累计器的唯一写者为 Bar owner；signed delta 净累计至120，余数保留，多刻度逐次尝试原业务门禁，拒绝不留欠账。模式/路由/会话变化清余数。捕获 token 在 owner 与最终业务线程复验，不得重新 CaptureCurrent 认领旧事件。保留 Previous/Next outstanding；同 token 的 EndShow 至多一个 pending/in-flight，完成/异常/过期/停止释放，旧完成不能释放新 token。COM ABI、焦点策略、确认策略不变。
+- 两路累计器的唯一写者为 Bar owner；signed delta 净累计至120，余数保留，多刻度逐次尝试原业务门禁，拒绝不留欠账。模式/路由/会话变化清余数。捕获 token 在 owner 与最终业务线程复验，不得重新 CaptureCurrent 认领旧事件。两路通过 QueuePptInputDirection(token, next) 与按钮共用 Previous/Next 在途防重。页数暂缺仍可尝试，结束页前进只派发 Next。COM ABI、焦点策略、确认策略不变。
 - 新三态值固定0=关闭、1=非底栏模式时、2=任何时候；1仅 Floating允许，自由底栏与居中底栏同属 BottomDocked。两个主栏样式均显示且生效。只读写 Inkeys3 main.json，不继承/迁移/双写旧 deploy 的四个 bool。JSON 仅可表示为 int 的整数0..2有效，其余分别回 schema 默认。
 - 设置仅变化时沿既有 FIFO 冻结写盘；修改选项不即时收起/展开。三语说明明确画笔/形状/激光与居中底栏，布局按字体测量和换行。
 - 真实新笔迹初始化全部成功并进入 active 后才发一次 accepted begin，类型复用本笔实际 runtime tool（包括右键/笔尾覆写橡皮）；断触续接、hover、拒绝/隔离、重放、尾迹不重复。原聚合 drawingActivityChanged(bool) 继续用于副面板/光照，不能用于推断实际工具。
+- 聚合落笔通知继续处理光源休眠和撤回保护期。二级面板已收起、第三光源已熄灭且撤回显示状态不变时，落笔处理不请求主栏刷新。白板也不为这类落笔递增共享输入修订或发布控件快照。已开始的收起动画沿既有帧期限推进。
 - Host 生命周期、逻辑场景（换页/工作区/Clear/恢复）与 PPT identity 共同退休旧起笔。检查逻辑场景，不依赖延后 Present 回执；已结束短笔同场景仍可触发。每笔单独判断 Drawing/Erasing，多指不只看0→1。
 - 主按钮仅实际越过既有拖动阈值后判断 Dragging，一手势一次。非底栏策略须真实脱离后才触发，居中转自由和弹性变形不算脱离。自身发起 fold 更新当前 pointer fold 基线，清副面板/居中并发布形态 barrier；保留逻辑抓点、Raw/Touch 归属和单终态，外部 fold/cancel 仍取消。
 - 栏外点击在 Selection/ClickThrough 下生成100ms候选。成功上屏区域/原生栏内Down排除栏内；新的栏内鼠标/触摸/笔输入、设置/工具/dock/工作区/折叠变化取消旧候选。候选只作幂等 Fold，不重投 Down、不产生第二笔输入。
@@ -52,7 +53,7 @@ Bad：钩子内调用名为 Queue 的同步业务；只向 HWND HiMsg 入队就�
 
 ## 6. Tests Required
 
-- Headless 直接调用生产 Bridge/RoutePublisher/Accumulator/EndShowGate，覆盖快路径、满队列、owner暂停、并发快照、DWORD回绕、代次与单次抑制，聚合 P50/P95/P99/max；不安装系统 Hook，不把下游 CallNext 耗时算作本应用回调。
+- Headless 直接调用生产 Bridge/RoutePublisher/Accumulator，覆盖快路径、满队列、owner暂停、并发快照、DWORD回绕、代次与单次抑制，聚合 P50/P95/P99/max；不安装系统 Hook，不把下游 CallNext 耗时算作本应用回调。
 - 真实 Config 写读/ReadMini/冻结副本、非法值及旧 bool 隔离；双样式×三态×Floating/自由底栏/居中底栏矩阵。
 - 生产 HostAcceptedStrokeState 覆盖短笔、首帧前、scene ABA、Clear、Host restart、PPT identity/admission；Drag/Outside 生产 gate 覆盖阈值、底栏脱离、单次及期限取消。
 - i18n sync/check、完整 InkeysRepo.sln Debug|ARM64、Headless --no-window 与适用初始化前生产探针。真实系统光标手感、PPT/WPS、UIPI、Win7和触摸板/触摸均需另列人工运行条件；纯逻辑通过不证明设备行为。

@@ -10,7 +10,7 @@
 - 使用 `Debug | 当前设备原生架构`；
 - 使用当前设备原生架构对应的 host `MSBuild.exe`（例如 x64 设备用 x64 host，ARM64 设备用 ARM64 host）；
 - 构建超时至少 5 分钟；
-- 这是本机整体开发验证入口；本次发布流水线任务已明确授权独立构建。`PptCOM` 与 native 工程不再有项目依赖或自动复制，接口变更时必须另行同步同次生成的 DLL/TLB 后再验证 native。
+- 这是本机整体开发验证入口；本次发布流水线任务已明确授权独立构建。`PptCOM` 与 native 工程不再有项目依赖或自动复制，`PptCOM.cs` 等托管源码的实现或接口变化后，都必须另行手动同步新 DLL；TLB 变化时同步同次生成的 TLB，再验证 native。
 
 等价参数形式为：
 
@@ -55,13 +55,66 @@ MSBuild.exe InkeysRepo.sln /p:Configuration=Debug /p:Platform=<NativePlatform>
 | concurrentqueue | 1.0.4#1 |
 | unordered-dense | 4.7.0 |
 | spdlog | 1.17.0 |
+| opencv4 | 4.10.0#3 |
 | abseil | 20250512.1#0 |
 
 `【直接确认】` `Vcpkg` 是第三方依赖子模块。本项目代码任务不得递归修改它；依赖变更应同时审查 manifest、triplet、许可和随附第三方产物。
 
+## Scenario: OpenCV manifest 静态接入
+
+### 1. Scope / Trigger
+
+当任务引入或调整 OpenCV 时，使用根 manifest 和现有 x86/x64/ARM64 v143 静态 triplet；不直接修改 `Vcpkg/` port。
+
+### 2. Signatures
+
+~~~json
+{
+  "name": "opencv4",
+  "default-features": false,
+  "features": ["dshow", "msmf", "intrinsics", "thread"]
+}
+~~~
+
+override 必须使用 `{"name":"opencv4","version":"4.10.0","port-version":3}`；该 port 在当前版本库采用 `version` 方案，不使用 `version-string`。
+
+### 3. Contracts
+
+- `builtin-baseline` 保持 `99a97de2cb371449d4fb9dc970f2ac562d689ec2`。
+- 直接 feature 集合只有 `dshow`、`msmf`、`intrinsics`、`thread`；不启用 default features、world、FFmpeg、DNN、GUI、TBB 或 OpenMP。
+- `VCPKG_CRT_LINKAGE` 和 `VCPKG_LIBRARY_LINKAGE` 均为 `static`，工具集为 v143。
+- 对外许可声明复用 `ThirdpartyLicenses/Apache License 2.0`。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 处理 |
+| --- | --- |
+| manifest 解析为其他 OpenCV 版本 | 停止，核对 baseline 和 override，不自动升级 |
+| 安装 feature 出现额外项 | 停止，检查 `default-features:false` 和依赖图 |
+| 产物出现 OpenCV/FFmpeg DLL | 停止，检查 triplet 和 OpenCV features |
+| ARM64 完整 Solution 构建失败 | 保留 vcpkg/buildtrees 日志；不用动态链接或默认 features 规避 |
+
+### 5. Good / Base / Bad Cases
+
+- Good：`opencv4 4.10.0#3` 在 `arm64-windows-static-v143` 安装，只列出四个指定 feature，完整 Solution 通过。
+- Base：官方 port 生成额外静态模块库；未被符号引用的对象不进入 EXE，不因此引入 overlay-port。
+- Bad：使用 `opencv`、开启默认 features、新建重复 triplet 或在第一阶段修改 `BUILD_LIST`。
+
+### 6. Tests Required
+
+- JSON 解析并断言 baseline、dependency features 和 override。
+- 使用 ARM64 host MSBuild 构建 `InkeysRepo.sln` 的 `Debug|ARM64`。
+- 检查 `VcpkgInstalled/Arm64/vcpkg/status` 中版本/四个 feature，并用 PE 导入表确认最终 EXE 无 OpenCV/FFmpeg 动态依赖。
+
+### 7. Wrong vs Correct
+
+Wrong：`"opencv"` 或缺省 `default-features:false`。
+
+Correct：使用上述 `opencv4` 对象和四个显式 feature，版本通过 `version` + `port-version` 锁定。
+
 ## PptCOM 构建链
 
-`【直接确认】` `PptCOM/PptCOM.csproj` 是 .NET Framework 4.0、AnyCPU class library，引用 `Package/` 下的 Office/PowerPoint Interop。其 `ExportTlb` 构建后目标调用 SDK 4.0 的 `TlbExp.exe`，仅在自身输出目录生成 TLB，不复制 DLL/TLB。`Inkeys/PptCOM.dll` 与 TLB 均继续 Git 跟踪，维护者在 PptCOM 源码变化后手动同步；CI 必须下载同次构建的两者并覆盖现有资源与 `#import` 位置。
+`【直接确认】` `PptCOM/PptCOM.csproj` 是 .NET Framework 4.0、AnyCPU class library，引用 `Package/` 下的 Office/PowerPoint Interop。其 `ExportTlb` 构建后目标调用 SDK 4.0 的 `TlbExp.exe`，仅在自身输出目录生成 TLB，不复制 DLL/TLB。`Inkeys/PptCOM.dll` 与 TLB 均继续 Git 跟踪。修改 `PptCOM/PptCOM.cs` 或其他托管源码后（包括仅实现变化），必须先重建，再手动将 `PptCOM/bin/Release/PptCOM.dll` 拷贝到 `Inkeys/PptCOM.dll`；TLB 有变化时同步同次生成的 TLB。native 构建前核对源/目标 DLL 哈希；拷贝保留旧时间戳时要触发资源重编译，构建后运行 `.github/scripts/release-artifacts.ps1::Assert-EmbeddedPptCom` 核对 EXE 内嵌内容。CI 必须下载同次构建的两者并覆盖现有资源与 `#import` 位置。
 
 ## Scenario: Harness 发布边界与独立构建
 

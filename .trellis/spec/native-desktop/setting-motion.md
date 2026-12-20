@@ -15,7 +15,7 @@
 - `PageBlockScope(id)` / `Finish()`：标准行/卡片/文本自动接入，自绘hero/网格等显式接入；不重复对嵌套内容变换。
 - `ApplyGroupOpacity(window, opacity)`、`ImGui_ImplDX11_OpacityGroupBegin/End`、`ImGui_ImplDX11_SupportsOpacityGroups()`：块/条件块/旧页透明度的唯一出口；backend哨兵之间的命令按整块合成。
 - `ConditionalBlock(id, visible)`、`operator bool()`、`RetainText(key,current)`：真实占位和退出文案，body只能包含纯UI及受真实控件事件守卫的动作。
-- `HomeEntryChromeVisible(HomeMotionState)`、`ResumeSkippedPageOpening()`：字标遮盖层结束后恢复四项标题栏入口；几何跳过与用户取消区分。
+- `HomeEntryBlocksTitle(HomeMotionState)`、`ResumeSkippedPageOpening()`：开屏结束后恢复标题栏业务控件的交互，区分几何跳过与用户取消。
 - `SessionState::QueueResize`、`ResizeSettingPresentation`、`SettingBackdropState::Apply`：复用现有serial/资源/窗口owner边界，不另造队列。
 
 ## 3. Contracts
@@ -27,7 +27,7 @@
 - 退出正文使用NoInputs及owner输入屏障，不用BeginDisabled使正常控件先跳成灰色；嵌套child不继承全部NoInputs，须清理NewFrame遗留的旧hover/nav/scroll，侧栏和标题栏保持可用。
 - 整块透明度：块内（含本帧child树）先按原图元/材质alpha合成，再整体乘透明度一次，禁止逐顶点乘alpha或单改toggle配色。UI侧在位移完成后把child列表按ImGui提交顺序并入块所在DrawList、清空原child列表，并在真实IdxOffset边界插入Begin/End哨兵；同范围条件透明度乘入所属块，嵌套条件块/旧页淡出形成嵌套组。opacity为1不插哨兵（普通命令、可被FrameSubmission去重），为0或无合成backend/分通道时退回逐顶点（0时与整块等价）。DX11 backend按同一列表顺序配对，求顶点外接框∩scissor的整像素矩形；每层嵌套一张与目标同尺寸RGBA8离屏层，只清零并合成该矩形，组内保持SRC_ALPHA/INV_SRC_ALPHA得到预乘RGBA，合成用默认PS、颜色(o,o,o,o)、最近点采样及ONE/INV_SRC_ALPHA；全部四边形一次上传。资源随InvalidateDeviceObjects释放、尺寸变化重建、空闲2s归还；创建/Map失败经LastResult拒绝Present；中途失败恢复调用方RTV，异常哨兵退回普通绘制而不丢内容。
 - 动效只变换该块新提交的顶点与本帧child绘制，不改变终态ItemSize和业务事件身份；首个正文点击/滚轮/对应键盘触摸操作在items提交前落定并正常执行原事件。取消区域覆盖完整正文宿主（含原生轨道），不能只用排除scrollbar的内容ClipRect。
-- 字标开屏总长1.98s（等待.14/书写.90/停留.32/归位.44/落定.18，HomeEntryTiming为唯一权威），快照/恢复合同不变，完成或用户取消不追加页面入场。未播放字标或导航返回主页使用普通入场；首次真实布局因包络不安全Skipped时可切回普通入场，不能先闪终态再盖住。四项版本/主题/反馈/调测在准备及遮盖层淡退期间无绘制和可激活item，原生命中快照同源；旧在途帧不得覆盖新Hide→Show的命中屏障。
+- 字标开屏总长1.98s（等待.14/书写.90/停留.32/归位.44/落定.18，HomeEntryTiming为唯一权威），快照/恢复合同不变，完成或用户取消不追加页面入场。未播放字标或导航返回主页使用普通入场；首次真实布局因包络不安全Skipped时可切回普通入场，不能先闪终态再盖住。搜索框、版本、主题、反馈和调试从首帧显示，保持客户区命中，完成前及取消帧禁止悬停、点击和 Ctrl+F。重启与关闭软件沿用固定页脚的交互和位置，开屏时在前景绘制，跳过背景的帧也要提交，悬停状态不写入截图。
 - 正文轨道完整8 DIP、padding2 DIP，与thumb alpha分离；使用既有右侧gutter补偿，在任何item提交之前统一InnerRect、WorkRect/ContentRegionRect与ScrollMax预算，重基准旧横向scroll；不能只隐藏横条却留下8DIP隐式水平滚动。真实是否溢出仍由native决定，短页无虚假thumb或额外空白列；导航、Card/Details、flyout、Combo默认轨道动画不无关改动。
 - 条件块初次按真实条件初始化；后续显隐约180ms，首个目标变化帧以dt0登记并测高，后续在正文Begin前预推进已有条件，以真实测高加嵌套增量预测本帧总高；占位采用统一物理像素取整，viewport比较使用ImGui实际截断后的尺寸，不能把187.5%下1312.5→1312误判成每帧resize。真实插值高度推移后项，反向从当前值续接，退出/未展开内容禁交互。退出保留必要文案，不保留已失效的业务权限；无条件副作用不能置于退出body。零高度末帧、嵌套高度及间距只计一次；纯if显隐不额外引入BeginGroup/EndGroup，避免完整LastItemData.Rect和额外ItemSpacing污染父级测高。
 - 条件裁剪按真实IdxOffset分界，必要时拆分合并的ImDrawCmd，不能按旧命令数量误裁前块。变化在viewport上方时保持稳定内容锚点；真实贴底意图跨布局修订保留，滚动/拖动优先，不能仅帧末SetScrollY而让下一帧AutoResize追赶。
@@ -38,6 +38,7 @@
 - `InlineRowContent` 可通过 `visibilityId`/`visible` 仅折叠内联区；时长/开关父行始终显示，卡片外框按与 `ConditionalBlock` 相同的 reveal 进度计量（含上下 padding），内容复用原裁剪/组透明度和退出禁交互。初始状态/目标/速率不另建一套状态机，未传 visibilityId 的旧内联行保持原行为。条件块完成视口上方高度补偿后，SettingRow 行末游标必须继承 CursorStartPos 的重基准 delta，不能用进入行时缓存绝对坐标覆盖补偿。滚动回归应逐帧保证旧/新条件范围都完全在视口上方，不能仅以初始摆位认定整个展开过程满足前提。
 
 - 控件能力：`ToggleRow(..., inlineContent)` 让开关行直接承载内联区；`InlineCombo(id, label, value, items, changed, visibilityId, visible)` 生成“标签 + 右对齐下拉框”内联内容，下拉宽度沿用 `ComboRow` 规则，标签垂直居中，控件位于 `PushID(id)` 之下并写入与 `SettingRow` 相同的 `##description-frame` 提交标记。返回的内容只引用调用方参数，必须在同一帧该行提交结束前使用。父行由开关控制子选项时用该组合（如启动加载动画 → 启动效果），不再另建条件卡片。
+- 内联与并联（2026-12-14）：`ComboRow(..., inlineContent)` 让下拉行承载内联区；`InlineInfo(text)` 为常驻蓝色 i 提示；`InlineToggle(id, title, description, note, value, changed, visibilityId, visible)` 为“标题 + 说明 + i 提示 + 右侧开关”内联项（开关/状态文字同 `ToggleRow`，文字列与操作区隔 16 DIP，说明与提示隔 4 DIP）。`InlineStack` 整块无 visibilityId 时，lower 可带 visibilityId/visible 让“分割线 + 下半块”单独收起：height() 在与 render() 相同的 ID 栈上按 `route + GetID(visibilityId)` 取同一条件进度计高，render() 用同 ID 的 `ConditionalBlock` 测量完整高度后裁剪，lower 自身不再处理显隐；SettingRow 对任意内联区都继承 CursorStartPos 的重基准 delta。`BeginRowGroup(id, count)` / `EndRowGroup()`：count 行完整设置行共用一张卡片，组内行下边取整到物理像素、非末行不留 RowGap，首行画上圆角与完整描边（下边即分割线），后续行省去上边只画左右下（末行下圆角），整组用一个 `PageBlockScope` 入场（组内行块作用域因嵌套不生效）；必须恰好提交 count 行、不嵌套，否则断言。
 
 - 设置下拉沿现有 ImGui Popup 在当前viewport工作区内选择纵向：优先下方；下方小于所需高度且上方更多时向上。两侧都不足则采用较大一侧并限制高度、保留滚动；不得让尾部选项越客户区或侧移遮盖左侧说明。普通ComboRow与显式BelowComboMotion使用同一预算，第一帧即定位，不依赖AutoResize下一帧补救。上方展开的动效/退出装饰按同方向避让，仍不接输入；重开反向、resize、全局禁动画及原键盘/鼠标语义保持。BelowComboMotion名称为兼容保留，不新增原生弹窗。
 
@@ -46,7 +47,7 @@
 | 边界 | 必须结果 |
 | --- | --- |
 | 快速导航/同页点击/返回 | 最新目标唯一，scroll保留，不重复动作或拖长离屏顺序 |
-| 开屏准备/淡退/结束/取消/几何跳过 | 四项绘制、ImGui输入与Win32命中一致；取消帧保留原防点穿屏障 |
+| 开屏准备/淡退/结束/取消/几何跳过 | 五个标题栏业务控件保持可见且不打断开屏，页脚两项可点击，取消帧保留原防点穿屏障 |
 | 条件反向/归零/上方变化/贴底/阈值 | 占位与总高度连续，锚点稳定，clip不污染其他块，不丢贴底或覆盖用户滚动 |
 | 语言/字体/DPI/epoch/Hide | 不复用陈旧测量/绘制指针/UV，不补播旧动效，字体恢复保持现有事务 |
 | resize失败/缺RTV/新epoch | 不把失败缓存为完成，同目标可重试，最终尺寸准确 |

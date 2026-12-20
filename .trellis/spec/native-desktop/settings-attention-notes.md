@@ -16,7 +16,7 @@
 ## 3. Contracts
 
 - 页面显式传入普通解释与注意文字。共用控件不依赖i18n聚合头，不运行语言相关的“重启/需要”等拆句规则。
-- 注意只用于具体条目已有普通解释之外的补充信息，Caption说明对应Caption提示：12 DIP字号、16 DIP行高，填充InfoSolid U+F167图标用Accent，文字用TextPrimary；普通说明保留TextSecondary。不得用描边E946替代该小型附注图标。
+- 注意只用于具体条目已有普通解释之外的补充信息，Caption说明对应Caption提示：12 DIP字号、16 DIP行高，填充InfoSolid图标用Accent，文字用TextPrimary；普通说明保留TextSecondary。Fluent System Icons只有线框字形，该图标由InfoTextAt的DrawInfoBadge按旧U+F167比例直接绘制（圆径0.9375 em，点与竖线用TextOnAccentPrimary），并按正文大写H墨迹中线竖直居中；不得改用线框info_20字形替代。
 - 注意图标占位及文字间隔一起计入换行宽度。说明非空时与注意之间留4 DIP；若只有note而无普通description，SettingRow把其归一为普通说明、清空note，不画i，使用原说明几何和TextSecondary。
 - 提示作为同一文字块参与原有DescriptionWidth/退让动画，测量先于绘制，卡片/下一行高度与action避让均含提示。窄窗stacked模式必须把action排到完整文字块之后。
 - note为空或null直接返回原ResolveMultilineRowLayout，不改变已有行的几何和动画。可选参数不改变业务回调执行次数，不新增点击/确认/权限逻辑。

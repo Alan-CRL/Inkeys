@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "呈现后端、输出交接、shown-frame 回执、层模型写入处"}
+{"file": ".trellis/spec/native-desktop/draw3-cursors.md", "reason": "光标样式、橡皮精灵分档、接触中光标跟随帧率"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "形状编辑层级、命中、按像素收触摸（改为并入画布窗口）"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 宿主边界、ExternalContext、工厂来源"}
+{"file": ".trellis/spec/native-desktop/canvas-pan.md", "reason": "平移滚动与叠加物不可滚动集合"}
+{"file": ".trellis/spec/native-desktop/ui3-render-diagnostics.md", "reason": "红绿蓝调试框与休眠最终帧"}
+{"file": ".trellis/tasks/12-02-step3-s3-layered-composition/research/s3-presentation-layers-current-state.md", "reason": "后端、帧循环、光标、形状编辑现状与接缝"}
