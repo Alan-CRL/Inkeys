@@ -1270,3 +1270,26 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 219: 白板持久化与主栏容量修复验收
+<!-- trellis-session: v=2 fp=b930f38c47a90ba3 -->
+
+**Date**: 2026-12-20
+**Task**: 白板持久化与主栏容量修复验收
+**Branch**: `refactoring/draw`
+
+### Summary
+
+完成白板追加回执、跨进程恢复、主栏拖动容量与指示器局部更新修复。Debug ARM64 构建、自动化回归和三种呈现模式开窗验证通过。用户实测后同意归档，后续小问题另行跟进。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ca330793` | test(draw3): 覆盖白板追加失配后的补写、迟到回执和退出重入 |
+| `83714d92` | fix(draw3): 修复白板持久化回执与主栏动画容量管理 |
+
+### Status
+
+[OK] **Completed**

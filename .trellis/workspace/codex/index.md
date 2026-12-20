@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 217
-- **Last Active**: 2026-12-18
+- **Total Sessions**: 219
+- **Last Active**: 2026-12-20
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1272 | Active |
+| `journal-3.md` | ~1295 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 219 | 2026-12-20 | 白板持久化与主栏容量修复验收 | `ca330793`, `83714d92` | `refactoring/draw` |
 | 217 | 2026-12-18 | 设置关联跳转与组件和预设交互引导 | `42b3a67e` | `feature/search` |
 | 216 | 2026-12-18 | 设置页多语言搜索与结果定位 | `047b680c`, `daeac8f2`, `a457139e`, `f7bfb332`, `4f0ff94c` | `feature/search` |
 | 215 | 2026-12-18 | 智能绘图子页与识别图解 | `ed675b34` | `refactoring/draw` |
