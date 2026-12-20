@@ -1,0 +1,18 @@
+## 结论
+
+**E1 需修改。** E2a 前应恢复两处等价性约束：活动笔划的短路读取，以及 Click 凭据在 `Run()` 退出时的释放时点。独立重跑 G1/G4/G7 和 `git diff --check` 均通过，复核三份既有轨迹日志各有 84 个 PASS。本次为只读源码审查，未改文件、重编译或重跑轨迹。
+
+## 阻塞
+
+- **两处活动笔划循环提前读取了状态。** E0 先短路跳过空槽、非 Pen、已结束或待重连的笔划。E1 对每个非空槽都复制 `source`、读取 `hapticEligible` 并计算波形。第二个循环原本还要等资格和身份匹配后才计算波形。空指针已有守卫，额外字段都有初值，波形函数只读工具和倒置标志，未发现副作用或 UB，但违反了 §4/G2 的读取时点约定。应把字段读取和波形计算放回各自原有的守卫内。 [E0 循环](C:/Users/alan-/AppData/Local/Temp/inkeys-codex/e0-tree/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33907) · [E1 适配器](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:24967) · [波形函数](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:8091)
+- **Click 凭据活过了 `Run()`。** E0 的局部 `shared_ptr` 在正常返回和异常展开时释放。E1 成功发送后把凭据保存在 `uiSource_`，`OnRunExit()` 只 Stop，因此仍持有的凭据会留到 DC 析构或下次 `Run()`。Host 在返回后还会做清理才析构 DC，期间主栏的 `use_count()` 检查会把该槽视为仍被占用。应在 `Run()` 的作用域退出时释放凭据，保留原有 Stop 的调用位置和条件。 [E0 局部变量](C:/Users/alan-/AppData/Local/Temp/inkeys-codex/e0-tree/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:23867) · [E1 退出](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticArbiter.inl:111) · [Host 清理](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.Host.cpp:4547) · [主栏槽位复用](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/UI/Bar/Bar.Haptics.cppm:73)
+
+## 重要
+
+- **其余调用核对一致。** `Available()` 等价于原后端非空判断，`OnRunStart` 的六项初值一致。构造 `SetEnabled`、Begin 未匹配的 Detach、End 匹配后的 Stop 和取消时 Detach、seal 的 Reset 后 Detach、正常退出的 Stop 均保留原顺序。逐项核过帧内后端调用、Pointer 和 Click 邮箱操作及诊断日志的格式串、实参和守卫，未发现其他差异。适配器引用的 lambda 和局部变量均比适配器活得久，`ActiveCount()` 与原 range-for 都在每次循环入口固定边界，循环体也不修改 `active`。 [事件调用](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticArbiter.inl:44) · [帧内调用](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticArbiter.inl:119) · [适配器](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:24932)
+- **掌触原始轨迹有差异。** `SITE(20)` 从守卫前移到 `EndHapticContact` 成功后，守卫失败或匹配失败时会少一个标记。当前记录器只用 Site 给随后发生的后端调用编号，因此文本基线可以一致。`trace_ == nullptr` 时，仍按 Pen、后端非空、End 匹配的顺序决定是否 Stop。 [E0 掌触](C:/Users/alan-/AppData/Local/Temp/inkeys-codex/e0-tree/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:34752) · [E1 掌触](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:34664) · [记录器](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:97)
+- **当前入口不会误触发 Debug `abort`。** Host 在同一个绘制 `jthread` 内构造 DC 并调用 `Run()`，触觉轨迹夹具也在同一个 `drawThread` 内完成两者，普通隐藏窗口夹具在同一函数内构造并运行。`Configure()` 在登记 owner 前执行，当前没有线程断言。现有检查只覆盖 `Run()` 登记后的受检入口。 [Host](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.Host.cpp:4259) · [触觉夹具](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:659) · [隐藏窗口夹具](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HiddenWindowTest.cpp:8517) · [线程检查](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticArbiter.inl:255)
+
+## 建议
+
+- 收紧门禁再用于 E2a。内存验证确认，G7 会放过删除含 `break;` 的退出判断，给 Click 门禁加 `false && (...)` 也能同时通过 G4/G7。G1 会漏掉 `IHapticBackend * leaked` 这类成员声明和直接 `SetEnabled` 调用。G4 应比较指定函数的完整返回表达式，G7 应只允许明确的搬运块并精确比较其余文本。另建议将 `SITE(20)` 放回原调用点，并修正等价性报告中“读取同一位置”和“标记位置不变”的描述。 [门禁脚本](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/scripts/e1_gates.py:32) · [等价性报告](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/research/e1-move-equivalence.md:33)

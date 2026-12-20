@@ -1,0 +1,136 @@
+exit=0
+[UI3WorkspaceCentering] case=right-100 baseline center=960.000000000 zoom=1.000000 serial=6
+[UI3FoldedClickRelease] case=right-100-folded-click-no-animation pending=1 released=2 active=0 preparedW=382 finalW=796 idle=1 failures=0
+[UI3WorkspaceCentering] case=left-125-folded-capacity baseline center=960.000000000 zoom=1.250000 serial=186
+[UI3FoldedCapacity] case=left-125-folded-capacity pass=0 start=916x136 end=2578x468 grows=1 lateWindow=0 commits=51
+[UI3FoldedCapacity] case=left-125-folded-capacity pass=1 start=2578x468 end=2578x468 grows=0 lateWindow=0 commits=51
+[UI3WorkspaceCentering] case=right-150-folded-capacity baseline center=960.000000000 zoom=1.500000 serial=568
+[UI3FoldedCapacity] case=right-150-folded-capacity pass=0 start=1100x160 end=3094x574 grows=1 lateWindow=0 commits=30
+[UI3FoldedCapacity] case=right-150-folded-capacity pass=1 start=3094x574 end=3094x574 grows=0 lateWindow=0 commits=30
+[UI3WorkspaceCentering] case=right-100 baseline center=960.000000000 zoom=1.000000 serial=874
+[UI3ReleaseSurface] case=right-100 tailFrames=125 commits=22
+[UI3RepeatedRelease] case=right-100 warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=right-100 initial=1 repeated=9
+[UI3FixedDrag] case=right-100 frames=39 down=2 pointerChecks=37 partial=37 both=3 up=1
+[UI3BottomDock] case=right-100 capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=40 failures=0
+[UI3WorkspaceCentering] case=right-100 baseline center=960.000000000 zoom=1.000000 serial=1798
+[UI3ReleaseSurface] case=right-100-ppt tailFrames=125 commits=23
+[UI3RepeatedRelease] case=right-100-ppt warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=right-100-ppt initial=1 repeated=9
+[UI3FixedDrag] case=right-100-ppt frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=right-100-ppt capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=right-100 baseline center=960.000000000 zoom=1.000000 serial=2688
+[UI3WorkspaceCentering] case=right-100-whiteboard phase=CombinedEnterWhiteboard frames=5 presents=0 result=PASS
+[UI3WorkspaceCentering] case=right-100-whiteboard phase=CombinedReturnDesktop frames=5 presents=0 result=PASS
+[UI3ReleaseSurface] case=right-100-whiteboard tailFrames=125 commits=23
+[UI3RepeatedRelease] case=right-100-whiteboard warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=right-100-whiteboard initial=1 repeated=9
+[UI3FixedDrag] case=right-100-whiteboard frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=right-100-whiteboard capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=left-100 baseline center=960.000000000 zoom=1.000000 serial=3738
+[UI3ReleaseSurface] case=left-100 tailFrames=125 commits=22
+[UI3RepeatedRelease] case=left-100 warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=left-100 initial=1 repeated=9
+[UI3FixedDrag] case=left-100 frames=39 down=2 pointerChecks=37 partial=37 both=3 up=1
+[UI3BottomDock] case=left-100 capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=40 failures=0
+[UI3WorkspaceCentering] case=left-100 baseline center=960.000000000 zoom=1.000000 serial=4774
+[UI3ReleaseSurface] case=left-100-ppt tailFrames=125 commits=23
+[UI3RepeatedRelease] case=left-100-ppt warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=left-100-ppt initial=1 repeated=9
+[UI3FixedDrag] case=left-100-ppt frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=left-100-ppt capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=left-100 baseline center=960.000000000 zoom=1.000000 serial=5776
+[UI3WorkspaceCentering] case=left-100-whiteboard phase=CombinedEnterWhiteboard frames=5 presents=0 result=PASS
+[UI3WorkspaceCentering] case=left-100-whiteboard phase=CombinedReturnDesktop frames=5 presents=0 result=PASS
+[UI3ReleaseSurface] case=left-100-whiteboard tailFrames=125 commits=23
+[UI3RepeatedRelease] case=left-100-whiteboard warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=left-100-whiteboard initial=1 repeated=9
+[UI3FixedDrag] case=left-100-whiteboard frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=left-100-whiteboard capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=right-150 baseline center=960.000000000 zoom=1.500000 serial=6718
+[UI3ReleaseSurface] case=right-150 tailFrames=125 commits=22
+[UI3RepeatedRelease] case=right-150 warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=right-150 initial=1 repeated=9
+[UI3FixedDrag] case=right-150 frames=39 down=2 pointerChecks=37 partial=37 both=3 up=1
+[UI3BottomDock] case=right-150 capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=40 failures=0
+[UI3WorkspaceCentering] case=right-150 baseline center=960.000000000 zoom=1.500000 serial=7722
+[UI3ReleaseSurface] case=right-150-ppt tailFrames=125 commits=23
+[UI3RepeatedRelease] case=right-150-ppt warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=2
+[UI3ReleaseShrink] case=right-150-ppt initial=1 repeated=9
+[UI3FixedDrag] case=right-150-ppt frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=right-150-ppt capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=right-150 baseline center=960.000000000 zoom=1.500000 serial=8704
+[UI3WorkspaceCentering] case=right-150-whiteboard phase=CombinedEnterWhiteboard frames=5 presents=0 result=PASS
+[UI3WorkspaceCentering] case=right-150-whiteboard phase=CombinedReturnDesktop frames=5 presents=0 result=PASS
+[UI3ReleaseSurface] case=right-150-whiteboard tailFrames=125 commits=23
+[UI3RepeatedRelease] case=right-150-whiteboard warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=2
+[UI3ReleaseShrink] case=right-150-whiteboard initial=1 repeated=9
+[UI3FixedDrag] case=right-150-whiteboard frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=right-150-whiteboard capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=left-150 baseline center=960.000000000 zoom=1.500000 serial=9840
+[UI3ReleaseSurface] case=left-150 tailFrames=125 commits=22
+[UI3RepeatedRelease] case=left-150 warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=2
+[UI3ReleaseShrink] case=left-150 initial=1 repeated=9
+[UI3FixedDrag] case=left-150 frames=39 down=2 pointerChecks=37 partial=37 both=3 up=1
+[UI3BottomDock] case=left-150 capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=40 failures=0
+[UI3WorkspaceCentering] case=left-150 baseline center=960.000000000 zoom=1.500000 serial=10962
+[UI3ReleaseSurface] case=left-150-ppt tailFrames=125 commits=23
+[UI3RepeatedRelease] case=left-150-ppt warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=2
+[UI3ReleaseShrink] case=left-150-ppt initial=1 repeated=9
+[UI3FixedDrag] case=left-150-ppt frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=left-150-ppt capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=left-150 baseline center=960.000000000 zoom=1.500000 serial=12056
+[UI3WorkspaceCentering] case=left-150-whiteboard phase=CombinedEnterWhiteboard frames=5 presents=0 result=PASS
+[UI3WorkspaceCentering] case=left-150-whiteboard phase=CombinedReturnDesktop frames=5 presents=0 result=PASS
+[UI3ReleaseSurface] case=left-150-whiteboard tailFrames=125 commits=23
+[UI3RepeatedRelease] case=left-150-whiteboard warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=2
+[UI3ReleaseShrink] case=left-150-whiteboard initial=1 repeated=9
+[UI3FixedDrag] case=left-150-whiteboard frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=left-150-whiteboard capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=negative-right-100 baseline center=-960.000000000 zoom=1.000000 serial=13084
+[UI3ReleaseSurface] case=negative-right-100 tailFrames=125 commits=22
+[UI3RepeatedRelease] case=negative-right-100 warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=negative-right-100 initial=1 repeated=9
+[UI3FixedDrag] case=negative-right-100 frames=39 down=2 pointerChecks=37 partial=37 both=3 up=1
+[UI3BottomDock] case=negative-right-100 capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=40 failures=0
+[UI3WorkspaceCentering] case=negative-right-100 baseline center=-960.000000000 zoom=1.000000 serial=14008
+[UI3ReleaseSurface] case=negative-right-100-ppt tailFrames=125 commits=23
+[UI3RepeatedRelease] case=negative-right-100-ppt warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=negative-right-100-ppt initial=1 repeated=9
+[UI3FixedDrag] case=negative-right-100-ppt frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=negative-right-100-ppt capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=negative-right-100 baseline center=-960.000000000 zoom=1.000000 serial=14898
+[UI3WorkspaceCentering] case=negative-right-100-whiteboard phase=CombinedEnterWhiteboard frames=5 presents=0 result=PASS
+[UI3WorkspaceCentering] case=negative-right-100-whiteboard phase=CombinedReturnDesktop frames=5 presents=0 result=PASS
+[UI3ReleaseSurface] case=negative-right-100-whiteboard tailFrames=125 commits=23
+[UI3RepeatedRelease] case=negative-right-100-whiteboard warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=negative-right-100-whiteboard initial=1 repeated=9
+[UI3FixedDrag] case=negative-right-100-whiteboard frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=negative-right-100-whiteboard capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=negative-left-100 baseline center=-960.000000000 zoom=1.000000 serial=15948
+[UI3ReleaseSurface] case=negative-left-100 tailFrames=125 commits=22
+[UI3RepeatedRelease] case=negative-left-100 warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=negative-left-100 initial=1 repeated=9
+[UI3FixedDrag] case=negative-left-100 frames=39 down=2 pointerChecks=37 partial=37 both=3 up=1
+[UI3BottomDock] case=negative-left-100 capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=40 failures=0
+[UI3WorkspaceCentering] case=negative-left-100 baseline center=-960.000000000 zoom=1.000000 serial=16984
+[UI3ReleaseSurface] case=negative-left-100-ppt tailFrames=125 commits=23
+[UI3RepeatedRelease] case=negative-left-100-ppt warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=negative-left-100-ppt initial=1 repeated=9
+[UI3FixedDrag] case=negative-left-100-ppt frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=negative-left-100-ppt capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=negative-left-100 baseline center=-960.000000000 zoom=1.000000 serial=17986
+[UI3WorkspaceCentering] case=negative-left-100-whiteboard phase=CombinedEnterWhiteboard frames=5 presents=0 result=PASS
+[UI3WorkspaceCentering] case=negative-left-100-whiteboard phase=CombinedReturnDesktop frames=5 presents=0 result=PASS
+[UI3ReleaseSurface] case=negative-left-100-whiteboard tailFrames=125 commits=23
+[UI3RepeatedRelease] case=negative-left-100-whiteboard warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=negative-left-100-whiteboard initial=1 repeated=9
+[UI3FixedDrag] case=negative-left-100-whiteboard frames=40 down=2 pointerChecks=38 partial=38 both=3 up=1
+[UI3BottomDock] case=negative-left-100-whiteboard capture=3 detach=4 absorb=1 indicator=31 direct=23 premature=0 successes=41 failures=0
+[UI3WorkspaceCentering] case=right-100 baseline center=960.000000000 zoom=1.000000 serial=18874
+[UI3ReleaseSurface] case=right-100-animations-off tailFrames=125 commits=1
+[UI3RepeatedRelease] case=right-100-animations-off warmup=3 ups=9 flush=3 lastTailFrames=125 lastTailCommits=1
+[UI3ReleaseShrink] case=right-100-animations-off initial=1 repeated=9
+[UI3FixedDrag] case=right-100-animations-off frames=30 down=2 pointerChecks=28 partial=28 both=3 up=1
+[UI3BottomDock] case=right-100-animations-off capture=3 detach=4 absorb=1 indicator=14 direct=23 premature=0 successes=31 failures=0
+[UI3WorkspaceCentering] summary failures=0 result=PASS

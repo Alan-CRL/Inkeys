@@ -1,15 +1,25 @@
-#include "../Inkeys/IdtConfiguration.h"
+﻿#include "../Inkeys/IdtConfiguration.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdint>
+#include <optional>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <initializer_list>
+#include <iterator>
 #include <thread>
 #include <type_traits>
 #include <utility>
 
 import Inkeys.Other.Config;
+import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.Conv.Text;
+import Inkeys.Helper.ProcessScheduling;
 
 namespace
 {
@@ -28,6 +38,257 @@ namespace
 		if (!Json::parseFromStream(reader, input, &result, &errors)) return {};
 		return result;
 	}
+	void TestCanvasCacheTiers(int& failures)
+	{
+		using namespace Inkeys;
+		using Tier = CanvasCacheTier;
+		constexpr std::uint64_t mib = 1ull << 20, gib = 1ull << 30;
+		constexpr std::uint64_t pixels = 3840ull * 2160 * 9 / 10;
+		const auto verify = [&](CanvasCacheDeviceInfo device, int autoUndo) {
+			for (const auto tier : {Tier::Auto, Tier::Low, Tier::Medium, Tier::High, Tier::Custom})
+			{
+				const auto budget = ResolveCanvasCacheBudget(tier, {40, 71}, device);
+				const int undo = tier == Tier::Auto ? autoUndo : tier == Tier::Low ? 32 :
+					tier == Tier::High ? 128 : tier == Tier::Custom ? 40 : 64;
+				if (!Expect(budget.undoBytes == undo * mib && budget.undoMaxEntries == (undo * 20 + 32) / 64 &&
+					budget.compositionBytes == (tier == Tier::Custom ? 71 : undo * 3) * mib, "resolve complete cache tier"))
+					++failures;
+			}
+		};
+		for (const auto ram : {7 * gib / 2 - 1, 7 * gib / 2, 16 * gib - 1, 16 * gib})
+			for (const auto gpu : {800 * mib - 1, 800 * mib, 4 * gib - 1, 4 * gib})
+				for (const auto screen : {pixels - 1, pixels})
+					verify({ram, gpu, screen}, ram < 7 * gib / 2 || gpu < 800 * mib ? 32 :
+						ram >= 16 * gib && gpu >= 4 * gib && screen >= pixels ? 128 : 64);
+		for (unsigned mask = 1; mask < 32; ++mask)
+		{
+			CanvasCacheDeviceInfo device{4 * gib, 1, pixels};
+			if (mask & 1) device.physicalBytes.reset();
+			if (mask & 2) device.adapterBytes.reset();
+			if (mask & 4) device.primaryPixels.reset();
+			device.warp = (mask & 8) != 0;
+			device.win7 = (mask & 16) != 0;
+			verify(device, 64);
+		}
+		for (const auto value : {7, 8, 12, 39, 40, 511, 512, 513})
+		{
+			const auto budget = ResolveCanvasCacheBudget(Tier::Custom, {value, 2 * value}, {});
+			const auto undo = std::clamp(value, 8, 512);
+			if (!Expect(budget.undoBytes == undo * mib && budget.compositionBytes == std::clamp(2 * value, 24, 1024) * mib &&
+				budget.undoMaxEntries == std::clamp((undo * 20 + 32) / 64, 4, 128), "custom endpoints and half-up rounding"))
+				++failures;
+		}
+	}
+
+	void TestCanvasCacheConfig(const std::filesystem::path& file, int& failures)
+	{
+		using Inkeys::Config;
+		using Inkeys::CanvasCacheTier;
+		using Limits = Inkeys::CanvasCacheCustomLimits;
+		auto check = [&](bool ok, const char* name) { if (!Expect(ok, name)) ++failures; };
+		auto write = [&](const Json::Value& document)
+		{
+			std::ofstream output(file, std::ios::binary | std::ios::trunc);
+			output << Json::writeString(Json::StreamWriterBuilder{}, document);
+			return output.good();
+		};
+		Config cfg;
+		auto& cache = cfg.Storage.CanvasCache;
+		const auto defaults = std::array{ static_cast<int>(CanvasCacheTier::Auto), 64, 192 };
+		auto values = [&] { return std::array{ cache.Tier.load(), cache.CustomUndoMB.load(), cache.CustomCompositionMB.load() }; };
+		check(values() == defaults, "canvas cache schema defaults to Auto and the product capacities");
+		const auto upload = cfg.GetUploadInfo();
+		for (const auto tier : { CanvasCacheTier::Auto, CanvasCacheTier::Low, CanvasCacheTier::Medium,
+			CanvasCacheTier::High, CanvasCacheTier::Custom })
+		{
+			const auto expected = std::array{ static_cast<int>(tier), Limits::UndoMinMB, Limits::CompositionMaxMB };
+			cache.Tier = expected[0];
+			cache.CustomUndoMB = expected[1];
+			cache.CustomCompositionMB = expected[2];
+			check(cfg.GetUploadInfo() == upload && cfg.Write(), "canvas cache preferences write without upload metadata");
+			const auto saved = ReadJson(file)["Storage"]["CanvasCache"];
+			check(saved["Tier"].type() == Json::intValue && saved["Tier"].asInt() == expected[0]
+				&& saved["CustomUndoMB"].type() == Json::intValue && saved["CustomUndoMB"].asInt() == expected[1]
+				&& saved["CustomCompositionMB"].type() == Json::intValue
+				&& saved["CustomCompositionMB"].asInt() == expected[2], "canvas cache preferences serialize as integers under Storage.CanvasCache");
+			cfg.ResetToDefaults();
+			check(cfg.ReadAll() && values() == expected, "each canvas cache tier and custom capacities round-trip together");
+		}
+
+		Json::Value root(Json::objectValue);
+		auto& input = root["Storage"]["CanvasCache"] = Json::Value(Json::objectValue);
+		check(write(root) && cfg.ReadAll() && values() == defaults, "missing canvas cache keys reset a previously loaded configuration");
+		for (const auto& invalid : { Json::Value(-1), Json::Value(static_cast<int>(CanvasCacheTier::Custom) + 1),
+			Json::Value(true), Json::Value(2.0), Json::Value("2"), Json::Value(), Json::Value(Json::UInt64{4294967298ULL}) })
+		{
+			input["Tier"] = invalid;
+			check(write(root) && cfg.ReadAll() && values() == defaults, "invalid canvas cache tier falls back to Auto without coercion");
+		}
+		input["Tier"] = static_cast<int>(CanvasCacheTier::Custom);
+		const auto checkSizes = [&](Json::Value undo, Json::Value composition, int expectedUndo, int expectedComposition)
+		{
+			input["CustomUndoMB"] = undo;
+			input["CustomCompositionMB"] = composition;
+			check(write(root) && cfg.ReadMini({ "Storage.CanvasCache" }) && cache.Tier.load() == input["Tier"].asInt()
+				&& cache.CustomUndoMB.load() == expectedUndo && cache.CustomCompositionMB.load() == expectedComposition,
+				"canvas cache sizes use their own exact integer bounds or the schema defaults for invalid types");
+		};
+		checkSizes(Limits::UndoMaxMB, Limits::CompositionMinMB, Limits::UndoMaxMB, Limits::CompositionMinMB);
+		checkSizes(Limits::UndoMinMB - 1, Limits::CompositionMaxMB + 1, Limits::UndoMinMB, Limits::CompositionMaxMB);
+		checkSizes(Limits::UndoMaxMB + 1, Limits::CompositionMinMB - 1, Limits::UndoMaxMB, Limits::CompositionMinMB);
+		checkSizes(Json::Int64{-4294967296LL}, Json::UInt64{18446744073709551615ULL},
+			Limits::UndoMinMB, Limits::CompositionMaxMB);
+		checkSizes(true, 192.5, defaults[1], defaults[2]);
+	}
+
+	void TestBarLayoutFiles(const std::filesystem::path& file, int& failures)
+	{
+		using namespace Inkeys;
+		using namespace Inkeys::UI::Bar;
+		namespace Id = BarButtonId;
+		auto check = [&](bool ok, const char* message) { if (!Expect(ok, message)) ++failures; };
+		auto write = [&](const Json::Value& root)
+		{
+			std::ofstream output(file, std::ios::binary | std::ios::trunc);
+			output << Json::writeString(Json::StreamWriterBuilder{}, root);
+			check(output.good(), "private bar configuration fixture");
+		};
+		Json::Value old(Json::objectValue);
+		auto& oldArray = old["UI"]["Bar"]["ButtonLayout"];
+		for (const char* id : { Id::Select, Id::Draw, Id::Divider, Id::Eraser, Id::Geometry, Id::Recall, Id::Clean })
+			oldArray.append(Json::Value(Json::objectValue))["Id"] = id;
+		write(old);
+		Config cfg;
+		check(cfg.ReadMini({ "UI.Bar" }, true) && ReadJson(file) == old, "read-only mini does not split old layout");
+		check(cfg.ReadAll() && cfg.GetBarLayout().a1 == MakeDefaultFixedButtonsA1().Snapshot() &&
+			!ReadJson(file)["UI"]["Bar"].isMember("ButtonLayout"), "only old array migrates precise six-item order");
+		auto fresh = ToConfig(Reset());
+		auto oldOrder = fresh.a1;
+		std::swap(oldOrder[2], oldOrder[3]);
+		for (auto key : { "FixedButtonsA1", "ExtensionButtons", "FixedButtonsA2" })
+		{
+			auto root = old;
+			auto& arr = root["UI"]["Bar"][key] = Json::Value(Json::arrayValue);
+			if (std::string_view(key) == "FixedButtonsA1")
+				for (const auto& entry : oldOrder) arr.append(Json::Value(Json::objectValue))["Id"] = entry.Id;
+			write(root);
+			for (int restart = 0; restart < 2; ++restart)
+				check(cfg.ReadAll() && cfg.GetBarLayout().a1 == (std::string_view(key) == "FixedButtonsA1" ? oldOrder : fresh.a1)
+					&& ReadJson(file) == root, "any new field prevents legacy order migration");
+		}
+		for (int invalid = 0; invalid < 4; ++invalid)
+		{
+			Json::Value root(Json::objectValue);
+			auto& arr = root["UI"]["Bar"]["ExtensionButtons"];
+			arr.append(Json::Value(Json::objectValue))["Id"] = "valid.first";
+			Json::Value entry(Json::objectValue);
+			if (invalid == 0) entry = 42;
+			if (invalid == 1) entry["Id"] = "";
+			if (invalid == 2) entry["Id"] = 1;
+			if (invalid == 3) { entry["Id"] = "valid.last"; entry["Visible"] = 0; }
+			arr.append(entry);
+			write(root);
+			check(cfg.ReadAll() && cfg.GetBarLayout().extension == fresh.extension, "invalid element resets entire B field");
+		}
+		Json::Value legacy(Json::objectValue);
+		const char* ids[] = {
+			BarComponentId::Explorer,
+			BarComponentId::Taskmgr,
+			BarComponentId::Control,
+			BarComponentId::Desktop,
+			BarComponentId::LockWorkStation,
+			BarComponentId::Keyboardesc,
+			BarComponentId::KeyboardAltF4,
+			BarComponentId::NamePicker,
+			BarComponentId::ClassislandSettings,
+			BarComponentId::ClassislandProfile,
+			BarComponentId::ClassislandClassswap,
+		};
+		for (const char* id : ids)
+		{
+			// 用真实 JSON 字段逐一验证映射；全开不能发现两个读取器互换。
+			const std::string field = std::string(id).substr(std::string_view("Component.ShortcutButton.").size());
+			const auto dot = field.find('.');
+			auto setFlag = [&](Json::Value& document)
+			{
+				document["UI"]["Bar"]["ShortcutButton"][field.substr(0, dot)][field.substr(dot + 1)] = true;
+			};
+			Json::Value single(Json::objectValue);
+			setFlag(single);
+			write(single);
+			check(cfg.ReadAll() && cfg.GetLegacyBarComponents() == std::vector<std::string>{ id },
+				"individual old field selects its exact stable component");
+			setFlag(legacy);
+		}
+		auto& sample = legacy["UI"]["Bar"]["ExtensionButtons"].append(Json::Value(Json::objectValue));
+		sample["Id"] = "missing.sample"; sample["Size"] = "invalid"; sample["Visible"] = false;
+		write(legacy);
+		const std::vector<std::string> expectedIds(std::begin(ids), std::end(ids));
+		check(cfg.ReadAll() && cfg.GetLegacyBarComponents() == expectedIds &&
+			cfg.GetBarLayout().extension == BarLayoutEntries{ { "missing.sample", BarButtonSizeKind::TwoTwo, false } },
+			"schema flag mapping, codec size fallback and visibility");
+		auto before = cfg.GetBarLayout();
+		auto imported = NormalizeBarLayoutForStartup(before, {}, expectedIds, true);
+		// 另一个保存者只能写出旧组合或新组合。由独立 Config 重新读取每个实际文件。
+		for (int attempt = 0; attempt < 8; ++attempt)
+		{
+			write(legacy);
+			check(cfg.ReadAll(), "reload mixed legacy input");
+			std::atomic<bool> go{ false };
+			bool wrote = false;
+			std::thread writer([&] { while (!go.load()) std::this_thread::yield(); wrote = cfg.Write(); });
+			go.store(true);
+			cfg.ReplaceBarLayout(imported, true);
+			writer.join();
+			Config other;
+			check(wrote && other.ReadAll() &&
+				((other.GetBarLayout() == before && other.GetLegacyBarComponents() == expectedIds) ||
+				(other.GetBarLayout() == imported && other.GetLegacyBarComponents().empty())),
+				"concurrent Write sees complete old or new transaction");
+		}
+		check(cfg.Write(), "persist imported layout");
+		Config restarted;
+		check(restarted.ReadAll() && restarted.GetBarLayout() == imported && restarted.GetLegacyBarComponents().empty(),
+			"new configuration reopens all imported entries and cleared flags");
+		restarted.UI.Bar.IconOrder = 3;
+		restarted.Experimental.Inkeys3.UI3.SizeMode = 1;
+		restarted.ReplaceBarLayout(ToConfig(Reset(BarSizeMode::Compact), BarSizeMode::Compact, restarted.GetBarLayout()), true);
+		check(restarted.GetBarLayout() == fresh && restarted.UI.Bar.IconOrder.load() == 3 &&
+			restarted.Experimental.Inkeys3.UI3.SizeMode.load() == 1, "layout reset preserves display preferences");
+
+		auto panelLayout = Config{}.GetPanelLayout();
+		for (std::size_t i = 0; i < panelLayout.lists.size(); ++i)
+		{
+			const auto id = static_cast<PanelListId>(i);
+			check(panelLayout[id] == DefaultList(id), "panel schema uses canonical defaults");
+			auto& list = panelLayout[id];
+			if (list.size() > 1) std::rotate(list.begin(), list.begin() + 1 + i % (list.size() - 1), list.end());
+		}
+		auto distinct = fresh;
+		std::swap(distinct.a1[0], distinct.a1[1]);
+		std::swap(distinct.compactA1[0], distinct.compactA1[5]);
+		std::swap(distinct.compactA2[0], distinct.compactA2[1]);
+		restarted.ReplaceBarLayout(distinct, true);
+		restarted.ReplacePanelLayout(panelLayout);
+		Config reread;
+		check(restarted.Write() && reread.ReadAll() && reread.GetBarLayout() == distinct
+			&& reread.GetPanelLayout() == panelLayout, "distinct size presets and every reordered panel round trip");
+
+		auto partial = ReadJson(file);
+		auto& bar = partial["UI"]["Bar"];
+		bar.removeMember("CompactFixedButtonsA1");
+		bar.removeMember("CompactFixedButtonsA2");
+		bar["Panels"]["Draw"]["ColorRows"] = 42;
+		write(partial);
+		check(reread.ReadAll() && reread.GetPanelLayout()[PanelListId::DrawColors].empty()
+			&& reread.GetPanelLayout()[PanelListId::DrawPenTypes] == panelLayout[PanelListId::DrawPenTypes],
+			"bad panel element type is isolated for startup repair");
+		reread.Config.AutoClean = true;
+		check(reread.Write() && !reread.ReadAllHasValue("UI.Bar.CompactFixedButtonsA1")
+			&& !reread.ReadAllHasValue("UI.Bar.CompactFixedButtonsA2")
+			&& ReadJson(file)["UI"]["Bar"]["Panels"]["Draw"]["ColorRows"] == Json::Value(42),
+			"pre-Bar config write preserves missing presets and the bad panel field until normalization");
+	}
 }
 
 int RunConfigMetadataTests()
@@ -42,6 +303,88 @@ int RunConfigMetadataTests()
 	{
 		if (!Expect(condition, name)) ++failures;
 	};
+
+	// GPU 调度档位：默认均衡 + 关闭电源节流；档位到 D3DKMT 类值（NORMAL=2、HIGH=4、REALTIME=5），越界按均衡。
+	{
+		using Inkeys::Helper::GpuSchedulingTier;
+		const Inkeys::Config defaults;
+		check(defaults.Experimental.Inkeys3.Draw3.GpuSchedulingPriority.load() == 1 &&
+			defaults.Experimental.Inkeys3.Draw3.DisablePowerThrottling.load(), "gpu scheduling defaults to balanced without throttling");
+		check(Inkeys::Helper::GpuSchedulingClassForTier(GpuSchedulingTier::Standard) == 2 &&
+			Inkeys::Helper::GpuSchedulingClassForTier(GpuSchedulingTier::Balanced) == 4 &&
+			Inkeys::Helper::GpuSchedulingClassForTier(GpuSchedulingTier::Performance) == 5, "gpu scheduling tier maps to D3DKMT class");
+		check(Inkeys::Helper::NormalizeGpuSchedulingTier(0) == GpuSchedulingTier::Standard &&
+			Inkeys::Helper::NormalizeGpuSchedulingTier(2) == GpuSchedulingTier::Performance &&
+			Inkeys::Helper::NormalizeGpuSchedulingTier(-1) == GpuSchedulingTier::Balanced &&
+			Inkeys::Helper::NormalizeGpuSchedulingTier(3) == GpuSchedulingTier::Balanced, "out-of-range gpu scheduling tier falls back to balanced");
+	}
+
+	{
+		using Inkeys::Helper::GpuSchedulingTier;
+		using Inkeys::Helper::RunSchedulingFallback;
+		const auto verifyFallback = [&](GpuSchedulingTier tier, int successClass, int expectedCount,
+			const std::array<int, 3>& expected, const char* name)
+		{
+			std::array<int, 3> calls{};
+			int callCount = 0;
+			// 使用正数成功状态，覆盖 NTSTATUS 非负即成功的判定。
+			const auto result = RunSchedulingFallback(tier, [&](int schedulingClass) noexcept
+			{
+				if (callCount < static_cast<int>(calls.size())) calls[callCount] = schedulingClass;
+				++callCount;
+				return schedulingClass == successClass ? 1L : -1L;
+			});
+			bool recorded = true;
+			for (int i = 0; i < expectedCount; ++i)
+				recorded &= result.classes[i] == expected[i] &&
+					result.statuses[i] == (expected[i] == successClass ? 1L : -1L);
+			check(callCount == expectedCount && calls == expected && recorded &&
+				result.attempts == expectedCount && result.appliedClass == successClass &&
+				result.lastStatus == (successClass >= 0 ? 1L : -1L), name);
+		};
+		verifyFallback(GpuSchedulingTier::Performance, 4, 2, { 5, 4 }, "performance stops at high after realtime fails");
+		verifyFallback(GpuSchedulingTier::Performance, 5, 1, { 5 }, "performance stops at realtime on success");
+		verifyFallback(GpuSchedulingTier::Performance, -1, 3, { 5, 4, 2 }, "performance records all three failures in order");
+		verifyFallback(GpuSchedulingTier::Balanced, 2, 2, { 4, 2 }, "balanced falls from high to normal");
+		verifyFallback(GpuSchedulingTier::Balanced, 4, 1, { 4 }, "balanced stops at high on success");
+		verifyFallback(GpuSchedulingTier::Standard, -1, 1, { 2 }, "standard attempts only normal even on failure");
+	}
+
+	{
+		using Inkeys::Helper::FormatProcessSchedulingInformation;
+		Inkeys::Helper::ProcessSchedulingResult result;
+		check(FormatProcessSchedulingInformation(result) == "GPU 调度类：尚未应用\n电源节流：尚未应用\n",
+			"scheduling information before first apply");
+		result.valid = true;
+		check(FormatProcessSchedulingInformation(result) == "GPU 调度类：不可用\n电源节流：不支持\n",
+			"scheduling information without a class or throttling API");
+		result.priorityReadBack = 2;
+		result.appliedClass = 4;
+		result.currentClass = 4; // 读回失败时显示当前应生效的类（含本次全部失败而沿用上次成功的情况）
+		result.throttlingApiAvailable = true;
+		result.throttlingApplied = true;
+		result.disablePowerThrottlingRequested = true;
+		check(FormatProcessSchedulingInformation(result) == "GPU 调度类：NORMAL (2)\n电源节流：已关闭执行速度节流\n",
+			"scheduling information prefers readback and shows disabled execution speed throttling");
+		result.priorityReadBack = -1;
+		result.disablePowerThrottlingRequested = false;
+		check(FormatProcessSchedulingInformation(result) == "GPU 调度类：HIGH (4)（未读回）\n电源节流：系统默认\n",
+			"scheduling information uses applied class when readback fails and shows default throttling");
+		result.appliedClass = -1; // 本次请求全部失败、系统保持上次成功的 HIGH
+		check(Inkeys::Helper::NextCurrentSchedulingClass(-1, 4) == 4 && Inkeys::Helper::NextCurrentSchedulingClass(2, 4) == 2 &&
+			Inkeys::Helper::NextCurrentSchedulingClass(-1, -1) == -1, "failed request keeps the previously effective scheduling class");
+		check(FormatProcessSchedulingInformation(result) == "GPU 调度类：HIGH (4)（未读回）\n电源节流：系统默认\n",
+			"scheduling information keeps the previously effective class after a fully failed request");
+		result.appliedClass = 4;
+		result.priorityReadBack = 99;
+		result.throttlingApplied = false;
+		result.throttlingError = ERROR_INVALID_PARAMETER;
+		check(FormatProcessSchedulingInformation(result) == "GPU 调度类：未知 (99)\n电源节流：不支持\n",
+			"scheduling information shows unknown class and treats error 87 as unsupported");
+		result.throttlingError = ERROR_ACCESS_DENIED;
+		check(FormatProcessSchedulingInformation(result) == "GPU 调度类：未知 (99)\n电源节流：设置失败（错误码 5）\n",
+			"scheduling information includes other throttling error codes");
+	}
 
 	for (const bool writeFile : { false, true })
 		for (const bool writeReferer : { false, true })
@@ -229,6 +572,85 @@ int RunConfigMetadataTests()
 		output << Json::writeString(builder, document);
 		check(static_cast<bool>(output), "write mode input fixture");
 	};
+	{
+		// 用关闭 AutoClean 的旧配置验证两个退役键，白板同组的未知键仍应保留。
+		Json::Value legacy(Json::objectValue);
+		legacy["Config"]["AutoClean"] = false;
+		auto& workspace = legacy["UI"]["Bar"]["Workspace"];
+		workspace["Whiteboard"]["AutoDockMask"] = 15;
+		workspace["Whiteboard"]["Direction"] = 2;
+		workspace["Whiteboard"]["FutureSetting"] = 37;
+		workspace["Ppt"]["AutoDockMask"] = 6;
+		workspace["Ppt"]["Direction"] = 1;
+		writeModeDocument(legacy);
+		Inkeys::Config oldConfig;
+		const auto& ppt = oldConfig.UI.Bar.Workspace.Ppt;
+		check(oldConfig.ReadAll() && ppt.AutoDockMask.load() == 6 && ppt.Direction.load() == 1
+			&& ReadJson(file) == legacy, "legacy whiteboard dock keys do not prevent loading or trigger migration");
+		check(oldConfig.Write(), "save the configuration containing retired whiteboard dock keys");
+		const auto saved = ReadJson(file)["UI"]["Bar"]["Workspace"];
+		check(!saved["Whiteboard"].isMember("AutoDockMask") && !saved["Whiteboard"].isMember("Direction")
+			&& saved["Whiteboard"]["FutureSetting"] == 37 && saved["Ppt"] == workspace["Ppt"],
+			"saving drops the two retired whiteboard dock keys and preserves the other workspace settings");
+	}
+	{
+		Inkeys::Config inputConfig;
+		auto& preference = inputConfig.Experimental.Inkeys3.Draw3.InputMode;
+		check(preference.load() == 0, "input preference defaults to automatic");
+		for (const int mode : { 0, 1, 2, 3 })
+		{
+			preference = mode;
+			check(inputConfig.Write(), "write input preference");
+			const auto value = ReadJson(file)["Experimental"]["Inkeys3"]["Draw3"]["InputMode"];
+			check(value.isInt() && value.asInt() == mode, "persist selected input preference");
+			Inkeys::Config restarted;
+			check(restarted.ReadAll() && restarted.Experimental.Inkeys3.Draw3.InputMode.load() == mode,
+				"restart restores selected input preference");
+		}
+		writeModeDocument(Json::Value(Json::objectValue));
+		check(inputConfig.ReadAll() && preference.load() == 0, "missing input preference defaults to automatic");
+		for (const int invalid : { -1, 4 })
+		{
+			Json::Value document(Json::objectValue);
+			document["Experimental"]["Inkeys3"]["Draw3"]["InputMode"] = invalid;
+			writeModeDocument(document);
+			preference = 2;
+			check(inputConfig.ReadAll() && preference.load() == 0, "invalid input preference defaults to automatic");
+		}
+	}
+	{
+		Inkeys::Config taperConfig;
+		auto& taper = taperConfig.Drawing.LiveTaper;
+		const auto values = [](const Inkeys::Config& source) {
+			const auto& saved = source.Drawing.LiveTaper;
+			return std::array<bool, 4>{ saved.Enabled.load(), saved.Mouse.load(), saved.Touch.load(), saved.Pen.load() };
+		};
+		constexpr std::array<bool, 4> defaults{ true, true, true, true };
+		check(values(taperConfig) == defaults, "live taper and all devices default on");
+		for (unsigned mask = 0; mask < 16; ++mask)
+		{
+			const std::array<bool, 4> expected{ (mask & 1u) != 0, (mask & 2u) != 0,
+				(mask & 4u) != 0, (mask & 8u) != 0 };
+			taper.Enabled = expected[0];
+			taper.Mouse = expected[1];
+			taper.Touch = expected[2];
+			taper.Pen = expected[3];
+			check(taperConfig.Write(), "write independent live taper preferences");
+			Inkeys::Config restarted;
+			check(restarted.ReadAll() && values(restarted) == expected,
+				"restart retains all device choices with the live taper master on or off");
+		}
+		Json::Value legacy(Json::objectValue);
+		legacy["Drawing"]["PenTailCorrectionEnabled"] = false;
+		writeModeDocument(legacy);
+		taper.Enabled = false; taper.Mouse = false; taper.Touch = false; taper.Pen = false;
+		check(taperConfig.ReadAll() && values(taperConfig) == defaults,
+			"missing live taper group defaults on; the retired pen tail correction key is ignored");
+		legacy["Drawing"]["LiveTaper"]["Touch"] = false;
+		writeModeDocument(legacy);
+		check(taperConfig.ReadAll() && values(taperConfig) == std::array<bool, 4>{ true, true, false, true },
+			"missing live taper leaves default on beside an explicitly disabled device");
+	}
 	// 使用真实 schema 和写盘链验证字体实验偏好，不接受数值/字符串伪装成 bool。
 	{
 		constexpr const char* fontPath = "Experimental.Inkeys3.UI3.AllowFractionalFontSize";
@@ -323,6 +745,20 @@ int RunConfigMetadataTests()
 	cursor.PenStyle = 1;
 	check(cursorConfig.ReadAll() && cursor.MouseStyle.load() == 0 && cursor.PenStyle.load() == 0,
 		"missing cursor fields restore the system mouse and circular pen defaults");
+	Json::Value retiredSecRandomDocument(Json::objectValue);
+	retiredSecRandomDocument["Config"]["AutoClean"] = false;
+	auto& retiredRollCall = retiredSecRandomDocument["UI"]["Bar"]["ShortcutButton"]["RollCall"];
+	retiredRollCall["SecRandom1"] = true;
+	retiredRollCall["SecRandom2"] = true;
+	retiredRollCall["SecRandom2Compat"] = false;
+	retiredRollCall["NamePicker"] = true;
+	retiredRollCall["FutureRollCallSetting"] = 41;
+	writeModeDocument(retiredSecRandomDocument);
+	check(cursorConfig.ReadAll() && cursorConfig.Write(), "write configuration that still carries the retired SecRandom switches");
+	const auto cleanedRollCall = ReadJson(file)["UI"]["Bar"]["ShortcutButton"]["RollCall"];
+	check(!cleanedRollCall.isMember("SecRandom1") && !cleanedRollCall.isMember("SecRandom2") && !cleanedRollCall.isMember("SecRandom2Compat")
+		&& cleanedRollCall["NamePicker"].asBool() && cleanedRollCall["FutureRollCallSetting"].asInt() == 41,
+		"saving removes exactly the three retired SecRandom switches even with AutoClean disabled");
 	Json::Value retiredCursorDocument(Json::objectValue);
 	retiredCursorDocument["Config"]["AutoClean"] = false;
 	retiredCursorDocument["Drawing"]["Cursor"]["MouseStyle"] = 1;
@@ -639,32 +1075,149 @@ int RunConfigMetadataTests()
 		}
 	}
 
+	{
+		Inkeys::Config presentationConfig;
+		auto& draw3 = presentationConfig.Experimental.Inkeys3.Draw3;
+		Json::Value document(Json::objectValue);
+		Json::Value& fields = document["Experimental"]["Inkeys3"]["Draw3"];
+		writeModeDocument(document);
+		check(presentationConfig.ReadAll() && draw3.PresentationMode.load() == 0,
+			"fresh presentation setting defaults to automatic");
+		check(draw3.DcompCompositionAlign.load() && draw3.UlwCompositionAlign.load() && draw3.Win7DwmCompositionAlign.load(),
+			"missing composition alignment settings default to always");
+		check(draw3.EnableUlwMultiStepCommit.load(), "missing ULW multi-step commit setting defaults to enabled");
+		const auto presentationUpload = presentationConfig.GetUploadInfo();
+		draw3.EnableUlwMultiStepCommit = false;
+		check(presentationConfig.GetUploadInfo() == presentationUpload, "ULW multi-step commit setting is NoUpload");
+		check(presentationConfig.Write(), "write disabled ULW multi-step commit setting");
+		const auto savedMultiStepCommit = ReadJson(file)["Experimental"]["Inkeys3"]["Draw3"]["EnableUlwMultiStepCommit"];
+		draw3.EnableUlwMultiStepCommit = true;
+		check(savedMultiStepCommit.isBool() && !savedMultiStepCommit.asBool() &&
+			presentationConfig.ReadAll() && !draw3.EnableUlwMultiStepCommit.load(),
+			"disabled ULW multi-step commit round-trips under Experimental.Inkeys3.Draw3");
+		for (const bool dcomp : { false, true })
+		{
+			for (const bool ulw : { false, true })
+			{
+				fields["DcompCompositionAlign"] = dcomp;
+				fields["UlwCompositionAlign"] = ulw;
+				writeModeDocument(document);
+				check(presentationConfig.ReadAll() && draw3.DcompCompositionAlign.load() == dcomp &&
+					draw3.UlwCompositionAlign.load() == ulw, "saved composition alignment combination is preserved");
+				// 旧配置没有 Win7dwm 键：只有原“始终”包含 Win7dwm，原“仅 X/关闭”保持单一档位。
+				check(draw3.Win7DwmCompositionAlign.load() == (ulw && dcomp),
+					"legacy composition alignment derives the Win7dwm key from the old choice");
+				const int legacyIndex = ulw ? (dcomp ? 0 : 2) : (dcomp ? 4 : 1);
+				check(Inkeys::Draw3CompositionAlignIndex(draw3.UlwCompositionAlign.load(),
+					draw3.Win7DwmCompositionAlign.load(), draw3.DcompCompositionAlign.load()) == legacyIndex,
+					"legacy composition alignment keeps its dropdown choice");
+				for (const bool win7Dwm : { false, true })
+				{
+					fields["Win7DwmCompositionAlign"] = win7Dwm;
+					writeModeDocument(document);
+					check(presentationConfig.ReadAll() && draw3.Win7DwmCompositionAlign.load() == win7Dwm &&
+						draw3.DcompCompositionAlign.load() == dcomp && draw3.UlwCompositionAlign.load() == ulw,
+						"saved three-key composition alignment combination is preserved");
+				}
+				fields.removeMember("Win7DwmCompositionAlign");
+			}
+		}
+		for (int index = 0; index < 5; ++index)
+		{
+			const auto choice = Inkeys::Draw3CompositionAlignFromIndex(index);
+			check(Inkeys::Draw3CompositionAlignIndex(choice.ulw, choice.win7Dwm, choice.dcomp) == index,
+				"composition alignment dropdown index round-trips");
+		}
+		check(Inkeys::Draw3CompositionAlignFromIndex(3).win7Dwm && !Inkeys::Draw3CompositionAlignFromIndex(3).ulw &&
+			!Inkeys::Draw3CompositionAlignFromIndex(3).dcomp, "Win7dwm-only sits between ULW-only and DComp-only");
+		check(Inkeys::Draw3CompositionAlignIndex(true, true, false) == -1 &&
+			Inkeys::Draw3CompositionAlignIndex(true, false, true) == -1,
+			"mixed composition alignment combinations select no dropdown item");
+		fields.removeMember("DcompCompositionAlign");
+		fields.removeMember("UlwCompositionAlign");
+		for (const bool legacy : { true, false })
+		{
+			fields["EnableDirectComposition"] = legacy;
+			writeModeDocument(document);
+			check(presentationConfig.ReadAll() && draw3.PresentationMode.load() == (legacy ? 0 : 3),
+				"legacy DComp preference selects automatic or ULW");
+		}
+		// 旧“启用绘图硬件加速”：关闭迁移为软件加速，开启沿用自动；新键存在时优先。
+		for (const bool legacy : { true, false })
+		{
+			fields["EnableHardwareAcceleration"] = legacy;
+			writeModeDocument(document);
+			check(presentationConfig.ReadAll() && draw3.RenderAcceleration.load() == (legacy ? 0 : 2),
+				"legacy hardware acceleration switch selects automatic or software");
+		}
+		fields["RenderAcceleration"] = 1;
+		writeModeDocument(document);
+		check(presentationConfig.ReadAll() && draw3.RenderAcceleration.load() == 1,
+			"explicit render acceleration takes priority over the legacy switch");
+		fields.removeMember("RenderAcceleration");
+		fields.removeMember("EnableHardwareAcceleration");
+		// 适配器偏好：缺键为自动，只接受精确整数 0..2，非法值回到自动。
+		writeModeDocument(document);
+		check(presentationConfig.ReadAll() && draw3.AdapterPreference.load() == 0, "missing adapter preference defaults to automatic");
+		for (const int preference : { 1, 2 })
+		{
+			fields["AdapterPreference"] = preference;
+			writeModeDocument(document);
+			check(presentationConfig.ReadAll() && draw3.AdapterPreference.load() == preference,
+				"adapter preference reads integrated-first and discrete-first");
+		}
+		for (const auto& invalid : { Json::Value(-1), Json::Value(3), Json::Value(true), Json::Value(1.0) })
+		{
+			fields["AdapterPreference"] = invalid;
+			writeModeDocument(document);
+			check(presentationConfig.ReadAll() && draw3.AdapterPreference.load() == 0,
+				"invalid adapter preference falls back to automatic");
+		}
+		fields.removeMember("AdapterPreference");
+		fields["PresentationMode"] = 2;
+		fields["SwapChainMode"] = 2;
+		writeModeDocument(document);
+		check(presentationConfig.ReadAll() && draw3.PresentationMode.load() == 2,
+			"explicit Win7Dwm takes priority over legacy DComp preference");
+		check(presentationConfig.Write(), "write migrated presentation settings");
+		const auto saved = ReadJson(file)["Experimental"]["Inkeys3"]["Draw3"];
+		check(!saved.isMember("EnableDirectComposition") && !saved.isMember("SwapChainMode")
+			&& saved["PresentationMode"].asInt() == 2, "save the presentation preference and retire legacy keys");
+		for (const auto& invalid : { Json::Value(), Json::Value(true), Json::Value(-1), Json::Value(4),
+			Json::Value(1.0), Json::Value(Json::UInt64(4294967297ULL)) })
+		{
+			fields["PresentationMode"] = invalid;
+			writeModeDocument(document);
+			check(presentationConfig.ReadAll() && draw3.PresentationMode.load() == 0,
+				"invalid new preferences use defaults even when a legacy preference exists");
+		}
+	}
+
 	using Inkeys::ConfigDetail::ResolveDefaultLargeScreenDevice;
 	struct DeviceDefaultCase final
 	{
-		int digitizerStatus;
+		bool primaryHasTouch;
 		bool sizeAvailable;
 		int widthCm;
 		int heightCm;
 		bool largeScreen;
 	};
 	const DeviceDefaultCase deviceCases[] = {
-		{ 0, false, 0, 0, false },
-		{ NID_READY, false, 0, 0, false },
-		{ NID_INTEGRATED_TOUCH, true, 100, 100, false },
-		{ NID_READY | NID_INTEGRATED_PEN, false, 0, 0, false },
-		{ NID_READY | NID_INTEGRATED_TOUCH, false, 0, 0, true },
-		{ NID_READY | NID_EXTERNAL_TOUCH, false, 0, 0, true },
-		{ NID_READY | NID_INTEGRATED_TOUCH, true, 20, 59, false },
-		{ NID_READY | NID_INTEGRATED_TOUCH, true, 20, 60, true },
-		{ NID_READY | NID_EXTERNAL_TOUCH, true, 20, 61, true },
+		{ false, false, 0, 0, false },
+		{ false, true, 100, 60, false },
+		{ true, false, 0, 0, true },
+		{ true, true, 47, 30, false },
+		{ true, true, 77, 43, false },
+		{ true, true, 77, 44, true },
+		{ true, true, 44, 77, true },
 	};
 	for (const auto& test : deviceCases)
-		check(ResolveDefaultLargeScreenDevice(test.digitizerStatus, test.sizeAvailable,
+		check(ResolveDefaultLargeScreenDevice(test.primaryHasTouch, test.sizeAvailable,
 			test.widthCm, test.heightCm) == test.largeScreen,
-			"production startup classifier retains touch readiness, unknown size and inclusive area threshold");
+			"startup classifier requires primary touch and applies the 35-inch area threshold when known");
 	for (const bool defaultLargeScreen : { false, true })
 	{
+		// 大屏设备默认任务栏基础量 1，其余设备默认关闭 0（用户 2026-12-09 恢复按设备区分）。
 		const int defaultMode = defaultLargeScreen ? 1 : 0;
 		Inkeys::ConfigDetail::SetDefaultLargeScreenDevice(defaultLargeScreen);
 		// 改名刻意不导入旧倍率；走真实文件和生产 schema，避免测试复制迁移逻辑。
@@ -931,6 +1484,9 @@ int RunConfigMetadataTests()
 		assign(pan, { false, true, false, false, false, true }); pan.ResetToDefaults();
 		check(values(pan) == defaults, "inertia reset restores master and every device default");
 	}
+	TestCanvasCacheTiers(failures);
+	TestCanvasCacheConfig(file, failures);
+	TestBarLayoutFiles(file, failures);
 	std::cout << "Config metadata tests: " << failures << " failures\n";
 	return failures;
 }

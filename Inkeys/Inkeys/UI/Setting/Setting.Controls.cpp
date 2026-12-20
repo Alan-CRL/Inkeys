@@ -1,12 +1,16 @@
-#include "Setting.Controls.h"
+﻿#include "Setting.Controls.h"
+#include "Setting.Scroll.h"
 #include "imfluent/imfluent_internal.h"
 #include "Setting.Theme.h"
 #include "imgui/imgui_internal.h"
 #include "imgui/imgui_impl_dx11.h"
+#include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <system_error>
 #include <vector>
 #include <utility>
 
@@ -53,6 +57,11 @@ namespace Inkeys::UI::Setting::Design
 			.featureTint = { IM_COL32(242, 246, 250, 255), IM_COL32(247, 242, 237, 255), IM_COL32(240, 244, 243, 255) },
 			.featureInk = { IM_COL32(69, 104, 131, 255), IM_COL32(156, 113, 83, 255), IM_COL32(84, 116, 107, 255) },
 			.avatarFill = IM_COL32(240, 240, 240, 255),
+			// 绿/黄/红底与 notice 成功/警告/严重一致，accent 对齐 ImFluent SystemFill；灰为“适中”。
+			.performanceFill = { IM_COL32(255, 255, 255, 255), IM_COL32(235, 246, 238, 255), IM_COL32(241, 241, 243, 255),
+				IM_COL32(255, 248, 223, 255), IM_COL32(253, 239, 237, 255) },
+			.performanceAccent = { IM_COL32(110, 110, 118, 255), IM_COL32(15, 123, 15, 255), IM_COL32(110, 110, 118, 255),
+				IM_COL32(157, 93, 0, 255), IM_COL32(196, 43, 28, 255) },
 		};
 		constexpr Palette darkPalette{
 			.appBase = IM_COL32(32, 32, 32, 255),
@@ -93,6 +102,10 @@ namespace Inkeys::UI::Setting::Design
 			.featureTint = { IM_COL32(40, 53, 66, 255), IM_COL32(59, 49, 42, 255), IM_COL32(40, 55, 50, 255) },
 			.featureInk = { IM_COL32(157, 195, 222, 255), IM_COL32(219, 181, 147, 255), IM_COL32(158, 199, 180, 255) },
 			.avatarFill = IM_COL32(58, 58, 58, 255),
+			.performanceFill = { IM_COL32(43, 43, 43, 255), IM_COL32(37, 55, 43, 255), IM_COL32(48, 48, 52, 255),
+				IM_COL32(64, 56, 31, 255), IM_COL32(68, 42, 43, 255) },
+			.performanceAccent = { IM_COL32(170, 170, 178, 255), IM_COL32(108, 203, 95, 255), IM_COL32(170, 170, 178, 255),
+				IM_COL32(252, 225, 0, 255), IM_COL32(255, 153, 164, 255) },
 		};
 		Palette activePalette = lightPalette;
 		bool activeDarkMode = false;
@@ -104,6 +117,10 @@ namespace Inkeys::UI::Setting::Design
 		int pageMotionDepth = 0, conditionalMotionDepth = 0;
 		bool pageMotionUserScroll = false;
 		std::vector<PageBlockScope> cardMotionScopes;
+		// 并联卡片：组内行数与已提交行数；整组共用一个页面入场块。
+		struct RowGroupState { int count = 0, index = 0; };
+		RowGroupState rowGroup;
+		std::vector<PageBlockScope> rowGroupMotionScopes;
 		std::vector<ImGuiID> conditionalMotionParents;
 		// 本帧并入父列表的child命令index区间；外层块位移时同步平移这些原child裁剪。
 		struct MergedDrawRange { ImDrawList* list; unsigned begin, end; };
@@ -344,6 +361,36 @@ namespace Inkeys::UI::Setting::Design
 			draw->AddRect(origin, bottom, border, rounding);
 		}
 
+		void DrawGroupedCardSurface(ImDrawList* draw, const ImVec2& origin, const ImVec2& bottom,
+			ImU32 fill, ImU32 border, float rounding, bool first, bool last)
+		{
+			const ImDrawFlags corners = first && last ? ImDrawFlags_RoundCornersAll : first ? ImDrawFlags_RoundCornersTop
+				: last ? ImDrawFlags_RoundCornersBottom : ImDrawFlags_RoundCornersNone;
+			draw->AddRectFilled(origin, bottom, fill, rounding, corners);
+			// 首行画完整描边，其下边即与下一行的分割线；后续行省去上边，避免与上一行下边叠成 2 像素或加深半透明描边。
+			if (first)
+			{
+				draw->AddRect(origin, bottom, border, rounding, corners);
+				return;
+			}
+			// 半像素偏移与 AddRect 一致，左右边与上一行描边对齐。
+			const float left = origin.x + 0.5F, right = bottom.x - 0.5F, lower = bottom.y - 0.5F;
+			const float radius = last ? (std::min)(rounding, (std::min)(right - left, lower - origin.y) * 0.5F) : 0.0F;
+			draw->PathLineTo({ right, origin.y });
+			if (radius >= 0.5F)
+			{
+				draw->PathArcToFast({ right - radius, lower - radius }, radius, 0, 3);
+				draw->PathArcToFast({ left + radius, lower - radius }, radius, 3, 6);
+			}
+			else
+			{
+				draw->PathLineTo({ right, lower });
+				draw->PathLineTo({ left, lower });
+			}
+			draw->PathLineTo({ left, origin.y });
+			draw->PathStroke(border, ImDrawFlags_None, 1.0F);
+		}
+
 		ImVec2 ResolveButtonSize(const char* label, const ImVec2& size)
 		{
 			// 默认宽度复用行布局的自然测量；显式尺寸及库的自动高度保持原语义。
@@ -455,6 +502,19 @@ namespace Inkeys::UI::Setting::Design
 	{
 		float InfoTextInset(ImFluentTextStyle style) { return Pixels(Metrics(style).lineHeight + 6.0F); }
 
+		// Fluent System Icons 只有线框字形，提示用的实心 i 按旧 Segoe InfoSolid（U+F167）比例直接绘制：
+		// 圆径 0.9375 em；点与竖线用 TextOnAccent，等同旧字形镂空处在深浅主题下透出的底色。
+		void DrawInfoBadge(ImDrawList* draw, ImVec2 center, float em)
+		{
+			const float diameter = em * 0.9375F, stem = (std::max)(diameter / 30.0F, 0.5F);
+			draw->AddCircleFilled(center, diameter * 0.5F, Accent);
+			const ImU32 mark = ImFluent::GetColorU32(ImFluentCol_TextOnAccentPrimary);
+			draw->AddCircleFilled({ center.x, center.y - diameter * 0.2F }, diameter * 0.05F, mark);
+			// 竖线最后绘制且不带圆角，测试据此以其 4 个顶点定位紧随其后的提示正文。
+			draw->AddRectFilled({ center.x - stem, center.y - diameter * 0.1F },
+				{ center.x + stem, center.y + diameter * 0.7F / 3.0F }, mark);
+		}
+
 		float InfoTextHeight(const char* text, float widthPixels, ImFluentTextStyle style, bool showIcon = true)
 		{
 			if (!text || !*text) return 0.0F;
@@ -467,7 +527,19 @@ namespace Inkeys::UI::Setting::Design
 			if (!text || !*text) return;
 			const auto metrics = Metrics(style);
 			const float slot = Pixels(metrics.lineHeight), inset = showIcon ? InfoTextInset(style) : 0.0F;
-			if (showIcon) ImFluent::DrawIcon("\uf167", position, { position.x + slot, position.y + slot }, metrics.size, Accent);
+			if (showIcon)
+			{
+				// 按实际字体的大写 H 墨迹中线居中，而非行槽中线：FreeType 下字形重心比行槽中线低约 0.08 em。
+				ImFluent::PushFont(style);
+				const float fontSize = ImGui::GetFontSize();
+				auto* baked = ImGui::GetFontBaked();
+				const auto* reference = baked->FindGlyphNoFallback('H');
+				const float top = std::round(position.y + (slot - fontSize) * 0.5F);
+				const float middle = reference ? top + (reference->Y0 + reference->Y1) * 0.5F * fontSize / baked->Size
+					: position.y + slot * 0.5F;
+				ImFluent::PopFont();
+				DrawInfoBadge(ImGui::GetWindowDrawList(), { position.x + slot * 0.5F, middle }, fontSize);
+			}
 			TextAt(text, { position.x + inset, position.y }, (std::max)(1.0F, widthPixels - inset), style, TextPrimary);
 		}
 	}
@@ -484,32 +556,8 @@ namespace Inkeys::UI::Setting::Design
 
 	namespace
 	{
-		bool DragEligible(ImGuiWindow* window, const NavigationState& state, bool submitted)
-		{
-			if (!window || (submitted ? !window->Active : !window->WasActive) || window->Hidden
-				|| window->ScrollMax.y <= 0.0F
-				|| (window->Flags & (ImGuiWindowFlags_NoMouseInputs | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_Tooltip))) return false;
-			for (auto* ancestor = window; ancestor; ancestor = ancestor->ParentWindow)
-				if ((ancestor->Flags & ImGuiWindowFlags_Popup)
-					&& !ImGui::IsPopupOpen(ancestor->PopupId, ImGuiPopupFlags_AnyPopupLevel)) return false;
-			if (window->ID == state.flyoutWindowId) return state.flyoutOpen && !state.mouseReleaseBarrier;
-			return !state.BlockContentInput() || (window->ID == state.navigationScrollWindowId && !state.mouseReleaseBarrier);
-		}
-
-		ImGuiID WindowStateId(ImGuiWindow* window, const char* label)
-		{
-			// 未提交页面经 ImGui 内存回收后 IDStack 为空；窗口状态始终以稳定窗口 ID 为种子。
-			return ImHashStr(label, 0, window->ID);
-		}
-
-		void CaptureDrag(ImGuiWindow* owner)
-		{
-			ImGuiContext& g = *GImGui;
-			ImGui::SetActiveID(WindowStateId(owner, "##scrolldraggingoverlay"), owner);
-			g.ActiveIdMouseButton = ImGuiMouseButton_Left;
-			g.MovingWindow = nullptr;
-			owner->StateStorage.SetFloat(WindowStateId(owner, "##drag-scroll-position"), owner->Scroll.y);
-		}
+		// 拖动滚动的键协议与宿主仲裁已移到 Setting.Scroll；滚动条样式仍按同一窗口状态键保存。
+		using Scroll::WindowStateId;
 
 		ImGuiWindow* ChildWindow(const char* id)
 		{
@@ -534,14 +582,7 @@ namespace Inkeys::UI::Setting::Design
 				previousPadding = ImGui::GetStyle().ScrollbarPadding;
 				for (int index = 0; index < 3; ++index) previousColors[index] = ImGui::GetStyle().Colors[ImGuiCol_ScrollbarGrab + index];
 				// 只在本帧真正提交此宿主时消费；未提交/关闭的旧 Popup 不留下 target。
-				if (input && window && GImGui->ActiveIdWindow == window && GImGui->ActiveId == WindowStateId(window, "##scrolldraggingoverlay")
-					&& window->StateStorage.GetInt(WindowStateId(window, "##drag-scroll-frame"), -2) == GImGui->FrameCount)
-				{
-					if (window->ScrollTarget.y == FLT_MAX)
-						ImGui::SetScrollY(window, window->StateStorage.GetFloat(WindowStateId(window, "##drag-scroll-position")));
-					else window->StateStorage.SetInt(WindowStateId(window, "##drag-scroll-rebase"), 1);
-					window->StateStorage.SetInt(WindowStateId(window, "##drag-scroll-frame"), -2);
-				}
+				if (input) Scroll::ConsumePendingScroll(window);
 				if (window)
 				{
 					auto& storage = window->StateStorage;
@@ -652,86 +693,10 @@ namespace Inkeys::UI::Setting::Design
 		};
 	}
 
-	void AllowContentDrag()
-	{
-		// 仅登记内容型点击项；越过原生阈值才转抓，滑块/输入等保持原操作。
-		auto* window = ImGui::GetCurrentWindow();
-		if (GImGui->ActiveId == GImGui->LastItemData.ID)
-			window->StateStorage.SetInt(ImHashStr("##content-drag-button", 0, window->ID), static_cast<int>(GImGui->ActiveId));
-	}
-
-	void BeginDragScrolling(const NavigationState& state)
-	{
-		ImGuiContext& g = *GImGui;
-		auto* owner = g.ActiveIdWindow;
-		if (!g.IO.MouseDown[0] || !g.IO.MouseDownOwned[0]) return;
-		if (owner && g.ActiveId && g.ActiveId == static_cast<ImGuiID>(owner->StateStorage.GetInt(ImHashStr("##content-drag-button", 0, owner->ID)))
-			&& ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-		{
-			while (owner && !DragEligible(owner, state, false))
-			{
-				if (owner->Flags & ImGuiWindowFlags_Popup) { owner = nullptr; break; }
-				owner = owner->ParentWindow;
-			}
-			if (owner) CaptureDrag(owner);
-		}
-		if (!DragEligible(owner, state, false) || g.ActiveId != WindowStateId(owner, "##scrolldraggingoverlay")) return;
-		ImGui::KeepAliveID(g.ActiveId);
-		if (g.IO.MouseDelta.y == 0.0F) return;
-		const ImGuiID sampledId = WindowStateId(owner, "##drag-scroll-sampled-frame");
-		if (owner->StateStorage.GetInt(sampledId, -2) == g.FrameCount) return;
-		owner->StateStorage.SetInt(sampledId, g.FrameCount);
-		// 原生滚轮/键盘已有目标时先让它消费，本帧不覆盖它，下一帧从真实 Scroll 重基准。
-		const ImGuiID rebaseId = WindowStateId(owner, "##drag-scroll-rebase");
-		if (owner->ScrollTarget.y < FLT_MAX) { owner->StateStorage.SetInt(rebaseId, 1); return; }
-		const ImGuiID positionId = WindowStateId(owner, "##drag-scroll-position");
-		float position = owner->StateStorage.GetFloat(positionId, owner->Scroll.y);
-		if (owner->StateStorage.GetInt(rebaseId) || std::abs((std::min)(ImRound64(position), owner->ScrollMax.y) - owner->Scroll.y) > 0.01F) position = owner->Scroll.y;
-		owner->StateStorage.SetInt(rebaseId, 0);
-		position = std::clamp(position - g.IO.MouseDelta.y, 0.0F, owner->ScrollMax.y);
-		owner->StateStorage.SetFloat(positionId, position);
-		// 暂存单宿主意图；实际首次 Begin 前投递原生目标，不后移光标或顶点。
-		owner->StateStorage.SetInt(WindowStateId(owner, "##drag-scroll-frame"), g.FrameCount);
-	}
-
-	void ApplyDragScrolling(const NavigationState& state)
-	{
-		ImGuiContext& g = *GImGui;
-		auto* captured = g.ActiveIdWindow;
-		if (captured && g.ActiveId == WindowStateId(captured, "##scrolldraggingoverlay"))
-		{
-			if (!g.IO.MouseDown[0] || !DragEligible(captured, state, true)) ImGui::ClearActiveID();
-			else ImGui::KeepAliveID(g.ActiveId);
-			return;
-		}
-		if (!g.IO.MouseClicked[0] || !g.IO.MouseDownOwned[0] || !g.HoveredWindow) return;
-		// 弹层外的按下留给 ImGui 原生关闭流程，不能先取得滚动捕获而阻断 EndFrame 的焦点处理。
-		if (!ImGui::IsWindowContentHoverable(g.HoveredWindow, ImGuiHoveredFlags_None)) return;
-		// 真正业务控件的 ActiveId 保留；child/root 的 MoveId 属于可抓取内容空白。
-		if (g.ActiveId && g.ActiveId != g.HoveredWindow->MoveId
-			&& g.ActiveId != g.HoveredWindow->RootWindow->MoveId) return;
-		auto* owner = g.HoveredWindow;
-		while (owner && !DragEligible(owner, state, true))
-		{
-			// 无滚动范围的浮层不向其背景页面传播拖动。
-			if (owner->Flags & ImGuiWindowFlags_Popup) { owner = nullptr; break; }
-			owner = owner->ParentWindow;
-		}
-		if (owner) CaptureDrag(owner);
-	}
-
 	bool BeginScrollChild(const char* id, const ImVec2& size, ImGuiChildFlags childFlags, ImGuiWindowFlags flags, bool resetToTop, bool settleScrollbarLayout, bool stableBodyLayout, float visualAlpha, PageMotionState* motion)
 	{
 		auto* existing=ChildWindow(id);
-		if (resetToTop && existing)
-		{
-			// 必须在 Begin 消费旧惯性目标之前归零，第一帧布局直接使用顶部坐标。
-			existing->Scroll.y=0; existing->ScrollTarget.y=FLT_MAX;
-			existing->StateStorage.SetFloat(WindowStateId(existing, "##drag-scroll-position"),0);
-			existing->StateStorage.SetInt(WindowStateId(existing, "##drag-scroll-frame"),-2);
-			existing->StateStorage.SetInt(WindowStateId(existing, "##drag-scroll-sampled-frame"),-2);
-			existing->StateStorage.SetInt(WindowStateId(existing, "##drag-scroll-rebase"),1);
-		}
+		if (resetToTop && existing) Scroll::ResetWindow(existing);
 		if (resetToTop) ImGui::SetNextWindowScroll({0,0});
 		// 正文宽度是当前布局预算，不继承AutoResize子页上一帧的旧宽度。
 		const float bodyContentWidth = (std::max)(0.0F, ImTrunc(size.x) - ImGui::GetStyle().WindowPadding.x * 2.0F);
@@ -740,7 +705,7 @@ namespace Inkeys::UI::Setting::Design
 		{
 			auto& state = *motion;
 			const bool userScroll = MotionInput(state.bounds, true) || ImGui::IsAnyMouseDown()
-				|| ImGui::GetIO().MouseWheel != 0 || ImGui::GetIO().MouseWheelH != 0;
+				|| ImGui::GetIO().MouseWheel != 0 || ImGui::GetIO().MouseWheelH != 0 || Scroll::Animating();
 			if (userScroll || resetToTop) state.pinnedBottom = false;
 			const bool resized = state.owner == existing->ID && (state.viewport.x != ImTrunc(size.x) || state.viewport.y != ImTrunc(size.y));
 			if (resized)
@@ -816,6 +781,24 @@ namespace Inkeys::UI::Setting::Design
 		Text(title, ImFluentTextStyle_Title);
 		if (description && *description)
 			Text(description, ImFluentTextStyle_Body, TextSecondary);
+	}
+
+	bool PageHeaderWithLink(const char* title, const char* description, const char* linkLabel)
+	{
+		PageBlockScope motion("##page-header");
+		Text(title, ImFluentTextStyle_Title);
+		if (description && *description)
+		{
+			// 说明按自然宽度占位，链接用正文字号接在同一行，与主页“QQ + 号码”同一排布。
+			const float width = TextWidth(description);
+			TextAt(description, ImGui::GetCursorScreenPos(), width, ImFluentTextStyle_Body, TextSecondary);
+			ImGui::Dummy({ width, Pixels(BodyText.lineHeight) });
+			ImGui::SameLine(0.0F, Pixels(8.0F));
+		}
+		ImFluent::PushFont(ImFluentTextStyle_Body, BodyText.size);
+		const bool pressed = ImFluent::HyperlinkButton((std::string(linkLabel) + "###page-header-link").c_str());
+		ImFluent::PopFont();
+		return pressed;
 	}
 
 	void SectionHeader(const char* title)
@@ -960,7 +943,7 @@ namespace Inkeys::UI::Setting::Design
 		state.bounds = { bounds.Min.x, bounds.Min.y, bounds.Max.x, bounds.Max.y };
 		if (!state.navigationFrame && !state.exiting && MotionInput(state.bounds, true)) state.elapsed = PageMotionTiming::Total;
 		pageMotionUserScroll = ImGui::GetIO().MouseWheel != 0.0F || ImGui::IsAnyMouseDown()
-			|| MotionInput(state.bounds, false);
+			|| MotionInput(state.bounds, false) || Scroll::Animating();
 		const bool atBottom = pageMotionOwner->ScrollMax.y > 0.0F
 			&& std::abs(pageMotionOwner->Scroll.y - pageMotionOwner->ScrollMax.y) <= Pixels(1.0F);
 		if (pageMotionUserScroll) state.pinnedBottom = false;
@@ -1148,13 +1131,74 @@ namespace Inkeys::UI::Setting::Design
 		}
 	}
 
+	namespace
+	{
+		// SetNextRowTitleChip 登记、下一次 SettingRow 取走的标题胶囊。
+		struct PendingTitleChip
+		{
+			std::string text;
+			ChipTone tone = ChipTone::Neutral;
+		} pendingTitleChip;
+	}
+
+	void SetNextRowTitleChip(const char* text, ChipTone tone)
+	{
+		pendingTitleChip.text = text ? text : "";
+		pendingTitleChip.tone = tone;
+	}
+
+	namespace
+	{
+		thread_local RowLocator* activeLocator = nullptr;
+	}
+
+	void SetRowLocator(RowLocator* locator)
+	{
+		activeLocator = locator;
+	}
+
+	void LocateRow(const char* id, const ImVec2& topLeft, const ImVec2& bottomRight)
+	{
+		auto* locator = activeLocator;
+		if (!locator || locator->found || !id) return;
+		const bool grouped = !locator->group.empty();
+		const char* expected = grouped ? locator->group[locator->matched] : locator->id;
+		if (!expected || std::strcmp(expected, id) != 0) return;
+
+		// 每行在自己的入场动效范围内绘制，搜索与关联入口共用高亮时钟。
+		const float alpha = rowAnimationsEnabled && !locator->reveal && locator->highlightUntil > 0.0
+			? MotionEase(static_cast<float>(locator->highlightUntil - ImGui::GetTime()) / 0.2F) : 1.0F;
+		ImGui::GetWindowDrawList()->AddRect(topLeft, bottomRight, ImGui::GetColorU32(GetPalette().accent, alpha),
+			Pixels(4.0F), 0, Pixels(2.0F));
+
+		if (locator->matched++ == 0) locator->top = topLeft.y;
+		locator->bottom = bottomRight.y;
+		if (grouped && locator->matched < locator->group.size()) return;
+		locator->found = true;
+		auto* owner = locator->scroll;
+		if (!locator->reveal || !owner) return;
+		// 自适应子窗口只排版。最后一行提交后一次定位，避免贴底补偿在下一帧覆盖目标。
+		if (owner == pageMotionOwner && activePageMotion) activePageMotion->pinnedBottom = false;
+		const bool alignTop = grouped && locator->bottom - locator->top > owner->InnerRect.GetHeight();
+		const float anchor = alignTop ? locator->top : (locator->top + locator->bottom) * 0.5F;
+		ImGui::SetScrollFromPosY(owner, anchor - owner->Pos.y, alignTop ? 0.0F : 0.5F);
+	}
+
 	void SettingRow(const char* id, const char* title, const char* description,
 		const char* glyph, float actionWidthDip, float actionHeightDip,
-		const std::function<void(const LayoutRect&)>& action, ImU32 fill, ImU32 border, ImTextureID iconTexture, ImU32 iconTint, bool keepDescriptionInline, const char* note, bool showNoteIcon, const InlineRowContent* inlineContent)
+		const std::function<void(const LayoutRect&)>& action, ImU32 fill, ImU32 border, ImTextureID iconTexture, ImU32 iconTint, bool keepDescriptionInline, const char* note, bool showNoteIcon, const InlineRowContent* inlineContent,
+		bool keepNoteAsInfo)
 	{
 		PageBlockScope motion(id);
+		// 并联卡片内的位置：非末行不留行间距，下一行紧贴其下边开始。
+		const bool grouped = rowGroup.count > 0;
+		const bool groupFirst = !grouped || rowGroup.index == 0;
+		const bool groupLast = !grouped || rowGroup.index + 1 >= rowGroup.count;
+		if (grouped) ++rowGroup.index;
+		const PendingTitleChip titleChip = std::exchange(pendingTitleChip, PendingTitleChip{});
 		// 只有普通说明之外的补充才画 i；单独一段前提仍按原说明排版和着色。
-		if ((!description || !*description) && note && *note)
+		// 调用方显式要求时（如仅需“重启生效”提示的底层选项），无说明也保留 i 提示样式。
+		if (!keepNoteAsInfo && (!description || !*description) && note && *note)
 		{
 			description = note;
 			note = nullptr;
@@ -1220,12 +1264,31 @@ namespace Inkeys::UI::Setting::Design
 		const float headerHeight = inlineContent && inlineContent->visibilityId
 			? std::round(origin.y + Pixels(row.height)) - origin.y : Pixels(row.height);
 		const float fullHeight = headerHeight + occupiedInlineHeight;
-		ImGui::Dummy({ width, inlineContent ? fullHeight + Pixels(RowGap) : Pixels(row.height + RowGap) });
+		// 组内行下边取整到物理像素，相邻两行共用同一条分割线位置；占位也登记到这条整数下边，
+		// 避免下边进位后结束游标越过 ItemSize 登记的边界（子窗口末项 EndChild 断言）。
+		const float rowBottom = grouped ? std::round(origin.y + fullHeight) : origin.y + fullHeight;
+		const float groupedHeight = rowBottom - origin.y;
+		ImGui::Dummy({ width, grouped ? groupedHeight + (groupLast ? Pixels(RowGap) : 0.0F)
+			: inlineContent ? fullHeight + Pixels(RowGap) : Pixels(row.height + RowGap) });
 		ImDrawList* draw = ImGui::GetWindowDrawList();
-		const ImVec2 bottom(origin.x + width, origin.y + fullHeight);
-		DrawCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F));
-		TextAt(title, { origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) },
-			Pixels(row.title.Width()));
+		const ImVec2 bottom(origin.x + width, rowBottom);
+		if (grouped) DrawGroupedCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F), groupFirst, groupLast);
+		else DrawCardSurface(draw, origin, bottom, fill, border, Pixels(4.0F));
+		LocateRow(id, origin, bottom);
+		if (titleChip.text.empty())
+			TextAt(title, { origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) },
+				Pixels(row.title.Width()));
+		else
+		{
+			// 标题按单行处理：胶囊接在标题文字之后，标题过长时给胶囊让出位置。
+			const float gap = Pixels(8.0F), chipWidth = StatusChipWidth(titleChip.text.c_str());
+			const float titleWidth = (std::max)(1.0F, (std::min)(TextWidth(title), Pixels(row.title.Width()) - chipWidth - gap));
+			const ImVec2 titlePosition{ origin.x + Pixels(row.title.left), origin.y + Pixels(row.title.top) };
+			TextAt(title, titlePosition, titleWidth);
+			const float chipHeight = Pixels(20.0F);
+			DrawStatusChip(draw, titleChip.text.c_str(), { titlePosition.x + titleWidth + gap,
+				titlePosition.y + (Pixels(BodyText.lineHeight) - chipHeight) * 0.5F }, chipHeight, titleChip.tone);
+		}
 		TextAt(description, { origin.x + Pixels(row.description.left), origin.y + Pixels(row.description.top) },
 			Pixels(row.description.Width()), ImFluentTextStyle_Caption, TextSecondary);
 		InfoTextAt(note, { origin.x + Pixels(row.note.left), origin.y + Pixels(row.note.top) },
@@ -1271,11 +1334,11 @@ namespace Inkeys::UI::Setting::Design
 			}
 			else renderInline();
 		}
-		// 视口上方的条件高度变化会同步重基准布局，结束游标不能覆盖这次补偿。
-		const float conditionalOffset = inlineContent && inlineContent->visibilityId
+		// 视口上方的条件高度变化会同步重基准布局，结束游标不能覆盖这次补偿（内联区内部的条件块同理）。
+		const float conditionalOffset = inlineContent
 			? ImGui::GetCurrentWindow()->DC.CursorStartPos.y - initialCursorStartY : 0.0F;
 		// ItemSize 会截到物理像素；结束游标使用同一取整，避免分数 DPI 多出半像素。
-		ImGui::SetCursorScreenPos({ origin.x, std::floor(bottom.y + Pixels(RowGap)) + conditionalOffset });
+		ImGui::SetCursorScreenPos({ origin.x, (groupLast ? std::floor(bottom.y + Pixels(RowGap)) : bottom.y) + conditionalOffset });
 	}
 
 	bool ToggleAction(const LayoutRect& bounds, bool& value)
@@ -1315,7 +1378,7 @@ namespace Inkeys::UI::Setting::Design
 		const bool changed = Slider("##slider", &value, minimum, maximum, format ? format : "%.2f");
 		active = ImGui::IsItemActive();
 		ImGui::SetCursorScreenPos({ bounds.right - resetSize, bounds.top });
-		reset = IconButton("##reset", "\xee\x9c\xac", { resetSize, resetSize });
+		reset = IconButton("##reset", "\uf13d", { resetSize, resetSize });
 		if (resetTooltip && ImGui::IsItemHovered()) ImFluent::SetItemTooltip("%s", resetTooltip);
 		return changed;
 	}
@@ -1745,7 +1808,7 @@ namespace Inkeys::UI::Setting::Design
 
 	}
 
-	bool ComboBox( const char * label, int * current_item, const char * const items[], int items_count, ImGuiComboFlags flags, BelowComboMotion* motion, std::uint64_t revision )
+	bool ComboBox( const char * label, int * current_item, const char * const items[], int items_count, ImGuiComboFlags flags, BelowComboMotion* motion, std::uint64_t revision, int disabledItem )
 	{
 	    ControlFontScope font;
 	    using namespace ImFluent;
@@ -1946,11 +2009,14 @@ namespace Inkeys::UI::Setting::Design
 	        scrollbar.Finish(popup_host);
 	        if (motion && !decoration) motion->selected = current_item ? *current_item : -1;
 	        if (decoration) ImGui::BringWindowToDisplayFront(popup_host);
+	        // Home/End 手动设置焦点，也要跳过置灰项。
+	        const int firstEnabled = disabledItem == 0 ? 1 : 0;
+	        const int lastEnabled = disabledItem == items_count - 1 ? items_count - 2 : items_count - 1;
 	        int focus_only = -1;
-	        if ( !decoration && gctx.NavWindow == popup_host && gctx.NavId != 0 )
+	        if ( !decoration && gctx.NavWindow == popup_host && gctx.NavId != 0 && firstEnabled <= lastEnabled )
 	        {
-	            if ( IsChordPressedOwned( actions.FirstItem, popup_id, false ) ) focus_only = 0;
-	            if ( IsChordPressedOwned( actions.LastItem, popup_id, false ) ) focus_only = items_count - 1;
+	            if ( IsChordPressedOwned( actions.FirstItem, popup_id, false ) ) focus_only = firstEnabled;
+	            if ( IsChordPressedOwned( actions.LastItem, popup_id, false ) ) focus_only = lastEnabled;
 	        }
 	        const float row_advance = h + ImGui::GetStyle().ItemSpacing.y;
 	        ImGuiListClipper clipper;
@@ -1966,7 +2032,10 @@ namespace Inkeys::UI::Setting::Design
 	                    continue;
 	                ImGui::PushID( i );
 	                const bool sel = decoration ? motion->selected == i : (current_item && *current_item == i);
-	                if ( ImFluent::Selectable( items[ i ], sel, NULL, h ) && !decoration )
+	                if ( i == disabledItem ) ImGui::BeginDisabled();
+	                const bool pressed = ImFluent::Selectable( items[ i ], sel, NULL, h );
+	                if ( i == disabledItem ) ImGui::EndDisabled();
+	                if ( pressed && !decoration && i != disabledItem )
 	                {
 	                    if ( current_item )
 	                        *current_item = i;
@@ -1975,9 +2044,9 @@ namespace Inkeys::UI::Setting::Design
 	                    ImGui::CloseCurrentPopup();
 	                }
 	                const auto item_id = gctx.LastItemData.ID;
-	                if ( sel && !decoration ) ImGui::SetItemDefaultFocus();
-	                if ( i == 0 ) ConsumeNavArrow( item_id, ImGuiDir_Up );
-	                if ( i == items_count - 1 ) ConsumeNavArrow( item_id, ImGuiDir_Down );
+	                if ( sel && !decoration && i != disabledItem ) ImGui::SetItemDefaultFocus();
+	                if ( i == firstEnabled ) ConsumeNavArrow( item_id, ImGuiDir_Up );
+	                if ( i == lastEnabled ) ConsumeNavArrow( item_id, ImGuiDir_Down );
 	                if ( i == focus_only )
 	                {
 	                    ImGui::SetFocusID( item_id, popup_host );
@@ -2005,11 +2074,11 @@ namespace Inkeys::UI::Setting::Design
 	    return changed;
 	}
 
-	bool ComboBox(const char* label, int* value, const std::vector<std::string>& items, BelowComboMotion* motion, std::uint64_t revision)
+	bool ComboBox(const char* label, int* value, const std::vector<std::string>& items, BelowComboMotion* motion, std::uint64_t revision, int disabledItem)
 	{
 		std::vector<const char*> views;
 		for (const auto& item : items) views.push_back(item.c_str());
-		return ComboBox(label, value, views.data(), static_cast<int>(views.size()), 0, motion, revision);
+		return ComboBox(label, value, views.data(), static_cast<int>(views.size()), 0, motion, revision, disabledItem);
 	}
 
 	bool Slider(const char* label, float* value, float minimum, float maximum,
@@ -2053,7 +2122,8 @@ namespace Inkeys::UI::Setting::Design
 		const ImU32 fill = ImFluent::GetColorU32(style == ImFluentCardStyle_Outlined
 			? ImFluentCol_CardBgSecondary : ImFluentCol_CardBgDefault);
 		const ImU32 border = ImFluent::GetColorU32(ImFluentCol_CardStrokeDefault);
-		const float rounding = Pixels(cardStyle.OverlayCornerRadius);
+		// 内容卡与设置行、EDID 卡同用 4 DIP 圆角；8 DIP 的 Overlay 圆角只留给弹层。
+		const float rounding = Pixels(cardStyle.ControlCornerRadius);
 		// 保留上游 child 的布局/样式栈，只有表面绘制改为与 SettingRow 共用。
 		ImGui::PushStyleColor(ImGuiCol_ChildBg, fill);
 		ImGui::PushStyleColor(ImGuiCol_Border, border);
@@ -2064,7 +2134,11 @@ namespace Inkeys::UI::Setting::Design
 			| ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
 		auto* window = ImGui::GetCurrentWindow();
 		const ImRect rect = window->Rect();
-		window->DrawList->PushClipRect(rect.Min, rect.Max, false);
+		// 底板需画满卡片外缘（子窗口自身 ClipRect 已内缩），但必须与父窗口的裁剪区求交（与 ImGui 子窗口 host_rect 一致），
+		// 否则滚动到标题栏下方时底板会越过页面裁剪画到标题栏上，而文字仍被裁掉。
+		ImRect surfaceClip = rect;
+		if (window->ParentWindow) surfaceClip.ClipWithFull(window->ParentWindow->ClipRect);
+		window->DrawList->PushClipRect(surfaceClip.Min, surfaceClip.Max, false);
 		DrawCardSurface(window->DrawList, rect.Min, rect.Max, fill, border, rounding);
 		window->DrawList->PopClipRect();
 		scrollbar.Finish(window);
@@ -2075,6 +2149,29 @@ namespace Inkeys::UI::Setting::Design
 	{
 		ImFluent::EndCard();
 		cardMotionScopes.pop_back();
+	}
+
+	void BeginRowGroup(const char* id, int count)
+	{
+		IM_ASSERT(rowGroup.count == 0 && count > 0);
+		// 整组一个入场块：组内各行的块作用域因嵌套而不生效，两行一起位移和渐显，不会在入场时拆开。
+		rowGroupMotionScopes.emplace_back(id);
+		rowGroup = { (std::max)(1, count), 0 };
+	}
+
+	void EndRowGroup()
+	{
+		IM_ASSERT(rowGroup.count > 0 && rowGroup.index == rowGroup.count);
+		rowGroup = {};
+		rowGroupMotionScopes.pop_back();
+	}
+
+	void TextCard(const char* id, const char* text)
+	{
+		if (!text || !*text) return;
+		if (BeginCard(id, { ImGui::GetContentRegionAvail().x, 0.0F }, ImFluentCardStyle_Filled))
+			Text(text, ImFluentTextStyle_Body);
+		EndCard();
 	}
 
 	void CheckboxGroup(const char* id, const char* title, const char* glyph,
@@ -2162,7 +2259,7 @@ namespace Inkeys::UI::Setting::Design
 	}
 
 	bool ToggleRow(const char* id, const char* title, const char* description,
-		const char* glyph, bool& value, const char* note, const InlineRowContent* inlineContent)
+		const char* glyph, bool& value, const char* note, const InlineRowContent* inlineContent, bool keepNoteAsInfo)
 	{
 		const float labelWidth = (std::max)(TextWidth(stateOn.c_str()), TextWidth(stateOff.c_str()));
 		bool changed = false;
@@ -2171,7 +2268,7 @@ namespace Inkeys::UI::Setting::Design
 			{
 				changed = ToggleAction(bounds, value);
 				TextAt(value ? stateOn.c_str() : stateOff.c_str(), { bounds.left, bounds.top }, labelWidth);
-			}, Card, Stroke, 0, IM_COL32_WHITE, false, note, true, inlineContent);
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note, true, inlineContent, keepNoteAsInfo);
 		return changed;
 	}
 
@@ -2197,6 +2294,22 @@ namespace Inkeys::UI::Setting::Design
 			ImGui::SetNextItemWidth(width);
 			if (ComboBox("##select", &value, items)) changed = true;
 			ImGui::PopID();
+		};
+		return content;
+	}
+
+	InlineRowContent InlineCombos(InlineRowContent upper, InlineRowContent lower)
+	{
+		InlineRowContent content;
+		content.height = [upper, lower](float width)
+		{
+			return upper.height(width) + Pixels(ControlSpacing) + lower.height(width);
+		};
+		content.render = [upper, lower](const LayoutRect& bounds)
+		{
+			const float upperBottom = bounds.top + upper.height(bounds.Width());
+			upper.render({ bounds.left, bounds.top, bounds.right, upperBottom });
+			lower.render({ bounds.left, upperBottom + Pixels(ControlSpacing), bounds.right, bounds.bottom });
 		};
 		return content;
 	}
@@ -2241,6 +2354,102 @@ namespace Inkeys::UI::Setting::Design
 			}
 			ImFluent::EndDisabled();
 			ImGui::PopID();
+		};
+		return content;
+	}
+
+	InlineRowContent InlineStack(InlineRowContent upper, InlineRowContent lower,
+		const char* visibilityId, bool visible)
+	{
+		InlineRowContent content;
+		content.visibilityId = visibilityId; content.visible = visible;
+		// 分割线上下各留一个控件间距；下半块可单独收起时，“分割线 + 下半块”按同一条件进度计高。
+		content.height = [upper, lower](float width)
+		{
+			const float lowerHeight = Pixels(ControlSpacing) * 2.0F + 1.0F + lower.height(width);
+			if (!lower.visibilityId) return upper.height(width) + lowerHeight;
+			// 与渲染时 ConditionalBlock 使用同一 ID 栈与路由键，测高和裁剪取同一进度。
+			const ImGuiID local = ImGui::GetID(lower.visibilityId);
+			const ImGuiID key = activePageMotion ? ImHashData(&activePageMotion->route, sizeof(activePageMotion->route), local) : 0;
+			const auto* condition = PrepareConditionalMotion(key, lower.visible);
+			return upper.height(width) + (condition ? std::round(lowerHeight * condition->reveal.value)
+				: lower.visible ? lowerHeight : 0.0F);
+		};
+		content.render = [upper, lower, visible](const LayoutRect& bounds)
+		{
+			const float upperHeight = upper.height(bounds.Width());
+			const float lowerTop = bounds.top + upperHeight;
+			const auto renderLower = [&]
+			{
+				const float line = lowerTop + Pixels(ControlSpacing);
+				const float lowerHeight = lower.height(bounds.Width());
+				ImGui::GetWindowDrawList()->AddLine({ bounds.left, line }, { bounds.right, line }, GetPalette().stroke, 1);
+				lower.render({ bounds.left, line + 1.0F + Pixels(ControlSpacing), bounds.right, line + 1.0F + Pixels(ControlSpacing) + lowerHeight });
+				return line + 1.0F + Pixels(ControlSpacing) + lowerHeight;
+			};
+			ImFluent::BeginDisabled(!visible); // 收起动画期间保留显示但不可交互。
+			upper.render({ bounds.left, bounds.top, bounds.right, lowerTop });
+			if (!lower.visibilityId) renderLower();
+			else
+			{
+				// 条件块按游标测量完整高度，再裁剪到当前进度；收起期间禁交互、不产生事件。
+				ImGui::SetCursorScreenPos({ bounds.left, lowerTop });
+				if (ConditionalBlock block{ lower.visibilityId, lower.visible }; block)
+					ImGui::SetCursorScreenPos({ bounds.left, renderLower() });
+			}
+			ImFluent::EndDisabled();
+		};
+		return content;
+	}
+
+	InlineRowContent InlineToggle(const char* id, const char* title, const char* description, const char* note,
+		bool& value, bool& changed, const char* visibilityId, bool visible)
+	{
+		InlineRowContent content;
+		content.visibilityId = visibilityId; content.visible = visible;
+		// 右侧开关与状态文字宽度同 ToggleRow；文字列与操作区之间留 16 DIP，说明与 i 提示之间留 4 DIP（同 SettingRow）。
+		const auto actionWidth = [] { return (std::max)(TextWidth(stateOn.c_str()), TextWidth(stateOff.c_str())) + Pixels(52.0F); };
+		const auto textWidth = [actionWidth](float width) { return (std::max)(1.0F, width - actionWidth() - Pixels(16.0F)); };
+		const auto noteGap = [description, note] { return description && *description && note && *note ? Pixels(4.0F) : 0.0F; };
+		content.height = [title, description, note, textWidth, noteGap](float width)
+		{
+			const float text = textWidth(width);
+			const float height = TextHeight(title, text) + TextHeight(description, text, ImFluentTextStyle_Caption)
+				+ noteGap() + InfoTextHeight(note, text, ImFluentTextStyle_Caption);
+			return (std::max)(height, Pixels(20.0F));
+		};
+		content.render = [id, title, description, note, &value, &changed, visible, actionWidth, textWidth, noteGap](const LayoutRect& bounds)
+		{
+			const float text = textWidth(bounds.Width());
+			ImGui::PushID(id);
+			// 与 SettingRow 同一提交标记，内联项也可按稳定 ID 判断本帧是否真实提交。
+			ImGui::GetStateStorage()->SetInt(ImGui::GetID("##description-frame"), ImGui::GetFrameCount());
+			float y = bounds.top;
+			TextAt(title, { bounds.left, y }, text);
+			y += TextHeight(title, text);
+			TextAt(description, { bounds.left, y }, text, ImFluentTextStyle_Caption, TextSecondary);
+			y += TextHeight(description, text, ImFluentTextStyle_Caption) + noteGap();
+			InfoTextAt(note, { bounds.left, y }, text, ImFluentTextStyle_Caption);
+			// 开关在内联区高度内垂直居中，状态文字在开关左侧，与 ToggleRow 一致。
+			const float width = actionWidth(), center = bounds.top + bounds.Height() * 0.5F;
+			const LayoutRect action{ bounds.right - width, center - Pixels(10.0F), bounds.right, center + Pixels(10.0F) };
+			const float labelWidth = width - Pixels(52.0F);
+			ImFluent::BeginDisabled(!visible); // 收起动画期间保留显示但不可交互。
+			if (ToggleAction(action, value)) changed = true;
+			ImFluent::EndDisabled();
+			TextAt(value ? stateOn.c_str() : stateOff.c_str(), { action.left, action.top }, labelWidth);
+			ImGui::PopID();
+		};
+		return content;
+	}
+
+	InlineRowContent InlineInfo(const char* text)
+	{
+		InlineRowContent content;
+		content.height = [text](float width) { return InfoTextHeight(text, width, ImFluentTextStyle_Caption); };
+		content.render = [text](const LayoutRect& bounds)
+		{
+			InfoTextAt(text, { bounds.left, bounds.top }, bounds.Width(), ImFluentTextStyle_Caption);
 		};
 		return content;
 	}
@@ -2312,12 +2521,12 @@ namespace Inkeys::UI::Setting::Design
 						if (group.changed) *group.changed = true;
 					}
 					const bool selected = group.selectedIndex && *group.selectedIndex == static_cast<int>(index);
-					draw->AddRectFilled(origin, end, ImGui::IsItemHovered() ? palette.rowHover : palette.cardSecondary, Pixels(8));
-					draw->AddRect(origin, end, palette.stroke, Pixels(8));
+					draw->AddRectFilled(origin, end, ImGui::IsItemHovered() ? palette.rowHover : palette.cardSecondary, Pixels(4));
+					draw->AddRect(origin, end, palette.stroke, Pixels(4));
 					if (selected) draw->AddRect({ origin.x - Pixels(3), origin.y - Pixels(3) },
-						{ end.x + Pixels(3), end.y + Pixels(3) }, palette.accent, Pixels(10), 0, Pixels(2));
+						{ end.x + Pixels(3), end.y + Pixels(3) }, palette.accent, Pixels(7), 0, Pixels(2));
 					if (ImGui::IsItemFocused()) draw->AddRect({ origin.x + Pixels(2), origin.y + Pixels(2) },
-						{ end.x - Pixels(2), end.y - Pixels(2) }, palette.textPrimary, Pixels(6));
+						{ end.x - Pixels(2), end.y - Pixels(2) }, palette.textPrimary, Pixels(2));
 					if (item.preview) item.preview({ origin.x, origin.y, end.x, end.y });
 					const float labelWidth = (std::min)(Pixels(72), TextWidth(item.label.c_str(), ImFluentTextStyle_Caption));
 					TextAt(item.label.c_str(), { origin.x + (Pixels(72) - labelWidth) * 0.5F, end.y + Pixels(6) },
@@ -2332,14 +2541,16 @@ namespace Inkeys::UI::Setting::Design
 	}
 
 	bool ComboRow(const char* id, const char* title, const char* description,
-		const char* glyph, int& value, const std::vector<std::string>& items, const char* note, bool showNoteIcon)
+		const char* glyph, int& value, const std::vector<std::string>& items, const char* note, bool showNoteIcon,
+		bool keepNoteAsInfo, int disabledItem, const InlineRowContent* inlineContent)
 	{
 		float width = 160.0F;
 		for (const auto& item : items)
 			width = (std::max)(width, ControlTextWidth(item.c_str()) / Pixels(1.0F) + 48.0F);
 		bool changed = false;
 		SettingRow(id, title, description, glyph, (std::min)(320.0F, width), ControlHeight,
-			[&](const LayoutRect&) { changed = ComboBox("##select", &value, items); }, Card, Stroke, 0, IM_COL32_WHITE, false, note, showNoteIcon);
+			[&](const LayoutRect&) { changed = ComboBox("##select", &value, items, nullptr, 0, disabledItem); }, Card, Stroke, 0, IM_COL32_WHITE, false, note, showNoteIcon,
+			inlineContent, keepNoteAsInfo);
 		return changed;
 	}
 
@@ -2401,6 +2612,104 @@ namespace Inkeys::UI::Setting::Design
 		return changed;
 	}
 
+	bool TextInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, std::string& value, int maxLength, const char* hint, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 240.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 编辑中的文本由输入框自己持有；提交之前 value 保持上一次保存的内容。
+				std::string text = value;
+				bool entered = false;
+				{
+					ControlFontScope font;
+					entered = ImFluent::TextBox("##value", text, hint, ImGuiInputTextFlags_EnterReturnsTrue,
+						ImFluentTextBoxFlags_None, (std::max)(0, maxLength));
+				}
+				if ((entered || ImGui::IsItemDeactivatedAfterEdit()) && text != value)
+				{
+					value = std::move(text);
+					changed = true;
+				}
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
+	bool IntegerInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, long long& value, long long minimum, long long maximum, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 180.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 编辑中的文本由输入框自己持有；提交之前 value 保持上一次保存的值。
+				std::string text = std::to_string(value);
+				const bool entered = TextBox("##value", text, nullptr,
+					ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue);
+				if (!entered && !ImGui::IsItemDeactivatedAfterEdit()) return;
+				// 只接受整串都是整数的输入（允许首尾空白与前导正号）；其余一律放弃，输入框回到原值。
+				const char* begin = text.data();
+				const char* end = begin + text.size();
+				while (begin < end && (*begin == ' ' || *begin == '\t')) ++begin;
+				while (end > begin && (end[-1] == ' ' || end[-1] == '\t')) --end;
+				if (begin < end && *begin == '+') ++begin; // from_chars 不接受正号
+				long long parsed = 0;
+				const auto result = std::from_chars(begin, end, parsed);
+				if (begin == end || result.ptr != end || result.ec == std::errc::invalid_argument) return;
+				// 超出 64 位范围时按方向收到对应的一端。
+				const long long next = result.ec == std::errc::result_out_of_range
+					? (*begin == '-' ? minimum : maximum) : std::clamp(parsed, minimum, maximum);
+				if (next != value)
+				{
+					value = next;
+					changed = true;
+				}
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
+	namespace
+	{
+		// 数字输入行编辑中的草稿。同一时刻只有一个输入框处于编辑状态，所以一份就够；
+		// 记下帧号，行不再绘制（切页、窗口隐藏）之后留下的草稿不会在很久以后被当成新的输入。
+		struct NumberRowDraft
+		{
+			ImGuiID id = 0;
+			double value = 0.0;
+			int frame = -2;
+		} numberRowDraft;
+	}
+
+	bool NumberInputRow(const char* id, const char* title, const char* description,
+		const char* glyph, double& value, double minimum, double maximum, double step, const char* format, const char* note)
+	{
+		bool changed = false;
+		SettingRow(id, title, description, glyph, 180.0F, ControlHeight, [&](const LayoutRect&)
+			{
+				// 与 NumberBox 内部的输入框是同一个 ID（此处已在行的 ID 作用域之内）。
+				const ImGuiID inputId = ImGui::GetID("##value");
+				const int frame = ImGui::GetFrameCount();
+				const bool resumed = numberRowDraft.id == inputId && numberRowDraft.frame >= frame - 1;
+				double draft = resumed ? numberRowDraft.value : value;
+				(void)NumberBox("##value", &draft, step, step * 10.0, format);
+				if (ImGui::GetActiveID() == inputId)
+				{
+					// 仍在编辑：只记草稿不提交，免得每敲一个键都产生一次改动。
+					numberRowDraft = { inputId, draft, frame };
+					return;
+				}
+				if (numberRowDraft.id == inputId) numberRowDraft = {};
+				// 回车、失去焦点或点了加减按钮：收进范围后提交。输入不是有限的数时保持原值。
+				if (!std::isfinite(draft)) return;
+				draft = std::clamp(draft, minimum, maximum);
+				if (draft != value)
+				{
+					value = draft;
+					changed = true;
+				}
+			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+		return changed;
+	}
+
 	bool ButtonRow(const char* id, const char* title, const char* description,
 		const char* glyph, const char* label, bool accent, const char* note)
 	{
@@ -2416,7 +2725,7 @@ namespace Inkeys::UI::Setting::Design
 	}
 
 	int ButtonGroupRow(const char* id, const char* title, const char* description,
-		const char* glyph, std::initializer_list<ButtonSpec> buttons, const char* note)
+		const char* glyph, std::initializer_list<ButtonSpec> buttons, const char* note, ImU32 fill, ImU32 border)
 	{
 		std::vector<float> widths;
 		for (const auto& button : buttons) widths.push_back(ButtonWidth(button.label.c_str()));
@@ -2442,7 +2751,7 @@ namespace Inkeys::UI::Setting::Design
 					if (pressed) clicked = static_cast<int>(index);
 					++index;
 				}
-			}, Card, Stroke, 0, IM_COL32_WHITE, false, note);
+			}, fill, border, 0, IM_COL32_WHITE, false, note);
 		return clicked;
 	}
 
@@ -2453,7 +2762,7 @@ namespace Inkeys::UI::Setting::Design
 		const float width = ImGui::GetContentRegionAvail().x;
 		SettingRow(id, title, description, glyph, 24.0F, 24.0F, [&](const LayoutRect& bounds)
 			{
-				ImFluent::DrawIcon("\ue76c", { bounds.left, bounds.top }, { bounds.right, bounds.bottom }, 12.0F, TextSecondary);
+				ImFluent::DrawIcon("\uf2b0", { bounds.left, bounds.top }, { bounds.right, bounds.bottom }, 12.0F, TextSecondary);
 			}, Card, Stroke, iconTexture, iconTint, false, note);
 		const ImVec2 next = ImGui::GetCursorScreenPos();
 		ImGui::SetCursorScreenPos(origin);
@@ -2472,13 +2781,168 @@ namespace Inkeys::UI::Setting::Design
 		return clicked;
 	}
 
+	bool TabStrip(const char* id, const std::vector<std::string>& labels, int& selected)
+	{
+		PageBlockScope motion(id);
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const float available = (std::max)(1.0F, ImGui::GetContentRegionAvail().x);
+		const float height = Pixels(36.0F), padding = Pixels(12.0F), gap = Pixels(4.0F);
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		bool changed = false;
+		float x = 0.0F, y = 0.0F;
+		ImGui::PushID(id);
+		for (int index = 0; index < static_cast<int>(labels.size()); ++index)
+		{
+			const float textWidth = TextWidth(labels[index].c_str());
+			const float width = textWidth + padding * 2.0F;
+			// 标签按顺序排布，放不下时整项换行，不截断文字。
+			if (x > 0.0F && x + width > available) { x = 0.0F; y += height + gap; }
+			const ImVec2 position{ origin.x + x, origin.y + y };
+			const bool active = index == selected;
+			ImGui::SetCursorScreenPos(position);
+			ImGui::PushID(index);
+			// 与标题栏导航按钮同一套无边框 Fluent Button，只换正文字号与选中下划线。
+			ImFluent::PushFont(ImFluentTextStyle_Body, BodyText.size);
+			ImFluent::PushStyleColor(ImFluentCol_ControlFillDefault, IM_COL32(0, 0, 0, 0));
+			ImFluent::PushStyleColor(ImFluentCol_ControlFillSecondary, GetPalette().subtleHover);
+			ImFluent::PushStyleColor(ImFluentCol_ControlFillTertiary, GetPalette().subtlePressed);
+			ImFluent::PushStyleColor(ImFluentCol_ControlStrokeDefault, IM_COL32(0, 0, 0, 0));
+			ImFluent::PushStyleColor(ImFluentCol_ElevationControlTop, IM_COL32(0, 0, 0, 0));
+			ImFluent::PushStyleColor(ImFluentCol_ElevationControlBottom, IM_COL32(0, 0, 0, 0));
+			ImFluent::PushStyleColor(ImFluentCol_TextPrimary, active ? TextPrimary : TextSecondary);
+			const std::string stableLabel = labels[index] + "###tab";
+			if (ImFluent::Button(stableLabel.c_str(), { width, height }) && !active)
+			{
+				selected = index;
+				changed = true;
+			}
+			ImFluent::PopStyleColor(7);
+			ImFluent::PopFont();
+			ImGui::PopID();
+			if (active)
+			{
+				const float lineWidth = (std::max)(Pixels(16.0F), textWidth * 0.6F);
+				const float left = position.x + (width - lineWidth) * 0.5F;
+				draw->AddRectFilled({ left, position.y + height - Pixels(3.0F) }, { left + lineWidth, position.y + height },
+					Accent, Pixels(1.5F));
+			}
+			x += width + gap;
+		}
+		ImGui::PopID();
+		ImGui::SetCursorScreenPos(origin);
+		ImGui::Dummy({ available, y + height + Pixels(RowGap) });
+		return changed;
+	}
+
+	bool DragSourceOverlay(const char* id, const ImVec2& min, const ImVec2& max, bool skip, bool holdForTouch, bool* holding)
+	{
+		const ImVec2 cursor = ImGui::GetCursorScreenPos();
+		bool started = false;
+		if (holding) *holding = false;
+		if (!skip && max.x > min.x && max.y > min.y)
+		{
+			ImGui::SetCursorScreenPos(min);
+			ImGui::InvisibleButton(id, { max.x - min.x, max.y - min.y });
+			const auto& io = ImGui::GetIO();
+			if (holdForTouch && io.MouseSource != ImGuiMouseSource_Mouse)
+			{
+				// 触摸/笔：登记为内容型按钮，抓起前越过原生拖动阈值时由帧首的页面拖动滚动夺取活动项；
+				// 静止容差与该阈值相同，因此不存在“既不抓起也不滚动”的区间。
+				AllowContentDrag();
+				const bool active = ImGui::IsItemActive();
+				const float tolerance = io.MouseDragThreshold;
+				const bool still = io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < tolerance * tolerance;
+				started = active && still && io.MouseDownDuration[ImGuiMouseButton_Left] >= DragSourceTouchHoldSeconds;
+				if (holding) *holding = active && still && !started;
+			}
+			else
+			{
+				// 鼠标或未启用长按：清除同一按钮此前触摸按住时留下的内容型登记，避免页面拖动滚动抢先接管。
+				auto* window = ImGui::GetCurrentWindow();
+				const ImGuiID key = ImHashStr("##content-drag-button", 0, window->ID);
+				if (ImGui::IsItemActive() && static_cast<ImGuiID>(window->StateStorage.GetInt(key)) == ImGui::GetItemID())
+					window->StateStorage.SetInt(key, 0);
+				const float threshold = Pixels(io.MouseSource == ImGuiMouseSource_Mouse ? 4.0F : 10.0F);
+				started = ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, threshold);
+			}
+		}
+		ImGui::SetCursorScreenPos(cursor);
+		return started;
+	}
+
+	float ComponentCardTextWidth(float cardWidth)
+	{
+		// 左：内边距 + 32 DIP 图标 + 内边距；右：内边距 + 28 DIP 操作键 + 4 DIP 间隔。
+		return (std::max)(1.0F, cardWidth - Pixels(12.0F) * 3.0F - Pixels(32.0F) - Pixels(28.0F + 4.0F));
+	}
+
+	bool ComponentCard(const char* id, const ComponentCardSpec& spec, const ImVec2& size, bool* dragStarted,
+		bool holdForTouch, bool* holding)
+	{
+		// 与其他设置行一样参与页面入场（渐显与上浮）；同一行的卡片顶边相同，共用一个入场次序。
+		PageBlockScope motion(id);
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const ImVec2 bottom{ origin.x + size.x, origin.y + size.y };
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		DrawCardSurface(draw, origin, bottom, Card, Stroke, Pixels(4.0F));
+		const float padding = Pixels(12.0F), iconSize = Pixels(32.0F), actionSize = Pixels(28.0F);
+		const bool hasAction = spec.actionGlyph && *spec.actionGlyph;
+		if (spec.iconTexture)
+			draw->AddImage(spec.iconTexture, { origin.x + padding, origin.y + (size.y - iconSize) * 0.5F },
+				{ origin.x + padding + iconSize, origin.y + (size.y + iconSize) * 0.5F });
+		else if (spec.glyph && *spec.glyph)
+			ImFluent::DrawIcon(spec.glyph, { origin.x + padding, origin.y + (size.y - iconSize) * 0.5F },
+				{ origin.x + padding + iconSize, origin.y + (size.y + iconSize) * 0.5F }, 24.0F, TextPrimary);
+		const float textLeft = origin.x + padding * 2.0F + iconSize;
+		// 无论有无操作键都按同一文字宽度排版，“+”与垃圾桶切换时文字不跳动。
+		const float textWidth = ComponentCardTextWidth(size.x);
+		const float textRight = textLeft + textWidth;
+		// 标题最多两行；说明按卡片剩余高度显示（最多两行），卡片高度固定，网格不会错位。
+		const float titleHeight = (std::min)(TextHeight(spec.title, textWidth), Pixels(BodyText.lineHeight) * 2.0F);
+		const float lineHeight = Pixels(CaptionText.lineHeight);
+		const float descriptionRoom = (std::max)(0.0F, size.y - padding * 2.0F - titleHeight);
+		const float descriptionLines = (std::min)(2.0F, std::floor(descriptionRoom / lineHeight));
+		const float descriptionHeight = (std::min)(TextHeight(spec.description, textWidth, ImFluentTextStyle_Caption), lineHeight * descriptionLines);
+		const float contentTop = origin.y + (std::max)(padding, (size.y - titleHeight - descriptionHeight) * 0.5F);
+		// 卡片高度固定：标题与说明都裁剪在卡片内，超长文案不会压到下一张卡片。
+		draw->PushClipRect(origin, bottom, true);
+		TextAt(spec.title, { textLeft, contentTop }, textWidth);
+		if (spec.description && *spec.description)
+		{
+			draw->PushClipRect({ textLeft, contentTop + titleHeight }, { textRight, contentTop + titleHeight + descriptionHeight }, true);
+			TextAt(spec.description, { textLeft, contentTop + titleHeight }, textWidth, ImFluentTextStyle_Caption, TextSecondary);
+			draw->PopClipRect();
+		}
+		draw->PopClipRect();
+		bool clicked = false, actionHovered = false;
+		ImGui::PushID(id);
+		if (hasAction)
+		{
+			ImGui::SetCursorScreenPos({ bottom.x - padding * 0.5F - actionSize, origin.y + padding * 0.5F });
+			ImFluent::BeginDisabled(!spec.actionEnabled);
+			clicked = IconButton("##action", spec.actionGlyph, { actionSize, actionSize });
+			ImFluent::EndDisabled();
+			actionHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+			if (spec.actionTooltip && *spec.actionTooltip && actionHovered)
+				ImFluent::SetItemTooltip("%s", spec.actionTooltip);
+		}
+		ImGui::SetCursorScreenPos(origin);
+		if (holding) *holding = false;
+		const bool drag = dragStarted && DragSourceOverlay("##drag", origin, bottom, actionHovered, holdForTouch, holding);
+		if (dragStarted) *dragStarted = drag;
+		ImGui::PopID();
+		ImGui::SetCursorScreenPos(origin);
+		ImGui::Dummy(size);
+		return clicked;
+	}
+
 	bool Notice(const char* id, const char* title, const char* description,
 		ImFluentInfoSeverity severity, const char* actionLabel)
 	{
 		const ImU32 fill = GetPalette().notice[std::clamp(severity,
 			static_cast<int>(ImFluentInfoSeverity_Informational), static_cast<int>(ImFluentInfoSeverity_Critical))];
 		bool clicked = false;
-		SettingRow(id, title, description, "\ue946", actionLabel ? ButtonWidth(actionLabel) : 0.0F,
+		SettingRow(id, title, description, "\uf4a3", actionLabel ? ButtonWidth(actionLabel) : 0.0F,
 			actionLabel ? ControlHeight : 0.0F, [&](const LayoutRect& bounds)
 			{
 				if (actionLabel)
@@ -2500,7 +2964,7 @@ namespace Inkeys::UI::Setting::Design
 		style.Colors[ImGuiCol_ScrollbarGrabActive] = ImGui::ColorConvertU32ToFloat4(GetPalette().scrollbarActive);
 	}
 
-	void ApplyPalette(bool darkMode, BackdropMode backdrop)
+	void ApplyPalette(bool darkMode, BackdropMode backdrop, bool highTransparency)
 	{
 		// 只在帧边界换色；SetAccentColor 会重建 preset，项目 token 最后覆盖。
 		activeDarkMode = ResolveThemeMode(darkMode) == ThemeMode::Dark;
@@ -2511,7 +2975,8 @@ namespace Inkeys::UI::Setting::Design
 			auto alpha = [](ImU32 value, int opacity) {
 				return (value & ~IM_COL32_A_MASK) | (static_cast<ImU32>(opacity) << IM_COL32_A_SHIFT);
 			};
-			activePalette.appBase = alpha(activePalette.appBase, 204);
+			// 根底色是唯一着色层：“透明度高”沿用原 80%，“透明度标准”取 90%，只透出约一半的下层窗口。
+			activePalette.appBase = alpha(activePalette.appBase, highTransparency ? 204 : 230);
 			activePalette.pageSurface = alpha(activePalette.pageSurface, 230);
 			// 卡片与描边按 WinUI 3 CardBackgroundFillColor/CardStrokeColor 取值；控件直接沿用 ImFluent 预设的同名 WinUI 值。
 			activePalette.card = activeDarkMode ? IM_COL32(255, 255, 255, 13) : IM_COL32(255, 255, 255, 179);
@@ -2521,6 +2986,8 @@ namespace Inkeys::UI::Setting::Design
 			activePalette.heroFill = alpha(activePalette.heroFill, 179);
 			for (auto& tint : activePalette.featureTint) tint = alpha(tint, 179);
 			activePalette.avatarFill = alpha(activePalette.avatarFill, 179);
+			// 性能看板档位底色同属带色卡片。
+			for (auto& fill : activePalette.performanceFill) fill = alpha(fill, 179);
 			// 与 WinUI SubtleFill 一致：半透明叠色随材质变深/变浅，选中项不再是不透明亮白块。
 			activePalette.subtleHover = activeDarkMode ? IM_COL32(255, 255, 255, 15) : IM_COL32(0, 0, 0, 9);
 			activePalette.subtlePressed = activeDarkMode ? IM_COL32(255, 255, 255, 10) : IM_COL32(0, 0, 0, 6);
@@ -2574,5 +3041,162 @@ namespace Inkeys::UI::Setting::Design
 		imguiColors[ImGuiCol_TableRowBgAlt] = color(colors.rowHover);
 		imguiColors[ImGuiCol_TextSelectedBg] = color(colors.selection);
 		ApplyScrollbars();
+	}
+	ImU32 ChipColor(ChipTone tone)
+	{
+		const Palette& palette = GetPalette();
+		switch (tone)
+		{
+		case ChipTone::Accent: return palette.accent;
+		case ChipTone::Success: return palette.performanceAccent[1];
+		case ChipTone::Caution: return palette.performanceAccent[3];
+		case ChipTone::Critical: return palette.performanceAccent[4];
+		default: return palette.performanceAccent[0];
+		}
+	}
+
+	float StatusChipWidth(const char* text)
+	{
+		return TextWidth(text ? text : "", ImFluentTextStyle_Caption) + Pixels(16.0F);
+	}
+
+	float DrawStatusChip(ImDrawList* draw, const char* text, ImVec2 position, float height, ChipTone tone)
+	{
+		if (!text || !*text) return 0.0F;
+		const ImU32 color = ChipColor(tone);
+		const float width = StatusChipWidth(text);
+		// 底色取文字色的约 14% 不透明度，与性能看板的 DrawChip 相同。
+		const ImU32 fill = (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(36) << IM_COL32_A_SHIFT);
+		draw->AddRectFilled(position, { position.x + width, position.y + height }, fill, height * 0.5F);
+		TextAt(text, { position.x + Pixels(8.0F), position.y + (height - Pixels(16.0F)) * 0.5F }, width, ImFluentTextStyle_Caption, color);
+		return width;
+	}
+
+	void PageHeaderWithChip(const char* title, const char* description, const char* chipText, ChipTone tone)
+	{
+		PageBlockScope motion("##page-header");
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		Text(title, ImFluentTextStyle_Title);
+		if (chipText && *chipText)
+		{
+			const float available = ImGui::GetContentRegionAvail().x;
+			const float chipHeight = Pixels(24.0F);
+			const float x = origin.x + (std::min)(TextWidth(title, ImFluentTextStyle_Title), available) + Pixels(12.0F);
+			DrawStatusChip(ImGui::GetWindowDrawList(), chipText, { x, origin.y + (Pixels(TitleText.lineHeight) - chipHeight) * 0.5F },
+				chipHeight, tone);
+		}
+		if (description && *description)
+			Text(description, ImFluentTextStyle_Body, TextSecondary);
+	}
+
+	ToggleNavigationResult ToggleNavigationRow(const char* id, const char* title, const char* description,
+		const char* glyph, bool* toggle, const char* chipText, ChipTone tone, ImTextureID iconTexture, ImU32 iconTint)
+	{
+		PageBlockScope motion(id);
+		ToggleNavigationResult result;
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const float width = ImGui::GetContentRegionAvail().x;
+		// 操作列：与 ToggleRow 相同的“开/关”文字与开关（文字宽 + 52 DIP），再隔 16 DIP 是箭头（24 DIP）。
+		// 开关在行画完、覆盖按钮提交之后再提交，才能接住点击。
+		const float labelWidth = toggle ? (std::max)(TextWidth(stateOn.c_str()), TextWidth(stateOff.c_str())) : 0.0F;
+		const float toggleWidth = toggle ? labelWidth / Pixels(1.0F) + 52.0F + 16.0F : 0.0F;
+		LayoutRect toggleBounds{};
+		if (chipText && *chipText) SetNextRowTitleChip(chipText, tone);
+		SettingRow(id, title, description, glyph, toggleWidth + 24.0F, 24.0F, [&](const LayoutRect& bounds)
+			{
+				ImFluent::DrawIcon("\uf2b0", { bounds.right - Pixels(24.0F), bounds.top }, { bounds.right, bounds.bottom }, 12.0F, TextSecondary);
+				toggleBounds = bounds;
+			}, Card, Stroke, iconTexture, iconTint, false, nullptr);
+		const ImVec2 next = ImGui::GetCursorScreenPos();
+		ImGui::SetCursorScreenPos(origin);
+		ImFluent::PushStyleColor(ImFluentCol_ControlFillDefault, IM_COL32(0, 0, 0, 0));
+		ImFluent::PushStyleColor(ImFluentCol_ControlFillSecondary, GetPalette().rowHover);
+		ImFluent::PushStyleColor(ImFluentCol_ControlFillTertiary, GetPalette().rowPressed);
+		ImFluent::PushStyleColor(ImFluentCol_ControlStrokeDefault, IM_COL32(0, 0, 0, 0));
+		ImFluent::PushStyleColor(ImFluentCol_ElevationControlTop, IM_COL32(0, 0, 0, 0));
+		ImFluent::PushStyleColor(ImFluentCol_ElevationControlBottom, IM_COL32(0, 0, 0, 0));
+		ImGui::PushID(id);
+		// 允许后提交的开关盖在覆盖按钮之上接收悬停与点击。
+		if (toggle) ImGui::SetNextItemAllowOverlap();
+		result.navigate = Button("##navigate", { width, (std::max)(1.0F, next.y - origin.y - Pixels(RowGap)) });
+		ImFluent::PopStyleColor(6);
+		if (toggle)
+		{
+			// 开关区的右缘在箭头左侧 16 DIP 处；文字在开关区左端，与 ToggleRow 的排法一致。
+			const float toggleRight = toggleBounds.right - Pixels(24.0F + 16.0F);
+			const float top = toggleBounds.top + (toggleBounds.Height() - Pixels(20.0F)) * 0.5F;
+			TextAt(*toggle ? stateOn.c_str() : stateOff.c_str(), { toggleRight - Pixels(52.0F) - labelWidth, top }, labelWidth);
+			ImGui::SetCursorScreenPos({ toggleRight - Pixels(40.0F), top });
+			result.toggled = ToggleSwitch("##row-toggle", toggle);
+		}
+		ImGui::PopID();
+		ImGui::SetCursorScreenPos(next);
+		return result;
+	}
+
+	void Divider(bool gapBelow)
+	{
+		PageBlockScope motion("##divider");
+		const ImVec2 origin = ImGui::GetCursorScreenPos();
+		const float width = ImGui::GetContentRegionAvail().x;
+		// 上一块按惯例在底部留了 RowGap，光标在它下缘之下 RowGap 处：只补到 DividerGap。
+		const float top = std::floor(origin.y - Pixels(RowGap) + Pixels(DividerGap));
+		const float bottom = top + Pixels(1.0F);
+		ImGui::GetWindowDrawList()->AddRectFilled({ origin.x, top }, { origin.x + width, bottom },
+			ImFluent::GetColorU32(ImFluentCol_DividerStrokeDefault));
+		// 下一块从线下 DividerGap 处开始（gapBelow 为假时紧贴线下）；先用 Dummy 登记占位，再把光标放到准确位置，不带 ImGui 的行距。
+		const float next = std::floor(bottom + (gapBelow ? Pixels(DividerGap) : 0.0F));
+		ImGui::Dummy({ width, (std::max)(0.0F, next - origin.y) });
+		ImGui::SetCursorScreenPos({ origin.x, next });
+	}
+
+	void CenteredTextCard(const char* id, const char* text, float widthPixels)
+	{
+		if (!text || !*text) return;
+		const float available = ImGui::GetContentRegionAvail().x;
+		const float width = (std::min)(available, widthPixels);
+		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - width) * 0.5F);
+		if (BeginCard(id, { width, 0.0F }, ImFluentCardStyle_Filled))
+			Text(text, ImFluentTextStyle_Body);
+		EndCard();
+	}
+
+	void CenteredNotice(const char* id, const char* title, const char* text, ImFluentInfoSeverity severity, float widthPixels)
+	{
+		PageBlockScope motion(id);
+		const float available = ImGui::GetContentRegionAvail().x;
+		const float width = (std::min)(available, widthPixels);
+		const ImVec2 cursor = ImGui::GetCursorScreenPos();
+		const ImVec2 origin{ cursor.x + (available - width) * 0.5F, cursor.y };
+		const float padding = Pixels(ImFluent::GetStyle().CardPadding);
+		const float iconWidth = Pixels(32.0F);
+		const float textWidth = (std::max)(1.0F, width - padding * 2.0F - iconWidth);
+		const float titleHeight = title && *title ? TextHeight(title, textWidth) : 0.0F;
+		const float bodyHeight = text && *text ? TextHeight(text, textWidth, ImFluentTextStyle_Caption) : 0.0F;
+		const float gap = titleHeight > 0.0F && bodyHeight > 0.0F ? Pixels(4.0F) : 0.0F;
+		const float height = std::ceil((std::max)(Pixels(20.0F), titleHeight + gap + bodyHeight) + padding * 2.0F);
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+		const ImU32 fill = GetPalette().notice[std::clamp(severity,
+			static_cast<int>(ImFluentInfoSeverity_Informational), static_cast<int>(ImFluentInfoSeverity_Critical))];
+		DrawCardSurface(draw, origin, { origin.x + width, origin.y + height }, fill, Stroke, Pixels(4.0F));
+		ImFluent::DrawIcon("\uf4a3", { origin.x + padding, origin.y + padding }, { origin.x + padding + Pixels(20.0F), origin.y + padding + Pixels(20.0F) },
+			RowGlyphSize, TextPrimary);
+		const float textLeft = origin.x + padding + iconWidth;
+		if (titleHeight > 0.0F) TextAt(title, { textLeft, origin.y + padding }, textWidth);
+		if (bodyHeight > 0.0F)
+			TextAt(text, { textLeft, origin.y + padding + titleHeight + gap }, textWidth, ImFluentTextStyle_Caption, TextSecondary);
+		ImGui::SetCursorScreenPos(cursor);
+		ImGui::Dummy({ available, height + Pixels(RowGap) });
+	}
+
+	void CenteredGlyph(const char* glyph, float sizeDip, ImU32 color)
+	{
+		PageBlockScope motion("##centered-glyph");
+		const ImVec2 cursor = ImGui::GetCursorScreenPos();
+		const float available = ImGui::GetContentRegionAvail().x;
+		const float size = Pixels(sizeDip);
+		const ImVec2 min{ cursor.x + (available - size) * 0.5F, cursor.y };
+		ImFluent::DrawIcon(glyph, min, { min.x + size, min.y + size }, sizeDip, color);
+		ImGui::Dummy({ available, size + Pixels(12.0F) });
 	}
 }

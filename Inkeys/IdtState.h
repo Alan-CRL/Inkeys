@@ -187,12 +187,15 @@ struct CommittedWorkspaceStateSnapshot
 	StateModeClass state;
 };
 CommittedWorkspaceStateSnapshot GetCommittedWorkspaceStateSnapshot();
+// 主栏实例按所属工作区读取工具（白板栏 / 桌面栏），三处主栏互不借用对方工作区的实时工具。
+// 带场景的版本供渲染帧使用：场景与工具在同一次调用里取得。
+CommittedWorkspaceStateSnapshot GetBarWorkspaceStateSnapshot(bool whiteboard);
+StateModeClass GetBarWorkspaceStateModeSnapshot(bool whiteboard);
 std::uint64_t WorkspaceTransitionFailureRevision() noexcept;
 bool RetryWorkspaceTransitionIfRevision(std::uint64_t revision) noexcept;
 bool CancelFailedWhiteboardTransitionIfRevision(std::uint64_t revision) noexcept;
 bool RequestWhiteboardWindowView(bool minimized) noexcept;
 void RequestWhiteboardFromShortcut() noexcept;
-void NotifyWhiteboardWindowMinimizedChanged() noexcept;
 void NotifyWhiteboardWindowViewRequested(bool minimized) noexcept;
 void NotifyWhiteboardWindowCloseRequested() noexcept;
 bool PptScenePreparationAllowed() noexcept;
@@ -218,6 +221,7 @@ Inkeys::Business::PenWidth::Selection GetPenWidthSelection(const StateModeClass&
 Inkeys::Business::PenWidth::Family GetPenWidthFamily(const StateModeClass& snapshot) noexcept;
 Inkeys::Business::PenWidth::Metrics GetPenWidthMetrics(const StateModeClass& snapshot) noexcept;
 Inkeys::Business::PenWidth::Context GetPenWidthContext();
+Inkeys::Business::PenWidth::Context ReadPenWidthContext();
 bool ApplyPenWidthContext(Inkeys::Business::PenWidth::Context context);
 bool SetPenWidthPresetIfRevision(int index, std::uint64_t expectedRevision, bool setMemory = true);
 void RestorePenWidthSelections(Inkeys::Business::PenWidth::Selection brush,
@@ -257,7 +261,13 @@ bool ChangeStateModeToSelectionIfRevision(std::uint64_t expectedRevision,
 bool ChangeStateModeForShortcutIfRevision(bool restoreAnnotation,
 	std::uint64_t expectedRevision, std::uint64_t freezeRevision);
 bool ToggleFreezeForShortcutIfRevision(std::uint64_t expectedRevision);
+// 插件策略开关“进入批注”（annotation.enter）：被禁用期间，从当前工具切到 target 是否会被拒绝。
+// 规则：顶层工具只能保持不变或退到选择、穿透，不能变成另一个批注工具；不作用于白板。
+// 没有插件禁用时只有一次原子读。真正的拦截在各写入点的状态锁内，这里供提前跳过（快捷键、PPT 接管）。
+bool IsAnnotationEntryDenied(StateModeSelectEnum target);
 bool ChangeStateModeToPen();
+// 仅在“选择 / 穿透”时切到画笔（判断与切换在同一把锁内，不覆盖用户刚选的工具）；返回是否切换。
+bool ChangeStateModeToPenIfIdle();
 enum class PenToolSelectionEnum : std::uint8_t { SoftPen, HardPen, Highlighter, Laser };
 bool PenToolSelectionWouldChange(PenToolSelectionEnum tool);
 bool ChangeStateModeToPenTool(PenToolSelectionEnum tool);
@@ -299,7 +309,7 @@ Inkeys::Drawing::Draw3::SpeedEraser::InputSettings EraserPreferencesSnapshot();
 void SetGlobalEraserPreference(int baseDiameterDip = -1, int sensitivity = -1, int automatic = -1);
 void SetEraserCursorPreference(int shape = -1, int pattern = -1, int theme = -1);
 Inkeys::Drawing::Draw3::PalmEraser::Settings PalmEraserPreferencesSnapshot();
-bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options);
+bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options, bool save = true);
 bool AutomaticPenResponseAvailable() noexcept;
 int EraserWidthPreference(int entry);
 int EraserPenResponsePreference(int entry);
@@ -325,6 +335,7 @@ bool WhiteboardTransactionActive() noexcept;
 bool WhiteboardSwitching() noexcept;
 // 0 表示白板事务期间不可准入；非零身份仅随白板意图切换，普通翻页不退休它。
 std::uint64_t PptInputWorkspaceEpoch() noexcept;
+std::uint64_t PptNavigationWorkspaceEpoch() noexcept;
 // 仅场景事实允许在 Exiting 提前恢复；业务输入仍等待完整离场。
 std::uint64_t PptSceneWorkspaceEpoch() noexcept;
 void RequestWhiteboardPreviousPage() noexcept;

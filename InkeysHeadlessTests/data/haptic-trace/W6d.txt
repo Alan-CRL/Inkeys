@@ -1,0 +1,9 @@
+; W6d haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 1
+#1 contact lifetime expires before take
+s1 click drop 1 last=p201 reason=expired
+  sections=1 b6=1 leave0=1 click0=0
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

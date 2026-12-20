@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "元に戻す",
-      "Recall": "復元",
       "Freeze": "画面固定",
       "Pierce": "操作透過"
     },
@@ -120,7 +119,8 @@
         "RollCallLabel": "指名",
         "ClassIslandSettingsLabel": "CI 設定",
         "ClassIslandProfileLabel": "プロフ編集",
-        "ClassIslandSwapLabel": "授業切替"
+        "ClassIslandSwapLabel": "授業切替",
+        "UnknownLabel": "不明"
       },
       "DrawAttributes":
       {
@@ -293,12 +293,27 @@
     },
     "Crash":
     {
-      "Body": "Inkeysで問題が発生しました。「OK」を選ぶとInkeysを再起動して復元を試みます。"
+      "Body": "Inkeysで問題が発生しました。「OK」を選ぶとInkeysを再起動して復元を試みます。",
+      "RepeatBody": "Inkeys は再起動直後に再び問題が発生しました。Inkeys を再起動しますか？"
+    },
+    "InkRecovery":
+    {
+      "Title": "インクの復元",
+      "Desktop": "前回 Inkeys は正常に終了しませんでした。デスクトップのキャンバスのインクを復元しますか？\n最終保存：{}",
+      "Whiteboard": "前回 Inkeys は正常に終了しませんでした。ホワイトボードのインクを復元しますか？\n最終保存：{}",
+      "Yes": "復元する",
+      "No": "復元しない"
     }
   },
   "SettingsUI":
   {
     "N": "Inkeysのオプション",
+    "Search":
+    {
+      "Hint": "設定を検索",
+      "Empty": "一致する設定が見つかりません",
+      "Requires": "先に「{0}」を有効にしてください"
+    },
     "Design":
     {
       "NavigationTitle": "設定",
@@ -348,6 +363,8 @@
       "GeneralAppearance": "外観とアニメーション",
       "NavWindowDisplay": "ウィンドウとディスプレイ",
       "WindowLayout": "ウィンドウ",
+      "WindowDesktopScene": "デスクトップ",
+      "WindowPresentationScene": "プレゼン",
       "WindowBehavior": "動作",
       "WindowDisplay": "ディスプレイ",
       "NavKeysShortcuts": "キーとショートカット",
@@ -356,15 +373,19 @@
       "LogsConfiguration": "構成",
       "DrawEffects": "描画効果",
       "DrawInteraction": "操作とジェスチャ",
+      "DrawSave": "保存",
       "OperationModeSection": "操作モード",
       "IconArrangementSection": "アイコンの並び",
       "AnimationSection": "アニメーション",
       "LightingSection": "ライティング",
       "ScalingSection": "拡大率",
       "ThemeSection": "テーマ",
+      "StyleSection": "スタイル",
+      "InkEffectsSection": "インク効果",
       "OpacitySection": "不透明度",
       "WindowBehaviorSection": "ウィンドウの動作",
-      "SafetyRecoverySection": "安全性と復元",
+      "OtherOptionsSection": "その他のオプション",
+      "SafetyRecoverySection": "授業用セーフモード",
       "ShortcutGlobalSection": "全体操作",
       "ShortcutEditingSection": "書き込み編集",
       "ShortcutAuxiliarySection": "補助操作",
@@ -419,6 +440,8 @@
     "Language":
     {
       "N": "言語",
+      "Harmony": "本ソフトウェアは HarmonyOS Sans を使用しています。",
+      "Noto": "日本語には Noto Sans JP、韓国語には Noto Sans KR を使用しています。",
       "UI":
       {
         "N": "表示言語",
@@ -447,8 +470,6 @@
       "CanvasSave":
       {
         "N": "キャンバスの保存",
-        "Enable": "デスクトップキャンバスを自動保存",
-        "EnableE": "デスクトップキャンバスの消去時や終了時に、空でないキャンバスを自動保存し、後から履歴から復元できるようにします。",
         "SaveTime":
         {
           "N": "保存期間",
@@ -462,9 +483,87 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "ストレージ",
+      "CacheSection": "キャッシュ",
+      "Tier":
+      {
+        "N": "キャッシュの段階",
+        "Auto": "自動",
+        "Low": "低",
+        "Medium": "中",
+        "High": "高",
+        "Custom": "カスタム"
+      },
+      "Undo": "元に戻す操作のキャッシュ",
+      "Composition": "合成キャッシュ",
+      "E": "キャッシュを大きくすると、キャンバスの移動と元に戻す操作が滑らかになりますが、ビデオメモリの使用量が増えます。",
+      "Unit": "MB"
+    },
+    "Logs":
+    {
+      "OutputSection": "ログ出力",
+      "Level":
+      {
+        "N": "ログの出力レベル",
+        "E": "選択したレベルより低いログはファイルに書き込まれません。変更はすぐに反映され、有効にした診断出力には影響しません。",
+        "Debug": "デバッグ",
+        "Info": "情報",
+        "Warn": "警告",
+        "Error": "エラー",
+        "Off": "オフ"
+      },
+      "Folder":
+      {
+        "N": "ログフォルダーを開く",
+        "E": "ログを保存している Inkeys\\Logs フォルダーをエクスプローラーで開きます。",
+        "Button": "開く"
+      },
+      "CleanSection": "ログの整理",
+      "Retention":
+      {
+        "N": "自動削除までの期間",
+        "E": "起動時と整理設定の変更後に、設定した期間を過ぎたログファイルを削除します。",
+        "1d": "1日",
+        "3d": "3日",
+        "7d": "7日",
+        "14d": "14日",
+        "30d": "30日",
+        "Never": "削除しない",
+        "CustomLabel": "日数を指定（1~3650）"
+      },
+      "MaxSize":
+      {
+        "N": "ログサイズの上限",
+        "E": "ログフォルダーの合計サイズが上限を超えると、古いログから順に削除します。現在のログは削除されません。",
+        "Unlimited": "無制限",
+        "CustomLabel": "サイズを指定（MB、1~102400）"
+      },
+      "Custom": "カスタム"
+    },
     "Version":
     {
       "N": "ソフトウェアのバージョン",
+      "Overview":
+      {
+        "Date": "バージョン日付",
+        "Channel": "更新チャネル",
+        "Arch": "アプリ / OS のアーキテクチャ",
+        "Build": "ビルド種別 / 方式",
+        "Release": "リリース",
+        "Debug": "デバッグ",
+        "Manual": "手動",
+        "Latest": "最新バージョンです",
+        "Available": "新しいバージョンがあります",
+        "Ahead": "サーバーの最新版より新しいバージョンです",
+        "Changes": "更新履歴",
+        "Download": "公式サイトからダウンロード",
+        "Details": "ビルドの詳細",
+        "AutoDescription": "バックグラウンドで更新をダウンロードします。",
+        "ArchDescription": "ダウンロードするアーキテクチャを選択します。",
+        "Transfer": "ダウンロード中（回線{}）"
+      },
       "ManualUpdate":
       {
         "N": "新しいバージョンがあります",
@@ -629,13 +728,21 @@
         },
         "BackgroundOpacity":
         {
-          "N": "メインバー背景の不透明度",
+          "N": "バー背景の不透明度",
           "E": "メインバー・メインボタン・ページ操作部の背景の不透明度を調整します。ポップアップパネルには影響しません。"
         },
         "ContentOpacity":
         {
-          "N": "メインバー内容の不透明度",
+          "N": "バー内容の不透明度",
           "E": "メインバー・メインボタン・ページ操作部のアイコンと文字の不透明度を調整します。"
+        },
+        "SettingBackdropBlur":
+        {
+          "N": "設定ウィンドウの背景を動的にぼかす",
+          "E": "Windows 10 以降でのみ利用できます。",
+          "Off": "オフ",
+          "Standard": "透明度 標準（推奨）",
+          "High": "透明度 高"
         },
         "Theme":
         {
@@ -644,10 +751,17 @@
           "Dark": "ダークモード",
           "Light": "ライトモード"
         },
+        "UiSize":
+        {
+          "N": "インターフェイスのサイズ",
+          "E": "小サイズではメインバーとページ操作の高さが 42.5 DIP になり、ボタンはアイコンのみ表示されます。ポインターを重ねると名前が表示されます。変更はすぐに反映されます。",
+          "Large": "大サイズ",
+          "Small": "小サイズ"
+        },
         "TaskbarScaleBase":
         {
           "N": "タスクバー基準の拡大率",
-          "E": "100%では「基準サイズ」は高さ48 DIP、「実サイズ」はタスクバーの厚みに合わせます。",
+          "E": "100% では「タスクバーの基準サイズ」でメインバーの高さが大サイズ 48 DIP、小サイズ 35 DIP になり、「タスクバーの実サイズ」ではタスクバーの厚みに合わせます。",
           "Off": "オフ",
           "Base": "タスクバーの基準サイズ",
           "Actual": "タスクバーの実サイズ"
@@ -676,6 +790,8 @@
         },
         "RightClickClose": "メインアイコンの右クリックで終了",
         "RightClickCloseE": "確認ダイアログを表示します。",
+        "DesktopCanvasNonFullscreen": "デスクトップキャンバスで描画するときに全画面でないウィンドウを使う",
+        "DesktopCanvasNonFullscreenE": "オンにすると、描画中に Windows システムのタッチジェスチャー（画面の端からのスワイプなど）をブロックできなくなります。",
         "DrawingRetract": "ペンで描画中にメインバーをたたむ",
         "ErasingRetract": "消しゴム使用中にメインバーをたたむ",
         "DraggingRetract": "メインバーの移動時にたたむ",
@@ -691,9 +807,13 @@
           "E": "Inkeysでクラッシュが発生したときの動作です。",
           "Mode1": "通知して再起動",
           "Mode2": "通知せず再起動",
-          "Mode3": "システムのクラッシュ処理に任せる",
-          "Mode4": "そのまま終了",
+          "Mode3": "そのまま終了",
           "Note": "起動中のエラーは引き続き通知します。"
+        },
+        "RecoverInk":
+        {
+          "N": "クラッシュ後の再起動でインクを自動復元",
+          "E": "クラッシュや異常終了の後に再び起動したとき、前回保存されていなかったインクを復元します。"
         },
         "AllowMultipleInstances":
         {
@@ -706,17 +826,81 @@
     {
       "N": "描画",
       "WhiteboardSection": "ホワイトボード",
+      "ShapeRecognitionSection": "図形認識",
+      "SmartDrawing":
+      {
+        "Name": "スマート描画",
+        "Entry": "線や図形の補正、長押し補正、バックグラウンド認識の優先度を設定します。",
+        "LineHint": "一定の方向に描き、終点付近で減速して少し止めてからペンを離すと、直線として認識されやすくなります。",
+        "StraightTip": "同じ方向に描く",
+        "DashTip": "等間隔に 3 本以上描く",
+        "ArrowTip": "端に矢じりの両側を描く",
+        "AgainTitle": "描き足して再認識",
+        "AgainHint": "先に描いた 3 辺がすでに直線に補正されていても、最後の辺を描き足すと 4 辺をまとめて長方形として認識できます。",
+        "ThreeSides": "3 辺を描く",
+        "FourthSide": "4 辺目を追加",
+        "RectangleResult": "長方形に補正",
+        "OrderTitle": "どの辺からでも描けます",
+        "OrderHint": "上辺の半分を描き、次に右下の直角を一筆で描きます。残りをつなぐと長方形になります。",
+        "HalfSide": "辺の半分",
+        "CornerStep": "別の角を描く",
+        "CloseOutline": "輪郭を閉じる",
+        "OverlapTitle": "線は自由に重ねられます",
+        "OverlapHint": "何筆かに分けて円を描くとき、輪郭を好きなだけなぞれます。円弧全体を何度なぞっても 1 つの円として認識できます。",
+        "FirstArc": "弧を描く",
+        "TraceArc": "弧をなぞる",
+        "CircleResult": "円に補正",
+        "Gallery": "認識できる図形",
+        "RightTriangle": "直角三角形",
+        "ConvexQuad": "凸四角形",
+        "Pentagon": "正五角形",
+        "Hexagon": "正六角形",
+        "HoldHint": "長押し補正は単独で使えます。直線は補正後に終点をドラッグできます。図形は制御点の近くで止めてドラッグすると調整できます。",
+        "KeepDown": "ペンを離さない",
+        "OneSecond": "約 1 秒止める",
+        "AdjustEnd": "終点をドラッグ"
+      },
       "General":
       {
         "MultiTouch":
         {
           "N": "複数の指で描画",
-          "E": "複数の指による同時の手書き・描画を許可します。オフの場合は1本の指だけに反応します。"
+          "E": "複数の指で同時に書いたり描いたりできます。ツールごとに設定できます。",
+          "Pen": "描画",
+          "Highlighter": "蛍光ペン",
+          "Laser": "レーザー",
+          "Eraser": "消しゴム",
+          "Shape": "図形（一筆描き）"
         },
-        "PenTailCorrection":
+        "LiveTaper":
         {
-          "N": "ストローク終端の補正",
-          "E": "ペンを離すときに筆跡の末端が不自然に折れるのを抑え、自然な書き終わりにします。"
+          "N": "リアルタイム筆先テーパー",
+          "E": "動かしている間、筆跡の終端が徐々に細くなり、止めると元に戻ります。入力デバイスごとにオン/オフできます。",
+          "Mouse": "マウス",
+          "Touch": "タッチ",
+          "Pen": "ペン"
+        },
+        "ShapeCorrection":
+        {
+          "N": "図形の補正",
+          "E": "ペンを離すと、一筆または複数の線で閉じた輪郭を図形に整えます。"
+        },
+        "LineStraightening":
+        {
+          "N": "線の補正",
+          "E": "ペンを離すと線をまっすぐにし、破線や矢印を整えます。"
+        },
+        "DwellCorrection":
+        {
+          "N": "長押しで補正",
+          "E": "ペンを離さずに約 1 秒止めると、線や図形を補正します。"
+        },
+        "RecognitionPriority":
+        {
+          "N": "バックグラウンド認識の優先度",
+          "E": "線と図形の補正に適用されます。",
+          "Low": "低",
+          "Standard": "標準"
         },
         "InkPrediction":
         {
@@ -730,6 +914,9 @@
         {
           "N": "ホワイトボードのドラッグ慣性",
           "E": "ホワイトボードのドラッグモードで、離した後も滑らかに移動します。入力の種類ごとに設定できます。",
+          "TouchpadRequirement": "タッチパッド ジェスチャには、Windows 8.1 以降と高精度タッチパッドが必要です。",
+          "RtsNotice": "現在は RealTimeStylus のメッセージ入力を使用しているため、タッチパッドによるホワイトボードのドラッグには対応していません。",
+          "RtsGestureUnavailable": "現在のシステムまたはデバイスでは、RealTimeStylus モードでこのジェスチャを使用できません。",
           "Mouse": "マウス",
           "Touchpad": "タッチパッド",
           "Touch": "タッチ",
@@ -739,16 +926,27 @@
       },
       "Laser":
       {
-        "N": "レーザーポインター",
-        "MultiTouch":
-        {
-          "N": "複数の指でレーザーを操作",
-          "E": "BETA：複数の指でレーザーポインターを同時に使えます。"
-        },
+        "N": "キャンバス効果",
         "Particles":
         {
-          "N": "レーザーの粒子効果",
-          "E": "BETA：レーザーの軌跡の周囲に粒子を表示します。"
+          "N": "キャンバスのパーティクル効果",
+          "E": "筆跡が細かな塵となり、風に乗って消えていきます。",
+          "Direction": "流れる向き",
+          "DirectionLeftUp": "左上へ",
+          "DirectionRightUp": "右上へ",
+          "Limit": "パーティクル数の上限",
+          "LimitLow": "低",
+          "LimitMedium": "中",
+          "LimitHigh": "高",
+          "LimitExtreme": "最大",
+          "Trail": "レーザーポインターの軌跡パーティクル",
+          "Dissolve": "レーザーポインターの消散",
+          "Clear": "全消去時の消散"
+        },
+        "ClickWave":
+        {
+          "N": "レーザーポインターのクリック波紋",
+          "E": "すばやくタップすると、その点から波紋が広がります。"
         }
       },
       "Haptics":
@@ -869,6 +1067,11 @@
           "SizeWarningTitle": "信頼できる画面サイズが取得できません",
           "SizeWarningDescription": "描画先画面の正確な物理サイズが不明なため、タッチと画面用ペンではDPIから推定します。消しゴムの大きさが意図に合わない場合があります。"
         },
+        "ShapeEntry":
+        {
+          "N": "消しゴムの形",
+          "E": "消しゴムの形、模様、明暗を設定します。"
+        },
         "PalmEraser":
         {
           "N": "手のひら消しゴム",
@@ -887,13 +1090,20 @@
           "PreviewDescription": "枠内の面積は描画先画面のピクセルしきい値です。プレビューの縦横比を切り替えられます。別の画面では実際の大きさが異なる場合があります。",
           "PreviewEstimated": "100×100システムDIPの基準面積と現在の倍率から推定したピクセルしきい値です。プレビューの縦横比を切り替えられます。実際の大きさは異なる場合があります。",
           "PreviewUnavailable": "描画先画面のサイズ情報がまだ利用できないため、面積の例を表示できません。",
+          "PreviewTestHint": "下に手のひらを置いて面積をテストできます",
+          "TestInput": "入力：{}",
+          "TestAreaPixels": "面積：{:.0f}px²",
+          "TestAreaPhysical": "面積：{:.2f}cm²",
+          "TestAreaUnavailable": "面積を取得できません",
+          "TestStatusUnmeasured": "手のひらを置いてテストを開始",
+          "TestStatusNotActivated": "手のひら消しゴムは未起動",
+          "TestStatusActivated": "手のひら消しゴムが起動しました",
           "EnabledTools": "対象ツール",
-          "ParallelWritingMultiTouchNote": "複数の指での描画が無効なため、消去と描画を同時に行えません。",
-          "ParallelWritingLaserMultiTouchNote": "複数の指でのレーザー操作が無効なため、レーザーでは消去と描画を同時に行えません。",
+          "ParallelWritingMultiTouchNote": "複数指での描画を有効にしてください。無効の場合、書きながら消す機能は使えません。",
           "ParallelWriting": "消去と描画を同時に行う",
           "ParallelWritingDescription": "手のひら消しゴムの起動時は、その近くのタッチ書き込みだけを終了し、近くでの新しいタッチを受け付けません。他の場所では書き続けられます。2人以上で同時に書く場合に適しています。",
           "CursorNoticeTitle": "明暗と模様はカーソル設定に従います",
-          "CursorNoticeDescription": "手のひら消しゴムのカーソルの明暗と模様は「描画 › カーソル › 消しゴムカーソル」の設定と同じになります。ここでは形だけを個別に選べます。",
+          "CursorNoticeDescription": "手のひら消しゴムのカーソルの明暗と模様は「描画 › 操作とジェスチャ › 消しゴムの形」の設定と同じになります。ここでは形だけを個別に選べます。",
           "Shape": "手のひら消しゴムの形",
           "ShapeDescription": "形は手のひらで実際に消える範囲も決めます。「既定に従う」では通常の消しゴムと同じ形になります。",
           "FollowDefault": "既定に従う",
@@ -926,7 +1136,8 @@
           "MouseRight": "マウス右ボタン",
           "Touch": "タッチ",
           "PenTip": "ペン先",
-          "PenTail": "ペン後端"
+          "PenTail": "ペン後端",
+          "Unknown": "不明な入力"
         },
         "Kind":
         {
@@ -950,9 +1161,7 @@
     },
     "Position":
     {
-      "DesktopSection": "デスクトップ",
-      "PptSection": "プレゼン",
-      "WhiteboardSection": "ホワイトボード",
+      "PptSection": "メインバー",
       "StartupE": "次回起動時にツールバーが表示される位置を指定します。中央の上部バーは初期位置のみで、吸着しません。",
       "TypeBottomBar": "中央の下部バー",
       "TypeTopBar": "中央の上部バー",
@@ -965,14 +1174,31 @@
       "FloatBottomCenter": "下部中央",
       "PptAutoDock": "スライドショー開始時に中央下部バーモードへ自動で入る",
       "PptAutoDockE": "開始前のツールバーがチェックした状態にある場合、スライドショーの開始時に展開した中央下部バーへ自動で切り替わり、終了後に元へ戻ります。",
-      "WhiteboardAutoDock": "ホワイトボード開始時に中央下部バーモードへ自動で入る",
-      "WhiteboardAutoDockE": "開始前のツールバーがチェックした状態にある場合、ホワイトボードの開始時に展開した中央下部バーへ自動で切り替わり、終了後に元へ戻ります。",
       "StateBottom": "下部バーの状態",
       "StateBottomFolded": "下部バーの状態（折りたたみ）",
       "StateFloating": "フローティングの状態",
       "StateFloatingFolded": "フローティングの状態（折りたたみ）",
       "MainButtonDirection": "メインボタンの方向",
       "DirectionKeep": "変更しない"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "複数ディスプレイでの描画にはまだ対応していません",
+        "E": "複数のディスプレイを接続している場合、ディスプレイをまたいだ描画はまだできません。今後のバージョンで改善する予定です。"
+      },
+      "Section": "ディスプレイ情報",
+      "Title": "ディスプレイ {}",
+      "PrimaryTitle": "ディスプレイ {}（メイン）",
+      "Name": "名前",
+      "UnknownName": "不明なディスプレイ",
+      "WindowsName": "Windows 名",
+      "Resolution": "解像度",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "物理サイズ",
+      "Unavailable": "利用できません",
+      "SnapshotUnavailable": "ディスプレイ情報を一時的に取得できません。"
     },
     "Preset":
     {
@@ -1001,17 +1227,145 @@
         "E": "手書き中のキャンバスの更新頻度を調整します。高くすると筆跡が滑らかになりますが、リソース使用量が増えます。"
       },
       "RenderingSection": "描画処理と互換性",
-      "DirectComposition":
+      "RenderAcceleration":
       {
-        "N": "DirectCompositionを優先",
-        "E": "対応するデバイスではシステムの合成機能でキャンバスを表示し、利用できない場合は互換方式に自動で切り替えます。"
+        "N": "キャンバス描画の高速化",
+        "Automatic": "自動",
+        "Hardware": "ハードウェアアクセラレーション",
+        "HardwareCompatibility": "ハードウェアアクセラレーション（互換 1）",
+        "Software": "ソフトウェア描画",
+        "Info": "描画がカクつく場合は、互換モードまたはソフトウェア描画に切り替えてみてください。"
+      },
+      "AdapterPreference":
+      {
+        "N": "GPU の優先設定",
+        "E": "ハードウェアアクセラレーション使用時にキャンバスが優先して使うグラフィックス アダプターです。選択した種類が使えない場合は、ほかのアダプターを順に試します。",
+        "Automatic": "自動",
+        "Integrated": "内蔵グラフィックスを優先",
+        "Discrete": "専用グラフィックスを優先"
+      },
+      "GpuSchedulingPriority":
+      {
+        "N": "GPU スケジューリング優先度",
+        "E": "ほかのプログラムがグラフィックスカードを使用しているときに、Inkeys が GPU 時間を得る優先度を上げ、筆跡の遅れを減らします。",
+        "Standard": "標準",
+        "Balanced": "バランス",
+        "Performance": "高パフォーマンス",
+        "Info": "電力調整を無効にしていない場合、Windows が Inkeys をバックグラウンドプログラムとみなして優先度を下げるため、選択したレベルが効かないことがあります。",
+        "PerformanceNotice": "高パフォーマンスは画面録画やプレゼンテーションなどのプログラムの GPU 時間を奪うことがあります。録画中は推奨しません。"
+      },
+      "PowerThrottling":
+      {
+        "N": "電力調整を無効にする",
+        "E": "Windows が Inkeys をバックグラウンドプログラムとして扱い、性能を下げるのを防ぎます。Windows 10 1709 以降で有効です。"
+      },
+      "AdvancedSection": "詳細設定",
+      "LowLevelSection": "低レベル設定",
+      "InputMode":
+      {
+        "N": "入力方式",
+        "E": "デバイスからの入力をどの方式で受け取るかを決めます。一部のオプションは、タッチパッド ジェスチャと競合する場合があります。",
+        "RtsTouchpadNotice": "現在の入力方式（RealTimeStylus）は、Windows 8.1 と Windows 10 ではタッチパッド ジェスチャに対応していません。",
+        "PointerUnsupported": "Windows 7 は WM_POINTER に対応していません。自動的に RealTimeStylus を使用します。",
+        "MouseCompatibilityNotice": "現在の入力方式（マウス互換入力）は複数指での描画に対応していません。タッチとペンの拡張プロパティ（筆圧やペン尻の消しゴムなど）は使えず、システムのタッチフィードバックも抑制されません。",
+        "MouseCompatibility": "マウス互換入力",
+        "RtsExtended": "RealTimeStylus（拡張プロパティ）",
+        "RtsBasicXY": "RealTimeStylus（基本 X/Y）",
+        "Unavailable": "利用不可",
+        "FallbackFormat": "{0} から {1} に切り替えました。",
+        "PointerUnavailableOnOs": "現在のシステムは WM_POINTER に対応していません。",
+        "PointerInitFailed": "WM_POINTER の初期化に失敗しました。",
+        "RtsExtendedFailed": "RealTimeStylus 拡張プロパティの初期化に失敗しました。",
+        "RtsFailed": "RealTimeStylus の初期化に失敗しました。",
+        "MouseFailed": "マウス互換入力の初期化に失敗しました。"
+      },
+      "PresentationMode":
+      {
+        "N": "デスクトップキャンバスの透過表示方式",
+        "Automatic": "自動",
+        "DcompUnsupported": "Windows 7 は DirectComposition に対応していません。自動的に UpdateLayeredWindow を使用します。",
+        "Win7dwmUnsupportedFormat": "Windows {0} は Win7dwm に対応していません。自動的に UpdateLayeredWindow を使用します。",
+        "Win7dwmAeroRequired": "Win7dwm は Aero テーマが有効な場合のみ使用できます。それ以外の場合は自動的に UpdateLayeredWindow を使用します。"
+      },
+      "WhiteboardPresentationMode":
+      {
+        "N": "ホワイトボードの表示方式",
+        "Manual": "手動合成",
+        "DcompUnsupported": "Windows 7 は DirectComposition に対応していません。自動的に手動合成を使用します。"
+      },
+      "CompositionAlign":
+      {
+        "N": "デスクトップ合成のタイミング調整",
+        "Always": "常に有効",
+        "Off": "オフ",
+        "UlwOnly": "UpdateLayeredWindow のみ",
+        "Win7dwmOnly": "Win7dwm のみ",
+        "DcompOnly": "DirectComposition のみ"
+      },
+      "WaitableWait":
+      {
+        "N": "Waitable モードで待機を有効にする",
+        "E": "Windows 8.1 以降で、フレームの滞留による遅延を防ぎます。"
+      },
+      "UlwAsyncReadback":
+      {
+        "N": "UpdateLayeredWindow モードで非同期リードバック"
+      },
+      "UlwMultiStepCommit":
+      {
+        "N": "UpdateLayeredWindow モードで 1 フレームを複数段階で合成",
+        "E": "画面上で離れた領域の変更を個別に反映し、複数指で書くときの負荷と遅延を減らします。領域によって表示が 1 フレームずれることがあります。"
+      },
+      "UnthrottledMouseMove":
+      {
+        "N": "描画中のマウス移動をキャンバスのフレームレートに制限しない",
+        "E": "オンにすると、マウスのボタンを押したまま描画するとき、移動のたびにキャンバスをすぐに更新します。マウスの筆跡はより細かくサンプリングされますが、CPU と GPU の負荷が大きく増えます。オフのときはキャンバスのフレームレートで更新します。"
+      },
+      "Dashboard":
+      {
+        "Title": "デバイス性能",
+        "Expand": "詳細",
+        "Collapse": "閉じる",
+        "LoadLabel": "平均負荷",
+        "RenderFpsFormat": "平均描画フレームレート 約 {0} FPS",
+        "SecondaryFpsFormat": "計算フレームレート 約 {0} FPS · 無制限描画フレームレート 約 {1} FPS",
+        "DisplayLimitFormat": "現在のディスプレイのフレームレート上限は {0} FPS です",
+        "EmptyHint": "少し描くと、このデバイスがどれだけ余裕を持ってキャンバスを描画できるかがここに表示されます。",
+        "PreviousTag": "設定変更前",
+        "PausedTag": "記録一時停止中",
+        "NoDimensionData": "データなし",
+        "DimensionFpsFormat": "約 {0} FPS",
+        "Level":
+        {
+          "Ample": "余裕",
+          "Moderate": "適度",
+          "Tight": "やや厳しい",
+          "Overloaded": "過負荷"
+        },
+        "Conclusion":
+        {
+          "Ample": "デバイスにはとても余裕があり、現在のフレームレートでも十分な余力があります。",
+          "Moderate": "デバイスの負荷は適度で、現在のフレームレートで安定して動作しています。",
+          "Tight": "デバイスの負荷がやや高く、複雑な場面ではときどきフレーム落ちする可能性があります。",
+          "Overloaded": "デバイスが現在のフレームレートに追いつけず、書き込みがカクついたり遅れたりする可能性があります。"
+        },
+        "Dimension":
+        {
+          "Writing": "手書き",
+          "Highlighter": "蛍光ペン",
+          "Eraser": "消しゴム",
+          "Laser": "レーザーポインター",
+          "Shape": "図形",
+          "Pan": "パン",
+          "Particles": "パーティクル"
+        },
+        "Recording":
+        {
+          "N": "デバイス性能データを記録"
+        },
+        "Clear": "データを消去",
+        "ClearConfirm": "消去を確認"
       }
-    },
-    "Linkage":
-    {
-      "N": "連携",
-      "PPT": "PPT 連携",
-      "CoreVersion": "コアバージョン {}"
     },
     "Experimental":
     {
@@ -1026,12 +1380,6 @@
       },
       "Draw3":
       {
-        "HardwareAcceleration":
-        {
-          "N": "描画のハードウェアアクセラレーション",
-          "E": "GPUでキャンバス描画を高速化します。オフの場合はソフトウェア描画を使います。",
-          "Note": "描画の不具合や大きな遅延がある場合はオフをお試しください。再起動後に反映されます。"
-        },
         "ZhaoxinCompatibility":
         {
           "N": "Zhaoxin向け互換モードを有効化",
@@ -1043,49 +1391,182 @@
         "Haptics":
         {
           "N": "ペンの触覚フィードバックを診断",
-          "E": "ペン入力・ボタンの要求・触覚デバイスへの送信結果を出力し、振動しない原因の特定を補助します。"
+          "E": "ペン入力・ボタンの要求・触覚デバイスへの送信結果をログファイルに書き込み、振動しない原因の特定を補助します。"
         },
         "TouchArea":
         {
-          "N": "入力と消しゴムの診断出力",
-          "E": "画面のEDID・解像度・DPI、タッチ面積・入力座標・デバイス種別・消しゴムの大きさのスナップショットを、出力頻度を抑えて表示します。"
+          "N": "入力と消しゴムの診断ログ",
+          "E": "画面のEDID・解像度・DPI、タッチ面積・入力座標・デバイス種別・消しゴムの大きさのスナップショットを、頻度を抑えてログファイルに書き込みます。"
         },
         "PptCOM":
         {
-          "N": "PptCOMのコンソール出力",
-          "E": "PptCOMの診断情報をコンソールに出力します。"
+          "N": "PptCOMのログ",
+          "E": "PptCOMの診断情報をログファイルに書き込みます。"
         },
         "Draw3":
         {
-          "N": "Draw3のコンソール出力",
-          "E": "Draw3のデバイスとドライバー環境をコンソールに出力します。"
+          "N": "Draw3のログ",
+          "E": "Draw3のデバイスとドライバー環境をログファイルに書き込みます。"
         },
         "Cursor":
         {
           "N": "カーソルのデバッグ情報",
-          "E": "カーソル入力の所属と実際の描画結果をコンソールに出力します。"
+          "E": "カーソル入力の所属と実際の描画結果をログファイルに書き込みます。"
         },
         "CanvasPan":
         {
           "N": "ホワイトボードのパンと慣性の診断",
-          "E": "マウスとタッチによるパンの入力、速度、慣性、停止理由を出力し、操作感の問題を調査します。"
+          "E": "マウスとタッチによるパンの入力、速度、慣性、停止理由をログファイルに書き込み、操作感の問題を調査します。"
+        },
+        "ContactArea":
+        {
+          "N": "タッチ面積の報告",
+          "E": "タッチデバイスの幅・高さプロパティと換算係数、各タッチの生の幅・高さと換算後のピクセル幅・高さをログファイルに書き込み、タッチ面積が正確かを確認します。"
+        },
+        "InputTrace":
+        {
+          "N": "入力ポイントと途切れたストロークの接続",
+          "E": "各接触のダウン・移動・アップのポイントと、途切れたストロークの接続候補・結果・却下理由をログファイルに書き込み、複数の指で書いたときの誤接続などを調査します。"
+        },
+        "ShapeRecognition":
+        {
+          "N": "図形認識の診断ログ",
+          "E": "ペンを離すたびに、図形認識のストローク、候補図形の指標、判定結果をログファイルに書き込み、図形の補正のしきい値の調整に使用します。"
         }
       }
     },
     "PlugIn":
     {
       "N": "プラグイン",
+      "ThirdParty":
+      {
+        "N": "サードパーティ製プラグイン",
+        "RiskTitle": "サードパーティ製プラグインを有効にする前に、リスクをご確認ください",
+        "Risk": "サードパーティ製プラグインはInkeysのプロセス内で動作し、Inkeysとまったく同じ権限を持ちます。ファイルの読み書きやネットワークへのアクセスが可能で、SuperTopが有効な場合はその権限も併せて取得します。プラグインに不具合があると、Inkeysがクラッシュする場合があります。信頼できる提供元のプラグインだけを有効にしてください。",
+        "Acknowledge": "リスクを理解したうえで有効にする",
+        "EnableTitle": "サードパーティ製プラグインを有効化",
+        "EnableDescription": "オフにすると、サードパーティ製プラグインは一切読み込まれなくなります。",
+        "SkippedTitle": "今回の起動ではプラグインを読み込んでいません",
+        "SkippedSafeMode": "今回はセーフモードで起動したため、プラグインを一切読み込んでいません。通常どおり起動すると、再び読み込まれます。",
+        "SkippedCrash": "前回の実行が異常終了し、原因となったプラグインを特定できなかったため、今回はプラグインを一切読み込んでいません。次回、通常どおり起動すると再び読み込まれます。",
+        "FolderTitle": "プラグインフォルダー",
+        "FolderDescription": "プラグインごとに、プラグインIDと同じ名前のサブフォルダーを1つ使います。プラグインのフォルダーをここに入れ、このページを開き直すと表示されます。",
+        "Open": "開く",
+        "DotnetDownload": ".NET 10をダウンロード",
+        "Scanning": "プラグインフォルダーを読み込んでいます…",
+        "Empty": "プラグインが見つかりません。",
+        "DeveloperTag": "開発用読み込み",
+        "BuiltinSection": "内蔵プラグイン",
+        "ServiceTitle": "サードパーティ製プラグイン サービス",
+        "Import": "プラグインをインポート",
+        "Disable": "サードパーティ製プラグインを無効化",
+        "Introduction": "サードパーティ製プラグインは、メインバーへのボタン追加や他の授業用ソフトとの連携など、Inkeys に新しい機能を加えます。プラグインは他の開発者が作成したもので、プラグイン フォルダーに置くとここで確認、有効化、設定ができます。",
+        "RestartTitle": "再起動後に反映",
+        "Restart": "サードパーティ製プラグインの変更は Inkeys の再起動後に反映されます。",
+        "RestartNow": "今すぐ再起動",
+        "State":
+        {
+          "Disabled": "無効",
+          "PendingRestart": "有効（再起動後に読み込み）",
+          "Loaded": "読み込み済み",
+          "LoadedUpdatable": "読み込み済み（更新あり）",
+          "Blocked": "読み込めません",
+          "AutoDisabled": "自動的に無効化されました",
+          "RuntimeFailed": "読み込みに失敗しました",
+          "Quarantined": "実行中にエラーが発生したため停止しました",
+          "NotInstalled": "未インストール"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.jsonが見つからないか、読み取れません",
+          "ManifestInvalid": "plugin.jsonの内容が正しくありません",
+          "IdMismatch": "plugin.jsonのIDがフォルダー名と一致しません",
+          "HostTooOld": "より新しいバージョンのInkeysが必要です",
+          "ArchitectureUnsupported": "現在のアプリのアーキテクチャに対応していません",
+          "EntryMissing": "プラグインのプログラムファイルが見つかりません",
+          "AbiIncompatible": "プラグインが使用するSDKのバージョンが、現在のInkeysと互換性がありません",
+          "ManagedUnsupported": "このプラグインにはWindows 10以降が必要です",
+          "DependencyMissing": "依存先のプラグインが未インストール、無効、または読み込めない状態です",
+          "DependencyTooOld": "依存先のプラグインのバージョンが古すぎます",
+          "DependencyCycle": "プラグイン間に循環依存があります",
+          "BuiltinConflict": "内蔵プラグインと同じIDです",
+          "UpdateIncomplete": "更新が途中で失敗し、以前のバージョンに戻せませんでした",
+          "LoadFailed": "システムがプラグインのプログラムファイルを読み込めませんでした",
+          "CreateFailed": "プラグインの初期化に失敗しました",
+          "StartupFailed": "プラグインの起動に失敗しました",
+          "StartupTimedOut": "プラグインの起動がタイムアウトしました",
+          "RuntimeMissing": "このプラグインには.NET 10ランタイムが必要です。Inkeysと同じアーキテクチャのものをインストールしてから、Inkeysを再起動してください",
+          "RuntimeFailed": ".NET 10ランタイムを起動できませんでした",
+          "BootstrapFailed": "Inkeys付属の.NETプラグイン起動コンポーネントを展開または起動できませんでした",
+          "RuntimeTimedOut": ".NET 10ランタイムの起動がタイムアウトしました",
+          "CrashedInCallback": "前回の異常終了時に、このプラグインが実行中でした",
+          "CrashAttributed": "前回のクラッシュはこのプラグインが原因です",
+          "FaultIsolated": "このプラグインの実行中にエラーが発生しました"
+        },
+        "Detail":
+        {
+          "EnableTitle": "このプラグインを有効化",
+          "EnableDescription": "自動的に無効化されたプラグインを再び有効にすると、無効化の記録は消去されます。",
+          "SettingsTab": "プラグインの設定",
+          "PropertiesTab": "プラグインのプロパティ",
+          "UpdateSkippedTitle": "前回の更新は適用されませんでした",
+          "UpdateSkipped": "プラグインフォルダー内の更新が適用されなかったため、以前のバージョンを引き続き使用しています。",
+          "Status": "状態",
+          "Id": "プラグインID",
+          "Version": "バージョン",
+          "Author": "作成者",
+          "Website": "ウェブサイト",
+          "Sdk": "SDKバージョン",
+          "MinHost": "Inkeysの最低バージョン",
+          "Capabilities": "要求する機能",
+          "Folder": "フォルダーの場所",
+          "PackageTitle": "プラグインのインストール",
+          "PackageNotInstalled": "Inkeys にはこのプラグインのインストール版が含まれています。インストールすると有効化できます。",
+          "PackageInstalled": "アンインストールするとプラグインのプログラムファイルが削除されます。ユーザーデータを残すかどうかを選べます。アップグレードまたはダウングレードすると、ローカル版が Inkeys に含まれる版に置き換わり、ユーザーデータは保持されます。",
+          "Install": "インストール",
+          "Uninstall": "アンインストール",
+          "Upgrade": "アップグレード",
+          "Downgrade": "ダウングレード",
+          "Working": "処理中…",
+          "BundledTitle": "同梱のサードパーティ製プラグイン",
+          "BundledVersion": "同梱版",
+          "LocalVersion": "ローカル版",
+          "BundledNote": "実行されるのはローカル版です。プラグインは自身の更新機能などで同梱版より新しい版になることがあるため、Inkeys がローカル版を自動で上書きすることはありません。",
+          "PendingUpdateTitle": "更新は次回の起動時に適用されます",
+          "PendingUpdate": "プラグインのフォルダーに適用待ちの更新があります。Inkeys を再起動すると適用されます。",
+          "PendingUninstallTitle": "次回の起動時にアンインストールされます",
+          "PendingUninstall": "プラグインが実行中のためファイルが使用中です。Inkeys を再起動するとファイルが削除されます。",
+          "OperationFailed": "操作を完了できませんでした。詳細はログに記録されています。",
+          "UninstallDialogTitle": "プラグインのアンインストール",
+          "UninstallDialogBody": "「{}」のユーザーデータを残しますか？"
+        },
+        "Settings":
+        {
+          "Empty": "このプラグインには設定項目がありません。",
+          "BuiltinConflict": "このフォルダーは内蔵プラグインと同じIDです。設定は内蔵プラグインで変更してください。",
+          "InvalidTitle": "このプラグインの設定項目を表示できません",
+          "Invalid": "プラグインの設定項目の宣言ファイルに誤りがあるため、設定項目を表示できません。プラグインのほかの機能には影響しません。プラグインの作者にお問い合わせください。",
+          "NotInstalled": "このプラグインをインストールすると設定を変更できます。"
+        }
+      },
       "PPTHelper":
       {
         "N": "PPT発表アシスタント 3 Lite",
-        "E": "スライドショー中にページ操作とペンのボタンを表示します。ページごとに独立したキャンバスがあり、書き込みをそのページに固定できます。元の機能や外部デバイスの使用には影響しません。",
+        "E": "実行中の PowerPoint と WPS のスライドショーに連携と操作を提供します。COM 環境が壊れていても使用でき、PowerPoint や WPS にアドインを入れる必要はありません。",
         "VersionError": "バージョン不明（プラグインエラー）",
         "Solve": "解決方法",
         "Sync": "連動して調整",
         "Reset": "リセット",
-        "Tip": "放映中のプロセスを正しく検出するには、InkeysとPowerPoint/WPSの実行権限をそろえてください。問題が続く場合は解決方法をご覧ください。",
+        "TipTitle": "権限について",
+        "Tip": "連携するには、Inkeys と PowerPoint/WPS を同じ権限で実行する必要があります。片方だけが管理者として実行されている場合、スライドショーを検出できません。問題が続く場合は解決方法をご覧ください。",
+        "WarnTitle": "権限の警告",
         "Warn": "PowerPoint/WPSが常に管理者として実行する設定になっています。スライドショーを検出してPPT連携を使うには、Inkeysも管理者として実行する必要があります。発表ソフトを常に管理者として実行したくない場合は解決方法をご覧ください。",
         "Error": "プラグインを読み込めませんでした。.NET Framework 4.xが未導入か、システムのCOM環境に問題がある可能性があります。\n詳細：",
+        "UseSection": "プラグインの使用",
+        "EnableTitle": "プラグインを有効化",
+        "EnableDescription": "オフにすると、PowerPoint と WPS のスライドショーを検出しなくなります。",
+        "PresentationSceneDescription": "スライドショー中のページ送りコントロールとメインバーの表示、位置、拡大率を設定します。",
+        "Details": "詳細",
         "BasicLogic":
         {
           "N": "基本動作",
@@ -1216,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "メインバーの配置をカスタマイズ",
+      "SuperTop": "SuperTop",
+      "Device": "筆記デバイス",
+      "Performance": "描画パフォーマンス",
+      "Position": "メインバーの位置",
+      "Collapse": "メインバーの自動折りたたみ",
+      "Cache": "キャンバスキャッシュ",
+      "Animation": "アニメーション速度",
+      "Section": "関連設定",
+      "EditBar": "メインバーを編集",
+      "EditHelp": "メインバーのボタンをドラッグすると、順番を入れ替えられます。削除できるボタンは、削除エリアまでドラッグして離すと削除されます。"
+    },
     "Component":
     {
-      "N": "コンポーネント",
+      "N": "コンポーネントとプリセット",
       "SoftwareSection": "アプリ",
       "SystemSection": "システム",
       "KeyboardSection": "キー操作",
@@ -1231,20 +1726,61 @@
       "LockScreenTitle": "画面をロック",
       "EscapeTitle": "Esc を押す",
       "AltF4Title": "Alt+F4 を押す",
-      "IslandCaller2Title": "IslandCaller IpcLite 1人を指名",
-      "SecRandom1Title": "SecRandom 1 即時抽選",
-      "SecRandom2Title": "SecRandom 2 即時抽選",
-      "SecRandom2CompatTitle": "SecRandom 2 即時抽選（互換）",
       "NamePickerTitle": "NamePicker ランダム指名",
       "ClassIslandSettingsTitle": "ClassIsland アプリ設定",
       "ClassIslandProfileTitle": "ClassIsland プロファイル編集",
       "ClassIslandSwapTitle": "ClassIsland 授業をすばやく切り替え",
-      "IslandCallerRequirement": "ClassIsland で IpcLite が有効な IslandCaller プラグインの実行が必要です。",
-      "SecRandomUrlRequirement": "SecRandom URL プロトコルの登録が必要です。",
-      "SecRandomIpcRequirement": "SecRandom IPC プロトコルの登録が必要です。",
       "NamePickerRequirement": "NamePicker URL プロトコルの登録が必要です。",
       "ClassIslandProtocolNote": "ClassIsland のアプリ設定で URL ナビゲーションプロトコルを登録してください。",
-      "ClassIslandSwapNote": "ClassIsland で時間割が読み込まれていない場合、このコンポーネントは機能しません。"
+      "ClassIslandSwapNote": "ClassIsland で時間割が読み込まれていない場合、このコンポーネントは機能しません。",
+      "ShortcutTitle": "メインバーのサイズと並び順",
+      "ShortcutDescription": "メインバーの大サイズ・小サイズと、ボタンの並び順を調整します。",
+      "ResetTitle": "既定のレイアウトに戻す",
+      "ResetDescription": "メインバーのボタンを初期の並び順に戻し、追加したコンポーネントと区切り線を削除します。",
+      "ResetButton": "リセット",
+      "ResetConfirm": "リセットを確定",
+      "AddSection": "コンポーネントを追加",
+      "TabAll": "すべて",
+      "TabDesktop": "デスクトップ操作",
+      "BuiltinSection": "組み込みコンポーネント",
+      "PluginSection": "プラグイン",
+      "UnknownHint": "不明なコンポーネント: {}",
+      "AddTooltip": "メインバーに追加",
+      "RemoveTooltip": "メインバーからすべて削除",
+      "DividerTitle": "区切り線",
+      "DividerShort": "メインバーのボタンをグループ化",
+      "DividerDescription": "メインバーに区切り線を追加して、ボタンをグループ分けします。A1、B1、A2 エリアに配置でき、複数を連続して置くこともできます。",
+      "ExplorerShort": "エクスプローラーを開く",
+      "ExplorerDescription": "クリックすると Windows のエクスプローラーを開きます。",
+      "TaskManagerShort": "タスクマネージャーを開く",
+      "TaskManagerDescription": "クリックすると Windows のタスクマネージャーを開き、実行中のプログラムを確認・終了できます。",
+      "ControlPanelShort": "コントロールパネルを開く",
+      "ControlPanelDescription": "クリックすると Windows のコントロールパネルを開きます。",
+      "ShowDesktopShort": "すべてのウィンドウを最小化",
+      "ShowDesktopDescription": "クリックするとすべてのウィンドウを最小化し、デスクトップを表示します。",
+      "LockScreenShort": "コンピューターをロック",
+      "LockScreenDescription": "クリックするとすぐにコンピューターをロックし、ロック画面に戻ります。",
+      "EscapeShort": "Esc キーの入力を再現",
+      "EscapeDescription": "クリックすると現在のウィンドウに Esc キーを送信します。全画面表示の終了やダイアログを閉じるときに使えます。",
+      "AltF4Short": "Alt+F4 の入力を再現",
+      "AltF4Description": "クリックすると現在のウィンドウに Alt+F4 を送信します。現在のウィンドウを閉じるときに使えます。",
+      "NamePickerShort": "ランダム指名",
+      "NamePickerDescription": "URL プロトコルで NamePicker を呼び出し、ランダムに指名します。",
+      "ClassIslandSettingsShort": "アプリ設定を開く",
+      "ClassIslandSettingsDescription": "URL プロトコルで ClassIsland のアプリ設定を開きます。",
+      "ClassIslandProfileShort": "プロファイル編集を開く",
+      "ClassIslandProfileDescription": "URL プロトコルで ClassIsland のプロファイル編集を開きます。",
+      "ClassIslandSwapShort": "授業切り替えを開く",
+      "ClassIslandSwapDescription": "URL プロトコルで ClassIsland の授業切り替え画面を開きます。",
+      "DragInsert": "ここに配置",
+      "DragStore": "その他にしまう",
+      "DragDelete": "離すと削除",
+      "DragCancelAdd": "離すと追加を取り消し",
+      "TrashLabel": "ここにドラッグして削除",
+      "DragNotAllowed": "このボタンは元のエリア内でのみ移動できます",
+      "DragFixed": "固定の区切り線は移動できません",
+      "DragNotHere": "ここには配置できません",
+      "DragSwap": "ここで入れ替え"
     },
     "StatusIndicator":
     {
@@ -1339,6 +1875,18 @@
         "N": "キャンバスのデバッグ",
         "E": "キャンバスの下にフレームレート、ハードウェア負荷、入力点の情報を表示し、メインバーに可視化デバッグ用のボタンを追加します。"
       },
+      "PerformancePreview":
+      {
+        "N": "デバイス性能ダッシュボードのプレビュー",
+        "E": "パフォーマンスページ上部のダッシュボードの各状態を仮想データでプレビューします。変わるのは表示だけで、実際の記録と統計には影響しません。再起動すると既定に戻ります。",
+        "Off": "既定",
+        "Empty": "データなし",
+        "Ample": "余裕",
+        "Moderate": "適度",
+        "Tight": "やや厳しい",
+        "Overloaded": "過負荷",
+        "Previous": "設定変更前"
+      },
       "DelayWaiting":
       {
         "N": "待機操作を遅延",
@@ -1352,8 +1900,28 @@
         "Add": "ランダムな状態を追加",
         "Remove": "状態を1つ削除"
       },
-      "ConsoleSection": "コンソール出力",
+      "CrashTest":
+      {
+        "Section": "クラッシュ復元テスト",
+        "N": "障害を発生させる",
+        "E": "現在の「クラッシュ時の動作」に従って処理されます。自動再起動とインク復元のテスト用です。デバッガー接続中は「UI フリーズを再現」は発動しません。",
+        "WildPointer": "ワイルドポインターでクラッシュ",
+        "Draw3Fatal": "描画の致命的エラーを再現",
+        "UiHang": "UI フリーズを再現",
+        "ConfirmWildPointer": "ワイルドポインターにアクセスしてすぐにクラッシュさせ、現在の「クラッシュ時の動作」に従って処理します。続行しますか？",
+        "ConfirmDraw3Fatal": "描画スレッドに致命的エラーを発生させて停止し、現在の「クラッシュ時の動作」に従って処理します。続行しますか？",
+        "ConfirmUiHang": "UI スレッドを 20 秒間停止させ、約 15 秒後に現在の「クラッシュ時の動作」に従って処理します。続行しますか？"
+      },
+      "WindowSnapshot":
+      {
+        "N": "ウィンドウのスナップショット",
+        "Record": "スナップショットを記録",
+        "Pending": "5 秒後に記録します"
+      },
+      "ConsoleSection": "デバッグログ出力",
       "CanvasInformation": "キャンバスの初期化情報",
+      "PresentationFallback": "デスクトップキャンバスの代替表示方式",
+      "InputFallback": "代替の入力方式",
       "DisplayInformation": "ディスプレイと EDID"
     },
     "Update":

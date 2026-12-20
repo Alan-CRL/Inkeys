@@ -1,12 +1,14 @@
-module;
+﻿module;
 
 #include "../../IdtMain.h"
 #include "../../IdtConfiguration.h"
 #include "../UI/StartupPreview.Effect.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -17,6 +19,9 @@ module;
 export module Inkeys.Other.Config;
 
 import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.Bar.PanelLayoutModel;
+
+using namespace Inkeys::UI::UI3;
 
 export namespace Inkeys
 {
@@ -53,6 +58,90 @@ export namespace Inkeys
 		return percent > ResidentOpacityMaximumPercent ? ResidentOpacityMaximumPercent : percent;
 	}
 
+	enum class CanvasCacheTier { Auto = 0, Low = 1, Medium = 2, High = 3, Custom = 4 };
+
+	struct CanvasCacheCustomLimits
+	{
+		static constexpr int UndoMinMB = 8;
+		static constexpr int UndoMaxMB = 512;
+		static constexpr int CompositionMinMB = 24;
+		static constexpr int CompositionMaxMB = 1024;
+	};
+
+	struct CanvasCacheCustomValues { int undoMB, compositionMB; };
+	struct CanvasCacheDeviceInfo
+	{
+		std::optional<std::uint64_t> physicalBytes, adapterBytes, primaryPixels;
+		bool warp = false, win7 = false;
+	};
+	struct CanvasCacheBudget
+	{
+		std::uint64_t undoBytes;
+		std::uint32_t undoMaxEntries;
+		std::uint64_t compositionBytes;
+	};
+
+	constexpr CanvasCacheBudget ResolveCanvasCacheBudget(CanvasCacheTier tier, CanvasCacheCustomValues custom,
+		const CanvasCacheDeviceInfo& info) noexcept
+	{
+		constexpr std::uint64_t mib = 1024 * 1024, gib = 1024 * mib;
+		if (tier == CanvasCacheTier::Auto && !info.win7 && !info.warp &&
+			info.physicalBytes && info.adapterBytes && info.primaryPixels)
+		{
+			// 适配器内存含共享系统内存，核显通常远高于 800 MiB；低档只留给内存或显存确实紧张的设备。
+			if (*info.physicalBytes < 7 * gib / 2 || *info.adapterBytes < 800 * mib) tier = CanvasCacheTier::Low;
+			else if (*info.physicalBytes >= 16 * gib && *info.adapterBytes >= 4 * gib &&
+				*info.primaryPixels >= 3840ull * 2160 * 9 / 10) tier = CanvasCacheTier::High;
+		}
+		switch (tier)
+		{
+		case CanvasCacheTier::Low: return {32 * mib, 10, 96 * mib};
+		case CanvasCacheTier::High: return {128 * mib, 40, 384 * mib};
+		case CanvasCacheTier::Custom:
+		{
+			using Limits = CanvasCacheCustomLimits;
+			const int undo = std::clamp(custom.undoMB, Limits::UndoMinMB, Limits::UndoMaxMB);
+			const int composition = std::clamp(custom.compositionMB, Limits::CompositionMinMB, Limits::CompositionMaxMB);
+			return {undo * mib, static_cast<std::uint32_t>(std::clamp((undo * 20 + 32) / 64, 4, 128)), composition * mib};
+		}
+		default: return {64 * mib, 20, 192 * mib};
+		}
+	}
+
+	enum class Draw3PresentationPreference { Automatic, DirectComposition, Win7Dwm, Ulw };
+	enum class Draw3WhiteboardPresentationPreference { Automatic, DirectComposition, Manual };
+	enum class Draw3InputPreference { Automatic, RealTimeStylus, Pointer, MouseCompatibility };
+	// 自动 / 硬件加速 / 兼容一：硬件优先、失败回退 WARP；兼容一另对硬件设备强制兼容上传；软件加速：直接使用 WARP。
+	// 存储值固定：兼容一追加为 3，下拉显示顺序由设置页映射（自动/硬件/兼容一/软件）。
+	enum class Draw3RenderAccelerationPreference { Automatic, Hardware, Software, HardwareCompatibility };
+	// 硬件加速可用时的适配器偏好：自动（主显示器适配器优先，再按枚举顺序）、优先核显、优先独显。
+	enum class Draw3AdapterPreference { Automatic, Integrated, Discrete };
+
+	// 合成时机对齐下拉框：始终、关闭、仅 UpdateLayeredWindow、仅 Win7dwm、仅 DirectComposition，
+	// 背后是三个后端各自的配置键（Ulw/Win7Dwm/DcompCompositionAlign）。
+	struct Draw3CompositionAlignChoice
+	{
+		bool ulw = true;
+		bool win7Dwm = true;
+		bool dcomp = true;
+	};
+
+	constexpr int Draw3CompositionAlignIndex(bool ulw, bool win7Dwm, bool dcomp) noexcept
+	{
+		if (ulw && win7Dwm && dcomp) return 0;
+		if (!ulw && !win7Dwm && !dcomp) return 1;
+		if (ulw && !win7Dwm && !dcomp) return 2;
+		if (!ulw && win7Dwm && !dcomp) return 3;
+		if (!ulw && !win7Dwm && dcomp) return 4;
+		// 只有手改配置才会出现其它组合：下拉框不选中任何项，原值保留到用户重新选择。
+		return -1;
+	}
+
+	constexpr Draw3CompositionAlignChoice Draw3CompositionAlignFromIndex(int index) noexcept
+	{
+		return { index == 0 || index == 2, index == 0 || index == 3, index == 0 || index == 4 };
+	}
+
 	enum class ConfigUploadMode
 	{
 		NoUpload,
@@ -69,6 +158,7 @@ export namespace Inkeys
 
 	namespace BarButtonId
 	{
+		inline constexpr char UserDivider[] = "Inkeys.Bar.UserDivider";
 		inline constexpr char Divider[] = "Inkeys.Bar.Divider";
 		inline constexpr char MoreBoundary[] = "Inkeys.Bar.MoreBoundary";
 		inline constexpr char Select[] = "Inkeys.Bar.Select";
@@ -76,6 +166,7 @@ export namespace Inkeys
 		inline constexpr char Eraser[] = "Inkeys.Bar.Eraser";
 		inline constexpr char Geometry[] = "Inkeys.Bar.Geometry";
 		inline constexpr char Recall[] = "Inkeys.Bar.Recall";
+		inline constexpr char Redo[] = "Inkeys.Bar.Redo";
 		inline constexpr char Clean[] = "Inkeys.Bar.Clean";
 		inline constexpr char Whiteboard[] = "Inkeys.Bar.Whiteboard";
 		inline constexpr char Freeze[] = "Inkeys.Bar.Freeze";
@@ -83,7 +174,7 @@ export namespace Inkeys
 		inline constexpr char Setting[] = "Inkeys.Bar.Setting";
 	}
 
-// 与 BarButtonSizeEnum 对应的配置侧尺寸枚举，JSON 使用同名字符串。
+// 与 ButtonSizeEnum 对应的配置侧尺寸枚举，JSON 使用同名字符串。
 		enum class BarButtonSizeKind
 		{
 			TwoTwo,
@@ -95,6 +186,7 @@ export namespace Inkeys
 		// A1/A2 固定区：只存 Id 与 Size；Visible 不进配置。
 		struct BarFixedButtonLayoutEntry
 		{
+			bool operator==(const BarFixedButtonLayoutEntry&) const = default;
 			std::string Id;
 			BarButtonSizeKind Size = BarButtonSizeKind::TwoTwo;
 		};
@@ -102,10 +194,26 @@ export namespace Inkeys
 		// B 扩展区：Id + Size + 用户显隐。
 		struct BarExtensionButtonLayoutEntry
 		{
+			bool operator==(const BarExtensionButtonLayoutEntry&) const = default;
 			std::string Id;
 			BarButtonSizeKind Size = BarButtonSizeKind::TwoTwo;
 			bool Visible = true;
 		};
+
+		namespace BarComponentId
+		{
+			inline constexpr char Explorer[] = "Component.ShortcutButton.Appliance.Explorer";
+			inline constexpr char Taskmgr[] = "Component.ShortcutButton.Appliance.Taskmgr";
+			inline constexpr char Control[] = "Component.ShortcutButton.Appliance.Control";
+			inline constexpr char Desktop[] = "Component.ShortcutButton.System.Desktop";
+			inline constexpr char LockWorkStation[] = "Component.ShortcutButton.System.LockWorkStation";
+			inline constexpr char Keyboardesc[] = "Component.ShortcutButton.Keyboard.Keyboardesc";
+			inline constexpr char KeyboardAltF4[] = "Component.ShortcutButton.Keyboard.KeyboardAltF4";
+			inline constexpr char NamePicker[] = "Component.ShortcutButton.RollCall.NamePicker";
+			inline constexpr char ClassislandSettings[] = "Component.ShortcutButton.Linkage.ClassislandSettings";
+			inline constexpr char ClassislandProfile[] = "Component.ShortcutButton.Linkage.ClassislandProfile";
+			inline constexpr char ClassislandClassswap[] = "Component.ShortcutButton.Linkage.ClassislandClassswap";
+		}
 
 		// 兼容旧单数组 ButtonLayout 的读取形态（仅迁移使用）。
 		struct BarLegacyButtonLayoutEntry
@@ -122,6 +230,7 @@ export namespace Inkeys
 
 			ConfigSequence() = default;
 			ConfigSequence(std::initializer_list<ElementT> valuesIn) : values(valuesIn) {}
+			explicit ConfigSequence(std::vector<ElementT> valuesIn) : values(std::move(valuesIn)) {}
 			ConfigSequence(const ConfigSequence& other) : values(other.Snapshot()) {}
 
 			ConfigSequence& operator=(const ConfigSequence& other)
@@ -171,7 +280,7 @@ export namespace Inkeys
 
 		inline BarButtonSizeKind DefaultSizeForBarButtonId(std::string_view id)
 		{
-			if (id == BarButtonId::Divider) return BarButtonSizeKind::OneTwo;
+			if (id == BarButtonId::Divider || id == BarButtonId::UserDivider) return BarButtonSizeKind::OneTwo;
 			if (id == BarButtonId::Whiteboard || id == BarButtonId::Freeze)
 				return BarButtonSizeKind::TwoOne;
 			return BarButtonSizeKind::TwoTwo;
@@ -263,26 +372,55 @@ inline ConfigSequence<BarFixedButtonLayoutEntry> MakeDefaultFixedButtonsA1()
 		{
 			return {
 				{ BarButtonId::Whiteboard, BarButtonSizeKind::TwoOne },
-				{ BarButtonId::Freeze, BarButtonSizeKind::TwoOne },
+				{ BarButtonId::Freeze, BarButtonSizeKind::TwoTwo },
 				{ BarButtonId::EndShow, BarButtonSizeKind::TwoTwo },
 			};
 		}
+
+		inline std::vector<BarFixedButtonLayoutEntry> DeriveCompactFixedButtonsA1(std::vector<BarFixedButtonLayoutEntry> entries)
+		{
+			const auto recall = std::find_if(entries.begin(), entries.end(),
+				[](const auto& entry) { return entry.Id == BarButtonId::Recall; });
+			// 派生使用已规范化的大尺寸 A1，保留分割线与其余按钮的原有顺序。
+			if (recall != entries.end()) entries.insert(recall + 1, BarFixedButtonLayoutEntry{ BarButtonId::Redo });
+			return entries;
+		}
+
+		inline ConfigSequence<BarFixedButtonLayoutEntry> MakeDefaultCompactFixedButtonsA1()
+		{
+			return ConfigSequence<BarFixedButtonLayoutEntry>(DeriveCompactFixedButtonsA1(MakeDefaultFixedButtonsA1().Snapshot()));
+		}
+
+		inline ConfigSequence<BarFixedButtonLayoutEntry> MakeDefaultCompactFixedButtonsA2()
+		{
+			return MakeDefaultFixedButtonsA2();
+		}
+
+		struct BarLayoutConfigValues
+		{
+			std::vector<BarFixedButtonLayoutEntry> a1;
+			std::vector<BarFixedButtonLayoutEntry> a2;
+			std::vector<BarFixedButtonLayoutEntry> compactA1 = MakeDefaultCompactFixedButtonsA1().Snapshot();
+			std::vector<BarFixedButtonLayoutEntry> compactA2 = MakeDefaultCompactFixedButtonsA2().Snapshot();
+			std::vector<BarExtensionButtonLayoutEntry> extension;
+			bool operator==(const BarLayoutConfigValues& other) const
+			{
+				return a1 == other.a1 && a2 == other.a2 && compactA1 == other.compactA1
+					&& compactA2 == other.compactA2 && extension == other.extension;
+			}
+		};
 	}
 
 export namespace Inkeys::ConfigDetail
 {
-	[[nodiscard]] constexpr bool HasReadyTouchDevice(int digitizerStatus) noexcept
-	{
-		return (digitizerStatus & NID_READY)
-			&& (digitizerStatus & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH));
-	}
-
-	[[nodiscard]] constexpr bool ResolveDefaultLargeScreenDevice(int digitizerStatus,
+	[[nodiscard]] constexpr bool ResolveDefaultLargeScreenDevice(bool primaryHasTouch,
 		bool physicalSizeAvailable, int widthCm, int heightCm) noexcept
 	{
-		// 沿用设备缺省判定：可用触控且尺寸未知或面积达到 1200cm² 时视为大屏。
-		return HasReadyTouchDevice(digitizerStatus) && (!physicalSizeAvailable
-			|| static_cast<long long>(widthCm) * heightCm >= 1200);
+		// 将 35 英寸 16:9 对角线换算为面积；尺寸未知时仍要求主屏有触摸映射。
+		constexpr double diagonalCm = 35.0 * 2.54;
+		constexpr double referenceAreaCm2 = diagonalCm * diagonalCm * 16 * 9 / (16 * 16 + 9 * 9);
+		return primaryHasTouch && (!physicalSizeAvailable
+			|| static_cast<double>(widthCm) * heightCm > referenceAreaCm2);
 	}
 
 	// 启动时冻结硬件缺省；schema 只读缓存，不能触发硬件枚举或读取用户 PaintDevice。
@@ -384,13 +522,18 @@ namespace Inkeys::ConfigDetail
 GROUP(UI, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, FrameRate, 60) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, TopSleepTime, 3) \
+			/* 桌面/PPT 绘制时 Drawpad 保留底行与 NonRude（兼容自动隐藏任务栏升起，但无法屏蔽边缘手势）；默认全屏。 */ \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DesktopCanvasNonFullscreen, false) \
 			GROUP(Setting, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DarkMode, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, EntryAnimation, 1) \
+				/* 设置窗口背景动态模糊（Win10 RS4+ accent 模糊）：0=关闭（不透明底色）、1=透明度标准、2=透明度高。 */ \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, BackdropBlur, 1) \
 			) \
 			GROUP(Bar, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, RightClickClose, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, Zoom2, 1.0) \
+				/* 大屏设备默认按任务栏基础量缩放，其余设备默认关闭；界面尺寸默认统一为大尺寸。 */ \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, UseTaskbarHeightAsScaleBase, ConfigDetail::GetDefaultLargeScreenDevice() ? 1 : 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, StartupPlacement, 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, SelectAndClickThroughMode, 0) \
@@ -401,13 +544,9 @@ GROUP(UI, \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, AutoDockMask, 1) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Direction, 0) \
 					) \
-					GROUP(Whiteboard, \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, AutoDockMask, 1) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Direction, 0) \
-					) \
 				) \
 				GROUP(AutoCollapse, \
-					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Drawing, 1) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Drawing, 0) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Erasing, 0) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Dragging, 0) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, OutsideClick, 0) \
@@ -415,6 +554,27 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, FixedButtonsA1, MakeDefaultFixedButtonsA1()) \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarExtensionButtonLayoutEntry>, ExtensionButtons, MakeDefaultExtensionButtons()) \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, FixedButtonsA2, MakeDefaultFixedButtonsA2()) \
+				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, CompactFixedButtonsA1, MakeDefaultCompactFixedButtonsA1()) \
+				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, CompactFixedButtonsA2, MakeDefaultCompactFixedButtonsA2()) \
+				GROUP(Panels, \
+					GROUP(Draw, \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ColorRows, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawColors)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, PenTypes, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawPenTypes)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ThicknessBrush, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawThicknessBrush)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ThicknessHighlighter, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawThicknessHighlighter)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, ThicknessLaser, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::DrawThicknessLaser)) \
+					) \
+					GROUP(Geometry, \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Pages, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::GeometryPages)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Regular, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::GeometryRegular)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Solid, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::GeometrySolid)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, CoordinateFunction, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::GeometryCoordinateFunction)) \
+					) \
+					GROUP(Eraser, \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Sizes, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::EraserSizes)) \
+						X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Actions, Inkeys::UI::Bar::DefaultList(Inkeys::UI::Bar::PanelListId::EraserActions)) \
+					) \
+				) \
 				GROUP(ShortcutButton, \
 					GROUP(Appliance, \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Explorer, false) \
@@ -430,10 +590,6 @@ GROUP(UI, \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, KeyboardAltF4, false) \
 					) \
 					GROUP(RollCall, \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, IslandCaller2, false) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom1, false) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom2, false) \
-						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SecRandom2Compat, false) \
 						X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, NamePicker, false) \
 					) \
 					GROUP(Linkage, \
@@ -448,7 +604,10 @@ GROUP(UI, \
 		/* Language 为 -1 表示尚未确定，启动时按系统语言补齐；保存值沿用旧地区索引。 */ \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Language, -1) \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, StartUp, false) \
+		/* 教学安全模式（崩溃处理方式）：0 提示并重启（默认）、1 静默重启、2 直接退出。 */ \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, TeachingSafetyMode, 0) \
+		/* 崩溃重启或非正常结束后再次启动时恢复已持久化的墨迹；开启时三场景逐笔追加写入。 */ \
+		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, CrashRecoverInk, true) \
 		GROUP(Update, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, true) \
 			/* 频道随上报信息发送（原 Info.ch）；字符串字段只能经 GetUpdateTarget/SetUpdate* 加锁访问。 */ \
@@ -468,6 +627,12 @@ GROUP(UI, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, CorrectLnk, true) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, CreateLnk, false) \
 		) \
+		/* 日志：保留天数 0=永不清理（自定义 1..3650），总量上限 MB 0=无限制（自定义 1..102400），等级 0 调试..4 关闭；越界回默认。 */ \
+		GROUP(Logging, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, RetentionDays, 7) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, MaxSizeMB, 0) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Threshold, 1) \
+		) \
 	) \
 	GROUP(Input, \
 		GROUP(Shortcuts, \
@@ -484,14 +649,43 @@ GROUP(UI, \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, PaintDevice, ConfigDetail::GetDefaultLargeScreenDevice() ? 0 : 1) \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, FrameRate, 120) \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, MultiTouchEnabled, true) \
-		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PenTailCorrectionEnabled, true) \
 		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, InkPredictionMode, 2) \
-		GROUP(AutoSave, \
-			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, true) \
+		/* 多指绘图按工具的子项，只在 MultiTouchEnabled 开启时生效；激光笔子项沿用 Laser.MultiTouchEnabled。 */ \
+		GROUP(MultiTouchTools, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Pen, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Highlighter, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Eraser, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Shape, true) \
+		) \
+		GROUP(LiveTaper, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enabled, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Mouse, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Touch, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Pen, true) \
+		) \
+		/* 形状纠正：抬笔后自动纠正手绘的形状；关闭后不做识别计算，运行中切换即时生效。 */ \
+		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ShapeCorrection, true) \
+		/* 直线拉直：抬笔后把意图为直线的单笔普通笔迹换成直线；与形状纠正互相独立，运行中切换即时生效。 */ \
+		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, LineStraightening, true) \
+		/* 停留纠正：书写中停笔约 1 秒就地拉直直线或纠正形状，可继续拖动、抬笔进入编辑；与上面两项完全独立，运行中切换即时生效。 */ \
+		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DwellCorrection, true) \
+		/* 后台识别优先级：0 低（默认，书写与平移时暂停识别计算、识别线程低于普通优先级）、1 标准（普通优先级、照常计算）；只影响纠正出现的快慢。 */ \
+		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, RecognitionPriority, 0) \
+		/* 设备性能看板：关闭后绘制线程不累加、不写盘；数据只存本机 Inkeys/Memory，不上传。 */ \
+		X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DevicePerformanceRecording, true) \
+		/* 画布粒子效果：总开关默认关闭；Direction 0 向左上、1 向右上；Limit 0 低、1 中、2 高、3 极致，默认中；子项保留各自选择。 */ \
+		GROUP(Particles, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enabled, false) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Direction, 0) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Limit, 1) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, LaserTrail, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, LaserDissolve, true) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ClearDissolve, true) \
 		) \
 		GROUP(Laser, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, MultiTouchEnabled, false) \
-			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ParticlesEnabled, false) \
+			/* 点击光波不属于画布粒子效果，独立开关。 */ \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ClickWaveEnabled, true) \
 		) \
 		GROUP(Whiteboard, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<WhiteboardThemePreference>, DefaultTheme, WhiteboardThemePreference{}) \
@@ -559,6 +753,13 @@ GROUP(UI, \
 			) \
 		) \
 	) \
+	GROUP(Storage, \
+		GROUP(CanvasCache, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Tier, static_cast<int>(CanvasCacheTier::Auto)) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, CustomUndoMB, 64) \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, CustomCompositionMB, 192) \
+		) \
+	) \
 	GROUP(Experimental, \
 		GROUP(Inkeys3, \
 			GROUP(Draw3, \
@@ -566,29 +767,46 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, InterruptedStrokeReconnectTouch, true) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, InterruptedStrokeReconnectPenTail, true) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, TouchContactAreaAssistance, false) \
-				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnableDirectComposition, true) \
-				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnableHardwareAcceleration, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, PresentationMode, static_cast<int>(Draw3PresentationPreference::Automatic)) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, WhiteboardPresentationMode, static_cast<int>(Draw3WhiteboardPresentationPreference::Automatic)) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, InputMode, static_cast<int>(Draw3InputPreference::Automatic)) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, RenderAcceleration, static_cast<int>(Draw3RenderAccelerationPreference::Automatic)) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, AdapterPreference, static_cast<int>(Draw3AdapterPreference::Automatic)) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnableZhaoxinCompatibility, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnableWaitableWait, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnableUlwAsyncReadback, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnableUlwMultiStepCommit, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, UlwCompositionAlign, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Win7DwmCompositionAlign, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DcompCompositionAlign, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, UnthrottledMouseMoveWhileDrawing, false) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, GpuSchedulingPriority, 1) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DisablePowerThrottling, true) \
 			) \
 			GROUP(ConsoleOutput, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PptCOM, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Draw3, false) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ShapeRecognition, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Haptics, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, TouchArea, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Cursor, false) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, CanvasPan, false) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ContactArea, false) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, InputTrace, false) \
 			) \
 			GROUP(UI3, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, ThemeMode, ThemeModeDark) 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, BackgroundOpacity, ResidentBackgroundOpacityThemeDefault) 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, ContentOpacity, ResidentContentOpacityDefault) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, SizeMode, 0) \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, AllowFractionalFontSize, false) \
 				GROUP(StartupPreview, \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, ::StartupPreviewEnabledDefault) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Effect, static_cast<int>(::Inkeys::UI::StartupPreviewEffect::Shimmer)) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, CachedStartupBarWidthDip, ::StartupPreviewCachedWidthDefaultDip) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, CachedStartupBarWidthDipCompact, ::StartupPreviewCachedWidthCompactDefaultDip) \
 				) \
 				GROUP(Debug, \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, false) \
-					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ShowFrameRate, true) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, ShowFrameRate, false) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, DelayWaitingOperations, false) \
 				) \
 				GROUP(EdgeLighting, \
@@ -610,6 +828,8 @@ GROUP(UI, \
 	) \
 	GROUP(PlugIn, \
 		GROUP(PPTHelper, \
+			/* 总开关只在启动时读取；关闭后不加载 PptCOM，不识别放映。 */ \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, true) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, AutoTakeOver, false) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, AutoTakeOverOnce, true) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, AutoTakeOverExpand, true) \
@@ -632,7 +852,10 @@ GROUP(UI, \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, BottomSideMiddleWidgetScale, 1.0) \
 			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<double>, MiddleSideBothWidgetScale, 1.0) \
 			GROUP(Tentative, \
-				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnablePageButtonLongPress, false) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, EnablePageButtonLongPress, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PageButtonLongPressMouse, true) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PageButtonLongPressTouch, false) \
+				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PageButtonLongPressPen, true) \
 			) \
 		) \
 		GROUP(SuperTop, \
@@ -663,6 +886,12 @@ GROUP(UI, \
 				X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SeewoDesktopDrawingFloating, true) \
 			) \
 		) \
+		/* 第三方插件：总开关默认关；只有列在 Enabled 里的插件才加载；AutoDisabled 每项为“ID|原因编号|详情”。 */ \
+		GROUP(ThirdParty, \
+			X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, false) \
+			X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, Enabled, std::vector<std::string>{}) \
+			X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, AutoDisabled, std::vector<std::string>{}) \
+		) \
 	)
 
 namespace Inkeys
@@ -692,6 +921,13 @@ namespace Inkeys
 	public:
 		Inkeys::Config& operator=(const Inkeys::Config& other);
 
+		BarLayoutConfigValues GetBarLayout() const;
+		std::vector<std::string> GetLegacyBarComponents() const;
+		// 返回是否清除了旧开关，布局相同的重置也据此决定是否保存。
+		bool ReplaceBarLayout(BarLayoutConfigValues values, bool clearLegacy,
+			std::optional<Inkeys::UI::Bar::PanelLayoutValues> startupPanels = std::nullopt);
+		Inkeys::UI::Bar::PanelLayoutValues GetPanelLayout() const;
+		void ReplacePanelLayout(Inkeys::UI::Bar::PanelLayoutValues values);
 		bool ReadAll();
 		// 最近一次 ReadAll 读到的原文件是否含该点分路径（区分“键缺失”与“值为默认”，供一次性迁移）。
 		[[nodiscard]] bool ReadAllHasValue(std::string_view dottedPath) const;
@@ -727,6 +963,9 @@ namespace Inkeys
 		bool hasLoadedDocument = false;
 		Json::Value readAllDocument = Json::Value(Json::objectValue);
 		bool hasReadAllDocument = false;
+		bool compactLayoutPending = false;
+		bool panelLayoutPending = false;
+		void ReplacePanelLayoutLocked(Inkeys::UI::Bar::PanelLayoutValues values);
 
 		template <typename HandlerT>
 		void TraverseSchema(HandlerT&& handler)
@@ -773,6 +1012,8 @@ bool ReadImpl(const std::vector<std::string>& paths, bool readOnly = false);
 		hasLoadedDocument = other.hasLoadedDocument;
 		readAllDocument = other.readAllDocument;
 		hasReadAllDocument = other.hasReadAllDocument;
+		compactLayoutPending = other.compactLayoutPending;
+		panelLayoutPending = other.panelLayoutPending;
 		return *this;
 	}
 

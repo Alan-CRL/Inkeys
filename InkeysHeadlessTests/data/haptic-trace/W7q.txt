@@ -1,0 +1,53 @@
+; W7q haptic trace baseline (E2b W7: re-entry keeps a post-Down sample (barrier ordering))
+#setup
+s- B1 SetEnabled 1
+#1 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 hover 100,100
+s1 hover hit 100,100 -> canvas
+  sections=1 b6=1 leave0=1 click0=1
+#3 down
+s1 hover control cursor=7 reason=route
+s1 B26 Stop
+s1 route canvas-hit cid=7
+s1 mb Begin cursor=7 cid=7 -> 1 matched_range
+s1 route stroke cid=7
+s2 mb Take p1 cursor=7 rev=1 hint=0
+s2 B12 Tick Ink -> 1
+s2 B13 Tick Ink -> 1
+s3 B13 Tick Ink -> 1
+  sections=3 b6=3 leave0=3 click0=3
+#4 up
+s1 B13 Tick Ink -> 1
+s1 consume cid=7 Up
+s1 mb End cid=7 cancelled=0 -> 1
+s1 B3 Stop
+s1 retire cid=7
+  sections=2 b6=2 leave0=2 click0=2
+#5 enter
+s1 B8 Detach
+s1 mb Take p2 cursor=9 rev=2 hint=0
+s1 B9 Detach
+s1 B11 Attach p2 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#6 hover 100,100
+s1 hover hit 100,100 -> canvas
+  sections=1 b6=1 leave0=1 click0=1
+#7 A re-enters on the control: sample first, range after the revision read
+s1 mb Take p3 cursor=7 rev=3 hint=0
+s1 B9 Detach
+s1 B11 Attach p3 -> 1
+s1 hover hit 200,50 -> control
+s1 hover control cursor=7 reason=hit
+s1 hover withhold cursor=7 reason=withhold
+  sections=2 b6=2 leave0=2 click0=2
+#8 next
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

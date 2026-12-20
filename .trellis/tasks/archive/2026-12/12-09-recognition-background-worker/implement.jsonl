@@ -1,0 +1,16 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"确认产品 C++ module、Draw3 所有权与完整 Solution 构建边界。"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"图形识别与条件渲染修正的现行合同；本任务改变识别的执行位置与门槛解析。"}
+{"file":".trellis/spec/native-desktop/input-and-ink.md","reason":"最终 Stroke、接触状态、输入来源与标尺的汇合点；提交时复制记录的位置。"}
+{"file":".trellis/spec/native-desktop/palm-eraser.md","reason":"按设备模式、输入来源与物理标尺分档的既有做法，尺寸门槛要与之同源。"}
+{"file":".trellis/spec/native-desktop/errors-logging-and-resources.md","reason":"诊断通道、WriteReliable 与后台线程的日志写法。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"模块命名、中文关键注释、编码与最小改动规则。"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"ARM64 原生 MSBuild、Win7 目标与线程原语的兼容边界。"}
+{"file":".trellis/spec/native/runtime-and-rendering.md","reason":"runtime history、修订号、热前像与 composition cache 的合同；提案的有效性校验依赖它。"}
+{"file":".trellis/spec/native/quality-and-validation.md","reason":"源码与无窗口验证的质量门。"}
+{"file":".trellis/tasks/12-09-recognition-accuracy-intent/research/background-recognition.md","reason":"本任务的研究依据：门槛现状、线程与提交路径的代码落点、与直线识别的对应。"}
+{"file":".trellis/tasks/12-09-recognition-accuracy-intent/design.md","reason":"识别器现行设计（判定框架、角点结构确认、日志回放）。"}
+{"file":".trellis/tasks/12-09-recognition-more-shapes/design.md","reason":"图形子类与矩形/四边形仲裁的现行规则，本任务要调整其中一条。"}
+{"file":".trellis/tasks/12-09-recognition-background-worker/handoff.md","reason":"接手入口：现状、用户的约定与已确认的方案、构建与回放命令、三份日志的基线、代码位置、踩过的坑。"}
+{"file":".trellis/tasks/12-09-recognition-background-worker/research/history-journal-storage.md","reason":"撤回登记、画面前像、存储写入的事实，以及再识别事务的推导。"}
+{"file":".trellis/tasks/12-09-recognition-background-worker/research/worker-integration.md","reason":"记录的采集点、场景与内容标识、失效事件、空闲循环与唤醒、启停顺序的事实。"}
+{"file":".trellis/tasks/12-09-recognition-background-worker/research/codex-design-review3.md","reason":"最后一轮设计审阅；A–L 各项已写进 design.md，实现时逐条对照。"}

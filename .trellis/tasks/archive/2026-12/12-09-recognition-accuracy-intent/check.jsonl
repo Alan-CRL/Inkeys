@@ -1,0 +1,5 @@
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"核对识别、条件渲染修正与诊断输出是否符合合同，以及该节是否已按新行为更新。"}
+{"file":".trellis/spec/native-desktop/shapes.md","reason":"核对修正生成的图形对象是否符合图形合同。"}
+{"file":".trellis/spec/native-desktop/configuration-i18n-and-assets.md","reason":"核对新增配置项与多语言文本是否齐全。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"核对编码、换行、注释与最小改动。"}
+{"file":".trellis/spec/native/quality-and-validation.md","reason":"核对构建与无窗口验证是否按质量门执行。"}

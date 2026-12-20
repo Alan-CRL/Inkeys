@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="源文件">
@@ -17,6 +17,9 @@
     </Filter>
     <Filter Include="头文件\Additional">
       <UniqueIdentifier>{1bdd4c2e-4346-44fb-9ad6-b03fa2767a63}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Modules\Inkeys\CV">
+      <UniqueIdentifier>{C994C3B2-0A3A-4DF5-92C5-8AF5B019C602}</UniqueIdentifier>
     </Filter>
     <Filter Include="头文件\Additional\absl">
       <UniqueIdentifier>{e65baef5-4ba2-47e1-19b1-ce2bccc03345}</UniqueIdentifier>
@@ -235,6 +238,9 @@
     <Filter Include="Modules\Inkeys\Message">
       <UniqueIdentifier>{24904d13-cf18-43bd-9359-7700c5ae630e}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Modules\Inkeys\Log">
+      <UniqueIdentifier>{6d3f2a91-4c8e-4b57-9e1a-7f20c5d8b3e4}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Modules\Inkeys\Net">
       <UniqueIdentifier>{5f5718c8-20fd-405f-8e19-31c9d3625667}</UniqueIdentifier>
     </Filter>
@@ -244,6 +250,9 @@
     <Filter Include="Modules\Inkeys\Startup">
       <UniqueIdentifier>{a34ee98c-79a7-4129-a37f-abca38605aa2}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Modules\Inkeys\Plugin">
+      <UniqueIdentifier>{6b0d7c3e-2f5a-4d19-9c41-7e8a3b5f1d20}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Modules\Inkeys\Text">
       <UniqueIdentifier>{66cfc94e-72df-48b5-a59f-8860832d0012}</UniqueIdentifier>
     </Filter>
@@ -252,6 +261,9 @@
     </Filter>
     <Filter Include="Modules\Inkeys\UI\Bar">
       <UniqueIdentifier>{56be2dfa-0003-4904-8ed4-aac871d769c8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Modules\Inkeys\UI\UI3">
+      <UniqueIdentifier>{ba6c3952-770a-4569-b2d1-1e6f0a5e6df2}</UniqueIdentifier>
     </Filter>
     <Filter Include="Modules\Inkeys\UI\Freeze">
       <UniqueIdentifier>{f1b4b267-6b02-4b38-a951-7f9dfb4f30d4}</UniqueIdentifier>
@@ -274,9 +286,6 @@
     <Filter Include="Modules\Inkeys\UI\RenderPipeline\Assets\ImGui">
       <UniqueIdentifier>{db9757aa-b695-415a-8971-7e820af31043}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Modules\Inkeys\UI\SelectionOverlay">
-      <UniqueIdentifier>{FE820E40-F1FE-4184-9E82-A2A786F1616B}</UniqueIdentifier>
-    </Filter>
     <Filter Include="Modules\Inkeys\UI\Setting">
       <UniqueIdentifier>{1b63320d-15d7-481e-b05e-f5d09c8795bc}</UniqueIdentifier>
     </Filter>
@@ -291,22 +300,7 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.PresentationAlpha.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.ThemeMaterial.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.LogoAppearance.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
     <ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.Theme.h">
-      <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.PatternFollow.h">
-      <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.BackgroundState.h">
       <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardModel.h">
@@ -342,18 +336,6 @@
     <ClInclude Include="IdtAtomic.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.BottomDock.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.A2.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.AutoCollapse.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.AutoCollapseInteraction.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
     <ClInclude Include="Inkeys\Input\MouseHook.Transport.h">
       <Filter>Modules\Inkeys\Input</Filter>
     </ClInclude>
@@ -366,20 +348,8 @@
     <ClInclude Include="Inkeys\Business\PptSessionToken.h">
       <Filter>Modules\Inkeys\Business</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.DirtyRegion.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.DisplayTransition.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.I18nFormat.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
     <ClInclude Include="Inkeys\UI\RenderPipeline\RenderPipeline.Diagnostics.h">
       <Filter>Modules\Inkeys\UI\RenderPipeline</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.PresentDecision.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClInclude>
     <ClInclude Include="additional\hashlib++\hashlibpp.h">
       <Filter>头文件\Additional\hashlib++</Filter>
@@ -483,9 +453,6 @@
     <ClInclude Include="IdtConfiguration.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="IdtFreezeFrame.h">
-      <Filter>头文件</Filter>
-    </ClInclude>
     <ClInclude Include="IdtGuid.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -504,14 +471,14 @@
     <ClInclude Include="IdtMain.h">
       <Filter>头文件</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.InteractionWorker.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
     <ClInclude Include="Inkeys\Input\UiPointerInput.h">
       <Filter>Modules\Inkeys\Input</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Input\UiPointerDiagnostics.h">
       <Filter>Modules\Inkeys\Input</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Bar\Bar.RoutedInput.h">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Input\UiTouchRouting.h">
       <Filter>Modules\Inkeys\Input</Filter>
@@ -540,7 +507,13 @@
     <ClInclude Include="Inkeys\Window\Window.ShellFullscreen.h">
       <Filter>Modules\Inkeys\Window</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.Whiteboard.inl">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Window\Window.ZOrderPolicy.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.DiagnosticSnapshot.h">
       <Filter>Modules\Inkeys\Window</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Helper\ShutdownSupervisor.h">
@@ -549,20 +522,17 @@
     <ClInclude Include="Inkeys\Helper\FailedCleanupDeadline.h">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Helper\Helper.Fatal.h">
+      <Filter>Modules\Inkeys\Helper</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Helper\Ui3PresentationFixtureAuth.h">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Helper\FailedCleanupRealCases.h">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\Helper\NamedPipe.h">
-      <Filter>Modules\Inkeys\Helper</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.PresentationProbe.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.Presentation.Source.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClInclude Include="Inkeys\Plugin\Builtin\BuiltinEntries.h">
+      <Filter>Modules\Inkeys\Plugin</Filter>
     </ClInclude>
     <ClInclude Include="IdtOther.h">
       <Filter>头文件</Filter>
@@ -591,6 +561,27 @@
     <ClInclude Include="Inkeys\UI\Setting\Setting.Controls.h">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Search.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Search.Match.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.ComponentEditor.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Plugins.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.IconTextures.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.PointerInput.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Scroll.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\UI\Setting\Setting.Motion.h">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClInclude>
@@ -601,6 +592,9 @@
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\UI\Setting\Setting.Pages.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.PerformanceDashboard.h">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\UI\Setting\Setting.EraserDemo.h">
@@ -630,7 +624,13 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Bridge.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CacheRetirement.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CursorSettings.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HighlighterNib.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.SpeedEraser.h">
@@ -639,7 +639,49 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EraserCursor.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.FrameOverlay.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasFrameView.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTarget.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationLayers.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTransaction.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PalmEraser.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.FrameLatencyGate.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Win7DwmPolicy.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationFallbackReport.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.UlwReadbackPacing.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CompositionClock.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.LoopStallTrace.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceModel.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceJson.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceLedger.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Assets\EraserGripVisual.h">
@@ -648,10 +690,25 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeEditorLayer.inl">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardControlsHost.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationStorageTests.inl">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardWindowTests.inl">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeRendererTests.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="..\inkStrokeModelerTest\draw3\shape_core.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="..\inkStrokeModelerTest\draw3\shape_uink_v11.inl">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PerformanceProbe.h">
@@ -666,8 +723,8 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HapticRequest.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.Haptics.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DwellDetector.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.RtsStartup.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
@@ -693,38 +750,20 @@
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DiagnosticOutput.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Log\Log.h">
+      <Filter>Modules\Inkeys\Log</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationState.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Product.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Shortcut.h">
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.RecoverySession.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.KeyboardShortcuts.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.ButtonFrameRing.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.FontSize.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.MainLayoutPolicy.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.PageLoadingIndicator.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.ShapeGesture.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.StatusIndicator.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Bar\Bar.WindowGeometry.h">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Shortcut.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Net\UpdatePathSafety.h">
       <Filter>Modules\Inkeys\Net</Filter>
@@ -751,6 +790,9 @@
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeInteraction.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasPanDiagnostics.h">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.TouchpadInput.h">
@@ -1839,13 +1881,7 @@
     <ClInclude Include="Inkeys\UI\Ppt\Ppt.Recovery.h">
       <Filter>Modules\Inkeys\UI\Ppt</Filter>
     </ClInclude>
-    <ClInclude Include="Inkeys\UI\StartupPlacement.h">
-      <Filter>Modules\Inkeys\UI</Filter>
-    </ClInclude>
     <ClInclude Include="Inkeys\UI\StartupPreview.Effect.h">
-      <Filter>Modules\Inkeys\UI</Filter>
-    </ClInclude>
-    <ClInclude Include="Inkeys\UI\Superellipse.Geometry.h">
       <Filter>Modules\Inkeys\UI</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Drawing.h">
@@ -1916,6 +1952,66 @@
     <ClCompile Include="Inkeys\Startup\Startup.Progress.cpp">
       <Filter>Modules\Inkeys\Startup</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Manifest.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Manifest.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Catalog.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Catalog.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Guard.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Guard.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Settings.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Settings.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Policy.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Policy.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Host.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Host.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Managed.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Managed.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm">
       <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
     </ClCompile>
@@ -1927,12 +2023,6 @@
     </ClCompile>
     <ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.cpp">
       <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
-    </ClCompile>
-    <ClCompile Include="Inkeys\UI\SelectionOverlay\SelectionOverlay.cppm">
-      <Filter>Modules\Inkeys\UI\SelectionOverlay</Filter>
-    </ClCompile>
-    <ClCompile Include="Inkeys\UI\SelectionOverlay\SelectionOverlay.cpp">
-      <Filter>Modules\Inkeys\UI\SelectionOverlay</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\PageControl\PageControl.cppm">
       <Filter>Modules\Inkeys\UI\PageControl</Filter>
@@ -1947,9 +2037,6 @@
       <Filter>Modules\Inkeys\UI\Ppt</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Whiteboard\Whiteboard.cppm">
-      <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
-    </ClCompile>
-    <ClCompile Include="Inkeys\UI\Whiteboard\Whiteboard.cpp">
       <Filter>Modules\Inkeys\UI\Whiteboard</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\MessageBox\MessageBox.cppm">
@@ -2036,9 +2123,6 @@
     <ClCompile Include="IdtDraw.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="IdtFreezeFrame.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="IdtGuid.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -2075,6 +2159,9 @@
     <ClCompile Include="Inkeys\Conv\Conv.Text.cppm">
       <Filter>Modules\Inkeys\Conv</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Log\Log.cpp">
+      <Filter>Modules\Inkeys\Log</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.CrashHandler.cpp">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
@@ -2087,16 +2174,19 @@
     <ClCompile Include="Inkeys\Helper\FailedCleanupDeadline.cpp">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Helper\Helper.Fatal.cpp">
+      <Filter>Modules\Inkeys\Helper</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Helper\Helper.Fatal.State.cpp">
+      <Filter>Modules\Inkeys\Helper</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Helper\Ui3PresentationFixtureAuth.cpp">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.Enum.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Helper\Helper.SecRandom.cppm">
-      <Filter>Modules\Inkeys\Helper</Filter>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Helper\Helper.IslandCaller.cppm">
+    <ClCompile Include="Inkeys\Helper\Helper.ProcessScheduling.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Helper\Helper.Thread.cppm">
@@ -2144,20 +2234,86 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.Atomic.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Animation.cpp">
+    <ClCompile Include="Inkeys\UI\UI3\UI3.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Theme.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Theme.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Metrics.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PenPreviewMotion.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Animation.cppm">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Animation.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.FramePacing.cppm">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Animation.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.FramePacing.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.SurfaceCapacity.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.SurfaceFrame.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.AnimationRange.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.PanelMotion.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.DragSession.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.ToggleClickCoalescer.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.WakeSignal.cppm">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.WakeSignal.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Material.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.DirtyRegion.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.VisualDirty.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.VisualDirtySampler.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Superellipse.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.LoadingIndicator.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Interaction.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Interaction.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Progress.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Progress.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.FrameRing.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.PresentationProbe.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.Button.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
@@ -2174,6 +2330,18 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.Scene.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.ContentInstance.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.MainContent.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.ContentInstance.cpp">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.MainContent.cpp">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.ShapeEditor.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
@@ -2186,8 +2354,8 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Format.cppm">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Format.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.Initialization.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
@@ -2211,6 +2379,15 @@
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.GeometryAttribute.Test.cpp">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Golden.Test.cpp">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Host.Test.cpp">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.AttributeDirty.Test.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.EraserAttribute.cpp">
@@ -2240,10 +2417,10 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.Main.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.PresentationProbe.cpp">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.PresentationProbe.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Presentation.Source.cpp">
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PresentationSource.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.Presentation.Test.cpp">
@@ -2255,14 +2432,74 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.RenderLoop.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Rendering.cpp">
+    <ClCompile Include="Inkeys\UI\Bar\Bar.DrawAttribute.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Rendering.cppm">
+    <ClCompile Include="Inkeys\UI\Bar\Bar.DrawAttribute.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.RenderingAttribute.cppm">
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PenPreviewRendering.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PenPreviewRendering.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Button.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.List.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Panel.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Panel.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.PanelStack.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.ListLayout.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.ListLayout.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.ColorPicker.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.ColorPicker.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Button.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Lighting.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Lighting.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Renderer.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Renderer.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Host.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Host.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.HostInput.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.HostInput.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Envelope.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.State.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
@@ -2273,13 +2510,67 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.Theme.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.UI.cpp">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Primitive.cpp">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\UI\Bar\Bar.UI.cppm">
-      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Primitive.cppm">
+      <Filter>Modules\Inkeys\UI\UI3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.Zoom.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.LogoAppearance.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.BottomDock.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.AutoCollapse.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.MainLayoutPolicy.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.LayoutModel.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PanelLayoutModel.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.DisplayTransition.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.WindowGeometry.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PresentDecision.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PresentationAlpha.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PresentationSource.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.A2.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.I18nFormat.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.Pointer.cpp">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.ShapeGesture.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.StatusIndicatorModel.cppm">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.KeyboardShortcuts.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Freeze\Freeze.cppm">
@@ -2291,7 +2582,28 @@
     <ClCompile Include="Inkeys\UI\Setting\Setting.Controls.cpp">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Search.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.ComponentEditor.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Plugins.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.IconTextures.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.PointerInput.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Scroll.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\Setting\Setting.Pages.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.PerformanceDashboard.cpp">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\Setting\Setting.EraserDemoGpu.cpp">
@@ -2312,11 +2624,26 @@
     <ClCompile Include="Inkeys\UI\Setting\Setting.Widgets.cppm">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\StartupPlacement.cppm">
+      <Filter>Modules\Inkeys\UI</Filter>
+    </ClCompile>
     <ClCompile Include="Launch\IdtLaunchState.cpp">
       <Filter>源文件\Launch</Filter>
     </ClCompile>
     <ClCompile Include="SuperTop\IdtSuperTop.cpp">
       <Filter>源文件\SuperTop</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\CV\ShapeRecognition.cpp">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\CV\ShapeRecognition.cppm">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\CV\LineRecognition.cpp">
+      <Filter>Modules\Inkeys\CV</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\CV\LineRecognition.cppm">
+      <Filter>Modules\Inkeys\CV</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasNavigation.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
@@ -2339,46 +2666,46 @@
     <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_page_file.cpp">
+    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_store.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_page_file.cppm">
+    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_store.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_file.cpp">
+    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_v11.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_file.cppm">
+    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_v11.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_export.cpp">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceLedger.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_export.cppm">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_import.cpp">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_import.cppm">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.AutoSave.cpp">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PagedInkStore.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.AutoSave.cppm">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasCommand.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardStore.cpp">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Environments.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardStore.cppm">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Background.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationAutoSave.cpp">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationPages.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationAutoSave.cppm">
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationPages.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasDebug.cpp">
@@ -2387,10 +2714,25 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasDebug.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DirtyRegion.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DirtyRegion.cppm">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactInput.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactInput.cppm">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactMeasurement.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactMeasurement.cppm">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactMeasurementSession.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DiagnosticOutput.cpp">
@@ -2465,6 +2807,12 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RealtimeStylus.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ShapeRecognition.cppm">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Renderer.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
@@ -2495,6 +2843,9 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererPattern.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.D2DInteropTest.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererSnapshot.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
@@ -2516,6 +2867,9 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardControlsHost.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cppm">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
@@ -2532,6 +2886,9 @@
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CacheBudgetBenchmark.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.FailedCleanupFixture.cpp">
@@ -2555,6 +2912,9 @@
     <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Product.cpp">
       <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RecoverySession.cpp">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="Inkeys.rc">
@@ -2569,6 +2929,12 @@
       <Filter>资源文件</Filter>
     </Image>
     <Image Include="src\whiteboard.ico">
+      <Filter>资源文件</Filter>
+    </Image>
+    <Image Include="src\cursor\handOpen.cur">
+      <Filter>资源文件</Filter>
+    </Image>
+    <Image Include="src\cursor\handGrab.cur">
       <Filter>资源文件</Filter>
     </Image>
     <Image Include="src\PluginFlag1.png">
@@ -2599,9 +2965,6 @@
       <Filter>资源文件</Filter>
     </Image>
     <Image Include="src\setting\SettingSponsor.png">
-      <Filter>资源文件</Filter>
-    </Image>
-    <Image Include="src\sign3.png">
       <Filter>资源文件</Filter>
     </Image>
     <Image Include="src\UI\color\colorCustom.png">
@@ -2660,16 +3023,22 @@
     <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleCommon.hlsli">
       <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
     </None>
-    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleEmitCS.hlsl">
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticlePS.hlsl">
       <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
     </None>
-    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleEmitCS.cso">
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticlePS.cso">
       <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
     </None>
-    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleUpdateCS.hlsl">
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleVS.hlsl">
       <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
     </None>
-    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleUpdateCS.cso">
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleSpawnCS.hlsl">
+      <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
+    </None>
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleVS.cso">
+      <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
+    </None>
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleSpawnCS.cso">
       <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
     </None>
     <None Include="additional\ink_stroke_modeler\README.md">
@@ -2686,6 +3055,18 @@
     </None>
     <None Include="src\i18n\zh-CN.jsonc">
       <Filter>资源文件</Filter>
+    </None>
+    <None Include="src\setting\SearchAliases.jsonc">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="src\setting\SearchSynonyms.jsonc">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="Inkeys\UI\Setting\Setting.Search.def">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </None>
+    <None Include="Inkeys\UI\Setting\Setting.Search.Pages.def">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
     </None>
     <None Include="src\i18n\zh-TW.jsonc">
       <Filter>资源文件</Filter>
@@ -3014,18 +3395,6 @@
     <None Include="src\UI\compAltF4.svg">
       <Filter>资源文件</Filter>
     </None>
-    <None Include="src\UI\compRollCallSingle.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallQuick.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallQuick2.svg">
-      <Filter>资源文件</Filter>
-    </None>
-    <None Include="src\UI\compRollCallQuickCompat.svg">
-      <Filter>资源文件</Filter>
-    </None>
     <None Include="src\UI\compNamePicker.svg">
       <Filter>资源文件</Filter>
     </None>
@@ -3036,6 +3405,12 @@
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\compClassSwap.svg">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="PluginBootstrap\Inkeys.PluginBootstrap.csproj">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="PluginBootstrap\Bootstrap.cs">
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\barFreeze.svg">
@@ -3114,12 +3489,6 @@
     <Font Include="src\ttf\HarmonyOS_SansTC_Bold.ttf">
       <Filter>资源文件</Filter>
     </Font>
-    <Font Include="src\ttf\HarmonyOS_Sans_Condensed_Bold.ttf">
-      <Filter>资源文件</Filter>
-    </Font>
-    <Font Include="src\ttf\HarmonyOS_Sans_Condensed_Regular.ttf">
-      <Filter>资源文件</Filter>
-    </Font>
     <Font Include="src\ttf\HarmonyOS_Sans_SC_Regular.ttf">
       <Filter>资源文件</Filter>
     </Font>
@@ -3138,10 +3507,7 @@
     <Font Include="src\ttf\NotoSansKR-Bold.ttf">
       <Filter>资源文件</Filter>
     </Font>
-    <Font Include="src\ttf\icomoon.ttf">
-      <Filter>资源文件</Filter>
-    </Font>
-    <Font Include="src\ttf\Segoe Fluent Icons.ttf">
+    <Font Include="src\ttf\FluentSystemIcons-Regular.ttf">
       <Filter>资源文件</Filter>
     </Font>
   </ItemGroup>
@@ -3170,10 +3536,13 @@
     <FxCompile Include="$(IntDir)fxc_utf8\draw3\inkVertexShader.hlsl">
       <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
     </FxCompile>
-    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticleUpdateCS.hlsl">
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticleVS.hlsl">
       <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
     </FxCompile>
-    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticleEmitCS.hlsl">
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticleSpawnCS.hlsl">
+      <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
+    </FxCompile>
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticlePS.hlsl">
       <Filter>Modules\Inkeys\Drawing\Draw3\Assets</Filter>
     </FxCompile>
   </ItemGroup>

@@ -12,16 +12,16 @@ module Inkeys.Drawing.Draw3.ink_document;
 
 namespace Inkeys::Drawing::Draw3
 {
+	bool IsValidViewport(const InkViewport& viewport) noexcept
+	{
+		return std::isfinite(viewport.x) && std::isfinite(viewport.y) &&
+			std::abs(viewport.x) <= kInkCanvasViewportLimitDip &&
+			std::abs(viewport.y) <= kInkCanvasViewportLimitDip &&
+			viewport.scale == 1.0f;
+	}
+
 	namespace
 	{
-		bool IsValidViewport(const InkViewport& viewport) noexcept
-		{
-			return std::isfinite(viewport.x) && std::isfinite(viewport.y) &&
-				std::abs(viewport.x) <= kInkCanvasViewportLimitDip &&
-				std::abs(viewport.y) <= kInkCanvasViewportLimitDip &&
-				viewport.scale == 1.0f;
-		}
-
 		bool IsValidStyle(const StoredInkStyle& style) noexcept
 		{
 			const bool knownType = style.inkType == StoredInkType::Pen ||
@@ -58,8 +58,9 @@ namespace Inkeys::Drawing::Draw3
 
 	InkStroke::InkStroke(StoredInkStyle style,
 		std::vector<StoredInkPoint> points, std::optional<size_t> debugTailSegmentStart,
-		std::optional<draw3::shapes::ShapeObject> shape)
-		: style_(style), points_(std::move(points)), shape_(std::move(shape))
+		std::optional<draw3::shapes::ShapeObject> shape, bool renderOnlyWhenLatest)
+		: style_(style), points_(std::move(points)), shape_(std::move(shape)),
+		renderOnlyWhenLatest_(renderOnlyWhenLatest)
 	{
 		// 旧图形只在首次物化时生成身份；复制快照和撤销恢复保留同一个对象。
 		if (!shape_ && IsStoredShapeType(style_.inkType) && points_.size() == 2)
@@ -133,6 +134,16 @@ namespace Inkeys::Drawing::Draw3
 		return { points_.data(), points_.size() };
 	}
 
+	bool InkStroke::RenderOnlyWhenLatest() const noexcept
+	{
+		return renderOnlyWhenLatest_;
+	}
+
+	void InkStroke::SetRenderOnlyWhenLatest(bool enabled) noexcept
+	{
+		renderOnlyWhenLatest_ = enabled;
+	}
+
 	bool InkStroke::IsValid() const noexcept
 	{
 		if (legacyIdentityFailed_) return false;
@@ -189,6 +200,21 @@ namespace Inkeys::Drawing::Draw3
 		return strokes_.size() - 1;
 	}
 
+	bool InkCanvas::SetStrokeRenderOnlyWhenLatest(
+		size_t strokeIndex, bool enabled) noexcept
+	{
+		if (strokeIndex >= strokes_.size()) return false;
+		strokes_[strokeIndex].SetRenderOnlyWhenLatest(enabled);
+		return true;
+	}
+
+	bool InkCanvas::RollbackLastStroke(size_t expectedIndex) noexcept
+	{
+		if (strokes_.empty() || expectedIndex + 1 != strokes_.size()) return false;
+		strokes_.pop_back();
+		return true;
+	}
+
 	std::optional<size_t> InkCanvas::AppendShape(const draw3::shapes::ShapeCommand& command)
 	{
 		if (command.kind != draw3::shapes::CommandKind::Create) return std::nullopt;
@@ -202,6 +228,9 @@ namespace Inkeys::Drawing::Draw3
 	{
 		if (index >= strokes_.size() || !replacement.IsValid() || !replacement.Shape() ||
 			!strokes_[index].Shape() || strokes_[index].Shape()->id != replacement.Shape()->id) return false;
+		// 同一图形换新修订时保留条件标志：它属于历史位置，不属于图形内容。箭头纠正撤回后，
+		// 作为条件原稿的形状杆仍可编辑，编辑提交与重放都不能把文档侧标志清掉（历史侧保持不变）。
+		replacement.SetRenderOnlyWhenLatest(strokes_[index].RenderOnlyWhenLatest());
 		strokes_[index] = std::move(replacement);
 		return true;
 	}

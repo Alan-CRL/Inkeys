@@ -1,0 +1,7 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"产品 C++ module、Draw3 所有权与完整 Solution 构建边界。"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"后台识别调度、识别线程协议与开关下发的现行合同。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"模块命名、中文关键注释、BOM+CRLF 与最小改动规则。"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"ARM64 原生 MSBuild 与 Win7 兼容边界（SetThreadPriority）。"}
+{"file":".trellis/spec/native-desktop/errors-logging-and-resources.md","reason":"后台线程与诊断日志写法。"}
+{"file":".trellis/spec/native-desktop/configuration-i18n-and-assets.md","reason":"配置项与 20 种语言文案、i18n 键生成流程。"}
+{"file":".trellis/spec/native-desktop/settings-performance-and-drawing.md","reason":"设置页绘制分区的下拉框写法与测试耦合。"}

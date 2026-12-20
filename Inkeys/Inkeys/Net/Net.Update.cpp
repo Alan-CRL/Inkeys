@@ -10,6 +10,7 @@ module;
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -47,6 +48,12 @@ namespace
 		auto target = Inkeys::config.GetUpdateTarget();
 		return { std::move(target.channel), std::move(target.architecture), target.enable };
 	}
+
+	// 更新检查、安装包下载与强制修复共用状态机，单独保存本次查询的版本关系。
+	std::mutex comparisonMutex;
+	unsigned long long comparisonGeneration = 0;
+	string comparisonChannel, comparisonArch;
+	AutomaticUpdateStateEnum versionComparison = AutomaticUpdateStateEnum::UpdateNotStarted;
 
 	void SetUpdateChannelSnapshot(const string& channel)
 	{
@@ -597,6 +604,24 @@ AutomaticUpdateStateEnum DownloadNewProgram(DownloadNewProgramStateClass* state,
 
 IdtAtomic<int> downloadLine = 1;
 
+AutomaticUpdateStateEnum GetVersionComparison(const string& channel, const string& architecture)
+{
+	using enum AutomaticUpdateStateEnum;
+	std::lock_guard guard(comparisonMutex);
+	if (channel != comparisonChannel || architecture != comparisonArch ||
+		AutomaticUpdateState == UpdateObtainInformation || AutomaticUpdateState == UpdateNotStarted)
+		return UpdateNotStarted;
+	return versionComparison;
+}
+
+void RequestVersionCheck()
+{
+	std::lock_guard guard(comparisonMutex);
+	++comparisonGeneration;
+	versionComparison = AutomaticUpdateStateEnum::UpdateNotStarted;
+	AutomaticUpdateState = AutomaticUpdateStateEnum::UpdateObtainInformation;
+}
+
 void AutomaticUpdate()
 {
 	bool state = true;
@@ -614,7 +639,13 @@ void AutomaticUpdate()
 updateStart:
 	for (updateTimes = 0; !offSignal && updateTimes < 3; updateTimes++)
 	{
-		AutomaticUpdateState = UpdateObtainInformation;
+		unsigned long long generation;
+		{
+			std::lock_guard guard(comparisonMutex);
+			generation = ++comparisonGeneration;
+			versionComparison = UpdateNotStarted;
+			AutomaticUpdateState = UpdateObtainInformation;
+		}
 
 		state = true;
 		against = false;
@@ -641,8 +672,22 @@ updateStart:
 			}
 		}
 
+		const auto comparison = editionInfo.editionDate > editionDate ? UpdateNew :
+			editionInfo.editionDate < editionDate ? UpdateNewer : UpdateLatest;
+		if (state && !editionInfo.editionDate.empty())
+		{
+			std::lock_guard guard(comparisonMutex);
+			// 请求期间手动复查或切换目标，旧结果不能重新点亮概览标签。
+			if (generation == comparisonGeneration)
+			{
+				comparisonChannel = editionInfo.channel;
+				comparisonArch = updateArch;
+				versionComparison = comparison;
+			}
+		}
+
 		//下载最新版本
-		if (state && editionInfo.editionDate != L"" && ((editionInfo.editionDate > editionDate && GetUpdateTargetSnapshot().enableAutoUpdate) || mandatoryUpdate))
+		if (state && !editionInfo.editionDate.empty() && ((comparison == UpdateNew && GetUpdateTargetSnapshot().enableAutoUpdate) || mandatoryUpdate))
 		{
 			update = true;
 			if (_waccess((globalPath + L"installer\\update.json").c_str(), 4) == 0 && !mandatoryUpdate)
@@ -700,14 +745,14 @@ updateStart:
 
 			if (update)
 			{
-				downloadLine = 1;
-				AutomaticUpdateState = UpdateDownloading;
-
 				against = true;
 				bool hasUpdateNew = false;
 				bool updateTargetChanged = false;
 				for (int i = 0; i < editionInfo.path_size; i++)
 				{
+					// 新线路实际开始传输前不要沿用上次下载的总量和百分比。
+					downloadNewProgramState.fileSize.store(0);
+					downloadNewProgramState.downloadedSize.store(0);
 					downloadLine = i + 1;
 					AutomaticUpdateState = UpdateDownloading;
 
@@ -754,9 +799,7 @@ updateStart:
 		}
 		else if (state && editionInfo.editionDate != L"")
 		{
-			if (editionInfo.editionDate > editionDate) AutomaticUpdateState = UpdateNew;
-			else if (editionInfo.editionDate < editionDate) AutomaticUpdateState = UpdateNewer;
-			else AutomaticUpdateState = UpdateLatest;
+			AutomaticUpdateState = comparison;
 		}
 
 		if (against && !mandatoryUpdate)

@@ -15,6 +15,7 @@
 #include <memory>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -1370,12 +1371,15 @@ namespace Inkeys::Display
 	}
 
 	double ResolveUiScaleBase(UINT dpi, int thickness, UINT primaryDpi,
-		int primaryThickness, UiScaleBaseMode mode, double baseHeightDip) noexcept
+		int primaryThickness, UiScaleBaseMode mode, double baseHeightDip,
+		double basicQuantityDip) noexcept
 	{
 		const double dpiScale = static_cast<double>(dpi ? dpi : USER_DEFAULT_SCREEN_DPI) / USER_DEFAULT_SCREEN_DPI;
 		if (!std::isfinite(baseHeightDip) || baseHeightDip <= 0.0) return dpiScale;
-		// 基础量固定为 48 DIP；不依赖 Shell 样本，也不能叠乘任务栏真实厚度。
-		if (mode == UiScaleBaseMode::TaskbarBasic) return 48.0 / baseHeightDip * dpiScale;
+		// 基础量两档统一为 48 DIP：大尺寸对 80 DIP 主栏，小尺寸对 42.5 DIP 主栏。
+		if (!std::isfinite(basicQuantityDip) || basicQuantityDip <= 0.0) basicQuantityDip = 48.0;
+		// 基础量不依赖 Shell 样本，也不能叠乘任务栏真实厚度。
+		if (mode == UiScaleBaseMode::TaskbarBasic) return basicQuantityDip / baseHeightDip * dpiScale;
 		if (mode != UiScaleBaseMode::TaskbarActual) return dpiScale;
 		if (thickness > 0) return thickness / baseHeightDip;
 		if (primaryThickness > 0 && primaryDpi > 0)
@@ -1384,15 +1388,16 @@ namespace Inkeys::Display
 	}
 
 	double ResolveUiScaleBase(const Snapshot& snapshot, const MonitorInfo& monitor,
-		UiScaleBaseMode mode, double baseHeightDip) noexcept
+		UiScaleBaseMode mode, double baseHeightDip, double basicQuantityDip) noexcept
 	{
 		const auto* primary = snapshot.Primary();
 		return ResolveUiScaleBase(monitor.effectiveDpiX, monitor.taskbarThicknessPx,
 			primary ? primary->effectiveDpiX : 0, primary ? primary->taskbarThicknessPx : 0,
-			mode, baseHeightDip);
+			mode, baseHeightDip, basicQuantityDip);
 	}
 
-	double QueryUiScaleBase(HMONITOR handle, UiScaleBaseMode mode, double baseHeightDip) noexcept
+	double QueryUiScaleBase(HMONITOR handle, UiScaleBaseMode mode, double baseHeightDip,
+		double basicQuantityDip) noexcept
 	{
 		Snapshot mini;
 		EnumContext context;
@@ -1408,8 +1413,8 @@ namespace Inkeys::Display
 		}
 		SampleTaskbars(mini);
 		const auto* monitor = mini.Find(handle);
-		return monitor ? ResolveUiScaleBase(mini, *monitor, mode, baseHeightDip)
-			: ResolveUiScaleBase(QueryEffectiveDpi(handle), 0, 0, 0, mode, baseHeightDip);
+		return monitor ? ResolveUiScaleBase(mini, *monitor, mode, baseHeightDip, basicQuantityDip)
+			: ResolveUiScaleBase(QueryEffectiveDpi(handle), 0, 0, 0, mode, baseHeightDip, basicQuantityDip);
 	}
 
 	std::optional<MonitorInfo> QueryTaskbarMonitorInfo(HMONITOR handle) noexcept
@@ -1441,6 +1446,34 @@ namespace Inkeys::Display
 		const bool hasInformation = monitor && GetMonitorInfoW(monitor, &information);
 		// 与后续 Display 枚举共用动态 Shcore/GDI 回退，保留 Win7 加载边界。
 		return QueryMonitorDpi(monitor, hasInformation ? information.szDevice : nullptr).first;
+	}
+
+	HMONITOR QueryPrimaryTouchMonitor() noexcept
+	{
+		const HMONITOR primary = MonitorFromPoint(POINT{}, MONITOR_DEFAULTTOPRIMARY);
+		if (!primary) return nullptr;
+
+		// 动态加载以兼容 Win7；整机触摸状态无法确认主屏的映射。
+		const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+		if (!user32) return nullptr;
+		const auto getPointerDevices = reinterpret_cast<decltype(&GetPointerDevices)>(
+			GetProcAddress(user32, "GetPointerDevices"));
+		UINT32 count = 0;
+		if (!getPointerDevices || !getPointerDevices(&count, nullptr) || count == 0)
+			return nullptr;
+
+		const UINT32 capacity = count;
+		const std::unique_ptr<POINTER_DEVICE_INFO[]> devices(
+			new (std::nothrow) POINTER_DEVICE_INFO[capacity]);
+		if (!devices || !getPointerDevices(&count, devices.get()) || count > capacity)
+			return nullptr;
+		for (UINT32 index = 0; index < count; ++index)
+		{
+			const auto& device = devices[index];
+			if (device.pointerDeviceType == POINTER_DEVICE_TYPE_TOUCH && device.monitor == primary)
+				return primary;
+		}
+		return nullptr;
 	}
 
 	bool Initialize()

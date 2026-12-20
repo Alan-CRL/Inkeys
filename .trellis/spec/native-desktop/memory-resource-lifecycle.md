@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-覆盖 Setting 图片恢复、Draw3 Laser、辅助 Selection ULW、Freeze/Whiteboard/Bar/PageControl 的可重建像素资源，以及保存/加载CPU快照的释放判定。目标是普通静止与功能退出后的稳定占用下降；可自行释放的初始化/解码峰值允许存在。L0/L1/L2、UI共享WARP与Draw3独立hardware-first/fallback分工、正常画质和合法文档/历史不改变。
+覆盖 Setting 图片恢复、Draw3 Laser、辅助 Selection ULW、Bar/PageControl 的可重建像素资源，以及保存/加载CPU快照的释放判定。目标是普通静止与功能退出后的稳定占用下降；可自行释放的初始化/解码峰值允许存在。L0/L1/L2、UI共享WARP与Draw3独立hardware-first/fallback分工、正常画质和合法文档/历史不改变。
 
 ## 2. Signatures
 
@@ -35,9 +35,17 @@ HWND、device/context、尺寸和呈现证明与staging/DIB像素分离；首次
 
 ### Freeze / Whiteboard / UI
 
-Freeze真实启动透明帧成功后可归还DIB；没有像素的idle循环直接跳过。功能退出时仍持有DIB则真实提交透明，成功后归还，失败保留重试。白板占有共享HWND时只归还自有像素，不清白板；重入新建像素须更新ULW的DC/size，不用旧HDC。
+2026-12-03 起 Freeze 窗口与 UI3 白板背景客户端已删除（第 3 步 S4d），原“Freeze 透明帧后归还 DIB、白板占有共享 HWND 时只归还自有像素”与“白板 inactive 后释放 client 目标”的合同随之失效。白板背景由 Draw3 背景栈按脏区绘制，不建常驻背景缓存，见 [whiteboard.md](whiteboard.md) 的“白板背景栈与同帧合成”；定格画面由放大镜窗口显示。
 
-白板inactive/真实隐藏及pending提交退休后释放该client目标，保留文稿、主题、业务状态和共享epoch；最小化须依赖已发布owner隐藏事实，恢复先完整重建提交再ready。PageControl仅在真实Hide、动画及捕获结束后退役，重显走原完整重画和输入门。Bar只在几何稳定门完成后收缩明显过大backing：面积超过需求2倍且可省至少1MiB；基础小表面保持，target尺寸变化沿原全脏重画。
+PageControl仅在真实Hide、动画及捕获结束后退役，重显走原完整重画和输入门。主栏按运动段从真实布局计算预测。More 用开合进度与网格，图形及调色层、橡皮及菜单、撤回和状态指示器使用 MotionBounds() 与 CapacityBounds()。前者用于普通桌面窗口的本段可见轨迹，后者为位图与白板主栏纹理额外保留反向余量。稳定后清空预约，当前像素、命中和损伤仍取本帧实际内容。固定拖动与释放沿用冻结映射。
+
+主栏开合及左右换向时，中心与宽度同相的边缘按共同进度求极值。取色器、笔型菜单和帮助浮窗由进度直接布局，预测要读取驱动轨道并组合父级和锚点。紧凑布局还要覆盖提示的活动范围、指示器收窄时的停靠点。验收以目标改变为界，换向的收拢和再次展开算同一操作，逐帧核对首个成功提交后窗口和资源均无新增尺寸。
+
+桌面只在休眠末帧按实际内容收窗，持续刷新时即使外框稳定也保持窗口。成功受理且 finalCommitted 为真、两轴无需增长、面积超过需求 2 倍、可节省至少 1 MiB 时保留原位图 5 秒。同尺寸刷新不重置期限。通过 PublishBarCapacityDeadline 发布一次性期限，交互线程只请求渲染。渲染线程重新检查尺寸、动画、拖动、显示环境和设备状态。停放取消期限，窗口租约忙时保留资源并重试。纯维护沿用已收窗几何，按新位图原点重算 source。拒收不推进成功快照，全脏恢复后可再提交一次休眠末帧。
+
+白板仅主栏块由 WhiteboardBarCapacity 持有已受理规格。Prepare 在批次内固定到期决定，Apply 将本批 capacityFloor 与当前需求分开，Accept 成功后才更换期限。独立等待期限采用同样的 5 秒与收益条件，不占用动画时钟。非动画时仅写 reserve 无效。空业务损伤时由容量差触发整块光栅，拒收重试保留已受理规格。手动合成按前后台纹理分别核算，DComp 另计预绘。翻页与调试块下限为零。
+
+验证用 --ui3-idle-capacity-test 检查首帧、反向、持续刷新、休眠和维护拒收。--ui3-host-offscreen-test 检查首帧预约及像素。--draw3-layers-test 与 --draw3-whiteboard-window-test 分别检查两种后端的实际创建、拒收和主栏静止唤醒。
 
 PageControl的confirmed输入身份必须同时比较`inputLocked`；视觉/几何静止也不能沿用旧锁。锁变化先关闭nativeInputBarrier，沿正式candidate与Window owner ACK发布新输入快照，ACK前保留旧锁/nativePending，ACK后才收敛Idle；不能靠额外业务revision或直接写false替代。
 
@@ -58,7 +66,6 @@ Desktop保存终态把大snapshot搬入本轮局部，在下次等待前销毁�
 | 回收请求身份过期或隐藏事务未确认 | 拒绝回收，保留原资源与ready/clean，不强制推进 |
 | 辅助缓冲不存在但无新视觉工作 | 保持idle，不能反复创建/释放 |
 | 辅助重入仅带小dirty | 先完整合成/提交，不能将未更新backbuffer外区复制成“完整”DIB |
-| Freeze透明提交失败 | 保留像素，不留悬空DC，不假报清洁；白板占用时不提交 |
 | UI隐藏/动画/捕获尚未完成 | 保留仍需资源，不能提前断开输入/提交证明 |
 
 ## 5. Good / Base / Bad Cases
@@ -73,7 +80,7 @@ Desktop保存终态把大snapshot搬入本轮局部，在下次等待前销毁�
 - `--draw3-laser-resources-test`：无主体启动、创建/解绑/退出/重入、普通笔和尺寸交集像素、第二device恢复及原子失败。
 - `--draw3-palm-eraser-test`：真实Coordinator路线，Laser退出后活动及已Up的掌擦仍Move/Up→CPU文档Eraser→Undo/Redo。
 - `--draw3-auxiliary-resource-lifecycle-test`：真实透明帧、精确隐藏票据、过期/非空拒绝、远端像素完整再入、resize及空闲提交数稳定。
-- `--freeze-resource-lifecycle-test`、`--ui3-idle-capacity-test`：真实DIB/原生layered提交和WARP大→小target及像素，失败/再入/重复idle复用。
+- `--ui3-idle-capacity-test`：WARP 大小目标及像素、重复开合、反向、指示器入场、同尺寸刷新、交互泵消费、到期缩容和恢复休眠（原 `--freeze-resource-lifecycle-test` 已随 Freeze 窗口删除）。
 - `--page-control-hidden-test`、`--draw3-hidden-test`与既有像素/故障回归：保持正式输入/ready/页/背景合同。fixture必须先发布Drawing并等真实Primary；模拟Whiteboard owner只回传精确匹配、已呈现的style token，再等Host恢复准入，不能为测试放宽产品门。
 - 产品CLI先按argv识别，坏argc或harness关闭均早退2，不能落普通GUI启动。执行无窗口/离屏/隐藏测试时分别记录其范围。
 - `--save-snapshot-lifetime-only`：真实worker与独有临时目录；Desktop覆盖成功/写或索引失败/重试/停止，PPT覆盖成功/索引失败/异常/替换/停止，两者Load检查最后owner释放；白板地址探针仅成功/文件系统失败。登记points与外层缓冲的实际释放，对clear保留容量作负控；保持既有CPU保存/文件回归通过。共享测试坏argc沿测试入口错误码返回，不套用产品入口的2。
@@ -91,3 +98,34 @@ ReleaseLaserResources(); // 内部解除绑定，再释放views/textures。
 ```
 
 像素载荷、Private Bytes、Working Set和GPU/映射分类不可直接相加；功能退出后的稳定值与短时重建峰值分开记录。
+
+## C2a 新增 GPU 资源（2026-11-28）
+
+- 低分辨率概览：当前页一张（≤ 2048 边长、≤ 1,048,576 像素，BGRA8 ≤ 4 MiB），其余页按最近使用保留到 16 MiB；参数图形的精确路径另有与概览同尺寸的暂存算子层（按需创建）。`DiscardPageOverviews` 与缓存 `Release` 一并释放。
+- 叶构建暂存池：32 片 256² 算子（Add BGRA8 + Retain R16F，约 12 MiB），首次多项叶构建或池化重放时创建，随缓存 `Release` 释放。
+- 概览 SRV 由概览缓存条目持有（随 `DiscardPageOverviews` 与缓存 `Release` 释放，离页概览按额度留存）；渐进显示与平移占位只在合成时临时借用，结束（完成、翻页、Clear、整清刷新）时只清显示状态；平移与冷翻页的占位显示生命周期分开（C2b）。
+
+## C2b GPU 资源变化（2026-11-29）
+
+- 删除可信快照（视口尺寸 BGRA8 纹理与 SRV）及其两个生产者。
+- 环形 L2 转回暂存：横带 `W × min(64,H)` 与竖带 `min(64,W) × H` 两张 BGRA8，随尺寸资源创建与释放（2880×1920 约 1.17 MiB）；分配失败时转回改为整清并标缺。C2b 中途曾用过的第二张整屏 L2 已删除。
+- 平移诊断的 GPU 时间戳环（5 槽查询）只在诊断开启时创建，设备丢失或渲染器重置时释放。
+
+## C2c GPU 资源变化（2026-11-29）
+
+- 合成池与热前像池页号稳定：静止维护释放全空页的纹理与 SRV/RTV，页项留作空洞，增长优先复用空洞；`Residency()` 只统计仍持有的页与字节。
+- 静止维护顺序：可见 L2 恢复 → 可见合成树补建 → 范围外与旧栅格节点、范围外热前像小块分批淘汰 → 释放全空页 → 逐槽迁移活槽后再释放。迁移不新分配纹理（测试以纹理分配计数断言），每步可让出，新运动中止，设备丢失整体重置。
+- 预算不变：合成 192 MiB / 512 槽，热前像 64 MiB / 20 条；热前像部分淘汰同步扣减规划器槽数，空条目仍占 FIFO。（2026-12-04 S6 起预算由档位决定、缩容逐步回收，以上为中档值，见 `draw3-integration.md`“画布缓存预算、档位与逐步回收”。）
+- 合成节点构建失败或抛异常时，作用域守卫归还逻辑槽、物理槽与子节点 pin；节点构建成功后才可命中。
+
+## 绘制小对象缓存与失效（纹理尺寸 C，2026-12-05）
+
+- D2D 目标位图由**持有目标纹理的一方**保存（`D2DTargetBitmap`，经 `InkRenderer::BindD2DTarget` 建立）。位图持有表面引用，所以资源身份不会被新纹理复用；D2D 设备代次（`GraphicsDeviceResources::d2dGeneration`，进程内唯一）变化或绘制失败时重建。不要用裸指针做全局缓存键。
+- 手动块（`ManualTile`）每张纹理只有一张 `TARGET`（不带 `CANNOT_DRAW`）位图，绘制与 `DrawBitmap` 合成共用。光标块的 RTV 同样随纹理保存，随备用纹理一起移动与释放。块绘制与合成不能在同一个 `BeginDraw` 区间。
+- 对齐临时纹理的 RTV 随纹理保存，两者只经 `ReleaseAlignedScratch` 一起释放。
+- 把 ComPtr 成员按指针传给可选缓存参数（如 `DrawCursorTile` 的 `cachedView`）时，必须用 `std::addressof`：WRL 的 `operator&` 返回 `ComPtrRef`，转成 `ComPtr<T>*` 时会先清空原指针，缓存就永远不会命中。
+- 后备缓冲位图由渲染器保存，在 `ReleaseSizeDependentResources` 与 `CreateSizeDependentResources` 开头释放，必须早于 `ResizeBuffers`（DXGI 要求释放对后备缓冲的全部引用）。不能用交换链指针判断失效，因为缩放后指针不变。
+- **DComp 图集表面不缓存**：`IDCompositionSurface::BeginDraw` 每次都可能返回不同对象，文档要求画完即释放。从它派生的位图、RTV 都每次新建，不传缓存。
+- 调试框画刷按 D2D 设备代次缓存在渲染器，`ReleaseResources` 时释放。
+- `D2DERR_RECREATE_TARGET` 重建 D2D 时，渲染器立即释放自己持有的后备缓冲位图与调试画刷。块上的位图（含备用纹理）在下次合成时按代次重建，或随块释放，不做全量清扫。
+- 状态指示器的外形、遮挡遮罩、环位置与进度段按像素几何逐值匹配缓存，渐隐画刷按停止点缓存、每帧只改起止点；工厂或设备代次变化时随 `brush_` 清空。键不全的项不缓存。

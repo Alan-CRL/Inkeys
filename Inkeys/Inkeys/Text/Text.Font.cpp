@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include "../../IdtMain.h"
 
@@ -55,4 +55,4 @@ PrivateFontCollection fontCollection;
 FontFamily HarmonyOS_fontFamily;
 StringFormat stringFormat;
 StringFormat stringFormat_left;
-RECT words_rect, dwords_rect, pptwords_rect;
+RECT words_rect, pptwords_rect;

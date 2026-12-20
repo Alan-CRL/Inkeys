@@ -1,17 +1,17 @@
-#include "Inkeys/Drawing/Draw3/Draw3.ShapeInteraction.h"
+﻿#include "Inkeys/Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "IdtState.h"
 
 #include "IdtConfiguration.h"
 #include "IdtDraw.h"
-#include "IdtFreezeFrame.h"
 #include "IdtPlug-in.h"
 #include "Inkeys/Business/LegacyDrawState.hpp"
 #include "Inkeys/Business/PenToolState.hpp"
 #include "Inkeys/Business/PptSession.h"
 #include "Inkeys/Drawing/Draw3/Draw3.Product.h"
+#include "Inkeys/Drawing/Draw3/Draw3.HiddenWindowTest.h"
 #include "Inkeys/Drawing/Draw3/Draw3.PresentationState.h"
 #include "Inkeys/Window/Window.Legacy.hpp"
-#include "Inkeys/UI/Bar/Bar.A2.h"
+#include "Inkeys/Window/Window.DiagnosticSnapshot.h"
 
 #include <algorithm>
 #include <array>
@@ -25,14 +25,17 @@
 #include <limits>
 #include <optional>
 #include <thread>
+#include <vector>
 
 import Inkeys.Other.Config;
 import Inkeys.UI.Bar;
+import Inkeys.UI.PageControl;
 import Inkeys.UI.Setting;
 import Inkeys.UI.Ppt;
-import Inkeys.UI.Whiteboard;
 import Inkeys.UI.Freeze;
 import Inkeys.Window;
+import Inkeys.UI.Bar.A2;
+import Inkeys.Plugin.Policy;
 
 StateModeClass stateMode;
 
@@ -149,42 +152,99 @@ namespace
 	};
 	Draw3PresentationGateWaitReason draw3PresentationGateWaitReason =
 		Draw3PresentationGateWaitReason::None;
-	// 低位保存期望 owner 状态，高位版本保证旧请求成功也不能覆盖更新后的期望。
-	std::atomic_uint64_t settingOwnerDesiredState = 0;
-	std::atomic_uint64_t settingOwnerAppliedState = 0;
-	std::mutex settingOwnerApplyMutex;
+	using Inkeys::Window::SettingOwnerEnvironment;
+	using Inkeys::Window::SettingOwnerIntent;
+	using Inkeys::Window::SettingOwnerTarget;
+	std::mutex settingOwnerMutex;
+	Inkeys::Window::SettingOwnerPolicy settingOwnerPolicy;
+	std::optional<SettingOwnerIntent> appliedSettingOwner, submittedSettingOwner;
+	std::optional<Inkeys::Window::CommandReceipt> toolOwnerReceipt;
+	bool raiseRootAfterOwnerAttach = false;
 
-	std::uint64_t PublishSettingOwnerDesiredState(bool enabled) noexcept
+	void PublishSettingOwnerDesiredState(bool drawing) noexcept
 	{
-		auto current = settingOwnerDesiredState.load(std::memory_order_relaxed);
-		std::uint64_t next = 0;
-		do
-		{
-			next = ((current + 2) & ~std::uint64_t{ 1 }) |
-				(enabled ? std::uint64_t{ 1 } : std::uint64_t{ 0 });
-		} while (!settingOwnerDesiredState.compare_exchange_weak(
-			current, next, std::memory_order_release, std::memory_order_relaxed));
-		return next;
+		std::scoped_lock lock(settingOwnerMutex);
+		settingOwnerPolicy.PublishTool(drawing);
 	}
 
-	void ApplySettingOwnerDesiredState(std::uint64_t desiredState)
+	// 调用者持有协调锁。只有 Settings 线程的终态回执才允许覆盖已应用记录。
+	bool RetireToolOwnerRequest()
 	{
-		std::scoped_lock lock(settingOwnerApplyMutex);
-		// 等锁期间可能已经发布更新版本；过期请求不得再覆盖当前 owner。
-		if (settingOwnerDesiredState.load(std::memory_order_acquire) != desiredState)
-			return;
-		const bool enabled = (desiredState & std::uint64_t{ 1 }) != 0;
-		if (Inkeys::Window::GetService().SetSettingOwnedByDrawpad(enabled))
-			// 写回实际完成的版本；若调用期间期望已更新，版本不等会继续触发重试。
-			settingOwnerAppliedState.store(desiredState, std::memory_order_release);
+		using Inkeys::Window::CommandPhase;
+		if (!toolOwnerReceipt) return true;
+		const auto phase = toolOwnerReceipt->Phase();
+		if (phase == CommandPhase::Queued || phase == CommandPhase::Executing) return false;
+		if (phase == CommandPhase::Committed)
+		{
+			appliedSettingOwner = submittedSettingOwner;
+			if (raiseRootAfterOwnerAttach)
+				(void)Inkeys::Window::GetService().RequestTopmostRefreshAsync(Inkeys::Window::RootRaiseTrigger::Setting);
+		}
+		else appliedSettingOwner.reset();
+		toolOwnerReceipt.reset();
+		return true;
+	}
+
+	bool StageSettingOwnerSwitch(std::uint64_t id, Workspace destination, std::uint64_t generation,
+		const Inkeys::Window::EnvironmentWindowSnapshot& before)
+	{
+		using namespace Inkeys::Window;
+		std::scoped_lock lock(settingOwnerMutex);
+		if (!RetireToolOwnerRequest() || settingOwnerPolicy.Switching()) return false;
+		auto& service = GetService();
+		const HWND setting = service.Handle(WindowRole::Setting);
+		if (!setting) return false;
+		const HWND previous = before.settingOwner;
+		SettingOwnerIntent snapshot;
+		if (previous)
+		{
+			const auto role = RoleFromHandle(previous);
+			if (role != WindowRole::Whiteboard && role != WindowRole::Drawpad) return false;
+			snapshot = { role == WindowRole::Whiteboard ? SettingOwnerTarget::Whiteboard : SettingOwnerTarget::Drawpad,
+				before.surfaces[static_cast<std::size_t>(role)].generation };
+		}
+		const auto environment = destination == Workspace::Whiteboard ? SettingOwnerEnvironment::Whiteboard
+			: destination == Workspace::Presentation ? SettingOwnerEnvironment::Presentation : SettingOwnerEnvironment::Desktop;
+		return settingOwnerPolicy.Begin(id, { environment, generation }, snapshot);
+	}
+
+	Inkeys::Window::CommandReceipt RequestSettingOwnerSwitch(std::uint64_t id, bool rollback = false, bool presentationEnded = false)
+	{
+		std::scoped_lock lock(settingOwnerMutex);
+		if (presentationEnded) settingOwnerPolicy.PresentationEnded(id);
+		const auto desired = settingOwnerPolicy.Requested(id, rollback);
+		if (!desired) return {};
+		submittedSettingOwner = desired;
+		return Inkeys::Window::GetService().RequestSettingOwner(*desired);
+	}
+
+	void FinishSettingOwnerSwitch(std::uint64_t id, bool committed)
+	{
+		std::scoped_lock lock(settingOwnerMutex);
+		if (!settingOwnerPolicy.Requested(id, false)) return;
+		settingOwnerPolicy.Finish(id, committed);
+		// A/B 可能从未应用候选，C 恢复的是 T0 的物理 owner；让下次工具协调重新核对意图。
+		if (committed) appliedSettingOwner = submittedSettingOwner;
+		else appliedSettingOwner.reset();
 	}
 
 	void ReconcileSettingOwnerDesiredState()
 	{
-		const auto desiredState = settingOwnerDesiredState.load(
-			std::memory_order_acquire);
-		if (settingOwnerAppliedState.load(std::memory_order_acquire) != desiredState)
-			ApplySettingOwnerDesiredState(desiredState);
+		using namespace Inkeys::Window;
+		std::scoped_lock lock(settingOwnerMutex);
+		if (settingOwnerPolicy.Switching() || !RetireToolOwnerRequest()) return;
+		auto& service = GetService();
+		auto scene = settingOwnerPolicy.Active();
+		if (scene.environment != SettingOwnerEnvironment::Whiteboard)
+			scene.generation = service.WindowGeneration(WindowRole::Drawpad);
+		const auto desired = settingOwnerPolicy.Resolve(scene);
+		if (appliedSettingOwner == desired) return;
+		const HWND setting = service.Handle(WindowRole::Setting);
+		if (!setting) return;
+		raiseRootAfterOwnerAttach = desired.target == SettingOwnerTarget::Drawpad
+			&& GetWindow(setting, GW_OWNER) != service.Handle(WindowRole::Drawpad);
+		submittedSettingOwner = desired;
+		toolOwnerReceipt = service.RequestSettingOwner(desired);
 	}
 
 	Workspace CurrentPrimaryWorkspace() noexcept
@@ -215,6 +275,9 @@ namespace
 	std::atomic_bool whiteboardPreviousRequested = false;
 	std::atomic_bool whiteboardNextRequested = false;
 	std::atomic<WhiteboardPhase> whiteboardPhase = WhiteboardPhase::Inactive;
+	// 进入白板的环境事务从开始到结束一直置位。期间即使新请求已把意图改回 PPT（phase=Exiting），
+	// 场景仍归 Draw3 事务所有，PPT 轮询不得直接发布场景或工具，否则 T2 永远等不到白板帧。
+	std::atomic_bool whiteboardEnteringInFlight = false;
 	// 失败按类别独立计时：一类的进展不能清零另一类，避免 Prepare 成功/Complete 反复失败时无限重复显示/隐藏。
 	enum class WorkspaceFailureKind : std::uint8_t { Wait, NativePrepare, NativeComplete, Count };
 	inline constexpr auto WorkspaceNoProgressBudget = std::chrono::seconds(15);
@@ -243,7 +306,7 @@ namespace
 
 		bool Request(Workspace target, bool viewMinimized = false, bool force = false, bool allowActivation = true) noexcept
 		{
-			viewMinimized = target == Workspace::Whiteboard && viewMinimized;
+			// 最小化后的活动工作区是桌面或放映，独立白板仍保留任务栏入口。
 			if (!force && desired == target && minimized == viewMinimized) return false;
 			whiteboardInvolved = whiteboardInvolved || desired == Workspace::Whiteboard ||
 				committed == Workspace::Whiteboard || target == Workspace::Whiteboard;
@@ -260,9 +323,9 @@ namespace
 			failed = false;
 			return true;
 		}
-		bool Commit(std::uint64_t expected, bool targetReady, bool backgroundReady, bool nativeReady) noexcept
+		bool Commit(std::uint64_t expected, bool targetReady, bool nativeReady) noexcept
 		{
-			if (!pending || failed || revision != expected || !targetReady || !backgroundReady || !nativeReady) return false;
+			if (!pending || failed || revision != expected || !targetReady || !nativeReady) return false;
 			committed = desired;
 			committedMinimized = minimized;
 			whiteboardInvolved = committed == Workspace::Whiteboard;
@@ -303,48 +366,30 @@ namespace
 			return Request(desired, minimized, true);
 		}
 	};
-	[[nodiscard]] bool ShouldRestoreWhiteboardSourcePreview(const WorkspaceHandoff& request,
-		Inkeys::Window::CommandPhase phase) noexcept
-	{
-		return phase == Inkeys::Window::CommandPhase::Rejected &&
-			request.committed == Workspace::Whiteboard && !request.committedMinimized;
-	}
-	enum class WorkspaceWaitStage : std::uint8_t
-	{
-		None,
-		BackgroundInactive,
-		TargetReady,
-		BackgroundPrepared,
-		FinalBackgroundActive,
-	};
 	enum class WorkspaceWaitVerdict : std::uint8_t { Progressed, Waiting, Stalled };
 	struct WorkspaceWaitTracker
 	{
 		using Clock = std::chrono::steady_clock;
 		Clock::time_point checkedAt{};
-		WorkspaceWaitStage stage = WorkspaceWaitStage::None;
 		std::uint64_t outputRevision = 0;
 		std::uint64_t contentRevision = 0;
 		std::optional<Inkeys::Drawing::Draw3::Bridge::PresentationReadyIdentity> presentation;
-		std::uint64_t backgroundRevision = 0;
-		bool backgroundReady = false;
+		std::uint64_t requestRevision = 0;
 
-		[[nodiscard]] WorkspaceWaitVerdict Stalled(WorkspaceWaitStage next,
+		[[nodiscard]] WorkspaceWaitVerdict Stalled(
 			const Inkeys::Drawing::Draw3::HostRuntimeSnapshot& runtime,
-			std::uint64_t nextBackgroundRevision, bool nextBackgroundReady,
+			std::uint64_t nextRequestRevision,
 			Clock::time_point now = Clock::now()) noexcept
 		{
-			const bool changed = stage != next || outputRevision != runtime.readyOutputRevision ||
+			const bool changed = outputRevision != runtime.readyOutputRevision ||
 				contentRevision != runtime.presentedContentRevision || presentation != runtime.presentationUiReady ||
-				backgroundRevision != nextBackgroundRevision || backgroundReady != nextBackgroundReady;
+				requestRevision != nextRequestRevision;
 			if (changed)
 			{
-				stage = next;
 				outputRevision = runtime.readyOutputRevision;
 				contentRevision = runtime.presentedContentRevision;
 				presentation = runtime.presentationUiReady;
-				backgroundRevision = nextBackgroundRevision;
-				backgroundReady = nextBackgroundReady;
+				requestRevision = nextRequestRevision;
 				checkedAt = now;
 				return WorkspaceWaitVerdict::Progressed;
 			}
@@ -388,11 +433,14 @@ namespace
 	};
 	std::mutex workspaceHandoffMutex;
 	WorkspaceHandoff workspaceHandoff;
-	std::atomic_bool whiteboardViewChanged = false;
+	// 事务已回滚时源环境恢复准入，失败通知另外保留原请求供用户重试。
+	std::optional<WorkspaceHandoff> rolledBackWorkspaceRequest;
 	enum class NativeWhiteboardRequest : std::uint64_t { Restore = 1, Minimize = 2, Close = 3 };
 	std::atomic_uint64_t whiteboardNativeRequest = 0;
 	std::atomic_uint64_t whiteboardNativeViewProjection = 2U << 1;
 	std::optional<Inkeys::Business::PptSessionToken> basicControlSession;
+	std::shared_ptr<const Inkeys::Drawing::Draw3::Bridge::PresentationTarget> returningPptPage;
+	std::uint64_t returningPptEpoch = 0;
 
 	WorkspaceHandoff ReadWorkspaceHandoff() noexcept
 	{
@@ -413,7 +461,7 @@ namespace
 	WorkspaceHandoff RequestWorkspace(Workspace target, bool minimized = false, bool force = false, bool allowActivation = true) noexcept
 	{
 		std::scoped_lock lock(workspaceHandoffMutex);
-		workspaceHandoff.Request(target, minimized, force, allowActivation);
+		if (workspaceHandoff.Request(target, minimized, force, allowActivation)) rolledBackWorkspaceRequest.reset();
 		ProjectWorkspaceHandoffLocked();
 		return workspaceHandoff;
 	}
@@ -422,7 +470,7 @@ namespace
 	{
 		std::scoped_lock lock(workspaceHandoffMutex);
 		if (workspaceHandoff.revision != expectedRevision) return std::nullopt;
-		workspaceHandoff.Request(target, minimized, force);
+		if (workspaceHandoff.Request(target, minimized, force)) rolledBackWorkspaceRequest.reset();
 		ProjectWorkspaceHandoffLocked();
 		return workspaceHandoff;
 	}
@@ -440,11 +488,14 @@ namespace
 	{
 		const auto projected = whiteboardNativeViewProjection.load(std::memory_order_acquire);
 		const auto epoch = projected >> 1;
-		if (!(epoch & 1U) || whiteboardInputEpoch.load(std::memory_order_acquire) != epoch) return;
+		if ((!(epoch & 1U) && !(projected & 1U)) || whiteboardInputEpoch.load(std::memory_order_acquire) != epoch) return;
 		auto queued = whiteboardNativeRequest.load(std::memory_order_acquire);
 		for (;;)
 		{
 			const auto desiredAction = (projected & 1U) ? NativeWhiteboardRequest::Minimize : NativeWhiteboardRequest::Restore;
+			// 同一工作区版本内关闭优先，稍后的尺寸通知不能把任务栏关闭改写成还原。
+			if ((queued >> 2) == epoch && static_cast<NativeWhiteboardRequest>(queued & 3U) == NativeWhiteboardRequest::Close)
+				return;
 			const bool oppositeQueued = queued && (queued >> 2) == epoch &&
 				static_cast<NativeWhiteboardRequest>(queued & 3U) != action;
 			// 相同视图只在撤销尚未消费的相反意图时排队；普通重复 SC 保持幂等。
@@ -492,7 +543,7 @@ namespace
 			FailWorkspaceRequestImpl(revision, kind, [](auto token, bool whiteboard, bool involved)
 			{ Inkeys::UI::Setting::QueueWorkspaceTransitionFailureNotice(token, whiteboard, involved); });
 		}
-		catch (...) { if (IDTLogger) IDTLogger->warn("[Workspace] failure notice queue rejected"); }
+		catch (...) { Inkeys::Log::Warn(Inkeys::Log::Module::State, "workspace failure notice queue rejected"); }
 	}
 	// 仅持协调锁清零对应类别，不进入 UI。
 	void NoteWorkspaceProgress(std::uint64_t revision, WorkspaceFailureKind kind) noexcept
@@ -515,7 +566,7 @@ namespace
 		auto captured = whiteboardNativeRequest.load(std::memory_order_acquire);
 		const auto sourceRevision = request.revision;
 		if (!captured) return request;
-		if ((captured >> 2) != sourceRevision || request.desired != Workspace::Whiteboard)
+		if ((captured >> 2) != sourceRevision || (request.desired != Workspace::Whiteboard && !request.minimized))
 		{
 			RetireNativeWhiteboardRequest(captured);
 			return request;
@@ -525,14 +576,13 @@ namespace
 			const auto action = static_cast<NativeWhiteboardRequest>(captured & 3U);
 			const bool close = action == NativeWhiteboardRequest::Close;
 			const bool minimize = action == NativeWhiteboardRequest::Minimize;
-			const bool allowed = !minimize || !PptSessionActive();
-			const auto target = close ? CurrentPrimaryWorkspace() : Workspace::Whiteboard;
-			const bool targetMinimized = close ? false : allowed ? minimize : request.minimized;
+			const auto target = (close || minimize) ? CurrentPrimaryWorkspace() : Workspace::Whiteboard;
+			const bool targetMinimized = minimize;
 			const auto next = RequestWorkspaceIfRevision(target, targetMinimized,
 				target == request.desired && targetMinimized == request.minimized, request.revision);
 			if (!next) return ReadWorkspaceHandoff(); // 并发 public 请求已胜出，旧批不能覆盖它。
 			request = *next;
-			if (close)
+			if (close || minimize)
 			{
 				std::scoped_lock lock(whiteboardReturnFocusMutex);
 				whiteboardReturnFocus.Begin(Inkeys::Business::CapturePptFocusRequest());
@@ -672,6 +722,9 @@ namespace
 		state.cursorSettings.tablet = CursorModel::RestoreDeviceCursorStyle(
 			CursorModel::CursorDevice::Tablet, cursor.Tablet.load(), legacyMouseStyle, legacyPenStyle);
 		state.cursorSettings.injectedMouseAsTablet = cursor.InjectedMouseAsTablet.load();
+		// 性能选项随光标设置即时下发：绘制时鼠标移动不受画布帧率限制。
+		state.cursorSettings.unthrottledMouseMoveWhileDrawing =
+			Inkeys::config.Experimental.Inkeys3.Draw3.UnthrottledMouseMoveWhileDrawing.load();
 		state.cursorSettings.dotHideOnContact = CursorModel::RestoreDotCursorHideMode(cursor.DotHideOnContact.load());
 		state.cursorSettings.penOpacity = CursorModel::NormalizeCursorOpacityPercent(
 			CursorModel::CursorStyle::Pen, cursor.PenOpacity.load());
@@ -688,8 +741,16 @@ namespace
 		state.whiteboardStyle = whiteboardStyleToken;
 		state.selectionMode =
 			IsComputerInteractionMode(stateMode.StateModeSelect);
-		state.autoSaveEnabled = Inkeys::config.Drawing.AutoSave.Enable;
+		// 桌面画布始终保存（C1.6b 去掉了开关）；Bridge 字段保留给隐藏测试关闭持久化。
+		state.autoSaveEnabled = true;
+		state.crashRecoverInk = Inkeys::config.Application.CrashRecoverInk;
+		state.shapeCorrection = Inkeys::config.Drawing.ShapeCorrection;
+		state.lineStraightening = Inkeys::config.Drawing.LineStraightening;
+		state.dwellCorrection = Inkeys::config.Drawing.DwellCorrection;
+		state.recognitionPriority = Inkeys::config.Drawing.RecognitionPriority;
 		Inkeys::Drawing::Draw3::PublishProductState(state);
+		Inkeys::Drawing::Draw3::ProductHost().SetUlwMultiStepCommitEnabled(
+			Inkeys::config.Experimental.Inkeys3.Draw3.EnableUlwMultiStepCommit.load());
 		// 与工具同锁发布；可视化位由修订推导，因此每次工具变化都会同步更新 Draw3。
 		Inkeys::Drawing::Draw3::ProductHost().SetCanvasDebugOptions(
 			IsCanvasDebugEnabled(), IsCanvasDebugVisualActive());
@@ -707,13 +768,16 @@ namespace
 	{
 		if (!runtime.firstFrameReady || runtime.workspace != workspace)
 			return false;
+		const bool auxiliaryAvailable =
+			Inkeys::Drawing::Draw3::HostModeUsesAuxiliarySelection(runtime.presentationMode);
 		const auto expectedTarget =
 			Inkeys::Drawing::Draw3::Bridge::SelectionUsesAuxiliaryOutput(
-				runtime.selectionMode, workspace)
+				runtime.selectionMode, workspace, auxiliaryAvailable)
 			? Inkeys::Drawing::Draw3::HostOutputTarget::SelectionUlw
 			: Inkeys::Drawing::Draw3::HostOutputTarget::PrimaryDrawpad;
-		if (workspace != Workspace::Whiteboard && runtime.selectionMode &&
-			!runtime.currentPageHasContent && !runtime.auxiliaryFullFrameClean)
+		if (workspace != Workspace::Whiteboard && runtime.selectionMode && auxiliaryAvailable &&
+			!Inkeys::Drawing::Draw3::DrawpadHasVisibleContent(runtime.currentPageHasContent, runtime.laserVisible) &&
+			!runtime.auxiliaryFullFrameClean)
 			return false;
 		return runtime.requestedOutputTarget == expectedTarget &&
 			runtime.readyOutputTarget == expectedTarget &&
@@ -752,8 +816,8 @@ namespace
 				Draw3RecoveryNeedsUiRelease(runtime, desired);
 		if (!runtime.running || runtime.consumerFatal || desired.workspace != request.desired ||
 			(request.hostGeneration != 0 && runtime.hostGeneration != request.hostGeneration)) return false;
-		if (request.minimized)
-			return request.committed == Workspace::Whiteboard && request.desired == Workspace::Whiteboard;
+		if (request.minimized && request.desired == Workspace::Whiteboard)
+			return request.committed == Workspace::Whiteboard;
 		if (basicControl)
 			return request.desired == Workspace::Presentation && !desired.presentationTarget;
 		return runtime.recovery.status == CanvasRecoveryStatus::None &&
@@ -854,9 +918,8 @@ namespace
 	{
 		if (draw3PresentationGateWaitReason == reason) return;
 		draw3PresentationGateWaitReason = reason;
-		if (!IDTLogger) return;
-		IDTLogger->info(
-			"[状态线程][Draw3Gate] state=wait reason={} bridgeRevision={} modeRevision={} "
+		Inkeys::Log::Info(Inkeys::Log::Module::Draw3,
+			"[Draw3Gate] state=wait reason={} bridgeRevision={} modeRevision={} "
 			"workspace={} selection={} pageContent={} firstFrame={} output={}@{} ready={}@{} "
 			"content={}/{} auxiliaryClean={} commandPending={} uiReady={} inputReady={}",
 			Draw3PresentationGateWaitReasonName(reason), bridgeRevision, modeRevision,
@@ -878,9 +941,8 @@ namespace
 		const auto previous = draw3PresentationGateWaitReason;
 		draw3PresentationGateWaitReason =
 			Draw3PresentationGateWaitReason::None;
-		if (!IDTLogger) return;
-		IDTLogger->info(
-			"[状态线程][Draw3Gate] state=ready wake=state-reconcile previousReason={} "
+		Inkeys::Log::Info(Inkeys::Log::Module::Draw3,
+			"[Draw3Gate] state=ready wake=state-reconcile previousReason={} "
 			"bridgeRevision={} modeRevision={} firstFrame={} output={}@{} ready={}@{} "
 			"content={}/{}",
 			Draw3PresentationGateWaitReasonName(previous), bridgeRevision, modeRevision,
@@ -894,7 +956,7 @@ namespace
 		const Inkeys::Drawing::Draw3::HostRuntimeSnapshot& runtime,
 		Inkeys::Window::DrawpadSurfaceVisibility visibility) noexcept
 	{
-		if (!IDTLogger) return;
+		if (!Inkeys::Log::Enabled(Inkeys::Log::Level::Warn)) return;
 		auto& service = Inkeys::Window::GetService();
 		const HWND primary = service.Handle(Inkeys::Window::WindowRole::Drawpad);
 		const HWND presentation = service.Handle(
@@ -910,8 +972,8 @@ namespace
 			? GetWindowLongPtrW(primary, GWL_EXSTYLE) : 0;
 		const LONG_PTR presentationExStyle = presentation
 			? GetWindowLongPtrW(presentation, GWL_EXSTYLE) : 0;
-		IDTLogger->warn(
-			"[状态线程][ReconcileDraw3Presentation] surface 切换失败, "
+		Inkeys::Log::Warn(Inkeys::Log::Module::Draw3,
+			"presentation surface 切换失败, "
 			"surface={}, requested={}@{}, ready={}@{}, content={}/{}, "
 			"firstFrame={}, clean={}, primary={{hwnd=0x{:X},owner=0x{:X},visible={},topmost={},rect=({},{},{},{})}}, "
 			"presentation={{hwnd=0x{:X},owner=0x{:X},visible={},topmost={},rect=({},{},{},{})}}",
@@ -947,7 +1009,7 @@ namespace
 			return GetEnvironmentVariableW(L"INKEYS_PPT_EXIT_TRACE", value, 8) > 0 &&
 				value[0] == L'1';
 		}();
-		if (!enabled || !IDTLogger) return;
+		if (!enabled || !Inkeys::Log::Enabled(Inkeys::Log::Level::Info)) return;
 		// 等待期最多每两秒采一组真实 HWND，避免 250ms 重试刷屏。
 		static auto last = std::chrono::steady_clock::time_point{};
 		const auto now = std::chrono::steady_clock::now();
@@ -960,7 +1022,7 @@ namespace
 			Inkeys::Window::WindowRole::Drawpad);
 		const bool captureKnown = ownerThread &&
 			GetGUIThreadInfo(ownerThread, &threadInfo) != FALSE;
-		IDTLogger->info(
+		Inkeys::Log::Info(Inkeys::Log::Module::Ppt,
 			"[PptExitSurface] reason={} hidden={} desired={} selection={} bridgeRev={} "
 			"runtime={} selection={} runtimeRev={} first={} presentOk={} inputReady={} "
 			"session={} target={} output={}@{}/{}@{} content={}/{} "
@@ -978,7 +1040,7 @@ namespace
 			runtime.contentRevision, runtime.auxiliaryFullFrameClean, captureKnown,
 			static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(
 				captureKnown ? threadInfo.hwndCapture : nullptr)));
-		IDTLogger->info(
+		Inkeys::Log::Info(Inkeys::Log::Module::Ppt,
 			"[PptExitSurface] ready={}@{} uiReady={}@{} suspended={}@{} commandPending={}",
 			runtime.presentationReady ? runtime.presentationReady->sessionRevision : 0,
 			runtime.presentationReady ? runtime.presentationReady->targetRevision : 0,
@@ -991,7 +1053,6 @@ namespace
 			Inkeys::Window::WindowRole::Drawpad,
 			Inkeys::Window::WindowRole::DrawpadPresentation,
 			Inkeys::Window::WindowRole::Bar,
-			Inkeys::Window::WindowRole::Freeze,
 			Inkeys::Window::WindowRole::MagnifierHost,
 		};
 		for (const auto role : roles)
@@ -999,7 +1060,7 @@ namespace
 			const HWND hwnd = service.Handle(role);
 			const HWND owner = hwnd ? GetWindow(hwnd, GW_OWNER) : nullptr;
 			const LONG_PTR exStyle = hwnd ? GetWindowLongPtrW(hwnd, GWL_EXSTYLE) : 0;
-			IDTLogger->info(
+			Inkeys::Log::Info(Inkeys::Log::Module::Ppt,
 				"[PptExitSurface] role={} hwnd=0x{:X} owner=0x{:X} valid={} "
 				"visible={} enabled={} exStyle=0x{:X}",
 				static_cast<int>(role),
@@ -1036,6 +1097,10 @@ namespace
 	// 样式去重属于窗口 owner；调用方只提交带当前事务身份的意图，不共享 HWND/布尔缓存。
 	bool SyncDrawpadClickThrough(bool primaryClickThrough, std::function<bool()> stillDesired)
 	{
+		const auto board = Inkeys::Drawing::Draw3::ProductSceneFacts().Read(
+			Inkeys::Drawing::Draw3::Bridge::SceneEnvironment::Whiteboard);
+		// 独立白板只有主输出，桌面侧保留自己上次的穿透状态。
+		if (board.active) return true;
 		auto& service = Inkeys::Window::GetService();
 		const bool auxiliary = !service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation) ||
 			service.SetClickThrough(Inkeys::Window::WindowRole::DrawpadPresentation, true);
@@ -1045,11 +1110,110 @@ namespace
 		return auxiliary && primary;
 	}
 
+	// 调用方持有 draw3PresentationMutex。窗口命令返回后才向绘制 owner 发请求，跨帧等待靠 runtime wake。
+	Draw3PresentationReconcileResult ApplyReadyDrawpadSurface(
+		Inkeys::Window::DrawpadSurfaceVisibility visibility, const ProductState& desired,
+		const Inkeys::Drawing::Draw3::HostRuntimeSnapshot& runtime, std::uint64_t modeRevision,
+		const WorkspaceHandoff& scene, std::function<bool()> guard)
+	{
+		using namespace Inkeys::Drawing::Draw3;
+		using namespace Inkeys::Window;
+		using Result = Draw3PresentationReconcileResult;
+		static std::optional<ShownFrameKey> settled, attempting;
+		static std::shared_ptr<ShownFrameRequest> receipt;
+		static unsigned attempts = 0, retireFailures = 0;
+		auto& service = GetService();
+		const bool inkPair = UsesDrawpadInkHandoff(runtime);
+		auto key = DrawpadShownFrameKey(runtime, modeRevision, scene.revision, 0, 0);
+		// 新工作区已经过自己的窗口事务；同一工作区内的换页沿用原先的显隐路径。
+		const bool knownWorkspace = settled && settled->hostGeneration == key.hostGeneration &&
+			settled->workspaceRevision == scene.revision;
+		const bool sameScene = scene.committed == key.workspace && (!knownWorkspace ||
+			(settled->workspace == key.workspace && settled->page == key.page && settled->pageIndex == key.pageIndex));
+		if (inkPair && sameScene)
+		{
+			const auto primary = service.SurfaceSnapshot(WindowRole::Drawpad);
+			const auto auxiliary = service.SurfaceSnapshot(WindowRole::DrawpadPresentation);
+			if (!primary || !auxiliary || !primary->known || !auxiliary->known) return Result::Retry;
+			const bool toPrimary = visibility == DrawpadSurfaceVisibility::Primary;
+			if (toPrimary ? auxiliary->visible : primary->visible)
+			{
+				if (key.productRevision != desired.revision || !runtime.lastPresentSucceeded) return Result::Waiting;
+				key.primaryGeneration = primary->generation;
+				key.auxiliaryGeneration = auxiliary->generation;
+				if (attempting != key)
+				{
+					if (receipt) receipt->status.store(ShownFrameStatus::Failed);
+					receipt.reset();
+					attempting = key;
+					attempts = retireFailures = 0;
+				}
+				const auto action = PlanInkHandoff(key, toPrimary ? primary->visible : auxiliary->visible,
+					receipt.get(), attempts, receipt && std::chrono::steady_clock::now() >= receipt->deadline);
+				if (action == InkHandoffAction::Wait) return Result::Waiting;
+				// 上屏确认或退旧连续失败（持续遮挡、合成等待失败等）：不能停在“模式已切、窗口没切”，
+				// 退回下方原先的直接成对切换，最坏情况与改动前一致。
+				const bool exhausted = action == InkHandoffAction::Exhausted || retireFailures >= 3;
+				const auto current = [guard, key]() noexcept
+				{
+					if (!guard() || !WorkspaceRequestCurrent(key.workspaceRevision)) return false;
+					const auto state = ProductRuntimeSnapshot();
+					const auto wanted = ProductHost().ProductBridge().Snapshot();
+					return wanted.revision == key.productRevision && state.running && !state.consumerFatal &&
+						state.lastPresentSucceeded && UsesDrawpadInkHandoff(state) && !Draw3RecoveryNeedsUiRelease(state, wanted) &&
+						DrawpadPresentationReady(wanted, state) && key == DrawpadShownFrameKey(state,
+							key.modeRevision, key.workspaceRevision, key.primaryGeneration, key.auxiliaryGeneration);
+				};
+				if (!exhausted)
+				{
+					const auto step = action == InkHandoffAction::RetireSource
+						? DrawpadHandoffStep::RetireSource : DrawpadHandoffStep::ShowTarget;
+					if (step == DrawpadHandoffStep::ShowTarget)
+					{
+						++attempts;
+						if (receipt) receipt->status.store(ShownFrameStatus::Failed);
+						receipt.reset();
+					}
+					if (!service.SetDrawpadSurfaceVisibility(visibility, current,
+						DrawpadSurfaceHandoff{ step, primary->generation, auxiliary->generation }))
+					{
+						if (step == DrawpadHandoffStep::RetireSource) ++retireFailures;
+						return Result::Retry;
+					}
+					if (step == DrawpadHandoffStep::ShowTarget)
+					{
+						if (!current()) return Result::Retry;
+						receipt = std::make_shared<ShownFrameRequest>(key);
+						ProductHost().RequestShownFrame(receipt);
+						return Result::Waiting;
+					}
+					settled = key;
+					attempting.reset();
+					receipt.reset();
+					return Result::Applied;
+				}
+				// 耗尽：保留 attempting 与计数，直接切换失败后重入仍走直接切换，不重新开始两段交接。
+				// 命令排队期间场景、内容或窗口代际变了就不执行（与分步命令同一复核），下次按新键重新开始。
+				if (receipt) receipt->status.store(ShownFrameStatus::Failed);
+				receipt.reset();
+				if (!service.SetDrawpadSurfaceVisibility(visibility, current)) return Result::Retry;
+				settled = key;
+				return Result::Applied;
+			}
+		}
+		if (receipt) receipt->status.store(ShownFrameStatus::Failed);
+		receipt.reset();
+		attempting.reset();
+		if (!service.SetDrawpadSurfaceVisibility(visibility, std::move(guard))) return Result::Retry;
+		settled = key;
+		return Result::Applied;
+	}
+
 	[[nodiscard]] Draw3PresentationReconcileResult
 		ReconcileDraw3PresentationState()
 	{
 		const auto scene = ReadWorkspaceHandoff();
-		if (scene.pending || (scene.committed == Workspace::Whiteboard && scene.committedMinimized))
+		if (scene.pending || scene.committed == Workspace::Whiteboard)
 			return Draw3PresentationReconcileResult::Waiting;
 		const auto failure = Inkeys::Drawing::Draw3::ProductRuntimeSnapshot();
 		const auto failureDesired = Inkeys::Drawing::Draw3::ProductHost().ProductBridge().Snapshot();
@@ -1110,6 +1274,9 @@ namespace
 			draw3PresentationRetryPending.store(!released, std::memory_order_release);
 			return released ? Draw3PresentationReconcileResult::Applied : Draw3PresentationReconcileResult::Retry;
 		}
+		// 回到绘制态时先撤销 ULW 单窗口选择态的底行策略，再关闭穿透（进入选择态的挖底行在显隐提交后发布）。
+		if (!desired.selectionMode && !WhiteboardTransactionActive())
+			Inkeys::Window::GetService().SetDrawpadSelectionNonFullscreen(false);
 		// 白板进出期间由相位机暂时改穿透；稳定态必须跟当前选择模式，不能停在离场时的那一次。
 		if (!WhiteboardTransactionActive() && !SyncDrawpadClickThrough(desired.selectionMode,
 			[revision = desired.revision, modeRevision]() noexcept
@@ -1150,11 +1317,7 @@ namespace
 		auto& service = Inkeys::Window::GetService();
 		using Inkeys::Window::WindowRole;
 
-		// 白板空页仍保留完整绘制栏和主 Drawpad；选择只表示拖动态，不切辅助 ULW。
-		Inkeys::UI::Bar::SetCurrentPageHasContent(
-			whiteboard || runtime.currentPageHasContent);
-		Inkeys::UI::Bar::NoteRecallHistoryAvailability(
-			runtime.canUndo, runtime.canRedo);
+		Inkeys::UI::Bar::RefreshDesktopSceneFacts();
 		const bool targetReady = Inkeys::Drawing::Draw3::DrawpadPresentationReady(
 			desired, runtime);
 		if (!targetReady)
@@ -1184,8 +1347,9 @@ namespace
 			visibility = Inkeys::Window::DrawpadSurfaceVisibility::Primary;
 		}
 		else switch (Inkeys::Drawing::Draw3::ResolveDrawpadPresentationSurface(
-			selectionMode, runtime.currentPageHasContent,
-			runtime.auxiliaryFullFrameClean))
+			selectionMode, runtime.currentPageHasContent, runtime.laserVisible,
+			runtime.auxiliaryFullFrameClean,
+			Inkeys::Drawing::Draw3::HostModeUsesAuxiliarySelection(runtime.presentationMode)))
 		{
 		case Inkeys::Drawing::Draw3::DrawpadPresentationSurface::Primary:
 			visibility = Inkeys::Window::DrawpadSurfaceVisibility::Primary; break;
@@ -1204,10 +1368,12 @@ namespace
 			draw3PresentationRetryPending.store(true, std::memory_order_release);
 			return Draw3PresentationReconcileResult::Retry;
 		}
-		if (!service.SetDrawpadSurfaceVisibility(visibility,
-			bridgeGuard(desired.revision, false, modeRevision)))
+		const auto applied = ApplyReadyDrawpadSurface(visibility, desired, runtime, modeRevision,
+			scene, bridgeGuard(desired.revision, false, modeRevision));
+		if (applied != Draw3PresentationReconcileResult::Applied)
 		{
 			draw3PresentationRetryPending.store(true, std::memory_order_release);
+			if (applied == Draw3PresentationReconcileResult::Waiting) return applied;
 			const auto current = Inkeys::Drawing::Draw3::ProductHost()
 				.ProductBridge().Snapshot();
 			if (current.revision != desired.revision ||
@@ -1233,13 +1399,16 @@ namespace
 		if (draw3PresentationExitRefreshPending && desired.workspace == Workspace::Desktop)
 		{
 			// 用户退出后选择新工具也立即恢复根层级；失败按最新目标继续重试。
-			if (!service.RequestTopmostRefresh())
+			if (!service.RequestTopmostRefresh(Inkeys::Window::RootRaiseTrigger::PptExit))
 			{
 				draw3PresentationRetryPending.store(true, std::memory_order_release);
 				return Draw3PresentationReconcileResult::Retry;
 			}
 			draw3PresentationExitRefreshPending = false;
 		}
+		// ULW 单窗口选择态：Drawpad 保留底行与 NonRude，兼容自动隐藏任务栏升起；绘制态恢复全屏策略。
+		service.SetDrawpadSelectionNonFullscreen(!whiteboard && selectionMode &&
+			!Inkeys::Drawing::Draw3::HostModeUsesAuxiliarySelection(runtime.presentationMode));
 		// 仅原生 owner 成对显隐成功且场景仍匹配后，通知绘制 owner 回收隐藏辅助窗的读回像素。
 		if (visibility != Inkeys::Window::DrawpadSurfaceVisibility::Presentation &&
 			runtime.auxiliaryReadbackPayloadBytes != 0)
@@ -1260,9 +1429,9 @@ namespace
 				visibility == Inkeys::Window::DrawpadSurfaceVisibility::Hidden, true);
 			draw3SelectionWaitActive = false;
 		}
-		if (draw3PresentationFailureActive && IDTLogger)
-			IDTLogger->info(
-				"[状态线程][ReconcileDraw3Presentation] surface 切换已恢复, surface={}",
+		if (draw3PresentationFailureActive)
+			Inkeys::Log::Info(Inkeys::Log::Module::Draw3,
+				"presentation surface 切换已恢复, surface={}",
 				SurfaceVisibilityName(visibility));
 		draw3PresentationFailureActive = false;
 		const HWND drawpad = service.Handle(WindowRole::Drawpad);
@@ -1317,7 +1486,7 @@ void SetEraserInputPreference(int entry,int kind,int penResponse)
 				Inkeys::Drawing::Draw3::SpeedEraser::RestorePenResponse(penResponse,AutomaticPenResponseAvailable()));
 	}
 	SyncDraw3State(); // 写盘仍由设置页的既有合并队列负责。
-	barUISet.UpdateRendering(false);
+	DesktopBarInstance().UpdateRendering(false);
 }
 
 Inkeys::Drawing::Draw3::SpeedEraser::InputSettings EraserPreferencesSnapshot()
@@ -1354,7 +1523,7 @@ void SetGlobalEraserPreference(int baseDiameterDip, int sensitivity, int automat
 	}
 	if (!changed) return;
 	SyncDraw3State();
-	barUISet.UpdateRendering(false);
+	DesktopBarInstance().UpdateRendering(false);
 }
 
 void SetEraserCursorPreference(int shape, int pattern, int theme)
@@ -1377,7 +1546,7 @@ void SetEraserCursorPreference(int shape, int pattern, int theme)
 	}
 	if (!changed) return;
 	SyncDraw3State();
-	barUISet.UpdateRendering(false);
+	DesktopBarInstance().UpdateRendering(false);
 }
 
 Inkeys::Drawing::Draw3::PalmEraser::Settings PalmEraserPreferencesSnapshot()
@@ -1385,7 +1554,7 @@ Inkeys::Drawing::Draw3::PalmEraser::Settings PalmEraserPreferencesSnapshot()
 	std::scoped_lock lock(palmEraserPreferencesMutex);
 	return ReadPalmEraserPreferencesLocked();
 }
-bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options)
+bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings& options, bool save)
 {
 	const auto normalized = Inkeys::Drawing::Draw3::PalmEraser::NormalizeSettings(options);
 	{
@@ -1405,8 +1574,8 @@ bool SetPalmEraserPreference(const Inkeys::Drawing::Draw3::PalmEraser::Settings&
 		const std::array fields{ &saved.Tools.Pen, &saved.Tools.HardPen, &saved.Tools.Highlighter,
 			&saved.Tools.Laser, &saved.Tools.Eraser, &saved.Tools.Shape, &saved.Tools.Brush };
 		for (size_t index = 0; index < fields.size(); ++index) *fields[index] = normalized.tools[index];
-		// 与既有橡皮相同，在短锁内捕获并排队保存；不执行磁盘或窗口调用。
-		Inkeys::UI::Setting::RequestConfigWrite();
+		// 滑动期间仍发布运行时偏好，页面在释放或离开时统一请求保存。
+		if (save) Inkeys::UI::Setting::RequestConfigWrite();
 		// 偏好更新与 Host 发布同锁排序，避免旧快照覆盖较新的设置。
 		Inkeys::Drawing::Draw3::ProductHost().SetPalmEraserOptions(normalized);
 	}
@@ -1542,8 +1711,9 @@ StateModeClass GetCommittedStateModeSnapshot()
 
 std::uint64_t WorkspaceTransitionFailureRevision() noexcept
 {
-	const auto request = ReadWorkspaceHandoff();
-	return request.pending && request.failed ? request.revision : 0;
+	std::scoped_lock lock(workspaceHandoffMutex);
+	if (rolledBackWorkspaceRequest) return rolledBackWorkspaceRequest->revision;
+	return workspaceHandoff.pending && workspaceHandoff.failed ? workspaceHandoff.revision : 0;
 }
 
 bool RetryWorkspaceTransitionIfRevision(std::uint64_t revision) noexcept
@@ -1551,7 +1721,12 @@ bool RetryWorkspaceTransitionIfRevision(std::uint64_t revision) noexcept
 	WorkspaceHandoff request;
 	{
 		std::scoped_lock lock(workspaceHandoffMutex);
-		if (!workspaceHandoff.Retry(revision)) return false;
+		if (rolledBackWorkspaceRequest && rolledBackWorkspaceRequest->revision == revision)
+		{
+			workspaceHandoff.Request(rolledBackWorkspaceRequest->desired, rolledBackWorkspaceRequest->minimized, true);
+			rolledBackWorkspaceRequest.reset();
+		}
+		else if (!workspaceHandoff.Retry(revision)) return false;
 		ProjectWorkspaceHandoffLocked();
 		request = workspaceHandoff;
 	}
@@ -1567,6 +1742,12 @@ bool CancelFailedWhiteboardTransitionIfRevision(std::uint64_t revision) noexcept
 	WorkspaceHandoff request;
 	{
 		std::scoped_lock lock(workspaceHandoffMutex);
+		if (rolledBackWorkspaceRequest && rolledBackWorkspaceRequest->revision == revision &&
+			rolledBackWorkspaceRequest->desired == Workspace::Whiteboard)
+		{
+			rolledBackWorkspaceRequest.reset();
+			return true;
+		}
 		if (!revision || workspaceHandoff.revision != revision || !workspaceHandoff.pending ||
 			!workspaceHandoff.failed || workspaceHandoff.desired != Workspace::Whiteboard) return false;
 		workspaceHandoff.Request(primary);
@@ -1579,6 +1760,39 @@ bool CancelFailedWhiteboardTransitionIfRevision(std::uint64_t revision) noexcept
 	whiteboardNextRequested.store(false, std::memory_order_release);
 	(void)CloseWorkspaceAdmission(request);
 	return true;
+}
+
+bool Inkeys::Drawing::Draw3::ConsumeHostedWindowRequestForTest(const std::function<bool()>& invoke,
+	bool& minimize, bool& presentation)
+{
+	// 此夹具直接驱动窗口协调器，没有 StateMonitoring；只在已有真实白板帧后同步其源场景。
+	if (ProductRuntimeSnapshot().workspace != Workspace::Whiteboard || whiteboardNativeRequest.load()) return false;
+	const auto previous = ReadWorkspaceHandoff();
+	Inkeys::Business::PptFocusHandoff focus;
+	{ std::scoped_lock lock(whiteboardReturnFocusMutex); focus = whiteboardReturnFocus; }
+	std::uint64_t sourceRevision;
+	{
+		std::scoped_lock lock(workspaceHandoffMutex);
+		workspaceHandoff.Request(Workspace::Whiteboard);
+		sourceRevision = workspaceHandoff.revision;
+		if (workspaceHandoff.pending) (void)workspaceHandoff.Commit(sourceRevision, true, true);
+		ProjectWorkspaceHandoffLocked();
+	}
+	const bool dispatched = invoke();
+	const auto packet = whiteboardNativeRequest.load(std::memory_order_acquire);
+	const auto accepted = ConsumeNativeWhiteboardRequests();
+	const bool consumed = dispatched && packet && (packet >> 2) == sourceRevision
+		&& !whiteboardNativeRequest.load() && accepted.revision != sourceRevision
+		&& accepted.pending && accepted.desired != Workspace::Whiteboard;
+	minimize = accepted.minimized;
+	presentation = accepted.desired == Workspace::Presentation;
+	{
+		std::scoped_lock lock(workspaceHandoffMutex);
+		workspaceHandoff = previous;
+		ProjectWorkspaceHandoffLocked();
+	}
+	{ std::scoped_lock lock(whiteboardReturnFocusMutex); whiteboardReturnFocus = focus; }
+	return consumed;
 }
 
 void NotifyWhiteboardWindowViewRequested(bool minimized) noexcept
@@ -1595,9 +1809,14 @@ bool RequestWhiteboardWindowView(bool minimized) noexcept
 {
 	const auto captured = whiteboardNativeRequest.load(std::memory_order_acquire);
 	const auto before = ReadWorkspaceHandoff();
-	if (before.desired != Workspace::Whiteboard || (minimized && PptSessionActive())) return false;
+	if (before.desired != Workspace::Whiteboard && !before.minimized) return false;
 	const bool cancelQueued = captured && (captured >> 2) == before.revision;
-	const auto request = RequestWorkspace(Workspace::Whiteboard, minimized, cancelQueued);
+	if (minimized)
+	{
+		std::scoped_lock lock(whiteboardReturnFocusMutex);
+		whiteboardReturnFocus.Begin(Inkeys::Business::CapturePptFocusRequest());
+	}
+	const auto request = RequestWorkspace(minimized ? CurrentPrimaryWorkspace() : Workspace::Whiteboard, minimized, cancelQueued);
 	// 先发布新版本再清捕获的旧投递，旧 guard 中间也不能复活；新投递不被覆盖。
 	RetireNativeWhiteboardRequest(captured);
 	return CloseWorkspaceAdmission(request);
@@ -1607,20 +1826,8 @@ void RequestWhiteboardFromShortcut() noexcept
 {
 	if (offSignal || !IsWhiteboardFeatureEnabled()) return;
 	const auto before = ReadWorkspaceHandoff();
-	if (before.desired == Workspace::Whiteboard)
-	{
-		// 已显示/进入中的白板保持幂等；最小化只恢复同一窗口组，不退出再进入。
-		if (before.minimized) (void)RequestWhiteboardWindowView(false);
-		return;
-	}
+	if (before.desired == Workspace::Whiteboard) return;
 	RequestWhiteboardActive(true);
-}
-
-void NotifyWhiteboardWindowMinimizedChanged() noexcept
-{
-	// WndProc 只发通知；禁止在窗口 owner 内等待 Product 的控制锁。
-	whiteboardViewChanged.store(true, std::memory_order_release);
-	Inkeys::Drawing::Draw3::NotifyProductWorkspaceProgress();
 }
 
 bool PptScenePreparationAllowed() noexcept
@@ -1648,7 +1855,7 @@ void RequestWhiteboardActive(bool active) noexcept
 			whiteboardReturnFocus.Begin(Inkeys::Business::CapturePptFocusRequest());
 	}
 	const auto request = RequestWorkspace(active ? Workspace::Whiteboard : CurrentPrimaryWorkspace(),
-		active && before.desired == Workspace::Whiteboard && before.minimized,
+		false,
 		captured && (captured >> 2) == before.revision);
 	RetireNativeWhiteboardRequest(captured);
 	// 请求先真正关 Host Down，再允许监视线程发布任何目标和工具。
@@ -1696,11 +1903,21 @@ std::uint64_t PptInputWorkspaceEpoch() noexcept
 	return (epoch&1U)==0 && !ReadWorkspaceHandoff().pending && !WhiteboardTransactionActive() ? epoch : 0;
 }
 
+// 首次进入放映时画布可能仍在准备。只放行本次手动翻页，白板交接、墨迹和长按仍走原门禁。
+std::uint64_t PptNavigationWorkspaceEpoch() noexcept
+{
+	const auto scene = ReadWorkspaceHandoff();
+	if (scene.pending && scene.desired == Workspace::Presentation && !scene.whiteboardInvolved
+		&& !scene.failed && !WhiteboardTransactionActive()) return scene.revision;
+	return PptInputWorkspaceEpoch();
+}
+
 std::uint64_t PptSceneWorkspaceEpoch() noexcept
 {
 	const auto epoch = whiteboardInputEpoch.load(std::memory_order_acquire);
 	const auto phase = whiteboardPhase.load(std::memory_order_acquire);
 	return (epoch & 1U) == 0 && !whiteboardDesired.load(std::memory_order_acquire) &&
+		!whiteboardEnteringInFlight.load(std::memory_order_acquire) &&
 		(phase == WhiteboardPhase::Inactive || phase == WhiteboardPhase::Exiting) ? epoch : 0;
 }
 
@@ -1767,27 +1984,29 @@ namespace
 		draw3ExitSelectionModeRevision.store(nextRevision, std::memory_order_release);
 		stateModeTransitionRevision.store(nextRevision, std::memory_order_release);
 	}
+	// 调用方持模式锁：从未进入过的工作区的初始工具。新工作区沿用宽色偏好；白板默认绘制，其他工作区默认选择/拖拽。
+	StateModeClass DefaultWorkspaceStateModeLocked(Workspace workspace)
+	{
+		auto initial = stateMode;
+		const auto defaultMode = workspace == Workspace::Whiteboard
+			? StateModeSelectEnum::IdtPen : StateModeSelectEnum::IdtSelection;
+		initial.StateModeSelect = defaultMode;
+		initial.StateModeSelectTarget = defaultMode;
+		initial.StateModeSelectEcho = defaultMode;
+		initial.lastAnnotationMode = StateModeSelectEnum::IdtPen;
+		initial.laserActive = false;
+		initial.Pen.ModeSelect = PenModeSelectEnum::IdtPenSoftPen;
+		initial.Shape.ModeSelect = ShapeModeSelectEnum::IdtShapeStraightLine1;
+		initial.Shape.pinnedPreset.reset();
+		return initial;
+	}
 	// 调用方持模式锁；这里只迁移工具记忆/所属工作区，不发布 Bridge 或执行窗口同步。
 	bool RestoreWorkspaceStateModeLocked(Workspace workspace)
 	{
 		if (stateModeWorkspace == workspace) return false;
 		workspaceStateModes[static_cast<std::size_t>(stateModeWorkspace)] = stateMode;
 		auto& saved = workspaceStateModes[static_cast<std::size_t>(workspace)];
-		if (!saved)
-		{
-			// 新工作区沿用宽色偏好；白板默认绘制，其他工作区默认选择/拖拽。
-			saved = stateMode;
-			const auto defaultMode = workspace == Workspace::Whiteboard
-				? StateModeSelectEnum::IdtPen : StateModeSelectEnum::IdtSelection;
-			saved->StateModeSelect = defaultMode;
-			saved->StateModeSelectTarget = defaultMode;
-			saved->StateModeSelectEcho = defaultMode;
-			saved->lastAnnotationMode = StateModeSelectEnum::IdtPen;
-			saved->laserActive = false;
-			saved->Pen.ModeSelect = PenModeSelectEnum::IdtPenSoftPen;
-			saved->Shape.ModeSelect = ShapeModeSelectEnum::IdtShapeStraightLine1;
-			saved->Shape.pinnedPreset.reset();
-		}
+		if (!saved) saved = DefaultWorkspaceStateModeLocked(workspace);
 		const bool exitSelectionPending = ExitSelectionHandoffPending();
 		const auto widthContext = stateMode.penWidthContext;
 		stateMode = *saved;
@@ -1817,19 +2036,19 @@ namespace
 	}
 
 	bool CommitWorkspaceHandoffLocked(std::uint64_t revision, bool targetReady,
-		bool backgroundReady, bool nativeReady, bool restoreToolOwner)
+		bool nativeReady, bool restoreToolOwner)
 	{
 		// 调用方已持模式锁；安全退场必须在同一逻辑提交里迁移真实工具 owner。
 		// Bridge 和当前完整故障身份继续保留给 Host 恢复，不能用 Sync 伪造目标已应用。
 		std::scoped_lock lock(workspaceHandoffMutex);
 		if (!WorkspaceRequestCurrent(revision) || !workspaceHandoff.pending || workspaceHandoff.failed ||
-			workspaceHandoff.revision != revision || !targetReady || !backgroundReady || !nativeReady) return false;
+			workspaceHandoff.revision != revision || !targetReady || !nativeReady) return false;
 		if (restoreToolOwner)
 		{
 			(void)RestoreWorkspaceStateModeLocked(workspaceHandoff.desired);
 			(void)PublishSettingOwnerDesiredState(!IsComputerInteractionMode(stateMode.StateModeSelect));
 		}
-		if (!workspaceHandoff.Commit(revision, targetReady, backgroundReady, nativeReady)) return false;
+		if (!workspaceHandoff.Commit(revision, targetReady, nativeReady)) return false;
 		ProjectWorkspaceHandoffLocked();
 		return true;
 	}
@@ -1875,6 +2094,8 @@ namespace
     bool SetPenWidthSelectionImpl(Selection selection, bool setMemory,
         const std::uint64_t* expectedRevision)
     {
+        // 显式粗细写入前量化到 0.1 DIP，选择身份与解析结果保持同一网格。
+        if (selection.source == Source::ExplicitDip) selection.explicitDip = QuantizeDip(selection.explicitDip);
         if (!IsValidSelection(selection)) return false;
         std::unique_lock lock(stateModeTransitionMutex);
         if (expectedRevision && stateModeTransitionRevision.load(std::memory_order_relaxed) != *expectedRevision)
@@ -1907,13 +2128,51 @@ namespace
     }
 }
 
+CommittedWorkspaceStateSnapshot GetBarWorkspaceStateSnapshot(bool whiteboard)
+{
+	// 主栏实例只读自己所属工作区的工具：白板栏读白板；桌面栏读主工作区（桌面/放映）。
+	// 进出白板的过渡期两边都不借用对方的实时工具；未进入过的工作区按首次进入时的默认工具显示。
+	// 场景与工具在同一次调用里取得，渲染帧沿用这份组合（不跨两个锁：先读交接，再在工具锁下决定）。
+	const auto handoff = ReadWorkspaceHandoff();
+	const auto project = [](Workspace workspace) noexcept
+	{
+		return workspace == Workspace::Whiteboard ? WorkspaceScene::Whiteboard :
+			workspace == Workspace::Presentation ? WorkspaceScene::Presentation : WorkspaceScene::Desktop;
+	};
+	const WorkspaceSceneSnapshot scene{ project(handoff.desired), project(handoff.committed),
+		handoff.revision, handoff.pending, handoff.minimized, handoff.committedMinimized };
+	// 放映会话查询在工具锁外完成，避免与其它锁嵌套。
+	const auto primary = CurrentPrimaryWorkspace();
+	std::scoped_lock lock(stateModeTransitionMutex);
+	Workspace workspace = Workspace::Whiteboard;
+	if (!whiteboard)
+	{
+		const bool involvesWhiteboard = handoff.committed == Workspace::Whiteboard || handoff.desired == Workspace::Whiteboard;
+		// 不涉及白板时沿用已提交工作区（桌面↔放映交接期间仍显示旧记忆）；
+		// 涉及白板时，实时工具已属于非白板工作区（如退出途中放映结束、业务先恢复桌面）就读实时值。
+		workspace = !involvesWhiteboard ? handoff.committed
+			: stateModeWorkspace != Workspace::Whiteboard ? stateModeWorkspace
+			: handoff.committed != Workspace::Whiteboard ? handoff.committed
+			: handoff.desired != Workspace::Whiteboard ? handoff.desired : primary;
+	}
+	if (stateModeWorkspace == workspace) { auto result = stateMode; ProjectSharedStyles(result, workspace); return { scene, result }; }
+	const auto& saved = workspaceStateModes[static_cast<std::size_t>(workspace)];
+	auto result = saved ? *saved : DefaultWorkspaceStateModeLocked(workspace);
+	ProjectSharedStyles(result, workspace); return { scene, result };
+}
+
+StateModeClass GetBarWorkspaceStateModeSnapshot(bool whiteboard)
+{
+	return GetBarWorkspaceStateSnapshot(whiteboard).state;
+}
+
 void SyncPrimaryWorkspaceStateMode(std::uint64_t expectedWorkspaceEpoch)
 {
 	if (expectedWorkspaceEpoch == 0) expectedWorkspaceEpoch = PptSceneWorkspaceEpoch();
 	if (expectedWorkspaceEpoch == 0 || PptSceneWorkspaceEpoch() != expectedWorkspaceEpoch) return;
 	const auto before = ReadWorkspaceHandoff();
-	if (before.desired == Workspace::Whiteboard) return;
-	const auto request = RequestWorkspace(CurrentPrimaryWorkspace());
+	if (before.desired == Workspace::Whiteboard || (before.pending && before.committed == Workspace::Whiteboard)) return;
+	const auto request = RequestWorkspace(CurrentPrimaryWorkspace(), before.minimized);
 	if (!CloseWorkspaceAdmission(request) || request.revision != expectedWorkspaceEpoch) return;
 	(void)SwitchWorkspaceStateMode(request.desired, false, nullptr, nullptr,
 		[expectedWorkspaceEpoch]() noexcept { return PptSceneWorkspaceEpoch() == expectedWorkspaceEpoch; });
@@ -1926,6 +2185,23 @@ std::optional<std::uint64_t> PublishPrimaryPresentationTarget(
 	const auto stillDesired = [expectedWorkspaceEpoch]() noexcept
 	{ return expectedWorkspaceEpoch != 0 && PptSceneWorkspaceEpoch() == expectedWorkspaceEpoch; };
 	const auto handoff = ReadWorkspaceHandoff();
+	if (handoff.pending && handoff.committed == Workspace::Whiteboard)
+	{
+		if (!stillDesired()) return std::nullopt;
+		{
+			std::scoped_lock lock(workspaceHandoffMutex);
+			if (workspaceHandoff.revision != expectedWorkspaceEpoch) return std::nullopt;
+			returningPptEpoch = expectedWorkspaceEpoch;
+			if (!target) returningPptPage.reset();
+			else if (!returningPptPage || *returningPptPage != *target)
+				returningPptPage = std::make_shared<Inkeys::Drawing::Draw3::Bridge::PresentationTarget>(*target);
+		}
+		const auto applied = Inkeys::Drawing::Draw3::ProductHost().ProductBridge().Snapshot().presentationTarget;
+		if (!target || !applied) return std::nullopt;
+		auto candidate = *target;
+		candidate.targetRevision = applied->targetRevision;
+		return candidate == *applied ? std::optional(applied->targetRevision) : std::nullopt;
+	}
 	if (handoff.pending && !CloseWorkspaceAdmission(handoff)) return std::nullopt;
 	std::scoped_lock workspaceLock(whiteboardReturnFocusMutex);
 	std::scoped_lock lock(stateModeTransitionMutex);
@@ -1941,7 +2217,7 @@ bool CompletePresentationExitStateMode(std::uint64_t expectedRevision, std::uint
 {
 	if (expectedPptWorkspaceEpoch != 0 && PptInputWorkspaceEpoch() != expectedPptWorkspaceEpoch) return false;
 	if (WhiteboardTransactionActive() || CurrentPrimaryWorkspace() != Workspace::Desktop) return false;
-	const auto request = RequestWorkspace(Workspace::Desktop);
+	const auto request = RequestWorkspace(Workspace::Desktop, ReadWorkspaceHandoff().minimized);
 	if (!CloseWorkspaceAdmission(request)) return false;
 	bool selected = false;
 	(void)SwitchWorkspaceStateMode(Workspace::Desktop, true, &expectedRevision, &selected,
@@ -1990,6 +2266,12 @@ Inkeys::Business::PenWidth::Context GetPenWidthContext()
 {
     return GetStateModeSnapshot().penWidthContext;
 }
+Inkeys::Business::PenWidth::Context ReadPenWidthContext()
+{
+	// 预览只借用显示与设备上下文，不读取工作区画笔偏好。
+	std::scoped_lock lock(stateModeTransitionMutex);
+	return stateMode.penWidthContext;
+}
 bool ApplyPenWidthContext(Inkeys::Business::PenWidth::Context context)
 {
     {
@@ -2013,6 +2295,9 @@ void RestorePenWidthSelections(Inkeys::Business::PenWidth::Selection brush,
         if (!IsValidSelection(brush)) brush = {};
         if (!IsValidSelection(highlighter)) highlighter = {};
         if (!IsValidSelection(laser)) laser = {};
+        // 恢复的显式值同样落到 0.1 DIP 网格，读数、预设高亮与再次保存保持一致。
+        for (auto* selection : { &brush, &highlighter, &laser })
+            if (selection->source == Source::ExplicitDip) selection->explicitDip = QuantizeDip(selection->explicitDip);
         stateMode.Pen.Brush1.widthSelection = brush;
         stateMode.Pen.Highlighter1.widthSelection = highlighter;
         stateMode.Pen.Laser.widthSelection = laser;
@@ -2130,6 +2415,20 @@ float GetEffectivePenOpacity(const StateModeClass& snapshot) noexcept
 
 namespace
 {
+	// 持 stateModeTransitionMutex。插件策略开关“进入批注”（annotation.enter，用户 2026-12-13 裁定）：
+	// 禁用期间顶层工具只能保持不变或退到选择、穿透，不能变成另一个批注工具。所以只拒绝
+	// “目标是批注类工具、且与当前工具不同”的切换；工作区恢复（白板进出、放映场次变化）不经过这里，按“保持不变”放行。
+	// 标志是策略中心的原子量，锁内读取不会再取别的锁。
+	bool AnnotationEntryDeniedLocked(StateModeSelectEnum target) noexcept
+	{
+		if (IsComputerInteractionMode(target)) return false;
+		if (!Inkeys::Plugin::GlobalPolicyCenter().AnnotationEntryDenied()) return false;
+		// 不作用于白板（已裁定）：白板默认就是批注，它的“选择”是平移画布。
+		if (stateModeWorkspace == Workspace::Whiteboard) return false;
+		// 画布调试借用的批注工具身份也算当前工具，与 Draw3 实际接收接触的工具一致。
+		return stateMode.StateModeSelect != target;
+	}
+
 	void ApplySelectionTransitionLocked()
 	{
 		stateMode.StateModeSelectTarget = StateModeSelectEnum::IdtSelection;
@@ -2220,6 +2519,8 @@ static bool ChangeStateModeToClickThroughImpl(bool toggle)
 		if (stateMode.StateModeSelect == StateModeSelectEnum::IdtClickThrough)
 		{
 			if (!toggle) return false;
+			// 从穿透恢复批注工具属于“进入批注”：被插件禁用时保持穿透。
+			if (AnnotationEntryDeniedLocked(stateMode.lastAnnotationMode)) return false;
 			// 再点按钮才恢复记忆工具；锁内决定方向，避免旧快照覆盖较新的用户选择。
 			stateMode.StateModeSelect = stateMode.lastAnnotationMode;
 			BackgroundColorMode = stateMode.StateModeSelect == StateModeSelectEnum::IdtEraser ? 0 :
@@ -2252,12 +2553,15 @@ bool ToggleClickThroughFromButton()
 
 bool ToggleFreezeFromButton()
 {
-	if (!Inkeys::UI::Freeze::IsAvailable()) return false;
+	// 放大 API 不可用（如 WinPE 缺少 Magnification.dll）时按钮保持禁用，也不退出穿透等任何模式。
+	if (!Inkeys::UI::Freeze::IsAvailable() || !Inkeys::UI::Freeze::IsSupported()) return false;
 	bool restored = false;
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
 		if (stateMode.StateModeSelect == StateModeSelectEnum::IdtClickThrough)
 		{
+			// 穿透下按定格要先恢复批注工具；“进入批注”被插件禁用时整次不做（穿透下本来就没有定格）。
+			if (AnnotationEntryDeniedLocked(stateMode.lastAnnotationMode)) return false;
 			stateMode.StateModeSelect = stateMode.lastAnnotationMode;
 			stateMode.StateModeSelectTarget = stateMode.StateModeSelect;
 			stateMode.StateModeSelectEcho = stateMode.StateModeSelect;
@@ -2272,7 +2576,7 @@ bool ToggleFreezeFromButton()
 	Inkeys::UI::Freeze::Toggle();
 	const bool isActive = Inkeys::UI::Freeze::IsActive();
 	if (!wasActive && isActive)
-		(void)Inkeys::Window::GetService().RequestTopmostRefreshAsync();
+		(void)Inkeys::Window::GetService().RequestTopmostRefreshAsync(Inkeys::Window::RootRaiseTrigger::FreezeEnable);
 	// 按下后工作区可能使冻结不可用，仅为真正生效的按钮动作确认反馈。
 	return wasActive != isActive;
 }
@@ -2297,7 +2601,7 @@ void PublishCanvasDebugOptions() noexcept
 
 // 持有 stateModeTransitionMutex。可视化是独立于所有工具的互斥模式：
 // 底层仍借用一个标注工具身份让 Draw3 收到接触，但主栏对外只高亮可视化按钮。
-static void EnterCanvasDebugVisualLocked()
+static bool EnterCanvasDebugVisualLocked()
 {
 	if (IsComputerInteractionMode(stateMode.StateModeSelect))
 	{
@@ -2305,6 +2609,8 @@ static void EnterCanvasDebugVisualLocked()
 		auto mode = stateMode.lastAnnotationMode;
 		if (mode != StateModeSelectEnum::IdtPen && mode != StateModeSelectEnum::IdtShape &&
 			mode != StateModeSelectEnum::IdtEraser) mode = StateModeSelectEnum::IdtPen;
+		// 借用批注工具身份等于进入批注：被插件禁用时不进入可视化，状态保持不变。
+		if (AnnotationEntryDeniedLocked(mode)) return false;
 		stateMode.StateModeSelect = mode;
 		stateMode.StateModeSelectTarget = mode;
 		stateMode.StateModeSelectEcho = mode;
@@ -2314,6 +2620,7 @@ static void EnterCanvasDebugVisualLocked()
 	const auto revision = stateModeTransitionRevision.fetch_add(
 		1, std::memory_order_release) + 1;
 	canvasDebugVisualRevision.store(revision, std::memory_order_release);
+	return true;
 }
 
 void SetCanvasDebugEnabled(bool enabled)
@@ -2325,7 +2632,7 @@ void SetCanvasDebugEnabled(bool enabled)
 		// 关闭等于退出一切画布调试；打开则自动进入可视化，要测试绘制等需自行切换工具。
 		canvasDebugVisualRevision.store(0, std::memory_order_release);
 		if (enabled && !wasEnabled && !WhiteboardSwitching() && !WhiteboardTransactionActive())
-			EnterCanvasDebugVisualLocked();
+			(void)EnterCanvasDebugVisualLocked();
 		PublishCanvasDebugOptions();
 	}
 	SyncDraw3State();
@@ -2344,7 +2651,7 @@ bool ToggleCanvasDebugVisualFromButton()
 			canvasDebugVisualRevision.store(0, std::memory_order_release);
 			stateModeTransitionRevision.fetch_add(1, std::memory_order_release);
 		}
-		else EnterCanvasDebugVisualLocked();
+		else if (!EnterCanvasDebugVisualLocked()) return false;
 	}
 	SyncDraw3State();
 	Inkeys::UI::Bar::RefreshToolState();
@@ -2380,6 +2687,7 @@ bool ChangeStateModeForShortcutIfRevision(bool restoreAnnotation,
 			auto mode = stateMode.lastAnnotationMode;
 			if (mode != StateModeSelectEnum::IdtPen && mode != StateModeSelectEnum::IdtShape &&
 				mode != StateModeSelectEnum::IdtEraser) mode = StateModeSelectEnum::IdtPen;
+			if (AnnotationEntryDeniedLocked(mode)) return false;
 			// 只恢复工具身份，Pen/Shape 子型、激光及宽色记忆均保持原值。
 			stateMode.StateModeSelect = mode;
 			stateMode.StateModeSelectTarget = mode;
@@ -2402,7 +2710,7 @@ bool ToggleFreezeForShortcutIfRevision(std::uint64_t expectedRevision)
 	const auto before = GetStateModeVersionedSnapshot();
 	if (before.revision != expectedRevision ||
 		IsComputerInteractionMode(before.state.StateModeSelect) ||
-		!Inkeys::UI::Freeze::IsAvailable()) return false;
+		!Inkeys::UI::Freeze::IsAvailable() || !Inkeys::UI::Freeze::IsSupported()) return false;
 	Inkeys::UI::Freeze::Toggle();
 	const auto toggled = Inkeys::UI::Freeze::Snapshot();
 	if (StateModeTransitionRevision() != expectedRevision)
@@ -2410,7 +2718,7 @@ bool ToggleFreezeForShortcutIfRevision(std::uint64_t expectedRevision)
 		(void)Inkeys::UI::Freeze::DeactivateIfRevision(toggled.revision);
 		return false;
 	}
-	if (toggled.active) (void)Inkeys::Window::GetService().RequestTopmostRefreshAsync();
+	if (toggled.active) (void)Inkeys::Window::GetService().RequestTopmostRefreshAsync(Inkeys::Window::RootRaiseTrigger::FreezeEnable);
 	return true;
 }
 
@@ -2431,10 +2739,32 @@ bool ChangeStateModeToSelectionIfRevision(std::uint64_t expectedRevision,
 	return true;
 }
 
+bool IsAnnotationEntryDenied(StateModeSelectEnum target)
+{
+	// 没有插件禁用时不取锁。
+	if (!Inkeys::Plugin::GlobalPolicyCenter().AnnotationEntryDenied()) return false;
+	std::scoped_lock lock(stateModeTransitionMutex);
+	return AnnotationEntryDeniedLocked(target);
+}
+
 bool ChangeStateModeToPen()
 {
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
+		if (AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtPen)) return false;
+		ApplyPenModeTransitionLocked();
+	}
+	SyncDraw3State();
+	return true;
+}
+
+bool ChangeStateModeToPenIfIdle()
+{
+	{
+		std::scoped_lock lock(stateModeTransitionMutex);
+		if (stateMode.StateModeSelect != StateModeSelectEnum::IdtSelection &&
+			stateMode.StateModeSelect != StateModeSelectEnum::IdtClickThrough) return false;
+		// 唯一调用方是崩溃恢复后回到绘制：按“工作区恢复”放行，不受插件的“进入批注”禁用约束（用户裁定）。
 		ApplyPenModeTransitionLocked();
 	}
 	SyncDraw3State();
@@ -2464,6 +2794,8 @@ bool ChangeStateModeToPenTool(PenToolSelectionEnum tool)
 			PublishCanvasDebugOptions();
 			return false;
 		}
+		// 已在画笔时换笔型、激光属于改属性；从别的批注工具切过来才受“进入批注”禁用约束。
+		if (AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtPen)) return false;
 		stateMode.laserActive = laser;
 		if (!laser) stateMode.Pen.ModeSelect = penMode;
 		ApplyPenModeTransitionLocked();
@@ -2479,7 +2811,8 @@ bool ChangeStateModeToPptAnnotation(PptAnnotationTool tool, std::uint64_t expect
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
 		if (stateModeTransitionRevision.load(std::memory_order_acquire) != expectedRevision ||
-			WhiteboardTransactionActive() || stateModeWorkspace == Workspace::Whiteboard)
+			WhiteboardTransactionActive() || stateModeWorkspace == Workspace::Whiteboard ||
+			AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtPen))
 			return false;
 		// PPT 接管的笔型和模式在同一次修订中发布，Draw3 不会读到旧工具。
 		stateMode.laserActive = tool == PptAnnotationTool::Laser;
@@ -2497,6 +2830,7 @@ bool ChangeStateModeToShape()
 {
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
+		if (AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtShape)) return false;
 		if (stateMode.StateModeSelect != StateModeSelectEnum::IdtShape)
 		{
 			shapeReturnMode = stateMode.StateModeSelect == StateModeSelectEnum::IdtClickThrough ? StateModeSelectEnum::IdtPen : stateMode.StateModeSelect;
@@ -2523,6 +2857,8 @@ bool RestoreToolAfterShapeEditing(std::uint8_t workspace, std::uint64_t entryEpo
 			stateModeWorkspace != shapeReturnWorkspace || stateMode.StateModeSelect != StateModeSelectEnum::IdtShape) return false;
 		// 已固定的图形：编辑结束仍保持当前图形工具；保留入口记录，取消固定后的下次结束编辑仍能恢复入口工具。
 		if (IsShapeToolPinned(stateMode)) return false;
+		// 回到入口的画笔或橡皮等于在批注工具之间切换：被插件禁用时保持形状，入口记录留着，解除后下次结束编辑仍能恢复。
+		if (AnnotationEntryDeniedLocked(*shapeReturnMode)) return false;
 		const auto mode = *shapeReturnMode; shapeReturnMode.reset();
 		if (mode == StateModeSelectEnum::IdtSelection) ApplySelectionTransitionLocked();
 		else
@@ -2834,6 +3170,7 @@ bool ChangeStateModeToEraser()
 {
 	{
 		std::scoped_lock lock(stateModeTransitionMutex);
+		if (AnnotationEntryDeniedLocked(StateModeSelectEnum::IdtEraser)) return false;
 		stateMode.StateModeSelectTarget = StateModeSelectEnum::IdtEraser;
 		stateMode.StateModeSelect = StateModeSelectEnum::IdtEraser;
 		stateMode.StateModeSelectEcho = StateModeSelectEnum::IdtEraser;
@@ -2894,8 +3231,8 @@ int RunShapeToolStateProductionTest() noexcept
 			check(caps.fill || (!bridge.shapeStyle.fill && bridge.shapeStyle.stroke), "open paths and solids remain outline only");
 			check(SetPenWidthIfRevision(7.25, snapshot.revision, false), "shape explicit DIP accepted");
 			const auto width = GetStateModeSnapshot();
-			check(GetPenWidth(width) == 7.25f && width.Pen.Brush1.width == 7.25f &&
-				width.Shape.Rectangle1.width == 7.25f && width.Shape.StraightLine1.width == 7.25f,
+			check(GetPenWidth(width) == 7.3f && width.Pen.Brush1.width == 7.3f &&
+				width.Shape.Rectangle1.width == 7.3f && width.Shape.StraightLine1.width == 7.3f,
 				"all shape presets share the brush width");
 			check(SetPenColor(RGB(19, 37, 61), false) && GetPenColor() == RGB(19, 37, 61), "shape color uses existing slot");
 		}
@@ -3135,7 +3472,7 @@ bool Inkeys::Testing::WorkspaceSceneScope::Set(WorkspaceScene scene)
 	{
 		std::scoped_lock lock(workspaceHandoffMutex);
 		// 这是明确无 HWND/Host 的 fixture 布置，不作为真实窗口或帧验证的成功凭据。
-		if (workspaceHandoff.pending) (void)workspaceHandoff.Commit(request.revision, true, true, true);
+		if (workspaceHandoff.pending) (void)workspaceHandoff.Commit(request.revision, true, true);
 		ProjectWorkspaceHandoffLocked();
 	}
 	return true;
@@ -3203,6 +3540,9 @@ int RunStateModeProductionTest() noexcept
 				a.shapeTool == b.shapeTool && a.shapeStyle == b.shapeStyle &&
 				a.paintDevice == b.paintDevice && a.eraserInputs == b.eraserInputs && a.cursorSettings == b.cursorSettings &&
 				a.selectionMode == b.selectionMode && a.autoSaveEnabled == b.autoSaveEnabled &&
+				a.crashRecoverInk == b.crashRecoverInk && a.shapeCorrection == b.shapeCorrection &&
+				a.lineStraightening == b.lineStraightening && a.dwellCorrection == b.dwellCorrection &&
+				a.recognitionPriority == b.recognitionPriority &&
 				a.page == b.page && a.hasPage == b.hasPage && a.workspace == b.workspace &&
 				a.presentationTarget == b.presentationTarget;
 		};
@@ -3233,30 +3573,30 @@ int RunStateModeProductionTest() noexcept
 				const auto current = handoff.revision;
 				require(handoff.committed == source && handoff.pending && !handoff.Request(target) && handoff.revision == current,
 					"pending-keeps-source-and-repeated-request-is-idempotent");
-				require(!handoff.Commit(old, true, true, true) && !handoff.Commit(current, false, true, true) &&
-					!handoff.Commit(current, true, false, true) && !handoff.Commit(current, true, true, false),
+				require(!handoff.Commit(old, true, true) && !handoff.Commit(current, false, true) &&
+					!handoff.Commit(current, true, false),
 					"old-ack-or-missing-real-owner-receipt-cannot-commit");
-				require(handoff.Commit(current, true, true, true) && handoff.committed == target && !handoff.pending &&
-					!handoff.Commit(current, true, true, true), "complete-once-without-next-input");
+				require(handoff.Commit(current, true, true) && handoff.committed == target && !handoff.pending &&
+					!handoff.Commit(current, true, true), "complete-once-without-next-input");
 			}
 			WorkspaceHandoff cancel;
 			cancel.Request(Workspace::Whiteboard); const auto entering = cancel.revision;
 			cancel.Request(Workspace::Desktop);
 			require(cancel.desired == cancel.committed && cancel.pending && cancel.whiteboardInvolved &&
-				!cancel.Commit(entering, true, true, true), "cancel-to-source-retains-old-native-obligation");
-			require(cancel.Commit(cancel.revision, true, true, true), "cancel-retires-only-after-real-completion");
+				!cancel.Commit(entering, true, true), "cancel-to-source-retains-old-native-obligation");
+			require(cancel.Commit(cancel.revision, true, true), "cancel-retires-only-after-real-completion");
 			WorkspaceHandoff view;
-			view.Request(Workspace::Whiteboard); view.Commit(view.revision, true, true, true);
-			view.Request(Workspace::Whiteboard, true); const auto hidden = view.revision;
-			require((hidden & 1U) && view.Commit(hidden, true, true, true) && view.committedMinimized && !view.pending,
-				"minimized-remains-whiteboard-and-keeps-current-page");
+			view.Request(Workspace::Whiteboard); view.Commit(view.revision, true, true);
+			view.Request(Workspace::Desktop, true); const auto hidden = view.revision;
+			require(!(hidden & 1U) && view.Commit(hidden, true, true) && view.committed == Workspace::Desktop &&
+				view.committedMinimized && !view.pending, "minimized-whiteboard-returns-to-desktop-with-taskbar-entry");
 			view.Request(Workspace::Whiteboard, false);
-			require(view.revision != hidden && (view.revision & 1U) && !view.Commit(hidden, true, true, true) && view.activate,
+			require(view.revision != hidden && (view.revision & 1U) && !view.Commit(hidden, true, true) && view.activate,
 				"restore-gets-new-view-version-and-rejects-old-hide");
 			for (const auto target : { Workspace::Whiteboard, Workspace::Desktop })
 			{
 				WorkspaceHandoff failed;
-				if (target == Workspace::Desktop) { failed.Request(Workspace::Whiteboard); failed.Commit(failed.revision, true, true, true); }
+				if (target == Workspace::Desktop) { failed.Request(Workspace::Whiteboard); failed.Commit(failed.revision, true, true); }
 				failed.Request(target); const auto ticket = failed.revision;
 				const auto start = WorkspaceHandoff::Clock::time_point{};
 				auto now = start;
@@ -3276,7 +3616,7 @@ int RunStateModeProductionTest() noexcept
 					require(!failed.Ready(now + std::chrono::milliseconds(249)), "native-backoff-ignores-early-runtime-wake");
 					now += std::chrono::seconds(2);
 				}
-				require(failed.failed && failed.pending && !failed.Ready(now) && !failed.Commit(ticket, true, true, true),
+				require(failed.failed && failed.pending && !failed.Ready(now) && !failed.Commit(ticket, true, true),
 					"budget-exhaustion-retains-responsibility-without-repeating-native-show-hide");
 				require(!failed.Retry(ticket - 2) && failed.Retry(ticket) && failed.revision != ticket && !failed.failed,
 					"only-current-failure-token-retries-as-new-request");
@@ -3358,7 +3698,7 @@ int RunStateModeProductionTest() noexcept
 			const RECT output{0, 0, 800, 600};
 			require(!WorkspaceTargetReady(controls, desired, unavailable, false, false, output) &&
 				WorkspaceTargetReady(controls, desired, unavailable, true, false, output) &&
-				!controls.Commit(controls.revision, true, true, false),
+				!controls.Commit(controls.revision, true, false),
 				"basic-control-needs-real-hidden-native-ack-not-nonexistent-inkready");
 			unavailable.consumerFatal = true; unavailable.hostGeneration = 1;
 			unavailable.recovery.revision = 1;
@@ -3397,7 +3737,7 @@ int RunStateModeProductionTest() noexcept
 			NotifyWhiteboardWindowViewRequested(true);
 			require(!WorkspaceRequestCurrent(latestShow) && !oldActivation(), "queued-system-min-cancels-old-show-and-activation");
 			const auto queuedView = whiteboardNativeRequest.load();
-			(void)RequestWorkspace(Workspace::Whiteboard, true);
+			(void)RequestWorkspace(Workspace::Desktop, true);
 			require(!oldActivation(), "old-guard-stays-false-before-native-packet-retirement");
 			NotifyWhiteboardWindowViewRequested(false); // 新 epoch 的新包先到，清理旧包不能覆盖它。
 			const auto newerView = whiteboardNativeRequest.load();
@@ -3410,7 +3750,7 @@ int RunStateModeProductionTest() noexcept
 			require(whiteboardNativeRequest.load() == 0 && ReadWorkspaceHandoff().revision == showing.revision, "same-desired-system-view-is-idempotent");
 			for (bool initialMinimized : {false, true})
 			{
-				(void)RequestWorkspace(Workspace::Whiteboard, initialMinimized);
+				(void)RequestWorkspace(initialMinimized ? Workspace::Desktop : Workspace::Whiteboard, initialMinimized);
 				const auto beforeCancel = ReadWorkspaceHandoff().revision;
 				NotifyWhiteboardWindowViewRequested(!initialMinimized);
 				NotifyWhiteboardWindowViewRequested(initialMinimized);
@@ -3431,11 +3771,16 @@ int RunStateModeProductionTest() noexcept
 			const auto shortcutShowing = ReadWorkspaceHandoff().revision;
 			RequestWhiteboardFromShortcut();
 			require(ReadWorkspaceHandoff().revision == shortcutShowing, "shortcut-visible-whiteboard-is-idempotent");
-			(void)RequestWorkspace(Workspace::Whiteboard, true);
+			(void)RequestWorkspace(Workspace::Desktop, true);
 			RequestWhiteboardFromShortcut();
 			require(!ReadWorkspaceHandoff().minimized && ReadWorkspaceHandoff().desired == Workspace::Whiteboard,
 				"shortcut-restores-same-whiteboard-without-exit");
 			NotifyWhiteboardWindowCloseRequested();
+			const auto closeIntent = whiteboardNativeRequest.load();
+			NotifyWhiteboardWindowViewRequested(false);
+			NotifyWhiteboardWindowViewRequested(true);
+			require(closeIntent != 0 && whiteboardNativeRequest.load() == closeIntent,
+				"queued-close-survives-following-restore-and-minimize");
 			(void)ConsumeNativeWhiteboardRequests();
 			require(ReadWorkspaceHandoff().desired == Workspace::Desktop, "window-close-only-queues-until-coordinator-accepts");
 			RequestWhiteboardFromShortcut();
@@ -3444,7 +3789,7 @@ int RunStateModeProductionTest() noexcept
 			NotifyWhiteboardWindowViewRequested(true);
 			require(whiteboardNativeRequest.load() == 0, "native-view-callback-rejects-even-primary-epoch");
 			{ std::scoped_lock lock(workspaceHandoffMutex); workspaceHandoff = savedCoordinator; ProjectWorkspaceHandoffLocked(); }
-			WorkspaceHandoff background; background.Request(Workspace::Whiteboard); background.Commit(background.revision, true, true, true);
+			WorkspaceHandoff background; background.Request(Workspace::Whiteboard); background.Commit(background.revision, true, true);
 			const auto wbRevision = background.revision;
 			require(!background.Request(Workspace::Whiteboard) && background.revision == wbRevision,
 				"background-ppt-facts-cannot-retire-active-whiteboard");
@@ -3453,8 +3798,8 @@ int RunStateModeProductionTest() noexcept
 		stage = "whiteboard-button-failed-restore-cancel";
 		{
 			Inkeys::Testing::WorkspaceSceneScope fixture(WorkspaceScene::Whiteboard);
-			const auto minimized = RequestWorkspace(Workspace::Whiteboard, true);
-			{ std::scoped_lock lock(stateModeTransitionMutex); require(CommitWorkspaceHandoffLocked(minimized.revision, true, true, true, false), "button-minimized-fixture"); }
+			const auto minimized = RequestWorkspace(Workspace::Desktop, true);
+			{ std::scoped_lock lock(stateModeTransitionMutex); require(CommitWorkspaceHandoffLocked(minimized.revision, true, true, false), "button-minimized-fixture"); }
 			const auto restoring = RequestWorkspace(Workspace::Whiteboard, false);
 			const auto silentNotice = [](auto, bool, bool) {};
 			// 注入首败与满 15 秒两次失败，直接到达判死边沿。
@@ -3469,16 +3814,16 @@ int RunStateModeProductionTest() noexcept
 			const auto restore = [&] { ++restores; };
 			const auto request = [&](bool) { ++requests; };
 			const auto cancel = [&](std::uint64_t token) { if (CancelFailedWhiteboardTransitionIfRevision(token)) ++cancels; };
-			Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(true, true, restoring.revision, restore, request, cancel);
+			Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(false, true, true, restoring.revision, restore, request, cancel);
 			require(cancels == 1 && restores == 0 && requests == 0 && ReadWorkspaceHandoff().desired != Workspace::Whiteboard,
 				"failed-restore-button-cancels-exact-ticket-before-physical-min-resume");
 			const auto newer = RequestWorkspace(Workspace::Whiteboard, false);
 			exhaust(newer.revision);
 			cancel(restoring.revision);
 			require(cancels == 1 && WorkspaceTransitionFailureRevision() == newer.revision, "stale-button-failure-token-cannot-cancel-new-transition");
-			const auto stableMin = RequestWorkspace(Workspace::Whiteboard, true);
-			{ std::scoped_lock lock(stateModeTransitionMutex); require(CommitWorkspaceHandoffLocked(stableMin.revision, true, true, true, false), "button-stable-minimized-fixture"); }
-			Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(true, true, WorkspaceTransitionFailureRevision(), restore, request, cancel);
+			const auto stableMin = RequestWorkspace(Workspace::Desktop, true);
+			{ std::scoped_lock lock(stateModeTransitionMutex); require(CommitWorkspaceHandoffLocked(stableMin.revision, true, true, false), "button-stable-minimized-fixture"); }
+			Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(false, false, true, WorkspaceTransitionFailureRevision(), restore, request, cancel);
 			require(restores == 1 && requests == 0 && cancels == 1, "stable-minimized-button-keeps-normal-resume-contract");
 		}
 
@@ -3513,9 +3858,9 @@ int RunStateModeProductionTest() noexcept
 				"matching-fatal-token-allows-safe-retirement-without-normal-frame");
 			{
 				std::scoped_lock lock(stateModeTransitionMutex);
-				require(!CommitWorkspaceHandoffLocked(request.revision, true, true, false, true) &&
+				require(!CommitWorkspaceHandoffLocked(request.revision, true, false, true) &&
 					stateModeWorkspace == Workspace::Whiteboard, "missing-native-safety-ack-keeps-source-tool-owner");
-				require(CommitWorkspaceHandoffLocked(request.revision, true, true, true, true),
+				require(CommitWorkspaceHandoffLocked(request.revision, true, true, true),
 					"safe-final-commit-moves-real-tool-owner-under-mode-lock");
 			}
 			const auto after = GetStateModeSnapshot();
@@ -3542,8 +3887,8 @@ int RunStateModeProductionTest() noexcept
 				ProductRuntimeSnapshot().consumerFatal == runtimeBefore.consumerFatal &&
 				ProductRuntimeSnapshot().hostGeneration == runtimeBefore.hostGeneration,
 				"pure-safe-commit-preserves-bridge-and-full-host-recovery-identity");
-			require((settingOwnerDesiredState.load(std::memory_order_acquire) & 1U) ==
-				static_cast<std::uint64_t>(!IsComputerInteractionMode(after.StateModeSelect)),
+			require(settingOwnerPolicy.Resolve({ SettingOwnerEnvironment::Desktop, 1 }).target ==
+				(IsComputerInteractionMode(after.StateModeSelect) ? SettingOwnerTarget::None : SettingOwnerTarget::Drawpad),
 				"safe-tool-owner-migration-recomputes-setting-owner-intent-without-window-sync");
 			StateModeClass desktop;
 			require(TryGetDesktopStateModeSnapshot(desktop) == (target == Workspace::Desktop),
@@ -3605,10 +3950,10 @@ int RunStateModeProductionTest() noexcept
 			ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
 			require(SetPenWidth(7.375, false) && SetPenColor(RGB(19,29,39), false), "shared-brush-seed");
 			fixture.Set(WorkspaceScene::Presentation); ChangeStateModeToShape();
-			require(GetPenColor() == RGB(19,29,39) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 7.375, "ppt-shape-shares-primary-brush");
+			require(GetPenColor() == RGB(19,29,39) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 7.4, "ppt-shape-shares-primary-brush");
 			require(SetPenColor(RGB(44,55,66),false) && SetPenWidth(8.625,false), "shape-writes-shared-brush");
 			fixture.Set(WorkspaceScene::Desktop); ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen);
-			require(GetPenColor() == RGB(44,55,66) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 8.625, "desktop-sees-ppt-shape-edit");
+			require(GetPenColor() == RGB(44,55,66) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 8.6, "desktop-sees-ppt-shape-edit");
 			fixture.Set(WorkspaceScene::Whiteboard); ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen);
 			HostRuntimeSnapshot theme; theme.running = true; theme.workspace = Workspace::Whiteboard;
 			theme.whiteboardTheme.backgroundRgb = 0; theme.whiteboardStyle = { 99, 1, 0, 0 }; AcceptWhiteboardStyle(theme);
@@ -3626,11 +3971,11 @@ int RunStateModeProductionTest() noexcept
 			require(SetPenColor(RGB(9,10,11),false) && SetPenWidth(5.75,false), "global-laser-seed");
 			fixture.Set(WorkspaceScene::Desktop);
 			ChangeStateModeToPenTool(PenToolSelectionEnum::Highlighter);
-			require(GetPenColor() == RGB(6,7,8) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 25.25, "highlighter-global-without-merging");
+			require(GetPenColor() == RGB(6,7,8) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 25.3, "highlighter-global-without-merging");
 			ChangeStateModeToPenTool(PenToolSelectionEnum::Laser);
-			require(GetPenColor() == RGB(9,10,11) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 5.75, "laser-global-without-merging");
+			require(GetPenColor() == RGB(9,10,11) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 5.8, "laser-global-without-merging");
 			ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
-			require(GetPenColor() == RGB(44,55,66) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 9.125, "board-width-global-primary-color-isolated");
+			require(GetPenColor() == RGB(44,55,66) && GetPenWidthMetrics(GetStateModeSnapshot()).resolvedWidthDip == 9.1, "board-width-global-primary-color-isolated");
 		}
 		stage = "workspace-tool-isolation";
 		ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
@@ -4041,6 +4386,29 @@ int RunStateModeProductionTest() noexcept
 		require(SetSelectAndClickThroughMode(0) && SetSelectAndClickThroughMode(1) &&
 			GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection,
 			"public-mode-switch-samples-empty-host");
+		{
+			// 放大 API 不可用：按钮与快捷键都不生效，工具状态与版本不变。快捷键从批注模式、按钮从穿透模式验证，
+			// 这两处本来都会改变状态，能分别证明入口级拒绝（而非靠 Toggle 内部兜底）。
+			Inkeys::UI::Freeze::SetSupported(false);
+			ChangeStateModeToEraser();
+			const auto unsupportedAnnotation = GetStateModeVersionedSnapshot();
+			require(!ToggleFreezeForShortcutIfRevision(unsupportedAnnotation.revision) && !Inkeys::UI::Freeze::IsActive() &&
+				StateModeTransitionRevision() == unsupportedAnnotation.revision &&
+				GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtEraser,
+				"freeze-unsupported-rejects-shortcut-from-annotation");
+			require(ChangeStateModeToClickThrough(), "freeze-unsupported-enters-clickthrough");
+			const auto unsupportedClickThrough = GetStateModeVersionedSnapshot();
+			require(!ToggleFreezeFromButton() && !Inkeys::UI::Freeze::IsActive() &&
+				StateModeTransitionRevision() == unsupportedClickThrough.revision &&
+				GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtClickThrough,
+				"freeze-unsupported-button-keeps-clickthrough-mode-and-revision");
+			Inkeys::UI::Freeze::Toggle();
+			require(!Inkeys::UI::Freeze::IsActive(), "freeze-unsupported-toggle-cannot-activate");
+			require(ChangeStateModeToSelection() &&
+				GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection, "freeze-unsupported-restores-selection");
+			// 自检进程不创建放大镜窗口，以下用例按“支持”验证原有状态机。
+			Inkeys::UI::Freeze::SetSupported(true);
+		}
 		const StateModeSelectEnum rememberedTools[]{StateModeSelectEnum::IdtPen,
 			StateModeSelectEnum::IdtShape, StateModeSelectEnum::IdtEraser};
 		for (const auto tool : rememberedTools)
@@ -4203,6 +4571,86 @@ int RunStateModeProductionTest() noexcept
 		require(ChangeStateModeToSelectionFromButtonImpl(false, [] { return Bridge::CommandResult::NotRunning; }),
 			"empty-selection-does-not-publish-clear");
 		require(SetSelectAndClickThroughMode(0), "restore-default-mode");
+		stage = "plugin-annotation-entry-policy";
+		{
+			// 插件策略开关 annotation.enter：逐个入口确认“只能保持或退到选择、穿透，不能变成另一个批注工具”。
+			auto& policy = Inkeys::Plugin::GlobalPolicyCenter();
+			constexpr std::string_view owner = "selftest.policy";
+			struct PolicyCleanup { ~PolicyCleanup() { (void)Inkeys::Plugin::GlobalPolicyCenter().RemovePlugin("selftest.policy"); } } cleanup;
+			const auto deny = [&]
+			{
+				require(policy.Deny(owner, Inkeys::Plugin::PolicyFeatureAnnotationEnter, L"自检") == Inkeys::Plugin::PolicyResult::Ok
+					&& policy.AnnotationEntryDenied(), "policy-deny-annotation");
+			};
+			const auto release = [&] { (void)policy.RemovePlugin(owner); require(!policy.AnnotationEntryDenied(), "policy-release"); };
+			const auto mode = [] { return GetStateModeSnapshot().StateModeSelect; };
+			(void)SetSelectAndClickThroughMode(1);
+			ChangeStateModeToEraser();
+			ChangeStateModeToSelection();
+			deny();
+			// 从选择：按钮、笔型面板、PPT 接管、快捷键、画布调试都不能进入批注，状态与修订号不变。
+			auto idle = GetStateModeVersionedSnapshot();
+			require(IsAnnotationEntryDenied(StateModeSelectEnum::IdtPen) && !IsAnnotationEntryDenied(StateModeSelectEnum::IdtSelection)
+				&& !ChangeStateModeToPen() && !ChangeStateModeToEraser() && !ChangeStateModeToShape()
+				&& !ChangeStateModeToPenTool(PenToolSelectionEnum::Highlighter)
+				&& !ChangeStateModeToPptAnnotation(PptAnnotationTool::Pen, idle.revision)
+				&& !ChangeStateModeForShortcutIfRevision(true, idle.revision, Inkeys::UI::Freeze::Snapshot().revision)
+				&& StateModeTransitionRevision() == idle.revision && mode() == StateModeSelectEnum::IdtSelection,
+				"selection-cannot-enter-annotation");
+			SetCanvasDebugEnabled(true);
+			require(!IsCanvasDebugVisualActive() && !ToggleCanvasDebugVisualFromButton() && mode() == StateModeSelectEnum::IdtSelection,
+				"canvas-debug-cannot-borrow-annotation-tool");
+			SetCanvasDebugEnabled(false);
+			// 从穿透：穿透与定格按钮都不能带回批注工具；可以退到选择。
+			require(ChangeStateModeToClickThrough() && mode() == StateModeSelectEnum::IdtClickThrough, "clickthrough-allowed");
+			idle = GetStateModeVersionedSnapshot();
+			require(!ToggleClickThroughFromButton() && !ToggleFreezeFromButton() && !Inkeys::UI::Freeze::IsActive()
+				&& !ChangeStateModeForShortcutIfRevision(true, idle.revision, Inkeys::UI::Freeze::Snapshot().revision)
+				&& StateModeTransitionRevision() == idle.revision && mode() == StateModeSelectEnum::IdtClickThrough,
+				"clickthrough-cannot-restore-annotation");
+			require(ChangeStateModeToSelection() && mode() == StateModeSelectEnum::IdtSelection, "clickthrough-to-selection-allowed");
+			// 崩溃恢复回到绘制按“工作区恢复”放行。
+			require(ChangeStateModeToPenIfIdle() && mode() == StateModeSelectEnum::IdtPen, "crash-recovery-drawing-allowed");
+			// 已在画笔：可继续用并改笔型、激光、宽色；不能切到别的批注工具；可退出，退出后不能再进。
+			require(ChangeStateModeToPen() && ChangeStateModeToPenTool(PenToolSelectionEnum::Highlighter)
+				&& ChangeStateModeToPenTool(PenToolSelectionEnum::Laser) && ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen)
+				&& SetPenWidth(9.0f, false) && SetPenColor(RGB(23, 45, 67), false)
+				&& ChangeStateModeToPptAnnotation(PptAnnotationTool::Highlighter, StateModeTransitionRevision())
+				&& mode() == StateModeSelectEnum::IdtPen, "current-pen-keeps-properties-editable");
+			idle = GetStateModeVersionedSnapshot();
+			require(!ChangeStateModeToEraser() && !ChangeStateModeToShape() && StateModeTransitionRevision() == idle.revision
+				&& mode() == StateModeSelectEnum::IdtPen, "current-pen-cannot-switch-annotation-tool");
+			require(ChangeStateModeToSelection() && !ChangeStateModeToPen() && mode() == StateModeSelectEnum::IdtSelection,
+				"exit-then-cannot-reenter");
+			// 形状编辑结束回到入口的画笔：属于批注工具之间切换，保持形状；解除后同一次入口仍能恢复。
+			release();
+			ChangeStateModeToPen();
+			ChangeStateModeToShape();
+			// 已是矩形时 SetShapeModeSelect 返回假，这里只要求结果是未固定的图形。
+			(void)SetShapeModeSelect(ShapeModeSelectEnum::IdtShapeRectangle1);
+			if (const auto preset = GetShapeToolSpec(GetStateModeSnapshot()).preset;
+				IsShapeToolPinned(GetStateModeSnapshot()) && !IsAlwaysPinnedShapePreset(preset))
+				(void)ToggleShapeToolPinIfRevision(preset, StateModeTransitionRevision()); // 前面的用例可能留下了手动固定
+			require(!IsShapeToolPinned(GetStateModeSnapshot()), "shape-entry-not-pinned");
+			const auto entry = Inkeys::Drawing::Draw3::ShapeToolEntryEpoch().load();
+			deny();
+			require(!RestoreToolAfterShapeEditing(static_cast<std::uint8_t>(stateModeWorkspace), entry) && mode() == StateModeSelectEnum::IdtShape,
+				"shape-finish-cannot-return-to-pen");
+			release();
+			require(RestoreToolAfterShapeEditing(static_cast<std::uint8_t>(stateModeWorkspace), entry) && mode() == StateModeSelectEnum::IdtPen,
+				"shape-finish-returns-after-release");
+			// 工作区恢复放行；白板不受影响。
+			deny();
+			require(SwitchWorkspaceStateMode(Workspace::Whiteboard), "policy-enter-whiteboard-workspace");
+			require(!IsAnnotationEntryDenied(StateModeSelectEnum::IdtEraser) && ChangeStateModeToEraser() && ChangeStateModeToShape()
+				&& ChangeStateModeToSelection() && ChangeStateModeToPen() && mode() == StateModeSelectEnum::IdtPen,
+				"whiteboard-ignores-annotation-policy");
+			require(SwitchWorkspaceStateMode(Workspace::Desktop) && mode() == StateModeSelectEnum::IdtPen,
+				"workspace-restore-keeps-desktop-tool");
+			release();
+			require(ChangeStateModeToEraser() && ChangeStateModeToSelection(), "policy-released-restores-entries");
+			require(SetSelectAndClickThroughMode(0), "policy-restore-default-mode");
+		}
 		stage = "canvas-recovery-ui-release";
 		{
 			HostRuntimeSnapshot failed;
@@ -4232,7 +4680,8 @@ int RunStateModeProductionTest() noexcept
 			ready.requestedOutputTarget = ready.readyOutputTarget = HostOutputTarget::PrimaryDrawpad;
 			ready.requestedOutputRevision = ready.readyOutputRevision = 7;
 			ready.contentRevision = ready.presentedContentRevision = 9;
-			require(!Inkeys::Window::GetService().RequestWhiteboardActivation() &&
+			require(Inkeys::Window::GetService().RequestWhiteboardTransition({}, 1,
+				Inkeys::Window::WhiteboardTransitionAction::Apply).Phase() == Inkeys::Window::CommandPhase::Rejected &&
 				Draw3WorkspaceReady(ready, Workspace::Whiteboard),
 				"activation-request-rejection-does-not-revoke-real-frame-readiness");
 			ready.selectionMode = true;
@@ -4322,19 +4771,22 @@ int RunStateModeProductionTest() noexcept
 		(void)PublishPrimaryPresentationTarget(nullptr, returningEpoch);
 		require(bridge.Snapshot().workspace == Workspace::Desktop &&
 			!bridge.Snapshot().presentationTarget, "stopped-host-cannot-publish-target-without-real-transition-fence");
-		stage = "workspace-failure-wait-and-source-preview";
+		stage = "workspace-failure-wait-and-window-rollback";
 		{
-			WorkspaceHandoff source;
-			source.committed = Workspace::Whiteboard;
-			require(!ShouldRestoreWhiteboardSourcePreview(source, Inkeys::Window::CommandPhase::Executing) &&
-				ShouldRestoreWhiteboardSourcePreview(source, Inkeys::Window::CommandPhase::Rejected),
-				"source-preview-restores-only-after-owner-rollback-retires");
-			source.committedMinimized = true;
-			require(!ShouldRestoreWhiteboardSourcePreview(source, Inkeys::Window::CommandPhase::Rejected),
-				"minimized-source-does-not-force-background-visible");
-			source.committed = Workspace::Desktop;
-			require(!ShouldRestoreWhiteboardSourcePreview(source, Inkeys::Window::CommandPhase::Rejected),
-				"desktop-source-does-not-create-whiteboard-preview");
+			using Inkeys::Window::PlanWhiteboardWindowOperations;
+			using Inkeys::Window::WhiteboardHandoffPhase;
+			using enum Inkeys::Window::WhiteboardWindowOperation;
+			const auto restoreBoard = PlanWhiteboardWindowOperations(WhiteboardHandoffPhase::Restore, false);
+			require(restoreBoard == std::vector{RestoreBoard, RestoreSetting, HideDesktop},
+				"restore-original-board-and-owner-before-hiding-new-desktop");
+			const auto restoreDesktop = PlanWhiteboardWindowOperations(WhiteboardHandoffPhase::Restore, true);
+			require(std::find(restoreDesktop.begin(), restoreDesktop.end(), ApplyBoard) == restoreDesktop.end(),
+				"rollback-to-iconic-board-never-requests-show");
+			require(restoreDesktop == std::vector{RestoreDesktop, RestoreSetting, RestoreBoard},
+				"restore-old-desktop-and-owner-before-retiring-board");
+			require(PlanWhiteboardWindowOperations(WhiteboardHandoffPhase::ShowDestination, true) == std::vector{HideDesktop, ApplyBoard} &&
+				PlanWhiteboardWindowOperations(WhiteboardHandoffPhase::ShowDestination, false) == std::vector{MoveSetting, ApplyBoard, ShowDesktop},
+				"handoff-hides-old-group-right-before-showing-new-group");
 
 			HostRuntimeSnapshot progress;
 			progress.readyOutputRevision = 4;
@@ -4343,25 +4795,24 @@ int RunStateModeProductionTest() noexcept
 			const auto start = WorkspaceWaitTracker::Clock::time_point{};
 			const auto at = [start](int ms) { return start + std::chrono::milliseconds(ms); };
 			using enum WorkspaceWaitVerdict;
-			require(tracker.Stalled(WorkspaceWaitStage::TargetReady, progress, 12, false, at(0)) == Progressed &&
-				tracker.Stalled(WorkspaceWaitStage::TargetReady, progress, 12, false, at(0)) == Waiting &&
-				tracker.Stalled(WorkspaceWaitStage::TargetReady, progress, 12, false, at(249)) == Waiting &&
-				tracker.Stalled(WorkspaceWaitStage::TargetReady, progress, 12, false, at(250)) == Stalled,
+			require(tracker.Stalled(progress, 12, at(0)) == Progressed &&
+				tracker.Stalled(progress, 12, at(0)) == Waiting &&
+				tracker.Stalled(progress, 12, at(249)) == Waiting &&
+				tracker.Stalled(progress, 12, at(250)) == Stalled,
 				"extra-native-wakes-preserve-250ms-no-progress-budget");
 			++progress.presentedContentRevision;
-			require(tracker.Stalled(WorkspaceWaitStage::TargetReady, progress, 12, false, at(300)) == Progressed &&
-				tracker.Stalled(WorkspaceWaitStage::TargetReady, progress, 12, false, at(549)) == Waiting,
+			require(tracker.Stalled(progress, 12, at(300)) == Progressed &&
+				tracker.Stalled(progress, 12, at(549)) == Waiting,
 				"new-presented-content-resets-wait-progress");
-			require(tracker.Stalled(WorkspaceWaitStage::TargetReady, progress, 12, false, at(550)) == Stalled,
+			require(tracker.Stalled(progress, 12, at(550)) == Stalled,
 				"same-new-content-remains-stalled-at-original-cadence");
 			progress.presentationUiReady = Bridge::PresentationReadyIdentity{};
 			progress.presentationUiReady->targetRevision = 9;
-			require(tracker.Stalled(WorkspaceWaitStage::TargetReady, progress, 12, false, at(600)) == Progressed,
+			require(tracker.Stalled(progress, 12, at(600)) == Progressed,
 				"ppt-ui-ready-identity-is-real-progress");
-			require(tracker.Stalled(WorkspaceWaitStage::FinalBackgroundActive, progress, 12, false, at(600)) == Progressed,
-				"background-stage-change-does-not-fail-in-place");
-			require(tracker.Stalled(WorkspaceWaitStage::FinalBackgroundActive, progress, 12, true, at(600)) == Progressed,
-				"background-ready-change-resets-wait-progress");
+			require(tracker.Stalled(progress, 14, at(600)) == Progressed &&
+				tracker.Stalled(progress, 14, at(849)) == Waiting && tracker.Stalled(progress, 14, at(850)) == Stalled,
+				"new-workspace-request-restarts-target-wait-budget");
 		}
 		stage = "workspace-async-native-and-progress";
 		{
@@ -4409,7 +4860,7 @@ int RunStateModeProductionTest() noexcept
 			require(!receipt.Current(), "late-native-receipt-cannot-confirm-new-hwnd-or-safety-generation");
 			WorkspaceHandoff handoff;
 			(void)handoff.Request(Workspace::Whiteboard);
-			require(!handoff.Commit(handoff.revision, true, true, receipt.Current()) && handoff.pending,
+			require(!handoff.Commit(handoff.revision, true, receipt.Current()) && handoff.pending,
 				"full-ui-and-host-ready-still-require-current-native-complete");
 			const auto before = ProductRuntimeSnapshot();
 			const auto beforeBridge = bridge.Snapshot();
@@ -4423,9 +4874,9 @@ int RunStateModeProductionTest() noexcept
 			require(WaitForProductRuntimeRevision(before.runtimeRevision, 0, true) &&
 				!WaitForProductRuntimeRevision(after.runtimeRevision, 0, true),
 				"stopped-host-workspace-wait-retains-completion-before-wait");
-			const auto applied = settingOwnerAppliedState.load(std::memory_order_acquire);
+			const auto applied = appliedSettingOwner;
 			SyncDraw3State();
-			require(settingOwnerAppliedState.load(std::memory_order_acquire) == applied &&
+			require(appliedSettingOwner == applied &&
 				draw3PresentationRetryPending.load(std::memory_order_acquire) &&
 				ProductRuntimeSnapshot().runtimeRevision != after.runtimeRevision,
 				"ui-tool-sync-publishes-native-intent-without-synchronous-window-application");
@@ -4445,6 +4896,552 @@ int RunStateModeProductionTest() noexcept
 		std::fprintf(stderr, "[StateModeProduction] FAIL: stage=%s exception\n", stage);
 	}
 	return 1;
+}
+
+namespace Inkeys::Drawing::Draw3
+{
+	using namespace Inkeys::Window;
+
+	struct WhiteboardEnvironmentSwitch::Impl
+	{
+		using Action = WhiteboardTransitionAction;
+		using Step = Retarget::Step;
+		using Operation = std::function<CommandReceipt()>;
+		Service& service = GetService();
+		EnvironmentSwitchRequest request;
+		std::function<bool(EnvironmentSwitchRequest)> start;
+		std::function<bool(const EnvironmentSwitchStatus&, bool)> sendReply;
+		std::shared_ptr<EnvironmentWindowSnapshot> before, desktop;
+		std::shared_ptr<WhiteboardWindowIdentity> board;
+		std::vector<Operation> operations;
+		std::function<void(bool)> finished;
+		std::optional<CommandReceipt> receipt;
+		std::size_t index = 0;
+		Result result = Result::Failed;
+		std::optional<EnvironmentTarget> recreate;
+		bool entering = false, minimize = false, native = false, staged = false, registered = false;
+		bool hostStarted = false, restored = false, directClose = false, finalizing = false;
+		bool retryDestroy = false, retryUnregister = false, externalFreezeClosed = false;
+		bool settleWindows = false;
+		std::chrono::steady_clock::time_point retryWindowAt{};
+		bool retryPlainWindow = false, plainWindow = false, waitingForTool = false;
+		std::optional<EnvironmentSwitchStatus> windowStep;
+		Inkeys::Business::PptFocusForeground focusBefore;
+		bool focusMayFallBack = false;
+		std::optional<std::size_t> optionalRootRaise;
+		WhiteboardWindowIdentity retired;
+		std::uint64_t replied = 0;
+		std::optional<WorkspaceHandoff> recreationRetry;
+		using LogClock = std::chrono::steady_clock;
+		LogClock::time_point logStarted;
+		Bridge::Workspace logSource = Bridge::Workspace::Desktop;
+		Retarget::Rollback logRollback = Retarget::Rollback::None;
+		const char* logRejection = "rejected:unknown";
+		std::optional<EnvironmentWindowSnapshot> logBefore;
+		bool rebuildFailed = false, unregisterFailed = false;
+		WhiteboardWindowLogContext retiredLog;
+
+		static SettingOwnerEnvironment LogEnvironment(Bridge::Workspace workspace) noexcept
+		{
+			return workspace == Bridge::Workspace::Whiteboard ? SettingOwnerEnvironment::Whiteboard
+				: workspace == Bridge::Workspace::Presentation ? SettingOwnerEnvironment::Presentation : SettingOwnerEnvironment::Desktop;
+		}
+
+		void LogEnd(bool committed) noexcept
+		{
+			using State = WhiteboardWindowState;
+			using Rollback = Retarget::Rollback;
+			const auto previous = logBefore ? logBefore->whiteboardState : State::Closed;
+			const bool restoring = previous == State::Minimized;
+			const char* event = recreate ? "rebuild" : entering ? (restoring ? "restore" : "enter")
+				: minimize ? "minimize" : "close";
+			const char* outcome = committed ? "committed" : logRollback == Rollback::A ? "rolled-back-A"
+				: logRollback == Rollback::B ? "rolled-back-B" : logRollback == Rollback::C ? "rolled-back-C" : logRejection;
+			State state = previous;
+			if (committed) state = entering ? State::Shown : minimize ? State::Minimized : State::Closed;
+			else if (board->created && service.Handle(WindowRole::Whiteboard) == board->hwnd && !recreate &&
+				previous == State::Closed) state = State::Opening;
+			if (recreate && Inkeys::Window::Detail::RecordFailureEdge(rebuildFailed, !committed)
+				!= Inkeys::Window::Detail::FailureEdge::None)
+			{
+				// S2 终态只携带回滚阶段，整体重建失败沿用窗口命令的通用 Win32 错误码。
+				Log::Write(committed ? Log::Level::Info : Log::Level::Warn, Log::Module::Window,
+					"[WhiteboardWindow] operation=rebuild tx={} result={} error={} reason={}", request.id,
+					committed ? "recovered" : "failed", committed ? ERROR_SUCCESS : ERROR_GEN_FAILURE, outcome);
+			}
+			service.LogWhiteboardEvent(event, request.id, outcome, LogEnvironment(logSource),
+				LogEnvironment(request.destination), state, logBefore ? &*logBefore : nullptr,
+				std::chrono::duration_cast<std::chrono::milliseconds>(LogClock::now() - logStarted).count());
+		}
+
+		void Complete(bool committed) noexcept
+		{
+			LogEnd(committed);
+			result = committed ? Result::Committed : Result::Failed;
+		}
+		EnvironmentTarget Target(const WhiteboardWindowIdentity& identity) const
+		{
+			return {Bridge::Workspace::Whiteboard, identity.hwnd, nullptr,
+				TargetPresentationKind::OpaqueWindow, identity.generation};
+		}
+		Operation Native(Action action)
+		{
+			return [this, action] { return service.RequestWhiteboardTransition(*board, request.id, action); };
+		}
+		Operation Candidate(WhiteboardCandidateAction action)
+		{
+			return [this, action] { return service.RequestWhiteboardCandidateAction(*board, request.id, action); };
+		}
+		Operation Group(std::shared_ptr<EnvironmentWindowSnapshot> snapshot, bool hide)
+		{
+			return [this, snapshot, hide] { return service.RequestDesktopGroupVisibility(snapshot, hide); };
+		}
+		void Dispatch(std::vector<Operation> steps, std::function<void(bool)> done)
+		{
+			operations = std::move(steps);
+			index = 0;
+			optionalRootRaise.reset();
+			settleWindows = false;
+			retryWindowAt = {};
+			finished = std::move(done);
+		}
+		void LogRetiredUnregister(bool failed) noexcept
+		{
+			using namespace Inkeys::Window::Detail;
+			if (RecordFailureEdge(unregisterFailed, failed) == FailureEdge::None) return;
+			Log::Write(failed ? Log::Level::Warn : Log::Level::Info, Log::Module::Window,
+				"[WhiteboardWindow] operation=unregister tx={} result={} error={}",
+				retiredLog.tx, failed ? "failed" : "recovered", failed ? ERROR_BUSY : ERROR_SUCCESS);
+		}
+
+		void ReleaseBoard(bool committed)
+		{
+			retired = *board;
+			retiredLog = { request.id, LogEnvironment(committed ? request.destination : logSource) };
+			retryUnregister = registered && ProductRunning() && !UnregisterEnvironmentTarget(Target(retired));
+			LogRetiredUnregister(retryUnregister);
+			retryDestroy = true;
+			if (retryUnregister)
+			{
+				Complete(committed);
+				return;
+			}
+			Dispatch({[this] { return service.RequestDestroyWhiteboardWindow(retired, retiredLog); }}, [this, committed](bool ok)
+			{
+				retryDestroy = !ok;
+				if (ok && retryPlainWindow)
+				{
+					// 首次创建的 DComp 窗口不能在线修改不可变样式。先记录旧事务，再重走隐藏建窗。
+					LogEnd(false);
+					logStarted = LogClock::now();
+					logRollback = Retarget::Rollback::None;
+					logBefore.reset();
+					request.id ^= (std::uint64_t{1} << 63);
+					plainWindow = true;
+					retryPlainWindow = native = staged = registered = hostStarted = restored = finalizing = false;
+					replied = 0;
+					board = std::make_shared<WhiteboardWindowIdentity>();
+					Prepare();
+				}
+				else Complete(committed);
+			});
+		}
+		void End(bool committed)
+		{
+			finalizing = true;
+			if (staged) FinishSettingOwnerSwitch(request.id, committed);
+			if (recreate)
+			{
+				const auto leaveTarget = WhiteboardEnvironmentSwitch::AfterRecreation(
+					committed ? Result::Committed : Result::Failed, CurrentPrimaryWorkspace());
+				if (!leaveTarget) { Complete(true); return; }
+				// 已转交 Host 的暂存登记由回滚退休，启动前的失败由产品撤销登记。
+				if (registered && !hostStarted) (void)UnregisterEnvironmentTarget(Target(*board));
+				std::vector<Operation> cleanup;
+				if (board->hwnd) cleanup.push_back(Candidate(WhiteboardCandidateAction::Discard));
+				Dispatch(std::move(cleanup), [this, leaveTarget](bool)
+				{
+					// 旧白板只有最后一帧可见；通过普通离开流程等桌面/PPT 上屏后再关闭它。
+					{
+						std::scoped_lock lock(whiteboardReturnFocusMutex);
+						whiteboardReturnFocus.Begin(Inkeys::Business::CapturePptFocusRequest());
+					}
+					WorkspaceHandoff leave;
+					{
+						std::scoped_lock lock(workspaceHandoffMutex);
+						workspaceHandoff.Request(*leaveTarget, false, true);
+						ProjectWorkspaceHandoffLocked();
+						leave = workspaceHandoff;
+						recreationRetry = leave;
+						recreationRetry->desired = Workspace::Whiteboard;
+						recreationRetry->revision = request.id;
+					}
+					(void)CloseWorkspaceAdmission(leave);
+					Complete(false);
+				});
+				settleWindows = true;
+				return;
+			}
+			if (committed && entering)
+			{
+				desktop = before;
+				// 定格退场会撤下 MagnifierHost。
+				if (externalFreezeClosed) desktop->surfaces[static_cast<std::size_t>(WindowRole::MagnifierHost)].visible = false;
+			}
+			if (!entering && recreationRetry)
+			{
+				// 离开已在 T5b 提交后才能开放重试，避免用户把仍挂起的旧白板当作重复进入。
+				if (committed)
+				{
+					{
+						std::scoped_lock lock(workspaceHandoffMutex);
+						rolledBackWorkspaceRequest = recreationRetry;
+					}
+					Inkeys::UI::Setting::QueueWorkspaceTransitionFailureNotice(recreationRetry->revision, true, true);
+				}
+				recreationRetry.reset();
+			}
+			if (committed && !entering && !directClose) RebaseWhiteboardReturnFocus(focusBefore, focusMayFallBack);
+			if ((committed && !entering && !minimize) || (!committed && board->created))
+				ReleaseBoard(committed);
+			else Complete(committed);
+		}
+		std::vector<Operation> WindowSteps(WhiteboardHandoffPhase phase, const EnvironmentSwitchStatus& status = {})
+		{
+			using enum WhiteboardWindowOperation;
+			std::vector<Operation> steps;
+			if (recreate)
+			{
+				using enum WhiteboardCandidateAction;
+				if (phase == WhiteboardHandoffPhase::ShowDestination) return { Candidate(Show) };
+				if (phase == WhiteboardHandoffPhase::PrepareCommit)
+					return { [this] { return RequestSettingOwnerSwitch(request.id); }, Candidate(PrepareCommit) };
+				// 先恢复旧窗，直到设置线程确认已改挂，才允许隐藏候选。
+				if (native) steps.push_back(Candidate(Restore));
+				if (staged) steps.push_back([this] { return RequestSettingOwnerSwitch(request.id, true); });
+				if (native) steps.push_back(Candidate(Hide));
+				return steps;
+			}
+			for (auto action : PlanWhiteboardWindowOperations(phase, entering))
+			{
+				switch (action)
+				{
+				case ShowDesktop:
+				{
+					auto shown = std::make_shared<EnvironmentWindowSnapshot>(*desktop);
+					// 放映可能在白板打开后才开始，分页窗口按当前放映和两组按钮设置入场。
+					const bool slideShow = status.destination == Bridge::Workspace::Presentation;
+					const auto& ppt = Inkeys::config.PlugIn.PPTHelper;
+					for (auto role : {WindowRole::PptBottomLeft, WindowRole::PptBottomRight})
+						shown->surfaces[static_cast<std::size_t>(role)].visible = slideShow && ppt.ShowBottomBoth;
+					for (auto role : {WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight})
+						shown->surfaces[static_cast<std::size_t>(role)].visible = slideShow && ppt.ShowMiddleBoth;
+					shown->surfaces[static_cast<std::size_t>(WindowRole::Drawpad)].visible = !status.frame.auxiliary;
+					shown->surfaces[static_cast<std::size_t>(WindowRole::DrawpadPresentation)].visible = status.frame.auxiliary;
+					steps.push_back(Group(shown, false));
+					break;
+				}
+				case ApplyBoard:
+					steps.push_back([this]
+					{
+						if (!entering)
+						{
+							focusBefore = Inkeys::Business::CapturePptFocusRequest().foreground;
+							focusMayFallBack = ForegroundMatchesWindowRole(focusBefore, WindowRole::Whiteboard);
+						}
+						return service.RequestWhiteboardTransition(*board, request.id, Action::Apply);
+					});
+					break;
+				case MoveSetting:
+					steps.push_back([this, status] { return RequestSettingOwnerSwitch(request.id, false,
+						request.destination == Bridge::Workspace::Presentation && status.destination == Bridge::Workspace::Desktop); });
+					break;
+				case RaiseDesktop:
+					steps.push_back([this, status] { return service.RequestWorkspaceRootRaise(
+						status.destination == Bridge::Workspace::Presentation, request.id); });
+					break;
+				case HideDesktop:
+					if (native && !directClose) steps.push_back([this]
+					{
+						if (entering && Inkeys::UI::Freeze::IsActive())
+						{
+							if (!Inkeys::UI::Freeze::DeactivateIfRevision(Inkeys::UI::Freeze::Snapshot().revision))
+								return CommandReceipt{};
+							externalFreezeClosed = true;
+						}
+						return service.RequestDesktopGroupVisibility(before, true);
+					});
+					break;
+				case RestoreDesktop: if (native) steps.push_back(Group(before, false)); break;
+				case RestoreSetting: if (staged) steps.push_back([this] { return RequestSettingOwnerSwitch(request.id, true); }); break;
+				case RestoreBoard: if (native) steps.push_back(Native(Action::Rollback)); break;
+				}
+			}
+			return steps;
+		}
+		void Restore(std::function<void(bool)> done)
+		{
+			Dispatch(WindowSteps(WhiteboardHandoffPhase::Restore), [this, done = std::move(done)](bool ok)
+			{
+				restored = ok;
+				if (ok) native = false;
+				done(ok);
+			});
+			settleWindows = true;
+		}
+		void Failed(const char* reason)
+		{
+			logRejection = reason;
+			if ((native || staged) && !restored)
+				Restore([this](bool) { End(false); });
+			else End(false);
+		}
+		void StartHost()
+		{
+			const auto generation = entering ? board->generation : service.WindowGeneration(WindowRole::Drawpad);
+			PublishSettingOwnerDesiredState(!ProductHost().ProductBridge().Snapshot().selectionMode);
+			staged = StageSettingOwnerSwitch(request.id, request.destination, generation, *before);
+			if (!staged) { Failed("rejected:setting-owner"); return; }
+			request.windowSnapshot = before;
+			hostStarted = start(request);
+			if (!hostStarted) Failed("rejected:host-start");
+		}
+		void StartNative()
+		{
+			if (!board->hwnd) { Failed("rejected:missing-window"); return; }
+			if (entering)
+			{
+				registered = RegisterEnvironmentTarget(Target(*board));
+				if (!registered) { Failed("rejected:target-registration"); return; }
+			}
+			else registered = true;
+			if (recreate)
+			{
+				native = true;
+				StartHost();
+				return;
+			}
+			Dispatch({Native(entering ? Action::BeginShow : minimize ? Action::BeginMinimize : Action::BeginClose)}, [this](bool ok)
+			{
+				native = ok;
+				if (!ok) { Failed("rejected:native-begin"); return; }
+				if (directClose)
+				{
+					Dispatch({Native(Action::Apply), Native(Action::Commit)}, [this](bool applied)
+					{ if (applied) End(true); else Failed("rejected:native-close"); });
+					return;
+				}
+				StartHost();
+			});
+		}
+		void Prepare()
+		{
+			Dispatch({[this] { return service.RequestEnvironmentWindowSnapshot(before); }}, [this](bool ok)
+			{
+				if (!ok) { Failed("rejected:window-snapshot"); return; }
+				// 桌面复用快照会在提交时更新放大镜显隐，日志保留原始 T0 值。
+				logBefore = *before;
+				if (recreate)
+				{
+					const auto& old = before->surfaces[static_cast<std::size_t>(WindowRole::Whiteboard)];
+					if (old.hwnd != recreate->primary || old.generation != recreate->generation) { Failed("rejected:stale-window"); return; }
+					Dispatch({[this] { return service.RequestCreateWhiteboardCandidate(request.id, board); }},
+						[this](bool created) { if (created) StartNative(); else Failed("rejected:window-create"); });
+				}
+				else if (entering)
+				{
+					const auto route = ProductHost().InitialWhiteboardRoute();
+					Dispatch({[this, route] { return service.RequestEnsureWhiteboardWindow(
+						{!plainWindow && route == Targets::WhiteboardRoute::Composition}, board,
+						{ request.id, LogEnvironment(logSource) }); }},
+						[this](bool created) { if (created) StartNative(); else Failed("rejected:window-create"); });
+				}
+				else
+				{
+					const auto& old = before->surfaces[static_cast<std::size_t>(WindowRole::Whiteboard)];
+					*board = {old.hwnd, old.generation, false};
+					directClose = old.iconic && !minimize && ProductRuntimeSnapshot().environmentTarget.workspace != Bridge::Workspace::Whiteboard;
+					if (!directClose && !desktop) { Failed("rejected:missing-desktop-snapshot"); return; }
+					StartNative();
+				}
+			});
+		}
+		void PollHost()
+		{
+			const auto status = QueryEnvironmentSwitch();
+			if (status.id != request.id || status.sequence == replied) return;
+			const auto reply = [this, status](bool ok)
+			{
+				windowStep.reset();
+				if (sendReply(status, ok)) replied = status.sequence;
+			};
+			switch (status.step)
+			{
+			case Step::WaitShown:
+				windowStep = status;
+				Dispatch(WindowSteps(WhiteboardHandoffPhase::ShowDestination, status), reply);
+				break;
+			case Step::WaitWindowReady:
+				windowStep = status;
+				Dispatch(WindowSteps(WhiteboardHandoffPhase::PrepareCommit, status), reply);
+				if (!entering) optionalRootRaise = 1;
+				break;
+			case Step::HideNewWindow:
+			case Step::RestoreWindowSnapshot:
+				Restore(reply);
+				break;
+			case Step::SafeFailure:
+				if (!service.Running() || offSignal) { logRejection = "rejected:window-service-stopped"; Complete(false); break; }
+				if (!ProductRunning() && ProductHost().Running()) break; // 等停止线程释放候选 HWND。
+				[[fallthrough]];
+			case Step::RolledBack:
+				if (status.step == Step::RolledBack) logRollback = status.rollback;
+				retryPlainWindow = !recreate && status.step == Step::RolledBack && board->created && !plainWindow &&
+					status.whiteboardRoute == Targets::WhiteboardRoute::RecreateWithoutRedirectionStyle;
+				Failed("rejected:host-stopped");
+				break;
+			case Step::Committed:
+				if (!status.retirementPending)
+				{
+					request.destination = status.destination;
+					Dispatch({recreate ? Candidate(WhiteboardCandidateAction::Commit) : Native(Action::Commit)}, [this](bool ok)
+					{
+						End(ok);
+					});
+					settleWindows = true;
+				}
+				break;
+			default: break;
+			}
+		}
+		Result Tick()
+		{
+			if (result != Result::Pending) return result;
+			if (waitingForTool)
+			{
+				// T0 必须在旧工具的 Settings 命令退休后采样，不能读到改挂中途的 owner。
+				{
+					std::scoped_lock lock(settingOwnerMutex);
+					if (!RetireToolOwnerRequest()) return result;
+				}
+				waitingForTool = false;
+				Prepare();
+			}
+			if (!finished)
+			{
+				if (hostStarted && !finalizing) PollHost();
+				// PollHost 新派发的窗口动作本轮直接提交，不等下一次唤醒。
+				if (!finished) return result;
+			}
+			for (;;)
+			{
+				if (settleWindows)
+				{
+					// T5b 后不能再回滚，T0 恢复也不能在中间一项失败时提前宣布结算。
+					if (offSignal || !service.Running())
+					{
+						logRollback = Retarget::Rollback::None;
+						logRejection = "rejected:window-settlement-stopped";
+						Complete(false);
+						return result;
+					}
+					if (std::chrono::steady_clock::now() < retryWindowAt) return result;
+				}
+				bool ok = true;
+				while (index < operations.size())
+				{
+					if (!receipt && windowStep)
+					{
+						const auto current = QueryEnvironmentSwitch();
+						if (current.id != windowStep->id || current.sequence != windowStep->sequence)
+						{
+							// PPT 更新或停止会撤销 T5a 的旧回执；已派发的 owner 操作先退休。
+							ok = false;
+							break;
+						}
+					}
+					if (!receipt) receipt = operations[index]();
+					const auto phase = receipt->Phase();
+					if (WorkspaceNativePending(phase)) return result;
+					receipt.reset();
+					// 根置顶是尽力操作，失败已经由 S1 记录。
+					ok = phase == CommandPhase::Committed || optionalRootRaise == index;
+					if (!ok && settleWindows)
+					{
+						if (retryWindowAt == std::chrono::steady_clock::time_point{} && !(recreate && finalizing))
+							Log::Warn(Log::Module::Window, "[WhiteboardWindow] retry window settlement tx={} step={}", request.id, index);
+						retryWindowAt = std::chrono::steady_clock::now() + WorkspaceRetryBackoffCap;
+						return result;
+					}
+					if (!ok) break;
+					retryWindowAt = {};
+					++index;
+				}
+				auto done = std::move(finished);
+				finished = {};
+				operations.clear();
+				done(ok);
+				// 回调又派发了下一批时本轮继续提交；只回复 Host 时交还主循环，避免回复被拒时空转。
+				if (result != Result::Pending || !finished) return result;
+			}
+		}
+	};
+
+	WhiteboardEnvironmentSwitch::WhiteboardEnvironmentSwitch() : impl_(std::make_unique<Impl>()) {}
+	WhiteboardEnvironmentSwitch::~WhiteboardEnvironmentSwitch() = default;
+	bool WhiteboardEnvironmentSwitch::Begin(EnvironmentSwitchRequest request, bool minimize,
+		std::function<bool(EnvironmentSwitchRequest)> start,
+		std::function<bool(const EnvironmentSwitchStatus&, bool)> sendReply)
+	{
+		auto& s = *impl_;
+		if (s.result == Result::Pending || !request.id || !start || !sendReply) return false;
+		s.recreate.reset();
+		s.request = std::move(request);
+		s.logStarted = Impl::LogClock::now();
+		s.logSource = ProductRuntimeSnapshot().workspace;
+		s.logRollback = Retarget::Rollback::None;
+		s.logRejection = "rejected:unknown";
+		s.logBefore.reset();
+		s.start = std::move(start);
+		s.sendReply = std::move(sendReply);
+		s.before = std::make_shared<EnvironmentWindowSnapshot>();
+		s.board = std::make_shared<WhiteboardWindowIdentity>();
+		s.entering = s.request.destination == Bridge::Workspace::Whiteboard;
+		s.minimize = minimize;
+		s.native = s.staged = s.registered = s.hostStarted = s.restored = s.directClose = s.finalizing = false;
+		s.replied = 0;
+		s.retryPlainWindow = s.plainWindow = s.externalFreezeClosed = false;
+		s.windowStep.reset();
+		s.result = Result::Pending;
+		if (s.retryDestroy && s.entering)
+		{
+			if (s.retryUnregister && ProductRunning() && !UnregisterEnvironmentTarget(s.Target(s.retired)))
+			{ s.logRejection = "rejected:target-unregister"; s.Complete(false); return false; }
+			if (s.retryUnregister) s.LogRetiredUnregister(false);
+			s.retryUnregister = false;
+			s.Dispatch({[&s] { return s.service.RequestDestroyWhiteboardWindow(s.retired, s.retiredLog); }}, [&s](bool ok)
+			{
+				s.retryDestroy = !ok;
+				if (ok) s.waitingForTool = true;
+				else { s.logRejection = "rejected:window-destroy"; s.Complete(false); }
+			});
+		}
+		else s.waitingForTool = true;
+		return true;
+	}
+	bool WhiteboardEnvironmentSwitch::BeginRecreationIfRequested(EnvironmentSwitchRequest request)
+	{
+		if (impl_->result == Result::Pending) return false;
+		const auto target = TakeWhiteboardRecreationRequest();
+		if (!target || !SameEnvironmentTarget(*target, ProductRuntimeSnapshot().environmentTarget)) return false;
+		// 独立于工作区请求修订；每个失效的物理代次只会发布一次。
+		request.id = (std::uint64_t{1} << 62) | target->generation;
+		request.destination = Bridge::Workspace::Whiteboard;
+		if (!Begin(std::move(request))) return false;
+		impl_->recreate = target;
+		return true;
+	}
+	WhiteboardEnvironmentSwitch::Result WhiteboardEnvironmentSwitch::Tick() { return impl_->Tick(); }
 }
 
 void StateMonitoring()
@@ -4469,19 +5466,104 @@ void StateMonitoring()
 	std::optional<WorkspaceNativeOperation> nativeOperation;
 	std::optional<WorkspaceWindowReceipt> completedNative;
 	WorkspaceWaitTracker waitTracker;
+	WhiteboardEnvironmentSwitch whiteboardSwitch;
+	std::optional<WorkspaceHandoff> whiteboardOperation;
+	std::shared_ptr<const Bridge::PresentationTarget> sentPage;
+	bool rebuildingBoard = false;
+	bool pptEnded = false;
 	bool pageSwitching = false;
 	bool requestedPreviousPage = false;
 	std::size_t requestedPageIndex = 0;
 	std::uint64_t pageCommandCountBeforeRequest = 0;
+	bool tickNow = false; // 刚开始白板事务时立即推进第一步，不等一轮唤醒。
 	while (!offSignal)
 	{
 		// 同一通知版本覆盖 Host、背景与原生回执，停止态安全退场也能被真实完成即时唤醒。
-		(void)WaitForProductRuntimeRevision(runtimeRevision, 250, true);
+		if (!std::exchange(tickNow, false)) (void)WaitForProductRuntimeRevision(runtimeRevision, 250, true);
 		if (offSignal) break;
 		if (!ReadWorkspaceHandoff().pending) ReconcileSettingOwnerDesiredState();
 		snapshot = ProductRuntimeSnapshot();
 		const bool runtimeChanged = snapshot.runtimeRevision != runtimeRevision;
 		runtimeRevision = snapshot.runtimeRevision;
+		if (rebuildingBoard)
+		{
+			rebuildingBoard = whiteboardSwitch.Tick() == WhiteboardEnvironmentSwitch::Result::Pending;
+			continue;
+		}
+		if (whiteboardOperation)
+		{
+			auto& active = *whiteboardOperation;
+			if (active.desired == Workspace::Presentation && !pptEnded)
+			{
+				const auto status = QueryEnvironmentSwitch();
+				std::shared_ptr<const Bridge::PresentationTarget> page;
+				{
+					std::scoped_lock lock(workspaceHandoffMutex);
+					if (returningPptEpoch == active.revision) page = returningPptPage;
+				}
+				const bool ended = CurrentPrimaryWorkspace() == Workspace::Desktop;
+				if ((status.id == active.revision) && (ended != pptEnded || (page && page != sentPage)) &&
+					UpdateEnvironmentPresentation(status.id, ended ? nullptr : page))
+				{
+					pptEnded = ended;
+					sentPage = page;
+					if (ended)
+					{
+						// T2 将重新准备桌面帧，选择输出与 T5a 的设置 owner 须使用桌面记忆中的工具。
+						std::scoped_lock lock(stateModeTransitionMutex);
+						(void)RestoreWorkspaceStateModeLocked(Workspace::Desktop);
+						PublishDraw3StateLocked();
+						PublishSettingOwnerDesiredState(!IsComputerInteractionMode(stateMode.StateModeSelect));
+					}
+				}
+			}
+			const auto result = whiteboardSwitch.Tick();
+			if (result == WhiteboardEnvironmentSwitch::Result::Pending) continue;
+			const bool committed = result == WhiteboardEnvironmentSwitch::Result::Committed;
+			auto actual = committed ? active.desired : active.committed;
+			if (committed && actual == Workspace::Presentation && pptEnded) actual = Workspace::Desktop;
+			bool notice = false;
+			{
+				std::scoped_lock modeLock(stateModeTransitionMutex);
+				(void)RestoreWorkspaceStateModeLocked(actual);
+				PublishDraw3StateLocked();
+				PublishSettingOwnerDesiredState(!IsComputerInteractionMode(stateMode.StateModeSelect));
+				std::scoped_lock lock(workspaceHandoffMutex);
+				if (committed)
+				{
+					workspaceHandoff.committed = actual;
+					workspaceHandoff.committedMinimized = active.minimized;
+					if (workspaceHandoff.revision == active.revision)
+					{
+						workspaceHandoff.desired = actual;
+						(void)workspaceHandoff.Commit(active.revision, true, true);
+					}
+				}
+				else if (workspaceHandoff.revision == active.revision &&
+					(whiteboardNativeRequest.load(std::memory_order_acquire) >> 2) != active.revision)
+				{
+					rolledBackWorkspaceRequest = active;
+					workspaceHandoff.Request(actual, active.committedMinimized, true);
+					(void)workspaceHandoff.Commit(workspaceHandoff.revision, true, true);
+					notice = true;
+				}
+				ProjectWorkspaceHandoffLocked();
+			}
+			// committed 已写回后再放开 PPT 场景发布：进入成功时 PPT 轮询走“返回 PPT 暂存页”分支。
+			whiteboardEnteringInFlight.store(false, std::memory_order_release);
+			(void)SetProductWorkspaceTransitionPending(active.revision, false, active.hostGeneration);
+			if (notice) Inkeys::UI::Setting::QueueWorkspaceTransitionFailureNotice(active.revision,
+				active.desired == Workspace::Whiteboard, true);
+			Inkeys::UI::Bar::SetWhiteboardActive(actual == Workspace::Whiteboard);
+			Inkeys::UI::Bar::RefreshToolState();
+			Inkeys::UI::Freeze::SetWhiteboardActive(actual == Workspace::Whiteboard);
+			Inkeys::UI::Ppt::PublishPresentationVisible(actual == Workspace::Presentation);
+			SetProductActivationAllowed(actual == Workspace::Whiteboard);
+			if (committed && actual != Workspace::Whiteboard)
+				(void)CompleteWhiteboardReturnFocus(Inkeys::Business::QueuePptFocusRequest);
+			whiteboardOperation.reset();
+			continue;
+		}
 		auto request = ConsumeNativeWhiteboardRequests();
 		// Host 重启不能继承旧消费者的 Frame/工具/fence 回执。
 		if (ProductRunning() && snapshot.hostGeneration != observedHostGeneration)
@@ -4490,14 +5572,7 @@ void StateMonitoring()
 			request = RequestWorkspace(request.desired, request.minimized, true);
 		}
 		if (request.desired != Workspace::Whiteboard && request.desired != CurrentPrimaryWorkspace())
-			request = RequestWorkspace(CurrentPrimaryWorkspace());
-		// PPT 恰在最小化请求后开始时，撤销尚未实际执行的最小化，保持原白板视图；不抢前台。
-		if (request.pending && request.desired == Workspace::Whiteboard && request.minimized &&
-			PptSessionActive() && !service.WhiteboardWindowGroupMinimized())
-			request = RequestWorkspace(Workspace::Whiteboard, false, false, false);
-		if (whiteboardViewChanged.exchange(false, std::memory_order_acq_rel) && !request.pending &&
-			request.desired == Workspace::Whiteboard)
-			request = RequestWorkspace(Workspace::Whiteboard, service.WhiteboardWindowGroupMinimized());
+			request = RequestWorkspace(CurrentPrimaryWorkspace(), request.minimized);
 
 		if (nativeOperation && (!request.pending || request.failed || !nativeOperation->stillDesired()))
 		{
@@ -4524,8 +5599,67 @@ void StateMonitoring()
 		if (completedNative && !completedNative->Current())
 		{ completedNative.reset(); prepared.reset(); }
 
+		if (request.pending && request.desired == Workspace::Whiteboard && request.committed == request.desired &&
+			snapshot.environmentTarget.workspace == Workspace::Whiteboard && !service.WhiteboardWindowMinimized())
+		{
+			// 在上一笔提交前排队的重复进入已由同一独立目标满足。
+			std::scoped_lock lock(stateModeTransitionMutex);
+			if (CommitWorkspaceHandoffLocked(request.revision, true, true, false))
+				(void)SetProductWorkspaceTransitionPending(request.revision, false, snapshot.hostGeneration);
+			continue;
+		}
+		const bool closeMinimized = request.committedMinimized && !request.minimized &&
+			request.desired != Workspace::Whiteboard && service.WhiteboardWindowMinimized();
+		if (request.pending && (request.desired == Workspace::Whiteboard ||
+			request.committed == Workspace::Whiteboard || closeMinimized))
+		{
+			if (!request.Ready(WorkspaceHandoff::Clock::now()) || !ProductRunning() || !CloseWorkspaceAdmission(request)) continue;
+			request.hostGeneration = snapshot.hostGeneration;
+			EnvironmentSwitchRequest switchRequest;
+			switchRequest.id = request.revision;
+			switchRequest.destination = request.desired;
+			if (request.desired == Workspace::Presentation && !closeMinimized)
+			{
+				std::scoped_lock lock(workspaceHandoffMutex);
+				if (returningPptEpoch != request.revision) continue;
+				switchRequest.presentation = returningPptPage;
+			}
+			{
+				// 只恢复工具，工作区及页面由 S2 绘制线程在 T2 发布。
+				std::scoped_lock lock(stateModeTransitionMutex);
+				(void)RestoreWorkspaceStateModeLocked(request.desired);
+				PublishDraw3StateLocked();
+			}
+			Inkeys::UI::PageControl::CancelPointerCapture();
+			Inkeys::UI::Bar::CollapseAuxiliaryPanels(true);
+			SetProductActivationAllowed(false);
+			pageSwitching = false;
+			sentPage = switchRequest.presentation;
+			pptEnded = false;
+			// 先于事务开始置位，避免 Begin 之后、置位之前被 PPT 发布插入。
+			const bool entering = request.desired == Workspace::Whiteboard;
+			if (entering) whiteboardEnteringInFlight.store(true, std::memory_order_release);
+			if (whiteboardSwitch.Begin(std::move(switchRequest), request.minimized))
+			{
+				whiteboardOperation = request;
+				tickNow = true;
+			}
+			else
+			{
+				if (entering) whiteboardEnteringInFlight.store(false, std::memory_order_release);
+				FailWorkspaceRequest(request.revision, WorkspaceFailureKind::NativePrepare);
+			}
+			continue;
+		}
+
 		if (!request.pending)
 		{
+			if (request.committed == Workspace::Whiteboard && whiteboardSwitch.BeginRecreationIfRequested())
+			{
+				rebuildingBoard = true;
+				tickNow = true;
+				continue;
+			}
 			if (runtimeChanged || draw3PresentationRetryPending.load(std::memory_order_acquire))
 				ReconcileDraw3Presentation();
 			if (request.committed != Workspace::Whiteboard || request.committedMinimized) continue;
@@ -4564,11 +5698,6 @@ void StateMonitoring()
 				}
 			}
 			AcceptWhiteboardStyle(snapshot);
-			Inkeys::UI::Whiteboard::PublishPageSnapshot(
-				static_cast<int>(snapshot.currentPageIndex + 1),
-				static_cast<int>(snapshot.pageCount), pageSwitching || snapshot.whiteboardLoadPending,
-				snapshot.whiteboardTheme.backgroundRgb, static_cast<int>(snapshot.whiteboardTheme.pattern),
-				snapshot.whiteboardUnsaved, snapshot.whiteboardGeneration);
 			continue;
 		}
 
@@ -4601,11 +5730,8 @@ void StateMonitoring()
 		if (uiPreparedRevision != request.revision)
 		{
 			// 新意图只收尾一次；同 ticket 的原生失败不反复折叠用户打开的面板。
-			Inkeys::UI::Whiteboard::CancelPointerCapture();
+			Inkeys::UI::PageControl::CancelPointerCapture();
 			Inkeys::UI::Bar::CollapseAuxiliaryPanels(true);
-			Inkeys::UI::Whiteboard::PublishExpandedLayoutTarget(request.desired == Workspace::Whiteboard);
-			if (request.whiteboardInvolved)
-				Inkeys::UI::Whiteboard::PublishPageState(static_cast<int>(snapshot.currentPageIndex + 1), static_cast<int>(snapshot.pageCount), true);
 			SetProductActivationAllowed(false);
 			pageSwitching = false;
 			uiPreparedRevision = request.revision;
@@ -4629,9 +5755,13 @@ void StateMonitoring()
 		const bool protectedExit = request.desired != Workspace::Whiteboard &&
 			Draw3RecoveryNeedsUiRelease(snapshot, desired);
 		const bool safeRelease = stoppedOrFatalSafetyExit || protectedExit;
-		const WorkspaceWindowPolicy policy{ request.revision, request.desired == Workspace::Whiteboard,
-			desired.selectionMode, basicControl || safeRelease || (!request.minimized && request.desired != Workspace::Whiteboard &&
-				desired.selectionMode && snapshot.workspace == request.desired && !snapshot.currentPageHasContent && snapshot.auxiliaryFullFrameClean), request.minimized };
+		const WorkspaceWindowPolicy policy{ request.revision, false,
+			desired.selectionMode, basicControl || safeRelease || (
+				desired.selectionMode && snapshot.workspace == request.desired &&
+				!Inkeys::Drawing::Draw3::DrawpadHasVisibleContent(snapshot.currentPageHasContent, snapshot.laserVisible) &&
+				snapshot.auxiliaryFullFrameClean
+				&& Inkeys::Drawing::Draw3::HostModeUsesAuxiliarySelection(snapshot.presentationMode)), false,
+			Inkeys::Drawing::Draw3::HostModeUsesAuxiliarySelection(snapshot.presentationMode) };
 		const auto nativeGuard = [epoch = request.revision, safeRelease, expected = snapshot.recovery,
 			revision = desired.revision, generation = snapshot.hostGeneration, request, desired, preparedSession]() noexcept
 		{
@@ -4650,29 +5780,11 @@ void StateMonitoring()
 			if (phase != CommandPhase::Cancelled && phase != CommandPhase::Expired)
 				FailWorkspaceRequest(request.revision, kind);
 			prepared.reset(); completedNative.reset();
-			if (ShouldRestoreWhiteboardSourcePreview(request, phase))
-			{
-				SetWhiteboardFreezeSurfaceOwned(true);
-				Inkeys::UI::Whiteboard::PublishExpandedLayoutTarget(true);
-				Inkeys::UI::Whiteboard::PublishPageSnapshot(
-					static_cast<int>(snapshot.currentPageIndex + 1), static_cast<int>(snapshot.pageCount), false,
-					snapshot.whiteboardTheme.backgroundRgb, static_cast<int>(snapshot.whiteboardTheme.pattern),
-					snapshot.whiteboardUnsaved, snapshot.whiteboardGeneration);
-				Inkeys::UI::Whiteboard::PublishActive(true, request.revision);
-			}
 		};
 		if (nativeOperation && (nativeOperation->policy != policy || !nativeOperation->stillDesired()))
 		{
 			if (!CancelWorkspaceNativeAndRetired(nativeOperation->receipt)) continue;
 			nativeOperation.reset(); prepared.reset(); completedNative.reset();
-		}
-		if (!policy.whiteboard)
-		{
-			Inkeys::UI::Whiteboard::PublishActive(false, request.revision);
-			const bool backgroundReady = Inkeys::UI::Whiteboard::BackgroundMatchesActive(false, request.revision);
-			if (!backgroundReady) ObserveWorkspaceWait(waitTracker.Stalled(WorkspaceWaitStage::BackgroundInactive,
-				snapshot, request.revision, backgroundReady), request.revision);
-			if (!backgroundReady) continue;
 		}
 		if (prepared && (prepared->policy != policy || preparedProductRevision != desired.revision))
 		{ prepared.reset(); completedNative.reset(); }
@@ -4680,12 +5792,6 @@ void StateMonitoring()
 		{
 			if (!nativeOperation)
 			{
-				if (policy.whiteboard)
-				{
-					SetWhiteboardFreezeSurfaceOwned(true);
-					Inkeys::UI::Freeze::SetWhiteboardActive(true);
-					FreezePPT = false;
-				}
 				auto receipt = service.RequestPrepareWorkspaceWindowPolicy(policy, nativeGuard);
 				if (!receipt) { nativeFailed(CommandPhase::Rejected, WorkspaceFailureKind::NativePrepare); continue; }
 				nativeOperation = WorkspaceNativeOperation{std::move(receipt), policy, nativeGuard};
@@ -4704,35 +5810,22 @@ void StateMonitoring()
 		}
 		if (!guard()) continue;
 
-		const auto& output = Bridge::SelectionUsesAuxiliaryOutput(desired.selectionMode, request.desired)
+		const auto& output = Bridge::SelectionUsesAuxiliaryOutput(desired.selectionMode, request.desired,
+			Inkeys::Drawing::Draw3::HostModeUsesAuxiliarySelection(snapshot.presentationMode))
 			? prepared->presentation.bounds : prepared->primary.bounds;
 		if (!WorkspaceTargetReady(request, desired, snapshot, basicControl, safeRelease, output))
 		{
-			ObserveWorkspaceWait(waitTracker.Stalled(WorkspaceWaitStage::TargetReady, snapshot, request.revision, false),
+			ObserveWorkspaceWait(waitTracker.Stalled(snapshot, request.revision),
 				request.revision);
 			continue;
 		}
 
-		if (policy.whiteboard)
-		{
-			AcceptWhiteboardStyle(snapshot);
-			Inkeys::UI::Whiteboard::PublishPageSnapshot(static_cast<int>(snapshot.currentPageIndex + 1),
-				static_cast<int>(snapshot.pageCount), true, snapshot.whiteboardTheme.backgroundRgb,
-				static_cast<int>(snapshot.whiteboardTheme.pattern), snapshot.whiteboardUnsaved, snapshot.whiteboardGeneration);
-			Inkeys::UI::Whiteboard::PublishActive(true, request.revision);
-			const bool backgroundReady = request.minimized || Inkeys::UI::Whiteboard::BackgroundPrepared(request.revision);
-			if (!backgroundReady) ObserveWorkspaceWait(waitTracker.Stalled(WorkspaceWaitStage::BackgroundPrepared,
-				snapshot, request.revision, backgroundReady), request.revision);
-			if (!backgroundReady) continue;
-		}
-		else if (!Inkeys::UI::Whiteboard::BackgroundMatchesActive(false, request.revision)) continue;
 		if (!completedNative)
 		{
 			if (!nativeOperation)
 			{
 				const auto focusBefore = Inkeys::Business::CapturePptFocusRequest().foreground;
-				const bool focusMayFallBack = !policy.whiteboard && service.WhiteboardWindowMode() &&
-					(ForegroundMatchesWindowRole(focusBefore, WindowRole::Freeze) || ForegroundMatchesWindowRole(focusBefore, WindowRole::Drawpad));
+				const bool focusMayFallBack = false;
 				auto receipt = service.RequestCompleteWorkspaceWindowPolicy(policy, *prepared, nativeGuard);
 				if (!receipt) { nativeFailed(CommandPhase::Rejected, WorkspaceFailureKind::NativeComplete); continue; }
 				nativeOperation = WorkspaceNativeOperation{std::move(receipt), policy, nativeGuard, true, focusBefore, focusMayFallBack};
@@ -4747,13 +5840,6 @@ void StateMonitoring()
 			// 前台基线在本次 Complete 入队前捕获，仅其真实提交回执允许一次受控 fallback。
 			if (!policy.whiteboard) RebaseWhiteboardReturnFocus(operation.focusBefore, operation.focusMayFallBack);
 		}
-		if (policy.whiteboard && !request.minimized &&
-			!Inkeys::UI::Whiteboard::BackgroundMatchesActive(true, request.revision))
-		{
-			ObserveWorkspaceWait(waitTracker.Stalled(WorkspaceWaitStage::FinalBackgroundActive, snapshot, request.revision, false),
-				request.revision);
-			continue;
-		}
 		std::unique_lock finalModeLock(stateModeTransitionMutex);
 		if (!nativeGuard() || !completedNative->Current()
 			|| (!safeRelease && ProductHost().ProductBridge().Snapshot().revision != desired.revision)) continue;
@@ -4762,21 +5848,15 @@ void StateMonitoring()
 			WorkspacePrimaryIdentityMatches(request, desired, preparedSession, Inkeys::Business::CapturePptInputSession())) &&
 			WorkspaceTargetReady(request, desired, completedRuntime, basicControl, safeRelease, output);
 		// 一个提交点：Bar/工具/基线观察同一版本；新请求在锁外继续保留其自己的 fence。
-		if (!CommitWorkspaceHandoffLocked(request.revision, completedTargetReady, true, true,
+		if (!CommitWorkspaceHandoffLocked(request.revision, completedTargetReady, true,
 			stoppedOrFatalSafetyExit)) continue;
 		finalModeLock.unlock();
-		Inkeys::UI::Whiteboard::PublishPageState(static_cast<int>(completedRuntime.currentPageIndex + 1),
-			static_cast<int>(completedRuntime.pageCount), false);
 		Inkeys::UI::Bar::SetWhiteboardActive(policy.whiteboard);
 		Inkeys::UI::Bar::RefreshToolState();
 		Inkeys::UI::Freeze::SetWhiteboardActive(policy.whiteboard);
-		if (!policy.whiteboard) SetWhiteboardFreezeSurfaceOwned(false);
 		Inkeys::UI::Ppt::PublishPresentationVisible(request.desired == Workspace::Presentation);
 		SetProductActivationAllowed(policy.whiteboard && !request.minimized);
-		// 最小化继续禁止新 Down；恢复会获得新的奇数版本并重取真实输出。
-		if (!request.minimized) (void)SetProductWorkspaceTransitionPending(request.revision, false, request.hostGeneration);
-		if (request.activate && !request.minimized)
-			(void)service.RequestWhiteboardActivation(WhiteboardActivationGuard(request.revision));
+		(void)SetProductWorkspaceTransitionPending(request.revision, false, request.hostGeneration);
 		if (!policy.whiteboard)
 			(void)CompleteWhiteboardReturnFocus(Inkeys::Business::QueuePptFocusRequest);
 		prepared.reset(); completedNative.reset();
@@ -4811,12 +5891,14 @@ int RunPenWidthStateProductionTest() noexcept
         ApplyPenWidthContext(large);
         RestorePenWidthSelections({}, {}, {});
         ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen);
-        require(std::abs(GetPenWidthMetrics(GetStateModeSnapshot()).idealCanvasWidthPx - 16.0 / 3.0) < 1e-9);
+        // 大屏中档 1.939 DIP 量化为 1.9 DIP；显式写入同样量化。
+        require(std::abs(GetPenWidthMetrics(GetStateModeSnapshot()).idealCanvasWidthPx - 1.9 * 2.75) < 1e-9);
         auto revision = StateModeTransitionRevision();
         require(SetPenWidthPresetIfRevision(1, revision, false));
         require(GetPenWidthSelection(GetStateModeSnapshot()).source == Source::Preset);
         require(!SetPenWidthIfRevision(9.0, revision, false));
         require(SetPenWidth(1.9393939393939394, false));
+        require(GetPenWidthSelection(GetStateModeSnapshot()).explicitDip == 1.9);
         const auto explicitState = GetStateModeSnapshot();
         const auto enteringDisplayRevision = StateModeTransitionRevision();
         large.effectiveDpi = 96.0;

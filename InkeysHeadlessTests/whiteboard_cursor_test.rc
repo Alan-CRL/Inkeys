@@ -1,0 +1,4 @@
+#include "../Inkeys/resource.h"
+
+IDC_WHITEBOARD_HAND_OPEN CURSOR "../Inkeys/src/cursor/handOpen.cur"
+IDC_WHITEBOARD_HAND_GRAB CURSOR "../Inkeys/src/cursor/handGrab.cur"

@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include <atomic>
 #include <chrono>
@@ -41,7 +41,6 @@ export namespace Inkeys::Startup
 		SettingReady,
 		WhiteboardReady,
 		InitialTopmostRefresh,
-		FreezeFirstFrameCommitted,
 		PptUiClientsReady,
 		BarWindowReady,
 		BarUiGraphReady,

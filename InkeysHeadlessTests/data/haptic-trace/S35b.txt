@@ -1,0 +1,50 @@
+; S35b haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 1
+#1 tool
+  sections=2 b6=2 leave0=2 click0=2
+#2 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#3 down
+s1 route canvas-hit cid=7
+s1 mb Begin cursor=7 cid=7 -> 1 matched_range
+s1 route stroke cid=7
+s2 mb Take p1 cursor=7 rev=1 hint=0
+s2 B12 Tick Ink -> 1
+s2 B13 Tick Ink -> 1
+s3 B13 Tick Ink -> 1
+  sections=3 b6=3 leave0=3 click0=3
+#4 up
+s1 B13 Tick Ink -> 1
+s1 consume cid=7 Up
+s1 mb End cid=7 cancelled=0 -> 1
+s1 B3 Stop
+s1 retire cid=7
+  sections=2 b6=2 leave0=2 click0=2
+#5 click c1
+s1 click take c1
+s1 B16 Detach
+s1 B17 Attach p201 -> 1
+s1 B18 Play Click 0.50 -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#6 tool
+  sections=2 b6=2 leave0=2 click0=2
+#7 down
+s1 route canvas-hit cid=7
+s1 mb Begin cursor=7 cid=7 -> 1 matched_range
+s1 route stroke cid=7
+s2 mb Take p1 cursor=7 rev=1 hint=0
+s2 B9 Detach
+s2 B11 Attach p1 -> 1
+s2 B12 Tick Ink -> 1
+s2 B13 Tick Ink -> 1
+s3 B13 Tick Ink -> 1
+  sections=3 b6=3 leave0=3 click0=3
+#exit
+s1 B13 Tick Ink -> 1
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

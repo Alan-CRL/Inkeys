@@ -1,8 +1,9 @@
-#pragma once
+﻿#pragma once
 
 #include "../Drawing/Draw3/Draw3.Presentation.h"
 #include "PptSessionToken.h"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -21,6 +22,7 @@ namespace Inkeys::Business
 		PptLifecycle lifecycle = PptLifecycle::Unknown;
 		PptPageStatus pageStatus = PptPageStatus::Unknown;
 		Drawing::Draw3::PresentationDescriptor descriptor;
+		std::uint64_t continuousSettledPressId = 0;
 	};
 	struct PptSessionParseResult
 	{
@@ -90,6 +92,33 @@ namespace Inkeys::Business
 			&& session.showSessionRevision == state.showSessionRevision
 			&& session.bindingRevision == state.bindingRevision;
 	}
+	[[nodiscard]] constexpr bool ShouldReadContinuousPptPage(
+		std::optional<std::chrono::steady_clock::time_point> lastAdmitted,
+		std::chrono::steady_clock::time_point now) noexcept
+	{
+		return !lastAdmitted || now - *lastAdmitted >= std::chrono::milliseconds(300);
+	}
+
+	// 同一场放映取得窗口锚点时，既有墨迹暂停仍然有效。
+	[[nodiscard]] constexpr bool MatchesContinuousPptInkSession(
+		const PptSessionToken& held, const PptSessionToken& current) noexcept
+	{
+		return held.active && current.active && held.localSession != 0
+			&& held.localSession == current.localSession
+			&& held.serviceGeneration == current.serviceGeneration
+			&& held.showSessionRevision == current.showSessionRevision
+			&& held.bindingRevision == current.bindingRevision;
+	}
+
+	[[nodiscard]] constexpr bool ShouldOpenContinuousPptInkGate(std::uint64_t pressId,
+		const PptSessionToken& held, const PptSessionToken& current, std::uint64_t serviceGeneration,
+		const PptSessionSnapshot* state) noexcept
+	{
+		return held.serviceGeneration != serviceGeneration || !MatchesContinuousPptInkSession(held, current) ||
+			(state && MatchesPptShowSession(held, serviceGeneration, *state) &&
+				state->continuousSettledPressId >= pressId);
+	}
+
 	[[nodiscard]] constexpr bool IsPptWindowConfirmedEnded(const PptSessionToken& session,
 		bool exists, std::uint32_t processId, std::uint64_t processStartTime = 0) noexcept
 	{

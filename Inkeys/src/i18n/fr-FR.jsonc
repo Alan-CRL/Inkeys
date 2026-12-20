@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Annuler",
-      "Recall": "Restaurer",
       "Freeze": "Figer",
       "Pierce": "Laisser passer les clics"
     },
@@ -120,7 +119,8 @@
         "RollCallLabel": "Tirage",
         "ClassIslandSettingsLabel": "Régl. CI",
         "ClassIslandProfileLabel": "Profils",
-        "ClassIslandSwapLabel": "Changer"
+        "ClassIslandSwapLabel": "Changer",
+        "UnknownLabel": "Inconnu"
       },
       "DrawAttributes":
       {
@@ -293,12 +293,27 @@
     },
     "Crash":
     {
-      "Body": "Inkeys a rencontré un problème. Sélectionnez OK pour redémarrer Inkeys et tenter une restauration."
+      "Body": "Inkeys a rencontré un problème. Sélectionnez OK pour redémarrer Inkeys et tenter une restauration.",
+      "RepeatBody": "Inkeys a de nouveau rencontré un problème peu après son redémarrage. Redémarrer Inkeys ?"
+    },
+    "InkRecovery":
+    {
+      "Title": "Restaurer l'encre",
+      "Desktop": "Inkeys ne s'est pas fermé normalement la dernière fois. Restaurer l'encre du canevas du bureau ?\nDernier enregistrement : {}",
+      "Whiteboard": "Inkeys ne s'est pas fermé normalement la dernière fois. Restaurer l'encre du tableau blanc ?\nDernier enregistrement : {}",
+      "Yes": "Restaurer",
+      "No": "Ne pas restaurer"
     }
   },
   "SettingsUI":
   {
     "N": "Options Inkeys",
+    "Search":
+    {
+      "Hint": "Rechercher un paramètre",
+      "Empty": "Aucun paramètre correspondant",
+      "Requires": "Activez d’abord « {0} »"
+    },
     "Design":
     {
       "NavigationTitle": "Paramètres",
@@ -348,6 +363,8 @@
       "GeneralAppearance": "Apparence et animations",
       "NavWindowDisplay": "Fenêtres et écrans",
       "WindowLayout": "Fenêtre",
+      "WindowDesktopScene": "Bureau",
+      "WindowPresentationScene": "Présentation",
       "WindowBehavior": "Comportement",
       "WindowDisplay": "Écrans",
       "NavKeysShortcuts": "Touches et raccourcis",
@@ -356,15 +373,19 @@
       "LogsConfiguration": "Configuration",
       "DrawEffects": "Effets de dessin",
       "DrawInteraction": "Interaction et gestes",
+      "DrawSave": "Enregistrement",
       "OperationModeSection": "Mode d’utilisation",
       "IconArrangementSection": "Disposition des icônes",
       "AnimationSection": "Animations",
       "LightingSection": "Éclairage",
       "ScalingSection": "Échelle",
       "ThemeSection": "Thème",
+      "StyleSection": "Style",
+      "InkEffectsSection": "Effets d'encre",
       "OpacitySection": "Opacité",
       "WindowBehaviorSection": "Comportement de la fenêtre",
-      "SafetyRecoverySection": "Sécurité et restauration",
+      "OtherOptionsSection": "Autres options",
+      "SafetyRecoverySection": "Mode sécurité en classe",
       "ShortcutGlobalSection": "Actions globales",
       "ShortcutEditingSection": "Modification des annotations",
       "ShortcutAuxiliarySection": "Actions supplémentaires",
@@ -419,6 +440,8 @@
     "Language":
     {
       "N": "Langue",
+      "Harmony": "Ce logiciel utilise la police HarmonyOS Sans.",
+      "Noto": "Le japonais utilise Noto Sans JP et le coréen Noto Sans KR.",
       "UI":
       {
         "N": "Langue de l’interface",
@@ -447,8 +470,6 @@
       "CanvasSave":
       {
         "N": "Enregistrement des canevas",
-        "Enable": "Enregistrer automatiquement le canevas du bureau",
-        "EnableE": "Enregistrer automatiquement un canevas de bureau non vide lors de son effacement ou à la fermeture de l’application, pour pouvoir le restaurer depuis l’historique.",
         "SaveTime":
         {
           "N": "Durée de conservation de l’historique",
@@ -462,9 +483,87 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Stockage",
+      "CacheSection": "Cache",
+      "Tier":
+      {
+        "N": "Niveau de cache",
+        "Auto": "Automatique",
+        "Low": "Faible",
+        "Medium": "Moyen",
+        "High": "Élevé",
+        "Custom": "Personnalisé"
+      },
+      "Undo": "Cache d’annulation",
+      "Composition": "Cache de composition",
+      "E": "Un cache plus grand rend le déplacement du canevas et l’annulation plus fluides, mais utilise davantage de mémoire vidéo.",
+      "Unit": "Mo"
+    },
+    "Logs":
+    {
+      "OutputSection": "Sortie des journaux",
+      "Level":
+      {
+        "N": "Niveau de journalisation",
+        "E": "Les journaux inférieurs au niveau choisi ne sont plus écrits dans le fichier. Effet immédiat ; les sorties de diagnostic activées ne sont pas concernées.",
+        "Debug": "Débogage",
+        "Info": "Info",
+        "Warn": "Avertissement",
+        "Error": "Erreur",
+        "Off": "Désactivé"
+      },
+      "Folder":
+      {
+        "N": "Ouvrir le dossier des journaux",
+        "E": "Ouvre dans l’Explorateur de fichiers le dossier Inkeys\\Logs qui contient les journaux.",
+        "Button": "Ouvrir"
+      },
+      "CleanSection": "Nettoyage des journaux",
+      "Retention":
+      {
+        "N": "Durée de conservation",
+        "E": "Au démarrage et après modification des paramètres de nettoyage, supprime les fichiers journaux plus anciens que la durée choisie.",
+        "1d": "1 jour",
+        "3d": "3 jours",
+        "7d": "7 jours",
+        "14d": "14 jours",
+        "30d": "30 jours",
+        "Never": "Jamais",
+        "CustomLabel": "Nombre de jours personnalisé (1-3650)"
+      },
+      "MaxSize":
+      {
+        "N": "Taille maximale des journaux",
+        "E": "Lorsque le dossier des journaux dépasse la limite, les journaux les plus anciens sont supprimés en premier. Le journal actuel n’est jamais supprimé.",
+        "Unlimited": "Illimitée",
+        "CustomLabel": "Taille personnalisée en Mo (1-102400)"
+      },
+      "Custom": "Personnalisé"
+    },
     "Version":
     {
       "N": "Version du logiciel",
+      "Overview":
+      {
+        "Date": "Date de version",
+        "Channel": "Canal de mise à jour",
+        "Arch": "Architecture appli / système",
+        "Build": "Compilation / source",
+        "Release": "Production",
+        "Debug": "Débogage",
+        "Manual": "Manuelle",
+        "Latest": "À jour",
+        "Available": "Mise à jour disponible",
+        "Ahead": "Version plus récente que celle du serveur",
+        "Changes": "Notes de version",
+        "Download": "Télécharger sur le site",
+        "Details": "Détails de compilation",
+        "AutoDescription": "Télécharger les mises à jour en arrière-plan.",
+        "ArchDescription": "Choisissez l’architecture à télécharger.",
+        "Transfer": "Téléchargement en cours (ligne {})"
+      },
       "ManualUpdate":
       {
         "N": "Nouvelle version disponible",
@@ -637,6 +736,14 @@
           "N": "Opacité du contenu de la barre",
           "E": "Règle l’opacité des icônes et du texte de la barre, du bouton principal et des commandes de page."
         },
+        "SettingBackdropBlur":
+        {
+          "N": "Flou dynamique de l'arrière-plan de la fenêtre des paramètres",
+          "E": "Disponible uniquement sous Windows 10 et versions ultérieures.",
+          "Off": "Désactivé",
+          "Standard": "Transparence standard (recommandé)",
+          "High": "Transparence élevée"
+        },
         "Theme":
         {
           "N": "Thème de la barre",
@@ -644,10 +751,17 @@
           "Dark": "Mode sombre",
           "Light": "Mode clair"
         },
+        "UiSize":
+        {
+          "N": "Taille de l’interface",
+          "E": "En petite taille, la barre et les contrôles de page font 42,5 DIP de haut et les boutons n’affichent que leur icône ; survolez-les pour voir leur nom. Prend effet immédiatement.",
+          "Large": "Grande",
+          "Small": "Petite"
+        },
         "TaskbarScaleBase":
         {
           "N": "Échelle selon la barre des tâches",
-          "E": "À 100 %, Taille de base fixe la hauteur de la barre principale à 48 DIP ; Taille réelle suit l’épaisseur de la barre des tâches.",
+          "E": "À 100 %, « Taille de base » fixe la hauteur de la barre à 48 DIP en grande taille et à 35 DIP en petite taille ; « Taille réelle » aligne sa hauteur sur l’épaisseur de la barre des tâches.",
           "Off": "Désactivé",
           "Base": "Taille de base",
           "Actual": "Taille réelle"
@@ -676,6 +790,8 @@
         },
         "RightClickClose": "Clic droit sur l’icône principale pour fermer Inkeys",
         "RightClickCloseE": "Afficher une boîte de confirmation.",
+        "DesktopCanvasNonFullscreen": "Utiliser une fenêtre non plein écran pour dessiner sur le canevas du bureau",
+        "DesktopCanvasNonFullscreenE": "Si activé, les gestes tactiles du système Windows (comme le balayage depuis le bord de l’écran) ne peuvent pas être bloqués pendant le dessin.",
         "DrawingRetract": "Replier la barre principale pendant le dessin",
         "ErasingRetract": "Replier la barre principale pendant le gommage",
         "DraggingRetract": "Replier la barre principale lorsqu’on la déplace",
@@ -689,11 +805,15 @@
         {
           "N": "Gestion des plantages",
           "E": "Choisir l’action à effectuer si l’application plante.",
-          "Mode1": "Afficher une erreur et redémarrer",
+          "Mode1": "Avertir et redémarrer",
           "Mode2": "Redémarrer sans message",
-          "Mode3": "Laisser le système gérer",
-          "Mode4": "Fermer directement",
+          "Mode3": "Fermer directement",
           "Note": "Les erreurs au démarrage affichent toujours un message."
+        },
+        "RecoverInk":
+        {
+          "N": "Restaurer l'encre après un redémarrage suite à un plantage",
+          "E": "Au redémarrage après un plantage ou une fermeture inattendue, restaure l'encre qui n'avait pas été enregistrée."
         },
         "AllowMultipleInstances":
         {
@@ -706,17 +826,81 @@
     {
       "N": "Dessin",
       "WhiteboardSection": "Tableau blanc",
+      "ShapeRecognitionSection": "Reconnaissance des formes",
+      "SmartDrawing":
+      {
+        "Name": "Dessin intelligent",
+        "Entry": "Régler les corrections des lignes, des formes et par maintien, ainsi que la priorité de reconnaissance.",
+        "LineHint": "Tracez dans un seul sens. Ralentissez à la fin et marquez une courte pause avant de lever le stylet pour faciliter la détection d’une droite.",
+        "StraightTip": "Gardez le même sens",
+        "DashTip": "Au moins trois traits à intervalles réguliers",
+        "ArrowTip": "Ajoutez deux ailes au bout",
+        "AgainTitle": "Un trait de plus pour relancer la détection",
+        "AgainHint": "Même si trois côtés ont déjà été redressés, le quatrième peut réunir les quatre traits en un rectangle.",
+        "ThreeSides": "Trois côtés",
+        "FourthSide": "Dernier côté",
+        "RectangleResult": "Rectangle",
+        "OrderTitle": "Tracez les côtés dans l’ordre de votre choix",
+        "OrderHint": "Tracez la moitié du haut, puis l’angle inférieur droit d’un seul geste. Complétez le contour pour former un rectangle.",
+        "HalfSide": "Demi-côté",
+        "CornerStep": "Angle droit",
+        "CloseOutline": "Fermez le contour",
+        "OverlapTitle": "Les traits peuvent se superposer librement",
+        "OverlapHint": "Pour dessiner un cercle en plusieurs traits, repassez autant que voulu sur le contour. Même des arcs entiers retracés plusieurs fois peuvent former un seul cercle.",
+        "FirstArc": "Tracez un arc",
+        "TraceArc": "Repassez dessus",
+        "CircleResult": "Cercle",
+        "Gallery": "Formes reconnues",
+        "RightTriangle": "Triangle rectangle",
+        "ConvexQuad": "Quadrilatère convexe",
+        "Pentagon": "Pentagone régulier",
+        "Hexagon": "Hexagone régulier",
+        "HoldHint": "Le maintien fonctionne seul. Faites glisser l’extrémité de la droite. Pour une forme, arrêtez-vous près d’un point de contrôle et faites-le glisser.",
+        "KeepDown": "Gardez le contact",
+        "OneSecond": "Attendez environ 1 seconde",
+        "AdjustEnd": "Déplacez le bout"
+      },
       "General":
       {
         "MultiTouch":
         {
           "N": "Dessiner avec plusieurs doigts",
-          "E": "Écrire ou dessiner avec plusieurs doigts à la fois. Si désactivé, un seul doigt peut dessiner."
+          "E": "Écrire ou dessiner avec plusieurs doigts à la fois. Réglable pour chaque outil.",
+          "Pen": "Dessin",
+          "Highlighter": "Surligneur",
+          "Laser": "Pointeur laser",
+          "Eraser": "Gomme",
+          "Shape": "Formes (un seul tracé)"
         },
-        "PenTailCorrection":
+        "LiveTaper":
         {
-          "N": "Correction de fin de trait",
-          "E": "Réduire les courbures brusques en fin de trait au lever du stylo pour un tracé plus naturel."
+          "N": "Effilage dynamique du trait",
+          "E": "L’extrémité du trait s’effile pendant le mouvement et se rétablit à l’arrêt. Peut être activé ou désactivé pour chaque périphérique de saisie.",
+          "Mouse": "Souris",
+          "Touch": "Tactile",
+          "Pen": "Stylet"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Correction des formes",
+          "E": "Transformer un contour fermé en un ou plusieurs traits en figure géométrique au lever du stylet."
+        },
+        "LineStraightening":
+        {
+          "N": "Correction des lignes",
+          "E": "Redresser les lignes et ajuster les pointillés et les flèches au lever du stylet."
+        },
+        "DwellCorrection":
+        {
+          "N": "Maintenir pour corriger",
+          "E": "Gardez le stylet immobile en contact environ 1 seconde pour corriger une ligne ou une forme."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Priorité de la reconnaissance en arrière-plan",
+          "E": "S’applique aux lignes et aux formes.",
+          "Low": "Basse",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {
@@ -730,6 +914,9 @@
         {
           "N": "Inertie du déplacement du tableau blanc",
           "E": "Le tableau continue de glisser après le relâchement en mode déplacement. Réglable pour chaque type de saisie.",
+          "TouchpadRequirement": "Les gestes du pavé tactile nécessitent Windows 8.1 ou version ultérieure et un pavé tactile de précision.",
+          "RtsNotice": "La saisie par messages RealTimeStylus est actuellement utilisée ; elle n’est pas compatible avec le déplacement du tableau blanc au pavé tactile.",
+          "RtsGestureUnavailable": "Ce geste n’est pas disponible en mode RealTimeStylus sur ce système ou cet appareil.",
           "Mouse": "Souris",
           "Touchpad": "Pavé tactile",
           "Touch": "Tactile",
@@ -739,16 +926,27 @@
       },
       "Laser":
       {
-        "N": "Pointeur laser",
-        "MultiTouch":
-        {
-          "N": "Laser avec plusieurs doigts",
-          "E": "BETA : utiliser le pointeur laser avec plusieurs doigts à la fois."
-        },
+        "N": "Effets du canevas",
         "Particles":
         {
-          "N": "Particules du pointeur laser",
-          "E": "BETA : afficher des particules autour de la traînée du laser."
+          "N": "Effets de particules du canevas",
+          "E": "L'encre devient une fine poussière que le vent emporte.",
+          "Direction": "Direction de la dérive",
+          "DirectionLeftUp": "Vers le haut à gauche",
+          "DirectionRightUp": "Vers le haut à droite",
+          "Limit": "Nombre maximal de particules",
+          "LimitLow": "Faible",
+          "LimitMedium": "Moyen",
+          "LimitHigh": "Élevé",
+          "LimitExtreme": "Extrême",
+          "Trail": "Particules de traînée du pointeur laser",
+          "Dissolve": "Dissolution du pointeur laser",
+          "Clear": "Dissolution lors de l'effacement"
+        },
+        "ClickWave":
+        {
+          "N": "Onde au clic du pointeur laser",
+          "E": "Un appui bref fait naître une onde à partir du point."
         }
       },
       "Haptics":
@@ -869,6 +1067,11 @@
           "SizeWarningTitle": "Dimensions fiables de l’écran indisponibles",
           "SizeWarningDescription": "L’écran de dessin actuel ne fournit pas de dimensions physiques fiables. Le tactile et les stylets d’écran utiliseront des estimations DPI ; la taille de la gomme peut donc ne pas correspondre à votre intention."
         },
+        "ShapeEntry":
+        {
+          "N": "Forme de la gomme",
+          "E": "Définir la forme, le motif et le thème de la gomme."
+        },
         "PalmEraser":
         {
           "N": "Gomme avec la paume",
@@ -887,13 +1090,20 @@
           "PreviewDescription": "La zone encadrée représente le seuil en pixels de l’écran de dessin actuel. Changez les proportions de l’aperçu pour le visualiser autrement. Sa taille physique peut différer sur un autre écran.",
           "PreviewEstimated": "Ce seuil estimé utilise une surface de base de 100×100 DIP système et le pourcentage actuel. Choisissez un rapport pour modifier les proportions de l’aperçu ; la taille physique peut varier.",
           "PreviewUnavailable": "L’échelle de l’écran de dessin actuel est indisponible ; les exemples de surface ne peuvent pas encore être affichés.",
+          "PreviewTestHint": "Placez votre paume ci-dessous pour tester la surface",
+          "TestInput": "Entrée : {}",
+          "TestAreaPixels": "Surface : {:.0f}px²",
+          "TestAreaPhysical": "Surface : {:.2f}cm²",
+          "TestAreaUnavailable": "Surface indisponible",
+          "TestStatusUnmeasured": "Placez votre paume pour commencer le test",
+          "TestStatusNotActivated": "Gomme palmaire non activée",
+          "TestStatusActivated": "Gomme palmaire activée",
           "EnabledTools": "Outils concernés",
-          "ParallelWritingMultiTouchNote": "Le dessin à plusieurs doigts est désactivé ; dessiner pendant le gommage est donc indisponible.",
-          "ParallelWritingLaserMultiTouchNote": "Le laser à plusieurs doigts est désactivé ; dessiner au laser pendant le gommage est donc indisponible.",
+          "ParallelWritingMultiTouchNote": "Activez le dessin à plusieurs doigts, sinon écrire en effaçant ne fonctionnera pas.",
           "ParallelWriting": "Autoriser le dessin pendant le gommage",
           "ParallelWritingDescription": "L’activation de la gomme avec la paume n’arrête que l’écriture tactile à proximité et bloque les nouveaux contacts autour d’elle ; ailleurs, l’écriture peut continuer. Pour écrire à plusieurs en même temps.",
           "CursorNoticeTitle": "Le thème et le motif suivent les réglages du curseur",
-          "CursorNoticeDescription": "Le curseur de la gomme avec la paume utilise le thème et le motif définis dans « Dessin › Curseur › Curseur de la gomme ». Seule la forme peut être choisie séparément ici.",
+          "CursorNoticeDescription": "Le curseur de la gomme avec la paume utilise le thème et le motif définis dans « Dessin › Interaction et gestes › Forme de la gomme ». Seule la forme peut être choisie séparément ici.",
           "Shape": "Forme de la gomme avec la paume",
           "ShapeDescription": "La forme détermine aussi la zone réellement effacée par la paume. « Suivre la valeur par défaut » utilise la même forme que la gomme normale.",
           "FollowDefault": "Suivre la valeur par défaut",
@@ -926,7 +1136,8 @@
           "MouseRight": "Bouton droit de la souris",
           "Touch": "Tactile",
           "PenTip": "Pointe du stylo",
-          "PenTail": "Gomme du stylo"
+          "PenTail": "Gomme du stylo",
+          "Unknown": "Entrée inconnue"
         },
         "Kind":
         {
@@ -950,9 +1161,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Bureau",
-      "PptSection": "Présentation",
-      "WhiteboardSection": "Tableau blanc",
+      "PptSection": "Barre principale",
       "StartupE": "Définit l’emplacement de la barre au prochain lancement. La barre supérieure centrée n’est qu’une position initiale et ne s’aimante pas.",
       "TypeBottomBar": "Barre inférieure centrée",
       "TypeTopBar": "Barre supérieure centrée",
@@ -965,14 +1174,31 @@
       "FloatBottomCenter": "Bas au centre",
       "PptAutoDock": "Passer en barre inférieure centrée au début du diaporama",
       "PptAutoDockE": "Si la barre se trouve dans un état coché avant le diaporama, elle devient une barre inférieure centrée et déployée au début, puis est restaurée à la fin.",
-      "WhiteboardAutoDock": "Passer en barre inférieure centrée à l’entrée du tableau blanc",
-      "WhiteboardAutoDockE": "Si la barre se trouve dans un état coché avant l’entrée, elle devient une barre inférieure centrée et déployée à l’ouverture du tableau blanc, puis est restaurée à sa fermeture.",
       "StateBottom": "État barre inférieure",
       "StateBottomFolded": "État barre inférieure (repliée)",
       "StateFloating": "État fenêtre flottante",
       "StateFloatingFolded": "État fenêtre flottante (repliée)",
       "MainButtonDirection": "Sens du bouton principal",
       "DirectionKeep": "Ne pas modifier"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Le dessin sur plusieurs écrans n'est pas encore pris en charge",
+        "E": "Lorsque plusieurs écrans sont connectés, le dessin ne peut pas encore passer d'un écran à l'autre. Les prochaines versions amélioreront cela."
+      },
+      "Section": "Informations sur les écrans",
+      "Title": "Écran {}",
+      "PrimaryTitle": "Écran {} (principal)",
+      "Name": "Nom",
+      "UnknownName": "Écran inconnu",
+      "WindowsName": "Nom Windows",
+      "Resolution": "Résolution",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Taille physique",
+      "Unavailable": "Indisponible",
+      "SnapshotUnavailable": "Les informations sur les écrans sont temporairement indisponibles."
     },
     "Preset":
     {
@@ -1001,17 +1227,145 @@
         "E": "Régler la fréquence de rafraîchissement du canevas pendant l’écriture. Une fréquence plus élevée rend le tracé plus fluide, mais utilise davantage de ressources."
       },
       "RenderingSection": "Rendu et compatibilité",
-      "DirectComposition":
+      "RenderAcceleration":
       {
-        "N": "Privilégier DirectComposition",
-        "E": "Utiliser la composition système pour afficher le canevas sur les appareils compatibles, avec un mode de secours automatique si indisponible."
+        "N": "Accélération du rendu du canevas",
+        "Automatic": "Automatique",
+        "Hardware": "Accélération matérielle",
+        "HardwareCompatibility": "Accélération matérielle (compatibilité 1)",
+        "Software": "Rendu logiciel",
+        "Info": "Si le tracé saccade, essayez de passer au mode de compatibilité ou au rendu logiciel."
+      },
+      "AdapterPreference":
+      {
+        "N": "Préférence GPU",
+        "E": "Carte graphique privilégiée par le canevas lorsque l’accélération matérielle est utilisée. Si le type choisi n’est pas disponible, les autres cartes sont essayées tour à tour.",
+        "Automatic": "Automatique",
+        "Integrated": "Privilégier la carte graphique intégrée",
+        "Discrete": "Privilégier la carte graphique dédiée"
+      },
+      "GpuSchedulingPriority":
+      {
+        "N": "Priorité de planification GPU",
+        "E": "Donne à Inkeys une priorité plus élevée pour le temps GPU lorsque d’autres programmes utilisent la carte graphique, ce qui réduit le retard du tracé.",
+        "Standard": "Standard",
+        "Balanced": "Équilibré",
+        "Performance": "Hautes performances",
+        "Info": "Si la limitation de l’alimentation n’est pas désactivée, Windows peut considérer Inkeys comme un programme en arrière-plan et réduire sa priorité ; le niveau choisi peut alors ne pas s’appliquer.",
+        "PerformanceNotice": "Le mode hautes performances peut prendre du temps GPU aux programmes d’enregistrement d’écran, de présentation et similaires. Déconseillé pendant un enregistrement."
+      },
+      "PowerThrottling":
+      {
+        "N": "Désactiver la limitation de l’alimentation",
+        "E": "Empêche Windows de traiter Inkeys comme un programme en arrière-plan et de réduire ses performances. Fonctionne sous Windows 10 1709 et versions ultérieures."
+      },
+      "AdvancedSection": "Paramètres avancés",
+      "LowLevelSection": "Paramètres de bas niveau",
+      "InputMode":
+      {
+        "N": "Méthode de saisie",
+        "E": "Détermine la façon dont les saisies des périphériques sont reçues. Certaines options peuvent entrer en conflit avec les gestes du pavé tactile.",
+        "RtsTouchpadNotice": "Le mode de saisie actuel (RealTimeStylus) ne prend pas en charge les gestes du pavé tactile sous Windows 8.1 et Windows 10.",
+        "PointerUnsupported": "Windows 7 ne prend pas en charge WM_POINTER. RealTimeStylus sera utilisé automatiquement.",
+        "MouseCompatibilityNotice": "La méthode de saisie actuelle (saisie de compatibilité souris) ne prend pas en charge le dessin à plusieurs doigts. Les propriétés étendues du tactile et du stylet (comme la pression et la gomme du stylet) ne sont pas disponibles, et le retour tactile du système n’est pas masqué.",
+        "MouseCompatibility": "Saisie de compatibilité souris",
+        "RtsExtended": "RealTimeStylus (propriétés étendues)",
+        "RtsBasicXY": "RealTimeStylus (X/Y de base)",
+        "Unavailable": "Indisponible",
+        "FallbackFormat": "Repli de {0} vers {1}.",
+        "PointerUnavailableOnOs": "Le système actuel ne prend pas en charge WM_POINTER.",
+        "PointerInitFailed": "Échec de l’initialisation de WM_POINTER.",
+        "RtsExtendedFailed": "Échec de l’initialisation des propriétés étendues de RealTimeStylus.",
+        "RtsFailed": "Échec de l’initialisation de RealTimeStylus.",
+        "MouseFailed": "Échec de l’initialisation de la saisie de compatibilité souris."
+      },
+      "PresentationMode":
+      {
+        "N": "Mode de transparence du canevas du bureau",
+        "Automatic": "Automatique",
+        "DcompUnsupported": "Windows 7 ne prend pas en charge DirectComposition. UpdateLayeredWindow sera utilisé automatiquement.",
+        "Win7dwmUnsupportedFormat": "Windows {0} ne prend pas en charge Win7dwm. UpdateLayeredWindow sera utilisé automatiquement.",
+        "Win7dwmAeroRequired": "Win7dwm n’est disponible qu’avec un thème Aero. Sinon, UpdateLayeredWindow sera utilisé automatiquement."
+      },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Mode de présentation du tableau blanc",
+        "Manual": "Composition manuelle",
+        "DcompUnsupported": "Windows 7 ne prend pas en charge DirectComposition. La composition manuelle sera utilisée automatiquement."
+      },
+      "CompositionAlign":
+      {
+        "N": "Synchronisation avec la composition du bureau",
+        "Always": "Toujours",
+        "Off": "Désactivée",
+        "UlwOnly": "UpdateLayeredWindow uniquement",
+        "Win7dwmOnly": "Win7dwm uniquement",
+        "DcompOnly": "DirectComposition uniquement"
+      },
+      "WaitableWait":
+      {
+        "N": "Activer l’attente en mode Waitable",
+        "E": "Sous Windows 8.1 et versions ultérieures, évite la latence due à l’accumulation d’images."
+      },
+      "UlwAsyncReadback":
+      {
+        "N": "Relecture asynchrone en mode UpdateLayeredWindow"
+      },
+      "UlwMultiStepCommit":
+      {
+        "N": "Composition en plusieurs étapes par image en mode UpdateLayeredWindow",
+        "E": "Les changements dans des zones éloignées de l’écran sont soumis séparément pour réduire la charge et la latence lors de l’écriture à plusieurs doigts. Les mises à jour de différentes zones peuvent s’afficher avec une image de décalage."
+      },
+      "UnthrottledMouseMove":
+      {
+        "N": "Ne pas limiter les mouvements de la souris à la fréquence d’images du canevas pendant le dessin",
+        "E": "Lorsque cette option est activée, chaque mouvement de la souris pendant le dessin, bouton enfoncé, actualise immédiatement le canevas. Les traits à la souris sont échantillonnés plus finement, mais la charge du processeur et du GPU augmente nettement. Lorsqu’elle est désactivée, le canevas s’actualise à sa fréquence d’images."
+      },
+      "Dashboard":
+      {
+        "Title": "Performances de l’appareil",
+        "Expand": "Détails",
+        "Collapse": "Réduire",
+        "LoadLabel": "Charge moyenne",
+        "RenderFpsFormat": "Fréquence de rendu moyenne env. {0} FPS",
+        "SecondaryFpsFormat": "Fréquence de calcul env. {0} FPS · Rendu illimité env. {1} FPS",
+        "DisplayLimitFormat": "L'écran actuel limite la fréquence à {0} FPS",
+        "EmptyHint": "Après quelques traits, cette zone indiquera avec quelle aisance cet appareil dessine le canevas.",
+        "PreviousTag": "Avant modification",
+        "PausedTag": "Enregistrement en pause",
+        "NoDimensionData": "Aucune donnée",
+        "DimensionFpsFormat": "Env. {0} FPS",
+        "Level":
+        {
+          "Ample": "Ample",
+          "Moderate": "Modéré",
+          "Tight": "Juste",
+          "Overloaded": "Surchargé"
+        },
+        "Conclusion":
+        {
+          "Ample": "L’appareil est très à l’aise, avec une large marge à la fréquence d’images actuelle.",
+          "Moderate": "La charge de l’appareil est modérée ; la fréquence d’images actuelle est stable.",
+          "Tight": "La charge de l’appareil est élevée ; des images peuvent parfois être perdues dans les scènes complexes.",
+          "Overloaded": "L’appareil ne suit pas la fréquence d’images actuelle ; l’écriture peut saccader ou être retardée."
+        },
+        "Dimension":
+        {
+          "Writing": "Écriture",
+          "Highlighter": "Surligneur",
+          "Eraser": "Gomme",
+          "Laser": "Pointeur laser",
+          "Shape": "Formes",
+          "Pan": "Déplacement",
+          "Particles": "Particules"
+        },
+        "Recording":
+        {
+          "N": "Enregistrer les données de performances"
+        },
+        "Clear": "Effacer les données",
+        "ClearConfirm": "Confirmer"
       }
-    },
-    "Linkage":
-    {
-      "N": "Liaison",
-      "PPT": "Liaison PPT",
-      "CoreVersion": "Version du noyau {}"
     },
     "Experimental":
     {
@@ -1026,12 +1380,6 @@
       },
       "Draw3":
       {
-        "HardwareAcceleration":
-        {
-          "N": "Activer l’accélération matérielle du dessin",
-          "E": "Utiliser le processeur graphique pour dessiner le canevas ; si désactivé, utiliser le rendu logiciel.",
-          "Note": "Essayez de désactiver si le dessin est incorrect ou très lent. Redémarrez Inkeys pour appliquer."
-        },
         "ZhaoxinCompatibility":
         {
           "N": "Activer le mode de compatibilité Zhaoxin",
@@ -1043,49 +1391,182 @@
         "Haptics":
         {
           "N": "Diagnostic du retour haptique du stylo",
-          "E": "Journaliser les entrées du stylo, les demandes des boutons et les résultats d’envoi au périphérique haptique pour diagnostiquer l’absence de vibration."
+          "E": "Écrit les saisies du stylet, les demandes de bouton et les résultats d’envoi au périphérique haptique dans le fichier journal pour diagnostiquer l’absence de vibration."
         },
         "TouchArea":
         {
-          "N": "Diagnostic des entrées et de la gomme dans la console",
-          "E": "Afficher à fréquence limitée des instantanés de l’EDID, de la résolution et du DPI de l’écran, de la surface tactile, des coordonnées d’entrée, du type d’appareil et de la taille de gomme."
+          "N": "Journal de diagnostic des entrées et de la gomme",
+          "E": "Écrit dans le fichier journal des instantanés limités de l’EDID, de la résolution et du DPI de l’écran, de la surface tactile, des coordonnées d’entrée, du type de périphérique et de la taille de la gomme."
         },
         "PptCOM":
         {
-          "N": "Sortie console PptCOM",
-          "E": "Afficher les diagnostics PptCOM dans la console."
+          "N": "Journal PptCOM",
+          "E": "Écrit les diagnostics PptCOM dans le fichier journal."
         },
         "Draw3":
         {
-          "N": "Sortie console Draw3",
-          "E": "Afficher les informations de périphérique et de pilote Draw3 dans la console."
+          "N": "Journal Draw3",
+          "E": "Écrit les informations sur le périphérique et le pilote Draw3 dans le fichier journal."
         },
         "Cursor":
         {
           "N": "Diagnostic du curseur",
-          "E": "Afficher la source des entrées du curseur et son rendu dans la console."
+          "E": "Écrit l’attribution des entrées du curseur et son rendu dans le fichier journal."
         },
         "CanvasPan":
         {
           "N": "Diagnostic du déplacement et de l’inertie du tableau",
-          "E": "Consigne les entrées de déplacement à la souris et au toucher, la vitesse, l’inertie et les motifs d’arrêt pour analyser les problèmes de mouvement."
+          "E": "Écrit les entrées de défilement à la souris et au toucher, la vitesse, l’inertie et les causes d’arrêt dans le fichier journal pour analyser les problèmes de mouvement."
+        },
+        "ContactArea":
+        {
+          "N": "Rapport de la surface de contact tactile",
+          "E": "Écrit dans le fichier journal les propriétés de largeur et de hauteur de l’appareil tactile et les facteurs de conversion, ainsi que la taille brute et la taille en pixels convertie de chaque contact, afin de vérifier la précision de la surface de contact."
+        },
+        "InputTrace":
+        {
+          "N": "Points d’entrée et reconnexion des traits",
+          "E": "Écrit dans le fichier journal les points d’appui, de déplacement et de levée de chaque contact, ainsi que les candidats, résultats et motifs de refus de la reconnexion des traits interrompus, afin d’analyser des problèmes comme des traits à plusieurs doigts reliés par erreur."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Journal de diagnostic de la reconnaissance des formes",
+          "E": "Écrit dans le fichier journal les traits, les mesures des formes candidates et les décisions de la reconnaissance des formes à chaque levée du stylet, afin d’ajuster les seuils de la correction des formes."
         }
       }
     },
     "PlugIn":
     {
       "N": "Extensions",
+      "ThirdParty":
+      {
+        "N": "Extensions tierces",
+        "RiskTitle": "Risques à connaître avant d’activer des extensions tierces",
+        "Risk": "Les extensions tierces s’exécutent dans le processus d’Inkeys et disposent exactement des mêmes autorisations qu’Inkeys : elles peuvent lire et modifier vos fichiers et accéder au réseau ; si SuperTop est activé, elles obtiennent aussi les privilèges correspondants. Une extension défaillante peut faire planter Inkeys. N’activez que des extensions provenant de sources fiables.",
+        "Acknowledge": "J’ai compris les risques, activer",
+        "EnableTitle": "Activer les extensions tierces",
+        "EnableDescription": "Une fois désactivé, plus aucune extension tierce n’est chargée.",
+        "SkippedTitle": "Aucune extension n’a été chargée à ce démarrage",
+        "SkippedSafeMode": "Inkeys a démarré en mode sans échec, aucune extension n’a donc été chargée. Elles seront de nouveau chargées après un démarrage normal.",
+        "SkippedCrash": "Inkeys s’est arrêté de façon inattendue la dernière fois et l’extension en cause n’a pas pu être identifiée, aucune extension n’a donc été chargée cette fois-ci. Elles seront de nouveau chargées au prochain démarrage normal.",
+        "FolderTitle": "Dossier des extensions",
+        "FolderDescription": "Chaque extension occupe un sous-dossier nommé d’après son ID. Déposez-y le dossier d’une extension, puis rouvrez cette page pour la voir apparaître.",
+        "Open": "Ouvrir",
+        "DotnetDownload": "Télécharger .NET 10",
+        "Scanning": "Lecture du dossier des extensions…",
+        "Empty": "Aucune extension trouvée.",
+        "DeveloperTag": "Chargement développeur",
+        "BuiltinSection": "Extensions intégrées",
+        "ServiceTitle": "Service des extensions tierces",
+        "Import": "Importer une extension",
+        "Disable": "Désactiver les extensions tierces",
+        "Introduction": "Les extensions tierces ajoutent de nouvelles fonctions à Inkeys, par exemple des boutons dans la barre principale ou une liaison avec d’autres logiciels de classe. Elles sont créées par d’autres développeurs ; une fois placée dans le dossier des extensions, une extension peut être consultée, activée et configurée ici.",
+        "RestartTitle": "Prend effet après redémarrage",
+        "Restart": "Les modifications des extensions tierces prennent effet après le redémarrage d’Inkeys.",
+        "RestartNow": "Redémarrer maintenant",
+        "State":
+        {
+          "Disabled": "Non activée",
+          "PendingRestart": "Activée, sera chargée au redémarrage",
+          "Loaded": "Chargée",
+          "LoadedUpdatable": "Chargée (mise à jour disponible)",
+          "Blocked": "Chargement impossible",
+          "AutoDisabled": "Désactivée automatiquement",
+          "RuntimeFailed": "Échec du chargement",
+          "Quarantined": "Arrêtée après une erreur d’exécution",
+          "NotInstalled": "Non installée"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json introuvable ou illisible",
+          "ManifestInvalid": "Contenu de plugin.json non valide",
+          "IdMismatch": "L’ID indiqué dans plugin.json ne correspond pas au nom du dossier",
+          "HostTooOld": "Nécessite une version plus récente d’Inkeys",
+          "ArchitectureUnsupported": "Architecture de cette version d’Inkeys non prise en charge",
+          "EntryMissing": "Fichier programme de l’extension introuvable",
+          "AbiIncompatible": "Version du SDK de l’extension incompatible avec cette version d’Inkeys",
+          "ManagedUnsupported": "Cette extension nécessite Windows 10 ou une version ultérieure",
+          "DependencyMissing": "Une extension requise n’est pas installée, pas activée ou ne peut pas être chargée",
+          "DependencyTooOld": "Version trop ancienne d’une extension requise",
+          "DependencyCycle": "Dépendance circulaire entre extensions",
+          "BuiltinConflict": "Même ID qu’une extension intégrée",
+          "UpdateIncomplete": "La mise à jour a échoué en cours de route et la version précédente n’a pas pu être restaurée",
+          "LoadFailed": "Le système n’a pas pu charger le fichier programme de l’extension",
+          "CreateFailed": "Échec de l’initialisation de l’extension",
+          "StartupFailed": "Échec du démarrage de l’extension",
+          "StartupTimedOut": "Délai de démarrage de l’extension dépassé",
+          "RuntimeMissing": "Cette extension nécessite le runtime .NET 10. Installez la version correspondant à l’architecture d’Inkeys, puis redémarrez Inkeys",
+          "RuntimeFailed": "Le runtime .NET 10 n’a pas pu démarrer",
+          "BootstrapFailed": "Le composant d’amorçage .NET fourni avec Inkeys n’a pas pu être extrait ni démarré",
+          "RuntimeTimedOut": "Le démarrage du runtime .NET 10 a expiré",
+          "CrashedInCallback": "L’extension était en cours d’exécution lors du dernier arrêt inattendu d’Inkeys",
+          "CrashAttributed": "L’extension a provoqué le dernier plantage",
+          "FaultIsolated": "L’extension a rencontré une erreur pendant son exécution"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Activer cette extension",
+          "EnableDescription": "Lorsqu’une extension désactivée automatiquement est réactivée, l’enregistrement de sa désactivation est effacé.",
+          "SettingsTab": "Paramètres de l’extension",
+          "PropertiesTab": "Propriétés de l’extension",
+          "UpdateSkippedTitle": "La dernière mise à jour n’a pas été appliquée",
+          "UpdateSkipped": "Une mise à jour du dossier de l’extension n’a pas été appliquée. La version précédente est toujours utilisée.",
+          "Status": "État",
+          "Id": "ID de l’extension",
+          "Version": "Version",
+          "Author": "Auteur",
+          "Website": "Site web",
+          "Sdk": "Version du SDK",
+          "MinHost": "Version minimale d’Inkeys",
+          "Capabilities": "Capacités demandées",
+          "Folder": "Emplacement",
+          "PackageTitle": "Installation de l’extension",
+          "PackageNotInstalled": "Inkeys contient une copie installable de cette extension. Installez-la pour pouvoir l’activer.",
+          "PackageInstalled": "La désinstallation supprime les fichiers programme de l’extension ; vous pouvez choisir de conserver ou non ses données utilisateur. La mise à niveau ou la rétrogradation remplace la version locale par celle incluse dans Inkeys et conserve les données utilisateur.",
+          "Install": "Installer",
+          "Uninstall": "Désinstaller",
+          "Upgrade": "Mettre à niveau",
+          "Downgrade": "Rétrograder",
+          "Working": "Traitement…",
+          "BundledTitle": "Extension tierce intégrée",
+          "BundledVersion": "Version incluse",
+          "LocalVersion": "Version locale",
+          "BundledNote": "C’est la version locale qui s’exécute. L’extension peut se mettre à jour elle-même vers une version plus récente que celle incluse ; Inkeys ne remplace donc jamais automatiquement la version locale.",
+          "PendingUpdateTitle": "La mise à jour prendra effet au prochain démarrage",
+          "PendingUpdate": "Le dossier de l’extension contient une mise à jour en attente. Elle prendra effet après le redémarrage d’Inkeys.",
+          "PendingUninstallTitle": "Sera désinstallée au prochain démarrage",
+          "PendingUninstall": "L’extension est en cours d’exécution et ses fichiers sont utilisés. Ils seront supprimés après le redémarrage d’Inkeys.",
+          "OperationFailed": "L’opération n’a pas abouti. Les détails ont été écrits dans le journal.",
+          "UninstallDialogTitle": "Désinstaller l’extension",
+          "UninstallDialogBody": "Conserver les données utilisateur de « {} » ?"
+        },
+        "Settings":
+        {
+          "Empty": "Cette extension n’a aucun paramètre.",
+          "BuiltinConflict": "Ce dossier a le même ID qu’une extension intégrée. Modifiez ses paramètres dans l’extension intégrée.",
+          "InvalidTitle": "Impossible d’afficher les paramètres de cette extension",
+          "Invalid": "Le fichier de déclaration des paramètres de l’extension contient des erreurs ; ses paramètres ne peuvent donc pas être affichés pour le moment. Les autres fonctions de l’extension ne sont pas affectées. Contactez l’auteur de l’extension.",
+          "NotInstalled": "Installez cette extension pour modifier ses paramètres."
+        }
+      },
       "PPTHelper":
       {
         "N": "Assistant PPT 3 Lite",
-        "E": "Fournir des commandes de présentation et de stylo pendant le diaporama. Chaque page possède son propre canevas pour y maintenir les annotations, sans affecter les fonctions existantes ni les périphériques externes.",
+        "E": "Assure la liaison et l’interaction avec les diaporamas PowerPoint et WPS en cours. Fonctionne même si l’environnement COM est endommagé, sans complément à installer dans PowerPoint ou WPS.",
         "VersionError": "Version inconnue (erreur de l’extension)",
         "Solve": "Solution",
         "Sync": "Synchroniser les réglages",
         "Reset": "Réinitialiser",
-        "Tip": "Pour utiliser l’extension, lancez Inkeys et PowerPoint/WPS avec le même niveau de privilèges afin de détecter le processus du diaporama. Si le problème persiste, consultez la solution.",
+        "TipTitle": "Autorisations",
+        "Tip": "Inkeys et PowerPoint/WPS doivent s’exécuter avec le même niveau de privilèges pour fonctionner ensemble. Si l’un s’exécute en administrateur et pas l’autre, le diaporama ne peut pas être détecté. En cas de problème, consultez la solution.",
+        "WarnTitle": "Avertissement d’autorisations",
         "Warn": "PowerPoint/WPS est configuré pour toujours s’exécuter en tant qu’administrateur. Inkeys doit donc également disposer des droits administrateur pour détecter le diaporama et activer la liaison PPT. Si vous ne souhaitez pas lancer votre logiciel de présentation en tant qu’administrateur, consultez la solution.",
         "Error": "L’extension n’a pas pu être chargée. .NET Framework 4.x peut être absent ou l’environnement COM indisponible.\nDétails : ",
+        "UseSection": "Utilisation de l’extension",
+        "EnableTitle": "Activer l’extension",
+        "EnableDescription": "Une fois désactivé, les diaporamas PowerPoint et WPS ne sont plus détectés.",
+        "PresentationSceneDescription": "Définissez l’affichage, la position et l’échelle des commandes de page et de la barre principale pendant un diaporama.",
+        "Details": "En savoir plus",
         "BasicLogic":
         {
           "N": "Fonctionnement de base",
@@ -1216,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Personnaliser la disposition de la barre principale",
+      "SuperTop": "SuperTop",
+      "Device": "Périphérique d’écriture",
+      "Performance": "Performances de dessin",
+      "Position": "Position de la barre principale",
+      "Collapse": "Repli automatique de la barre principale",
+      "Cache": "Cache du canevas",
+      "Animation": "Vitesse des animations",
+      "Section": "Paramètres associés",
+      "EditBar": "Modifier la barre principale",
+      "EditHelp": "Faites glisser les boutons de la barre principale pour les réorganiser. Pour retirer un bouton amovible, faites-le glisser dans la zone de suppression et relâchez-le."
+    },
     "Component":
     {
-      "N": "Composants",
+      "N": "Composants et préréglages",
       "SoftwareSection": "Applications",
       "SystemSection": "Système",
       "KeyboardSection": "Simulation du clavier",
@@ -1231,20 +1726,61 @@
       "LockScreenTitle": "Verrouiller l’écran",
       "EscapeTitle": "Appuyer sur Échap",
       "AltF4Title": "Appuyer sur Alt+F4",
-      "IslandCaller2Title": "IslandCaller IpcLite : choisir une personne",
-      "SecRandom1Title": "SecRandom 1 : tirage rapide",
-      "SecRandom2Title": "SecRandom 2 : tirage rapide",
-      "SecRandom2CompatTitle": "SecRandom 2 : tirage rapide (compatible)",
       "NamePickerTitle": "NamePicker : tirer un nom au sort",
       "ClassIslandSettingsTitle": "Paramètres de ClassIsland",
       "ClassIslandProfileTitle": "Éditeur de profils ClassIsland",
       "ClassIslandSwapTitle": "Changer rapidement de cours dans ClassIsland",
-      "IslandCallerRequirement": "Nécessite l’extension IslandCaller en cours d’exécution dans ClassIsland avec IpcLite activé.",
-      "SecRandomUrlRequirement": "Nécessite l’enregistrement du protocole URL de SecRandom.",
-      "SecRandomIpcRequirement": "Nécessite l’enregistrement du protocole IPC de SecRandom.",
       "NamePickerRequirement": "Nécessite l’enregistrement du protocole URL de NamePicker.",
       "ClassIslandProtocolNote": "Enregistrer le protocole de navigation URL dans les paramètres de ClassIsland.",
-      "ClassIslandSwapNote": "Ce composant est sans effet si aucun emploi du temps n’est chargé dans ClassIsland."
+      "ClassIslandSwapNote": "Ce composant est sans effet si aucun emploi du temps n’est chargé dans ClassIsland.",
+      "ShortcutTitle": "Taille et disposition de la barre principale",
+      "ShortcutDescription": "Basculer la barre principale entre grande et petite taille, et organiser l’ordre de ses boutons.",
+      "ResetTitle": "Restaurer la disposition par défaut",
+      "ResetDescription": "Les boutons de la barre principale reprennent leur ordre initial ; les composants et séparateurs ajoutés seront supprimés.",
+      "ResetButton": "Réinitialiser",
+      "ResetConfirm": "Confirmer la réinitialisation",
+      "AddSection": "Ajouter des composants",
+      "TabAll": "Tout",
+      "TabDesktop": "Contrôle du bureau",
+      "BuiltinSection": "Composants intégrés",
+      "PluginSection": "Extensions",
+      "UnknownHint": "Composant inconnu : {}",
+      "AddTooltip": "Ajouter à la barre principale",
+      "RemoveTooltip": "Tout retirer de la barre principale",
+      "DividerTitle": "Séparateur",
+      "DividerShort": "Grouper les boutons de la barre",
+      "DividerDescription": "Ajoute un séparateur à la barre principale pour grouper les boutons. Il peut être placé dans les zones A1, B1 et A2, et plusieurs peuvent se suivre.",
+      "ExplorerShort": "Ouvrir l’Explorateur de fichiers",
+      "ExplorerDescription": "Ouvre l’Explorateur de fichiers de Windows au clic.",
+      "TaskManagerShort": "Ouvrir le Gestionnaire des tâches",
+      "TaskManagerDescription": "Ouvre le Gestionnaire des tâches de Windows au clic, pour afficher ou arrêter les programmes en cours.",
+      "ControlPanelShort": "Ouvrir le Panneau de configuration",
+      "ControlPanelDescription": "Ouvre le Panneau de configuration de Windows au clic.",
+      "ShowDesktopShort": "Réduire toutes les fenêtres",
+      "ShowDesktopDescription": "Affiche le bureau au clic en réduisant toutes les fenêtres.",
+      "LockScreenShort": "Verrouiller l’ordinateur",
+      "LockScreenDescription": "Verrouille immédiatement l’ordinateur au clic et revient à l’écran de verrouillage.",
+      "EscapeShort": "Simuler la touche Échap",
+      "EscapeDescription": "Envoie la touche Échap à la fenêtre active au clic, pour quitter le plein écran ou fermer une boîte de dialogue.",
+      "AltF4Short": "Simuler Alt+F4",
+      "AltF4Description": "Envoie Alt+F4 à la fenêtre active au clic, pour la fermer.",
+      "NamePickerShort": "Tirer un nom au sort",
+      "NamePickerDescription": "Utilise NamePicker via le protocole URL pour tirer un nom au sort.",
+      "ClassIslandSettingsShort": "Ouvrir les paramètres",
+      "ClassIslandSettingsDescription": "Ouvre les paramètres de l’application ClassIsland via le protocole URL.",
+      "ClassIslandProfileShort": "Ouvrir l’éditeur de profils",
+      "ClassIslandProfileDescription": "Ouvre l’éditeur de profils de ClassIsland via le protocole URL.",
+      "ClassIslandSwapShort": "Ouvrir le changement de cours",
+      "ClassIslandSwapDescription": "Ouvre le changement rapide de cours de ClassIsland via le protocole URL.",
+      "DragInsert": "Déposer ici",
+      "DragStore": "Ranger dans Plus",
+      "DragDelete": "Relâcher pour supprimer",
+      "DragCancelAdd": "Relâcher pour annuler l’ajout",
+      "TrashLabel": "Glisser ici pour supprimer",
+      "DragNotAllowed": "Ce bouton ne peut être déplacé que dans sa zone",
+      "DragFixed": "Les séparateurs fixes ne peuvent pas être déplacés",
+      "DragNotHere": "Impossible de déposer ici",
+      "DragSwap": "Échanger ici"
     },
     "StatusIndicator":
     {
@@ -1339,6 +1875,18 @@
         "N": "Débogage du canevas",
         "E": "Affiche sous le canevas la fréquence d'images, la charge matérielle et les informations des points d'entrée, et ajoute un bouton de débogage visuel à la barre principale."
       },
+      "PerformancePreview":
+      {
+        "N": "Aperçu du tableau de bord des performances",
+        "E": "Prévisualise les états du tableau de bord en haut de la page Performances avec des données virtuelles. Seul l’affichage change ; l’enregistrement et les statistiques réels ne sont pas affectés. Revient à Par défaut après un redémarrage.",
+        "Off": "Par défaut",
+        "Empty": "Aucune donnée",
+        "Ample": "Ample",
+        "Moderate": "Modéré",
+        "Tight": "Juste",
+        "Overloaded": "Surchargé",
+        "Previous": "Avant modification"
+      },
       "DelayWaiting":
       {
         "N": "Prolonger les opérations en attente",
@@ -1352,8 +1900,28 @@
         "Add": "Ajouter un état aléatoire",
         "Remove": "Supprimer un état"
       },
-      "ConsoleSection": "Sortie console",
+      "CrashTest":
+      {
+        "Section": "Test de restauration après plantage",
+        "N": "Provoquer une panne",
+        "E": "Traité selon le mode actuel de gestion des plantages ; sert à tester le redémarrage automatique et la restauration de l'encre. « Simuler un blocage de l'interface » ne se déclenche pas si un débogueur est attaché.",
+        "WildPointer": "Plantage par pointeur invalide",
+        "Draw3Fatal": "Simuler une erreur fatale de dessin",
+        "UiHang": "Simuler un blocage de l'interface",
+        "ConfirmWildPointer": "Accède immédiatement à un pointeur invalide et fait planter l'application, qui est ensuite traitée selon le mode actuel. Continuer ?",
+        "ConfirmDraw3Fatal": "Fait lever une erreur fatale au thread de dessin puis l'arrête ; l'application est ensuite traitée selon le mode actuel. Continuer ?",
+        "ConfirmUiHang": "Bloque le thread de l'interface pendant 20 secondes ; après environ 15 secondes, le mode actuel s'applique. Continuer ?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Instantané des fenêtres",
+        "Record": "Enregistrer l’instantané",
+        "Pending": "Enregistrement dans 5 secondes"
+      },
+      "ConsoleSection": "Sortie du journal de débogage",
       "CanvasInformation": "Informations d’initialisation du canevas",
+      "PresentationFallback": "Mode de présentation de secours du canevas du bureau",
+      "InputFallback": "Mode de saisie de secours",
       "DisplayInformation": "Écrans et EDID"
     },
     "Update":

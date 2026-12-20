@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "日志通道、级别与逐帧日志限制"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 约定与 BOM/CRLF"}
+{"file": ".trellis/tasks/12-09-draw-loop-stall-diagnostics/research/log-evidence.md", "reason": "实机日志证据与候选"}

@@ -1,70 +1,13 @@
-module;
+﻿module;
 
 #include <windows.h>
 #include <exdisp.h>
 #include <shldisp.h>
 
-#include <atomic>
-#include <mutex>
-#include <thread>
-
 module Inkeys.Business.ComponentActions;
-import Inkeys.Helper.SecRandom;
-import Inkeys.Helper.IslandCaller;
 
 namespace
 {
-	// 每种外部 IPC 最多一个在途请求；退出取消和 join 不占用状态锁。
-	class AsyncComponentAction
-	{
-		std::mutex mutex_;
-		std::atomic_bool running_ = false;
-		bool stopping_ = false;
-		std::jthread thread_;
-	public:
-		void Start(void (*action)(std::stop_token)) noexcept
-		{
-			try
-			{
-				std::jthread retired;
-				{
-					std::scoped_lock lock(mutex_);
-					if (stopping_ || running_.load(std::memory_order_acquire)) return;
-					retired = std::move(thread_);
-					running_.store(true, std::memory_order_release);
-					try
-					{
-						thread_ = std::jthread([this, action](std::stop_token token)
-						{
-							try { action(token); }
-							catch (...) {} // 外部组件失败不能终止主程序。
-							running_.store(false, std::memory_order_release);
-						});
-					}
-					catch (...) { running_.store(false, std::memory_order_release); }
-				}
-				if (retired.joinable()) retired.join();
-			}
-			catch (...) {} // 包括线程创建失败，均不向主栏调用者传播。
-		}
-
-		void Shutdown()
-		{
-			std::jthread stopping;
-			{
-				std::scoped_lock lock(mutex_);
-				stopping_ = true;
-				stopping = std::move(thread_);
-			}
-			stopping.request_stop();
-			if (stopping.joinable()) stopping.join();
-			running_.store(false, std::memory_order_release);
-		}
-	};
-
-	AsyncComponentAction quickDraw;
-	AsyncComponentAction islandCaller;
-
 	void OpenComponentUri(const wchar_t* uri)
 	{
 		SHELLEXECUTEINFO info{ sizeof(info) };
@@ -121,18 +64,6 @@ namespace Inkeys::Business
 			keybd_event(VK_F4, 0, KEYEVENTF_KEYUP, 0);
 			keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
 			return;
-		case BuiltInComponentAction::IslandCallerIpcLite:
-			islandCaller.Start([](std::stop_token token) { Inkeys::IslandCaller::Call(token); });
-			return;
-		case BuiltInComponentAction::SecRandomDirect:
-			OpenComponentUri(L"secrandom://direct_extraction");
-			return;
-		case BuiltInComponentAction::SecRandomQuickDraw:
-			quickDraw.Start([](std::stop_token token) { (void)Inkeys::SecRandom::OpenQuickDraw(nullptr, 5000, token); });
-			return;
-		case BuiltInComponentAction::SecRandomQuickDrawCompat:
-			OpenComponentUri(L"secrandom://roll_call/quick_draw");
-			return;
 		case BuiltInComponentAction::NamePicker:
 			OpenComponentUri(L"namepicker://");
 			return;
@@ -146,11 +77,5 @@ namespace Inkeys::Business
 			OpenComponentUri(L"classisland://app/class-swap");
 			return;
 		}
-	}
-
-	void ShutdownComponentActions()
-	{
-		islandCaller.Shutdown();
-		quickDraw.Shutdown();
 	}
 }

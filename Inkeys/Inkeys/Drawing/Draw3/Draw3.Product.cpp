@@ -1,21 +1,33 @@
-#include "Draw3.DiagnosticOutput.h"
+﻿#include "Draw3.DiagnosticOutput.h"
 #include "Draw3.Product.h"
 #include "Draw3.TouchpadNavigation.h"
 #include "Draw3.HapticDiagnostics.h"
 
+#include <dxgi.h>
 #include <atomic>
 #include <cstdio>
 #include <exception>
 #include <mutex>
 
+import Inkeys.Other.Config;
+
 namespace
 {
 	Inkeys::Drawing::Draw3::Host productHost;
+	Inkeys::CanvasCacheDeviceInfo cacheDeviceInfo;
+	std::once_flag cacheDeviceOnce;
+	Inkeys::Drawing::Draw3::Bridge::CacheBudget ConfiguredCacheBudget()
+	{
+		const auto& cache = Inkeys::config.Storage.CanvasCache;
+		const auto value = Inkeys::ResolveCanvasCacheBudget(static_cast<Inkeys::CanvasCacheTier>(cache.Tier.load()),
+			{cache.CustomUndoMB.load(), cache.CustomCompositionMB.load()}, cacheDeviceInfo);
+		return {value.undoBytes, value.undoMaxEntries, value.compositionBytes};
+	}
 	std::mutex productMutex;
 	// SetWindowPos 会同步重入 Drawpad WndProc，调用闸门必须允许同一 owner 线程嵌套。
 	std::recursive_mutex productCallMutex;
 	std::atomic_bool productStopping = false;
-	std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> shapeUiSnapshot;
+	std::atomic<std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot>> shapeUiSnapshot;
 	std::mutex shapeUiRefreshMutex;
 	Inkeys::Drawing::Draw3::ShapeUiRefresh shapeUiRefresh = nullptr;
 	void* shapeUiRefreshContext = nullptr;
@@ -24,10 +36,10 @@ namespace
 namespace Inkeys::Drawing::Draw3
 {
 	std::shared_ptr<const ShapeUiSnapshot> ProductShapeUiSnapshot() noexcept
-	{ return std::atomic_load_explicit(&shapeUiSnapshot,std::memory_order_acquire); }
+	{ return shapeUiSnapshot.load(std::memory_order_acquire); }
 	void PublishShapeUiSnapshot(std::shared_ptr<const ShapeUiSnapshot> snapshot) noexcept
 	{
-		std::atomic_store_explicit(&shapeUiSnapshot,std::move(snapshot),std::memory_order_release);
+		shapeUiSnapshot.store(std::move(snapshot), std::memory_order_release);
 		std::scoped_lock lock(shapeUiRefreshMutex);
 		if (shapeUiRefresh) shapeUiRefresh(shapeUiRefreshContext);
 	}
@@ -43,6 +55,17 @@ namespace Inkeys::Drawing::Draw3
 			return Bridge::CommandResult::NotRunning;
 		return productHost.PublishShapeAction(action);
 	}
+	void RequestShapeEditorRefresh() noexcept
+	{
+		const auto snapshot = ProductShapeUiSnapshot();
+		if (snapshot && (snapshot->object || snapshot->construction.active)) productHost.WakeShapeEditor();
+	}
+
+	void NotifyLayerDebugDisplayChanged() noexcept
+	{
+		productHost.WakeShapeEditor();
+	}
+
 	void RequestShapeEditorFocusLoss() noexcept
 	{
 		// 只发布当前快照身份的 CloseEditor；绘制线程按普通 Close 语义先关闭编辑框再落定。
@@ -63,17 +86,99 @@ namespace Inkeys::Drawing::Draw3
 		return productHost.PublishWhiteboardTheme(theme, generation, page);
 	}
 
+	CursorPresentation QueryProductCursorPresentation(bool mouseDragging) noexcept
+	{
+		return productHost.QueryCursorPresentation(mouseDragging);
+	}
+
+	const Bridge::EnvironmentSceneChannel& ProductSceneFacts() noexcept
+	{
+		return productHost.SceneFacts();
+	}
+
 	Host& ProductHost() noexcept { return productHost; }
 
-	bool StartProduct(HWND drawpad, HWND drawpadPresentation,
+	bool BeginEnvironmentSwitch(EnvironmentSwitchRequest request)
+	{
+		std::scoped_lock lock(productCallMutex);
+		return !productStopping.load() && productHost.BeginEnvironmentSwitch(std::move(request));
+	}
+	bool ReplyEnvironmentSwitch(const EnvironmentSwitchStatus& expected, bool succeeded)
+	{
+		return productHost.ReplyEnvironmentSwitch(expected, succeeded);
+	}
+	bool UpdateEnvironmentPresentation(std::uint64_t id, std::shared_ptr<const Bridge::PresentationTarget> page)
+	{
+		return productHost.UpdateEnvironmentPresentation(id, std::move(page));
+	}
+	std::optional<EnvironmentTarget> TakeWhiteboardRecreationRequest() noexcept { return productHost.TakeWhiteboardRecreationRequest(); }
+	EnvironmentSwitchStatus QueryEnvironmentSwitch() { return productHost.QueryEnvironmentSwitch(); }
+
+	void ServiceInputOwnerRequests(std::chrono::milliseconds timeout, bool (*closing)())
+	{
+		// 停启内部会往窗口线程派消息，不跨 productCallMutex 等待。
+		productHost.ServiceInputOwnerRequests(timeout, closing);
+	}
+
+	bool RegisterEnvironmentTarget(const EnvironmentTarget& target) noexcept
+	{
+		std::scoped_lock callLock(productCallMutex);
+		return !productStopping.load(std::memory_order_acquire) && productHost.RegisterEnvironmentTarget(target);
+	}
+
+	bool UnregisterEnvironmentTarget(const EnvironmentTarget& target) noexcept
+	{
+		std::scoped_lock callLock(productCallMutex);
+		return !productStopping.load(std::memory_order_acquire) && productHost.UnregisterEnvironmentTarget(target);
+	}
+
+	bool StartProduct(const EnvironmentTarget& desktopTarget,
 		HostStyleCallbacks callbacks, HostStartOptions options,
 		HostRuntimeCallbacks runtimeCallbacks)
 	{
 		std::scoped_lock lock(productMutex);
 		if (productStopping.load(std::memory_order_acquire)) return false;
+		options.startupCacheBudget = [](IDXGIAdapter* adapter, bool warp, bool win7) {
+			std::call_once(cacheDeviceOnce, [&] {
+				cacheDeviceInfo.win7 = win7;
+				MEMORYSTATUSEX memory{sizeof(memory)};
+				if (GlobalMemoryStatusEx(&memory)) cacheDeviceInfo.physicalBytes = memory.ullTotalPhys;
+				DXGI_ADAPTER_DESC desc{};
+				if (adapter && SUCCEEDED(adapter->GetDesc(&desc)))
+					cacheDeviceInfo.adapterBytes = static_cast<std::uint64_t>(desc.DedicatedVideoMemory) + desc.SharedSystemMemory;
+				DEVMODEW mode{};
+				mode.dmSize = sizeof(mode);
+				if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmPelsWidth && mode.dmPelsHeight)
+					cacheDeviceInfo.primaryPixels = static_cast<std::uint64_t>(mode.dmPelsWidth) * mode.dmPelsHeight;
+			});
+			cacheDeviceInfo.warp = warp; // Host 重启时仍以本次实际使用的驱动为准。
+			return ConfiguredCacheBudget();
+		};
 		options.requirePresentationUiReady = true;
-		return productHost.Start(drawpad, drawpadPresentation, callbacks, options,
+		return productHost.Start(desktopTarget, callbacks, options,
 			runtimeCallbacks);
+	}
+
+	void ApplyProductCacheBudget() noexcept
+	{
+		// 设置线程在三项草稿全部写回后发布，与启动时的设备采集互斥。
+		std::scoped_lock lock(productMutex);
+		if (!productStopping.load() && productHost.Running())
+			productHost.PublishCacheBudget(ConfiguredCacheBudget());
+	}
+
+	std::pair<int, int> ResolveProductCacheBudgetMB(int tier) noexcept
+	{
+		// 设置线程每帧查询；Host 持锁时不等待，沿用上一次取到的设备信息，避免自动档在锁竞争的帧里回落到中档显示。
+		// 只由设置渲染线程调用，静态缓存无需额外同步。
+		static Inkeys::CanvasCacheDeviceInfo lastInfo;
+		if (std::unique_lock lock(productMutex, std::try_to_lock); lock.owns_lock()) lastInfo = cacheDeviceInfo;
+		const auto& info = lastInfo;
+		const auto& cache = Inkeys::config.Storage.CanvasCache;
+		const auto value = Inkeys::ResolveCanvasCacheBudget(static_cast<Inkeys::CanvasCacheTier>(tier),
+			{cache.CustomUndoMB.load(), cache.CustomCompositionMB.load()}, info);
+		constexpr std::uint64_t mib = 1024 * 1024;
+		return {static_cast<int>(value.undoBytes / mib), static_cast<int>(value.compositionBytes / mib)};
 	}
 
 	void StopProduct() noexcept
@@ -92,6 +197,12 @@ namespace Inkeys::Drawing::Draw3
 		productStopping.store(false, std::memory_order_release);
 	}
 
+	void CancelInkRecoveryPrompts() noexcept
+	{
+		// 进程级 Host 始终存在，取消期间不等待产品启停锁。
+		productHost.CancelInkRecoveryPrompts();
+	}
+
 	bool ProductRunning() noexcept
 	{
 		return !productStopping.load(std::memory_order_acquire) && productHost.Running();
@@ -104,6 +215,12 @@ namespace Inkeys::Drawing::Draw3
 		std::scoped_lock callLock(productCallMutex);
 		return !productStopping.load(std::memory_order_acquire) && (!stillDesired || stillDesired()) &&
 			productHost.RetryCanvasRecovery(expected, stillDesired);
+	}
+
+	void InjectProductDebugFatal() noexcept
+	{
+		if (productStopping.load(std::memory_order_acquire)) return;
+		productHost.InjectDebugFatalForTest();
 	}
 
 	Haptics::Context ProductHapticContext() noexcept
@@ -202,6 +319,11 @@ namespace Inkeys::Drawing::Draw3
 		merged.cursorSettings = state.cursorSettings;
 		merged.selectionMode = state.selectionMode;
 		merged.autoSaveEnabled = state.autoSaveEnabled;
+		merged.crashRecoverInk = state.crashRecoverInk;
+		merged.shapeCorrection = state.shapeCorrection;
+		merged.lineStraightening = state.lineStraightening;
+		merged.dwellCorrection = state.dwellCorrection;
+		merged.recognitionPriority = state.recognitionPriority;
 		productHost.PublishState(merged);
 	}
 
@@ -368,7 +490,7 @@ namespace Inkeys::Drawing::Draw3
 	}
 }
 
-LRESULT CALLBACK DrawpadMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+LRESULT CALLBACK Inkeys::Drawing::Draw3::EnvironmentTargetMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	namespace DiagnosticOutput = Inkeys::Drawing::Draw3::DiagnosticOutput;
 	try
@@ -382,11 +504,11 @@ LRESULT CALLBACK DrawpadMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 	catch (const std::exception& exception)
 	{
 		// WndProc 不能让 C++ 异常穿过 USER32，否则 CRT 会直接 abort。
-		DiagnosticOutput::Printf(DiagnosticOutput::Stream::Error, "[Draw3] drawpad message stopped: %s\n", exception.what());
+		DiagnosticOutput::Printf(DiagnosticOutput::ErrError, "[Draw3] drawpad message stopped: %s\n", exception.what());
 	}
 	catch (...)
 	{
-		DiagnosticOutput::Text(DiagnosticOutput::Stream::Error, "[Draw3] drawpad message stopped: unknown exception\n");
+		DiagnosticOutput::Text(DiagnosticOutput::ErrError, "[Draw3] drawpad message stopped: unknown exception\n");
 	}
 
 	// Host 启动前仍由默认 WndProc 接管，避免向尚未附着的控制器发送消息。
@@ -395,4 +517,9 @@ LRESULT CALLBACK DrawpadMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 		return 0x00000001u | 0x00000008u | 0x00000100u |
 			0x00000200u | 0x00010000u;
 	return DefWindowProcW(hWnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK DrawpadMsgCallback(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+	return Inkeys::Drawing::Draw3::EnvironmentTargetMsgCallback(hWnd, msg, wParam, lParam);
 }

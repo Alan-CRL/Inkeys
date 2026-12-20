@@ -9,6 +9,9 @@ cbuffer ShapeBuffer : register(b4)
     float shapeDashOffset;
     uint shapeDashKind;
     float4 shapeRect;
+    // Dashed center-line dash and gap in stroke-width units (preset 4, 6 or custom).
+    float2 shapeDash;
+    float2 shapeDashPadding;
 };
 
 // Four float4 slots, exactly matching shapes::GpuPrimitive (64 bytes).

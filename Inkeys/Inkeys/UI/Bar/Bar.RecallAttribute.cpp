@@ -1,4 +1,4 @@
-module;
+﻿module;
 #include "../../../IdtMain.h"
 #include <d2d1_1helper.h>
 #include "../../../IdtState.h"
@@ -12,6 +12,9 @@ module;
 module Inkeys.UI.Bar;
 import :Main;
 import :Theme;
+import Inkeys.UI.UI3.AnimationRange;
+
+using namespace Inkeys::UI::UI3;
 
 using namespace Inkeys::UI::Bar;
 extern const double BarDrawAttributeSurfaceOpacity;
@@ -19,31 +22,6 @@ extern const double BarDrawAttributeCompactWidth;
 
 namespace
 {
-	struct RecallSideSwitchDurations
-	{
-		double collapse = 0, expand = 0;
-	};
-	RecallSideSwitchDurations ResolveRecallSideSwitchDurations(
-		double duration, const BarUiTimelineClass* parent, double dt, double speed) noexcept
-	{
-		duration = std::isfinite(duration) && duration > 0 ? duration : 0;
-		if (parent)
-		{
-			const double observedProgress = parent->GetProgress();
-			const double remaining = parent->GetRemainingDuration();
-			const double full = observedProgress < 1 ? remaining / (1 - observedProgress) : duration;
-			double progress = observedProgress;
-			// RenderLoop在调用子面板前已推进父时间线一帧；回退该帧后再加入，避免子面板抢跑。
-			if (full > 0 && std::isfinite(dt) && dt > 0 && std::isfinite(speed) && speed > 0)
-				progress = (std::max)(0.0, progress - dt * speed / full);
-			if (full > 0 && progress <= 0.5)
-			{
-				// 与绘制属性的0.5关键帧一致：只补父批次尚未走完的前半程，后半程保持完整。
-				return { (std::max)(0.0, (0.5 - progress) * full), full / 2 };
-			}
-		}
-		return { duration / 2, duration / 2 };
-	}
 	D2D1_RECT_F PixelRect(RecallAttributeRect r, double zoom)
 	{ return D2D1::RectF(static_cast<float>(r.left * zoom), static_cast<float>(r.top * zoom), static_cast<float>(r.right * zoom), static_cast<float>(r.bottom * zoom)); }
 	RECT IntegerRect(RecallAttributeRect r, double zoom, int outset = 0)
@@ -52,10 +30,26 @@ namespace
 		return { static_cast<LONG>(floor(r.left * zoom)) - outset, static_cast<LONG>(floor(r.top * zoom)) - outset,
 			static_cast<LONG>(ceil(r.right * zoom)) + outset, static_cast<LONG>(ceil(r.bottom * zoom)) + outset };
 	}
-	void Place(BarUiShapeClass& shape, RecallAttributeRect r)
+	RECT RecallSurfaceBounds(RecallAttributeRect r, double zoom, double scale)
+	{
+		const int padding = static_cast<int>(ceil((ButtonFrameThicknessDip * scale + RenderingAttribute::pointLightDiffuseExtraWidth) * zoom)) + RenderingAttribute::dirtyAntialiasPadding;
+		return IntegerRect(r, zoom, padding);
+	}
+	RECT RecallCapacityBounds(const RecallAttributeLayout& layout, double zoom, UiScalarRange progress)
+	{
+		const auto& p = layout.panel;
+		const auto& a = layout.anchor;
+		const auto& w = layout.work;
+		const auto scale = ResolveRecallSurfacePose(p, a, progress.maximum, BarDrawAttributeCompactWidth).scale;
+		const auto raw = UiSurfaceEnvelope({p.left,p.top,p.right,p.bottom}, {a.left,a.top,a.right,a.bottom},
+			BarDrawAttributeCompactWidth, progress);
+		const auto fitted = UiFitSurfaceEnvelope(raw, {w.left,w.top,w.right,w.bottom}, p.Width()*scale, p.Height()*scale);
+		return RecallSurfaceBounds({fitted.left,fitted.top,fitted.right,fitted.bottom}, zoom, scale);
+	}
+	void Place(UiShapeClass& shape, RecallAttributeRect r)
 	{
 		shape.x.SetDirect(r.left); shape.y.SetDirect(r.top); shape.w.SetDirect(r.Width()); shape.h.SetDirect(r.Height());
-		shape.UpInh(BarUiInheritClass(r.left, r.top));
+		shape.UpInh(UiInheritClass(r.left, r.top));
 	}
 	wstring RedoButtonLabel()
 	{
@@ -70,25 +64,26 @@ namespace
 void BarRecallAttributePanel::Initialize()
 {
 	if (initialized_) return;
-	surface_.Initialization(0, 0, 0, 0, BarMainBarCornerRadiusDip, BarMainBarCornerRadiusDip, BarButtonFrameThicknessDip,
-		GetThemeColor(BarThemeColorEnum::Surface), GetThemeColor(BarThemeColorEnum::SurfaceFrame));
+	panel_.BindFrame(surface_);
+	surface_.Initialization(0, 0, 0, 0, BarMainBarCornerRadiusDip, BarMainBarCornerRadiusDip, ButtonFrameThicknessDip,
+		GetThemeColor(ThemeColorEnum::Surface), GetThemeColor(ThemeColorEnum::SurfaceFrame));
 	surface_.enable.Initialization(true); surface_.pct.SetDirect(BarDrawAttributeSurfaceOpacity);
 	surface_.framePct.emplace(GetThemeSurfaceFrameOpacity(BarMainBarFrameOpacity)); surface_.frameLightPct.emplace(BarMainBarFrameOpacity);
-	surface_.frameRendering = BarUiFrameRenderingEnum::PointLight; surface_.frameLightColor = BarUiFrameLightColorEnum::PenWhenDrawing;
+	surface_.frameRendering = UiFrameRenderingEnum::PointLight; surface_.frameLightColor = UiFrameLightColorEnum::PenWhenDrawing;
 	// 内置 Redo 与主栏 70x70 同一套 StandardTwoTwo 视觉：圆角/边框/图标/文字/光源全复用。
-	const auto metrics = ResolveBarButtonVisualMetrics(BarButtonVisualLayoutKind::StandardTwoTwo);
-	auto& b = redoButton_; b.hide = false; b.size = BarButtonSizeEnum::twoTwo; b.preset = BarButtonPresetEnum::Redo;
-	b.button.Initialization(0, 0, 0, 0, BarButtonCornerRadiusDip, BarButtonCornerRadiusDip, BarButtonFrameThicknessDip,
-		GetThemeColor(BarThemeColorEnum::PressedFill), GetThemeColor(BarThemeColorEnum::SurfaceFrame));
+	const auto metrics = ResolveButtonVisualMetrics(ButtonVisualLayoutKind::StandardTwoTwo);
+	auto& b = redoButton_; b.hide = false; b.size = ButtonSizeEnum::twoTwo; b.preset = BarButtonPresetEnum::Redo;
+	b.button.Initialization(0, 0, 0, 0, ButtonCornerRadiusDip, ButtonCornerRadiusDip, ButtonFrameThicknessDip,
+		GetThemeColor(ThemeColorEnum::PressedFill), GetThemeColor(ThemeColorEnum::SurfaceFrame));
 	b.button.enable.Initialization(true); b.button.pct.SetDirect(0);
 	b.button.framePct.emplace(0); b.button.frameLightPct.emplace(0);
-	b.button.frameRendering = BarUiFrameRenderingEnum::PointLight; b.button.frameLightColor = BarUiFrameLightColorEnum::Frame;
-	b.button.framePrimaryLightEnabled = false; b.button.frameCursorLightIntensityScale = BarButtonCursorLightIntensity;
+	b.button.frameRendering = UiFrameRenderingEnum::PointLight; b.button.frameLightColor = UiFrameLightColorEnum::Frame;
+	b.button.framePrimaryLightEnabled = false; b.button.frameCursorLightIntensityScale = ButtonCursorLightIntensity;
 	const auto label = RedoButtonLabel();
 	b.name.Initialization(0, 0, metrics.primarySlotWidthDip, metrics.primarySlotHeightDip, label, metrics.primaryFontSizeDip,
-		GetThemeColor(BarThemeColorEnum::TextPrimary));
+		GetThemeColor(ThemeColorEnum::TextPrimary));
 	b.name.enable.Initialization(!label.empty()); b.name.pct.SetDirect(1);
-	b.icon.Initialization(0, 0, GetThemeColor(BarThemeColorEnum::TextPrimary), std::nullopt);
+	b.icon.Initialization(0, 0, GetThemeColor(ThemeColorEnum::TextPrimary), std::nullopt);
 	b.icon.enable.Initialization(true); b.icon.pct.SetDirect(1);
 	b.icon.InitializationFromResource(L"UI", L"barRedo");
 	b.icon.SetWH(metrics.iconSizeDip, metrics.iconSizeDip);
@@ -96,20 +91,20 @@ void BarRecallAttributePanel::Initialize()
 	initialized_ = true;
 }
 
-void BarRecallAttributePanel::ConfigureSurface(BarUiShapeClass& surface, RecallAttributeRect rect, double scale)
+void BarRecallAttributePanel::ConfigureSurface(UiShapeClass& surface, RecallAttributeRect rect, double scale)
 {
 	Place(surface, rect); surface.rw->SetDirect(BarMainBarCornerRadiusDip * scale); surface.rh->SetDirect(BarMainBarCornerRadiusDip * scale);
-	surface.ft->SetDirect(BarButtonFrameThicknessDip * scale);
-	surface.fill->SetDirect(GetThemeColor(BarThemeColorEnum::Surface)); surface.frame->SetDirect(GetThemeColor(BarThemeColorEnum::SurfaceFrame));
+	surface.ft->SetDirect(ButtonFrameThicknessDip * scale);
+	surface.fill->SetDirect(GetThemeColor(ThemeColorEnum::Surface)); surface.frame->SetDirect(GetThemeColor(ThemeColorEnum::SurfaceFrame));
 	surface.framePct->SetDirect(GetThemeSurfaceFrameOpacity(BarMainBarFrameOpacity));
 }
 
 bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeView& chrome,
 	bool anchorVisible, double dt, double speed, double zoom, UINT dpi,
-	RECT workArea, POINT origin, double rigidX, double rigidY, const BarUiTimelineClass* parentTimeline,
-	bool dragPlacementLocked)
+	RECT workArea, POINT origin, double rigidX, double rigidY, const UiTimelineClass* parentTimeline,
+	bool dragPlacementLocked, bool settleAnimations)
 {
-	Initialize(); changed_ = false; active_ = false;
+	Initialize(); changed_ = false; active_ = false; capacityBounds_ = {}; motionBounds_ = {};
 	// 同一份布局快照决定锚点、可见性与弹窗身份；Redo 展开时不能再检查已隐藏的 Undo。
 	auto anchor = owner.barButtonSet.preset[static_cast<int>(
 		chrome.redoExpanded ? BarButtonPresetEnum::Redo : BarButtonPresetEnum::Recall)];
@@ -119,6 +114,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 		Close(owner);
 		changed_ = frame_.panelVisible;
 		frame_.panelVisible = false;
+		UpdatePanelFrame(false);
 		return changed_;
 	}
 	const bool shouldClose = owner.barState.fold ||
@@ -126,12 +122,13 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 		owner.barState.eraserAttribute || !anchorVisible;
 	if (shouldClose) Close(owner);
 	const bool open = chrome.popupOpen && !shouldClose;
-	const BarUiAnimationAdvanceContextClass context{ dt, speed, static_cast<bool>(BarUiAnimationEnabled), false };
-	auto advance = [&](auto& value) { const auto result = BarUiAdvanceAnimation(value, context); changed_ |= result.changed; active_ |= result.active; };
+	panel_.SetExternalState(open, panelMotion_.Geometry(), panelMotion_.Opacity());
+	const auto context = UiAnimationAdvanceContextClass::ForFrame(dt, speed, settleAnimations);
+	auto advance = [&](auto& value) { const auto result = UiAdvanceAnimation(value, context); changed_ |= result.changed; active_ |= result.active; };
 	auto root = owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
-	root->UpInh(BarUiInheritClass(root->x.val - root->w.val / 2, root->y.val - root->h.val / 2));
-	auto main = owner.shapeMap[BarUISetShapeEnum::MainBar]; main->Inherit(BarUiInheritEnum::Center, *root);
-	anchor->button.Inherit(BarUiInheritEnum::CenterFromTopLeft, *main);
+	root->UpInh(UiInheritClass(root->x.val - root->w.val / 2, root->y.val - root->h.val / 2));
+	auto main = owner.shapeMap[BarUISetShapeEnum::MainBar]; main->Inherit(UiInheritEnum::Center, *root);
+	anchor->button.Inherit(UiInheritEnum::CenterFromTopLeft, *main);
 	RecallAttributeLayoutInput currentInput;
 	currentInput.main = { main->inhX, main->inhY, main->inhX + main->w.val, main->inhY + main->h.val };
 	currentInput.anchor = { anchor->button.inhX, anchor->button.inhY, anchor->button.inhX + anchor->button.w.val, anchor->button.inhY + anchor->button.h.val };
@@ -159,30 +156,17 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	bool switching = targetBelow != previousBelow_;
 	if (releasedDragPlacement) releaseSwitchLayoutLocked_ = switching;
 	else if (!switching) releaseSwitchLayoutLocked_ = false;
-	const bool beginSideSwitch = switching && !sideSwitchActive_;
-	double panelDuration = static_cast<double>(BarUiDefaultOperationDur);
-	if (beginSideSwitch)
-	{
-		const auto durations = ResolveRecallSideSwitchDurations(BarUiDefaultOperationDur, parentTimeline, dt, speed);
-		panelDuration = durations.collapse; sideSwitchExpandDuration_ = durations.expand;
-		sideSwitchActive_ = true;
-	}
-	else if (!switching) sideSwitchActive_ = false;
-	const BarUiTimelineClass* panelParent = switching ? nullptr : parentTimeline;
+	const double panelDuration = sideSwitch_.Update(switching, static_cast<double>(UiDefaultOperationDur), parentTimeline, dt, speed);
+	const UiTimelineClass* panelParent = switching ? nullptr : parentTimeline;
 	changed_ |= panelMotion_.Retarget(open && !switching, panelDuration, panelParent);
-	double sideSwitchCarryDt = 0;
-	if (switching && context.animationEnabled && std::isfinite(dt) && dt > 0 && std::isfinite(speed) && speed > 0)
-	{
-		const double collapseSeconds = panelMotion_.Active() ? panelMotion_.Timeline().GetRemainingDuration() / speed : 0;
-		sideSwitchCarryDt = (std::max)(0.0, dt - collapseSeconds);
-	}
+	const double sideSwitchCarryDt = UiSideSwitchPlan::CarryDt(switching, context, panelMotion_);
 	changed_ |= panelMotion_.Advance(context);
 	// 与绘制属性一致，在一个默认时长的前后半段完成收拢与展开。
 	if (switching && !panelMotion_.Visible())
 	{
 		previousBelow_ = targetBelow;
-		releaseSwitchLayoutLocked_ = false; sideSwitchActive_ = false;
-		changed_ |= panelMotion_.Retarget(open, sideSwitchExpandDuration_);
+		releaseSwitchLayoutLocked_ = false; sideSwitch_.active = false;
+		changed_ |= panelMotion_.Retarget(open, sideSwitch_.expandDuration);
 		if (!context.animationEnabled) { changed_ |= panelMotion_.Advance(context); }
 		else if (sideSwitchCarryDt > 0)
 		{
@@ -205,8 +189,40 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 		stableLayoutInput_ = input; hasStableLayoutInput_ = true;
 	}
 	layout_ = ResolveRecallAttributeLayout(input);
+	if (panelMotion_.Active())
+	{
+		const auto motion = panelMotion_.MotionRange();
+		const auto reservation = panelMotion_.ReservationRange();
+		motionBounds_ = RecallCapacityBounds(layout_, zoom, motion);
+		capacityBounds_ = RecallCapacityBounds(layout_, zoom, reservation);
+		if (owner.policy.TrimForWhiteboard())
+		{
+			// 让位时 2×2 拆成上下两枚 2×1。主栏贴底，面板展开位置不变，但收拢锚点仍在移动。
+			// 按钮和浮窗可以错峰或反向，分别组合两段极值；锚点中心由主栏左上角继承，与按钮高度无关。
+			const auto y = UiPredictRange(anchor->button.y);
+			if (y.minimum != y.maximum)
+			{
+				auto swept = layout_;
+				for (const double center : {y.minimum, y.maximum})
+				{
+					swept.anchor.top = swept.anchor.bottom = main->inhY + center;
+					RenderingAttribute::UnionRectInPlace(motionBounds_, RecallCapacityBounds(swept, zoom, motion));
+					RenderingAttribute::UnionRectInPlace(capacityBounds_, RecallCapacityBounds(swept, zoom, reservation));
+				}
+			}
+		}
+		if (switching && open)
+		{
+			// 旧侧仍按拖动工作区收起，透明中点后的展开使用当前工作区。
+			currentInput.below = targetBelow;
+			const auto target = ResolveRecallAttributeLayout(currentInput);
+			RenderingAttribute::UnionRectInPlace(motionBounds_, RecallCapacityBounds(target, zoom, UiPanelOpenProgressRange()));
+			RenderingAttribute::UnionRectInPlace(capacityBounds_, RecallCapacityBounds(
+				target, zoom, {UiPanelBounceProgressRange().minimum, UiPanelReversalPeak()}));
+		}
+	}
 	RecallAttributePresentation next; next.zoom = zoom;
-	const auto panelFrame=ResolveBarAttributePanelFrame(panelMotion_,
+	const auto panelFrame=UiResolvePanelFrame(panelMotion_,
 		{layout_.panel.left,layout_.panel.top,layout_.panel.right,layout_.panel.bottom},
 		{input.anchor.left,input.anchor.top,input.anchor.right,input.anchor.bottom},BarDrawAttributeCompactWidth);
 	next.panelPose=FitRecallSurfacePose({panelFrame.pose.scale,panelFrame.pose.x,panelFrame.pose.y},layout_.panel,input.work);
@@ -217,7 +233,7 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 		frame_.panelPose.scale != next.panelPose.scale;
 	frame_ = next; zoom_ = zoom;
 	const auto& g = frame_.geometry;
-	changed_ |= surface_.fill->val != GetThemeColor(BarThemeColorEnum::Surface);
+	changed_ |= surface_.fill->val != GetThemeColor(ThemeColorEnum::Surface);
 	ConfigureSurface(surface_, g.panel, frame_.panelPose.scale);
 	// 浮窗按钮随按住相位在 Undo / Redo 之间切换，不可用时变灰。
 	auto& b = redoButton_;
@@ -238,32 +254,36 @@ bool BarRecallAttributePanel::Advance(BarUISetClass& owner, const RecallChromeVi
 	const bool presented = frame_.panelVisible;
 	const double scale = frame_.panelPose.scale;
 	const int requestedHover=hovered_.load();
-	if(appliedHover_!=requestedHover){
-		if(appliedHover_>=0)StopBarButtonHoverVisual(redoButton_,false);
-		if(requestedHover>=0)StartBarButtonHoverVisual(redoButton_);
-		appliedHover_=requestedHover;changed_=true;
-	}
-	b.state->state = BarWidgetState::None;
-	SetBarButtonPressedVisual(b, commandEnabled && pressed_ == 0);
+	// 单按钮面板：目标只有 0 号，进入/离开都作用于同一按钮。
+	struct HoverOps
+	{
+		BarButtonClass& button;
+		void Enter(int) const {StartButtonHoverVisual(button);}
+		void Leave(int) const {StopButtonHoverVisual(button,false);}
+	};
+	if(hoverVisual_.Reconcile(requestedHover,HoverOps{redoButton_}))changed_=true;
+	b.state->state = WidgetState::None;
+	SetButtonPressedVisual(b, commandEnabled && pressed_ == 0);
 	// 与主栏清空/定格共用禁用透明度，仍由现有命令策略处理灰色重复点击。
-	RetargetBarButtonInteractionVisual(b,presented,commandEnabled,false,BarButtonHoverTransitionDuration,
-		std::nullopt,true,std::nullopt,GetThemeColor(BarThemeColorEnum::SurfaceFrame));
+	Inkeys::UI::UI3::RetargetButtonInteractionVisual(owner.barStyle.darkStyle, b,presented,commandEnabled,false,ButtonHoverTransitionDuration,
+		std::nullopt,true,std::nullopt,GetThemeColor(ThemeColorEnum::SurfaceFrame));
 	Place(b.button, g.items[0]);
-	b.button.rw->SetDirect(BarButtonCornerRadiusDip * scale); b.button.rh->SetDirect(BarButtonCornerRadiusDip * scale); b.button.ft->SetDirect(BarButtonFrameThicknessDip * scale);
-	const auto metrics = ResolveBarButtonVisualMetrics(BarButtonVisualLayoutKind::StandardTwoTwo);
+	b.button.rw->SetDirect(ButtonCornerRadiusDip * scale); b.button.rh->SetDirect(ButtonCornerRadiusDip * scale); b.button.ft->SetDirect(ButtonFrameThicknessDip * scale);
+	const auto metrics = ResolveButtonVisualMetrics(ButtonVisualLayoutKind::StandardTwoTwo);
 	b.icon.x.SetDirect(0); b.icon.y.SetDirect(metrics.iconOffsetYDip * scale); b.icon.contentScale = scale;
 	b.name.x.SetDirect(0); b.name.y.SetDirect(metrics.primaryOffsetYDip * scale);
 	b.name.w.SetDirect(metrics.primarySlotWidthDip * scale); b.name.h.SetDirect(metrics.primarySlotHeightDip * scale); b.name.size.SetDirect(metrics.primaryFontSizeDip * scale);
-	b.name.fontTargetSize=metrics.primaryFontSizeDip*panelFrame.targetPose.scale;
-	BarButtonAnimationContext buttonFrame;
-	buttonFrame.dtSeconds=dt;buttonFrame.speedRate=speed;buttonFrame.animationEnabled=BarUiAnimationEnabled;
+	b.name.fontTargetSize=metrics.primaryFontSizeDip*panelFrame.expandedPose.scale;
+	ButtonAnimationContext buttonFrame;
+	buttonFrame.dtSeconds=dt;buttonFrame.speedRate=speed;buttonFrame.animationEnabled=context.animationEnabled;
 	buttonFrame.visible=presented;buttonFrame.hoverAllowed=commandEnabled;
-	const auto advanced=AdvanceBarButtonVisual(b,buttonFrame);
+	const auto advanced=AdvanceButtonVisual(b,buttonFrame);
 	changed_|=advanced.changed;active_|=advanced.active;
+	UpdatePanelFrame(open);
 	return changed_ || active_;
 }
 
-void BarRecallAttributePanel::Draw(BarUIRendering& renderer, ID2D1DeviceContext* context)
+void BarRecallAttributePanel::Draw(UIRendering& renderer, ID2D1DeviceContext* context)
 {
 	if (!initialized_ || !frame_.panelVisible) return;
 	if (deviceGeneration_ != renderer.GetDeviceGeneration())
@@ -271,22 +291,48 @@ void BarRecallAttributePanel::Draw(BarUIRendering& renderer, ID2D1DeviceContext*
 		redoButton_.icon.ResetCache(); deviceGeneration_ = renderer.GetDeviceGeneration();
 	}
 	const auto& g = frame_.geometry;
-	renderer.PushPanelOpacity(context,PixelRect(frame_.geometry.panel,zoom_),frame_.panelOpacity); renderer.SetFrameDiffuseMaskGeometryScale(1 / frame_.panelPose.scale);
-	DrawBarBackgroundVisual(renderer, context, surface_, BarUiInheritClass(surface_.inhX, surface_.inhY));
-	context->PushAxisAlignedClip(PixelRect(g.panel, zoom_), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-	DrawBarButtonVisual(renderer, context, redoButton_, BarUiInheritClass(redoButton_.button.inhX, redoButton_.button.inhY));
+	renderer.PushPanelOpacity(context,PixelRect(frame_.geometry.panel,zoom_),panel_.Opacity()); renderer.SetFrameDiffuseMaskGeometryScale(1 / frame_.panelPose.scale);
+	panel_.DrawFrame(renderer, context, {surface_.inhX, surface_.inhY}, nullptr, false, PixelRect(g.panel, zoom_));
+	DrawButtonVisual(renderer, context, redoButton_, UiInheritClass(redoButton_.button.inhX, redoButton_.button.inhY));
 	context->PopAxisAlignedClip(); context->PopLayer(); renderer.SetFrameDiffuseMaskGeometryScale(1);
 }
 
-RECT BarRecallAttributePanel::Bounds() const
+void BarRecallAttributePanel::PrepareVisuals()
 {
-	RECT result{}; if (!frame_.panelVisible) return result;
-	const int padding = static_cast<int>(ceil((BarButtonFrameThicknessDip * frame_.panelPose.scale + BarRenderingAttribute::pointLightDiffuseExtraWidth) * zoom_)) + BarRenderingAttribute::dirtyAntialiasPadding;
-	return IntegerRect(frame_.geometry.panel, zoom_, padding);
+	if (!initialized_ || !frame_.panelVisible) return;
+	(void)PrepareButtonVisualInheritance(redoButton_, UiInheritClass(redoButton_.button.inhX, redoButton_.button.inhY));
 }
+
+bool BarRecallAttributePanel::RegisterVisuals(VisualDirtyRegistry& registry, const BarPanelVisualContext& context)
+{
+	if (!initialized_) return false;
+	const VisualSamplerContext sampler{context.zoom, context.map, {}};
+	const auto panel = registry.AddGroup([this, context](VisualGroupSample& out)
+		{
+			out.visible = initialized_ && frame_.panelVisible; if (!out.visible) return;
+			if (context.mappingState) context.mappingState(out.state);
+			const auto& r = frame_.geometry.panel;
+			out.state.Real(panel_.Opacity()); out.state.Real(r.left); out.state.Real(r.top); out.state.Real(r.right); out.state.Real(r.bottom);
+			out.state.Real(frame_.panelPose.scale);
+		});
+	(void)registry.Add(panel, MakeVisualSampler(surface_, sampler));
+	(void)registry.Add(panel, MakeButtonVisualSampler(redoButton_, sampler));
+	return true;
+}
+
+void BarRecallAttributePanel::UpdatePanelFrame(bool open)
+{
+	panel_.SetExternalState(open, panelMotion_.Geometry(), frame_.panelOpacity);
+	const auto& r = frame_.geometry.panel; const double radius = BarMainBarCornerRadiusDip * frame_.panelPose.scale;
+	panel_.SetCandidate(RecallSurfaceBounds(r, zoom_, frame_.panelPose.scale), {{r.left, r.top, r.right, r.bottom}, radius, radius,
+		PanelHitGeometry::RoundedWithPixelTolerance, frame_.zoom}, frame_.panelVisible);
+}
+RECT BarRecallAttributePanel::MotionBounds() const noexcept { return motionBounds_; }
+RECT BarRecallAttributePanel::CapacityBounds() const { return capacityBounds_; }
+RECT BarRecallAttributePanel::Bounds() const { return panel_.CandidateBounds(); }
 void BarRecallAttributePanel::CommitPresented()
 {
-	std::scoped_lock lock(presentationMutex_); presented_ = frame_;
+	std::scoped_lock lock(presentationMutex_); presented_ = frame_; panel_.CommitPresented();
 }
 RecallAttributePresentation BarRecallAttributePanel::PresentationSnapshot() const
 {
@@ -294,8 +340,8 @@ RecallAttributePresentation BarRecallAttributePanel::PresentationSnapshot() cons
 }
 std::array<RECT, 3> BarRecallAttributePanel::PresentedRegions() const
 {
-	std::scoped_lock lock(presentationMutex_); const auto& f = presented_;
-	return { f.panelVisible ? IntegerRect(f.geometry.panel, f.zoom) : RECT{}, RECT{}, RECT{} };
+	std::scoped_lock lock(presentationMutex_);
+	return { panel_.PresentedInteractionBounds(), RECT{}, RECT{} };
 }
 void BarRecallAttributePanel::Close(BarUISetClass& owner)
 {
@@ -321,13 +367,12 @@ bool BarRecallAttributePanel::ResetPointerFeedback()
 bool BarRecallAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& message, bool cancelled, bool contactPointer, bool* accepted)
 {
 	if (accepted) *accepted = false;
-	const auto f = PresentationSnapshot();
+	RecallAttributePresentation f; PanelFrame panelFrame;
+	{ std::scoped_lock lock(presentationMutex_); f = presented_; panelFrame = panel_.Presented(); }
 	if(cancelled){const bool owned=ResetPointerFeedback();if(owned)owner.UpdateRendering(false);return owned;}
 	if (!f.panelVisible && pressed_ < 0) return false;
 	const auto& geometry = f.geometry; const double x = message.x / f.zoom, y = message.y / f.zoom;
-	const bool inside = f.panelVisible && geometry.panel.Width() > 0 && geometry.panel.Height() > 0 &&
-		BarUiRoundedRectContainsPoint(message.x, message.y, f.zoom, geometry.panel.left, geometry.panel.top,
-			geometry.panel.Width(), geometry.panel.Height(), BarMainBarCornerRadiusDip * f.panelPose.scale, BarMainBarCornerRadiusDip * f.panelPose.scale);
+	const bool inside = owner.PanelOwnsPoint(BarPanelId::RecallAttribute, panelFrame, message.x, message.y);
 	int hit = -1;
 	if (inside && IntersectRecallRect(geometry.items[0], geometry.panel).Contains(x, y)) hit = 0;
 	if (message.message == WM_MOUSEMOVE)
@@ -352,7 +397,8 @@ bool BarRecallAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& mes
 		const int pressed = pressed_;
 		pressed_ = -1;
 		const int action = ResolveRecallAttributeRelease(pressed, hit, inside, cancelled);
-		if (action >= 0 && owner.barState.recallAttribute) { const bool performed = Execute(owner, action); if (accepted) *accepted = performed; }
+		// 认定点击即激活反馈；灰色历史按钮仍可交互（延期保护），命令是否发布不影响反馈。
+		if (action >= 0 && owner.barState.recallAttribute) { Inkeys::UI::UI3::NotifyActivation(); const bool performed = Execute(owner, action); if (accepted) *accepted = performed; }
 		if (contactPointer) ResetPointerFeedback();
 		if (pressed >= 0 || contactPointer) owner.UpdateRendering(false); return inside || pressed >= 0;
 	}

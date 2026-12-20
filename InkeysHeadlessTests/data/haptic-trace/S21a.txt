@@ -1,0 +1,9 @@
+; S21a haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 1
+#1 click revoked before take
+s1 click drop 1 last=p201 reason=cancelled
+  sections=1 b6=1 leave0=1 click0=0
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

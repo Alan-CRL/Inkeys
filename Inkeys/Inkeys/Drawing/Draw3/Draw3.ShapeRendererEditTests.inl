@@ -199,7 +199,7 @@
 			const auto composite = [&](std::vector<unsigned char>& result)
 			{
 				context->OMSetRenderTargets(0,nullptr,nullptr);
-				context->CopyResource(compositeTexture.Get(),gpu.layerL2Texture.Get());
+				gpu.CopyResource(compositeTexture.Get(),gpu.layerL2Texture.Get(),{0,0,128,128});
 				return gpu.ApplyOperatorLayers(compositeRTV.Get(),gpu.layerL1,gpu.layerL0,{0,0,128,128}) && read(result,compositeTexture.Get());
 			};
 			const auto topStroke = focusCanvas->Strokes()[focusHistory.Find(topItem)->strokeIndex];

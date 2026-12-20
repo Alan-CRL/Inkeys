@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "Setting.Controls.h"
 #include "Setting.HomeBrand.h"
@@ -12,6 +12,8 @@ struct ImGuiWindow;
 
 namespace Inkeys::UI::Setting::Design
 {
+	inline constexpr std::array FixedShortcutLabels{ "Ctrl + Alt + X", "Ctrl + Z", "Ctrl + Y", "Ctrl + Shift + Z", "Ctrl + Delete", "Ctrl + Q" };
+
 	enum class NavigationActionKind { None, Navigate, Community, Restart, Exit };
 	struct NavigationAction
 	{
@@ -101,12 +103,10 @@ namespace Inkeys::UI::Setting::Design
 		[[nodiscard]] bool EntryActive() const noexcept { return entry==Entry::Playing; }
 	};
 
-	// 遮盖层完全淡去后才恢复可选标题栏操作，准备帧也不能提前泄露入口。
-	[[nodiscard]] inline bool HomeEntryChromeVisible(const HomeMotionState& state) noexcept
+	// 开屏准备、播放和最后的归位阶段都要拦截标题栏业务控件的输入。
+	[[nodiscard]] inline bool HomeEntryBlocksTitle(const HomeMotionState& state) noexcept
 	{
-		return state.entry != HomeMotionState::Entry::Pending
-			&& (!state.EntryActive() || state.entryElapsed >= (state.fadeOnly
-				? HomeEntryTiming::WritingEnd + HomeEntryTiming::Dock : HomeEntryTiming::SettleStart));
+		return state.entry == HomeMotionState::Entry::Pending || state.EntryActive();
 	}
 
 	inline void FinishHomeEntry(HomeMotionState& state) noexcept
@@ -159,7 +159,8 @@ namespace Inkeys::UI::Setting::Design
 	void FilterHomeEntryDrawData(const HomeMotionState& state, ImDrawData* data,
 		ImDrawList* root, ImDrawList* titleBar, ImDrawList* foreground);
 
-	bool CancelHomeEntryOnInput(HomeMotionState& state);
+	bool CancelHomeEntryOnInput(HomeMotionState& state, const TitleBarGeometry* title = nullptr,
+		const ShellGeometry* shell = nullptr);
 	// Hide 的重置由唯一渲染线程在排布前消费；同帧 Hide→Show 也不会漏掉。
 	bool ConsumeSettingHomeReset(std::uint64_t resetSerial, std::uint64_t& consumed,
 		NavigationDestination& destination, NavigationState& navigation, HomeMotionState& motion);
@@ -187,7 +188,25 @@ namespace Inkeys::UI::Setting::Design
 		}
 	};
 
-	enum class DrawingSubpage : int { Overview, SpeedEraser, PalmEraser, Cursor };
+	enum class DrawingSubpage : int { Overview, SpeedEraser, PalmEraser, Cursor, EraserShape, SmartDrawing };
+
+	struct SmartDrawingDraft
+	{
+		bool line, shape, dwell;
+		int priority;
+	};
+	struct SmartDrawingEvents
+	{
+		bool back, line, shape, dwell, priority;
+	};
+	// 轮播进度只属于设置窗口，不随绘图偏好写入配置。
+	struct SmartDrawingDemo
+	{
+		int scene = 0;
+		float elapsed = 0;
+	};
+	SmartDrawingEvents RenderSmartDrawing(SmartDrawingDraft& draft, SmartDrawingDemo& demo, float delta);
+
 	DrawingSubpage RenderDrawingEraserEntries(DrawingSubpage current);
 
 	inline void NavigateDrawingSubpage(NavigationState& navigation, DrawingSubpage& current,
@@ -233,6 +252,35 @@ namespace Inkeys::UI::Setting::Design
 	SpeedEraserEvents RenderSpeedEraser(SpeedEraserDraft& draft, const EraserDemoPresenter& presenter = {});
 
 	using EraserCursorPreviewPresenter = std::function<void(const LayoutRect&, Drawing::Draw3::EraserCursorAppearance)>;
+	enum class PalmEraserTestInputKind : std::uint8_t
+	{
+		Unknown, MouseLeft, MouseRight, Touch, PenTip, PenTail
+	};
+	enum class PalmEraserTestResult : std::uint8_t
+	{
+		Unmeasured, NotActivated, Activated
+	};
+	struct PalmEraserTestContact
+	{
+		PalmEraserTestInputKind input = PalmEraserTestInputKind::Unknown;
+		// 接触位置沿用设置窗口客户区物理像素，不随预览滚动。
+		float centerX = 0, centerY = 0, width = 0, height = 0;
+		float areaPixels = 0, areaCm2 = 0, widthCm = 0, heightCm = 0;
+		bool hasArea = false, hasPhysicalArea = false;
+	};
+	struct PalmEraserTestFeedback
+	{
+		std::vector<PalmEraserTestContact> contacts;
+		bool measured = false;
+		float finalAreaPixels = 0;
+		bool finalVisible = false, finalTouch = false;
+		PalmEraserTestResult Result(double threshold) const noexcept
+		{
+			if (!measured) return PalmEraserTestResult::Unmeasured;
+			return finalTouch && finalVisible && threshold > 0 && finalAreaPixels >= threshold
+				? PalmEraserTestResult::Activated : PalmEraserTestResult::NotActivated;
+		}
+	};
 	struct PalmEraserDraft
 	{
 		bool enabled = false;
@@ -248,11 +296,16 @@ namespace Inkeys::UI::Setting::Design
 		// 来自绘制输出已应用标尺的 100% 面积；页面本帧调倍率即可同步预览。
 		double referenceAreaPixels = 0, referenceAreaCm2 = 0;
 		bool previewEstimated = false, physicalSizeWarning = false;
+		// 输入层只填充此视图；页面不会把测试接触发布到生产 Draw3。
+		PalmEraserTestFeedback testFeedback;
+		LayoutRect testRegion{};
+		ImDrawList* testDrawList = nullptr;
+		ImU32 testBackground = 0;
 	};
 	struct PalmEraserEvents
 	{
 		bool back = false, enabledChanged = false, recognitionWindowChanged = false;
-		bool thresholdChanged = false, thresholdReset = false, parallelWritingChanged = false, shapeChanged = false;
+		bool thresholdActive = false, thresholdChanged = false, thresholdReset = false, parallelWritingChanged = false, shapeChanged = false;
 		bool sizeModeChanged = false, sizeMultiplierChanged = false, sizeMultiplierReset = false, sizeMultiplierActive = false;
 		std::array<bool, 3> sizeMethodsChanged{};
 		std::array<bool, 7> toolsChanged{};
@@ -263,7 +316,6 @@ namespace Inkeys::UI::Setting::Design
 	{
 		int mouse = 0, touch = 0, screenPen = 0, tablet = 0;
 		int dotHideOnContact = 1;
-		int eraserShape = 0, eraserPattern = 0, eraserTheme = 0;
 		bool injectedMouse = false;
 		bool injectedAvailable = true;
 		// Pen、HighlightPen、Dot、HighlightDot 的独立不透明度。
@@ -274,10 +326,21 @@ namespace Inkeys::UI::Setting::Design
 		bool back = false;
 		bool mouse = false, touch = false, screenPen = false, tablet = false;
 		bool injectedMouse = false, dotHideOnContact = false;
-		bool eraserShape = false, eraserPattern = false, eraserTheme = false;
+		bool eraserShapeEntry = false; // “橡皮光标”分类下的“橡皮形状”入口。
 		std::array<bool, 4> opacityChanged{}, opacityActive{}, opacityReset{};
 	};
-	CursorPageEvents RenderCursorPage(CursorPageDraft& draft, const EraserCursorPreviewPresenter& preview = {});
+	CursorPageEvents RenderCursorPage(CursorPageDraft& draft);
+	// 橡皮形状专页：形状同时决定擦除区域，纹样与明暗只影响光标外观。
+	struct EraserShapeDraft
+	{
+		int eraserShape = 0, eraserPattern = 0, eraserTheme = 0;
+	};
+	struct EraserShapeEvents
+	{
+		bool back = false;
+		bool eraserShape = false, eraserPattern = false, eraserTheme = false;
+	};
+	EraserShapeEvents RenderEraserShapePage(EraserShapeDraft& draft, const EraserCursorPreviewPresenter& preview = {});
 
 	struct PptIdleFadeDraft
 	{
@@ -307,6 +370,27 @@ namespace Inkeys::UI::Setting::Design
 	bool DesktopShortcutDraftNamesCollide(const DesktopShortcutDraft& draft, const DesktopShortcutDraft& other);
 	bool IsDesktopShortcutDraftValid(const DesktopShortcutDraft& draft, const DesktopShortcutDraft& other);
 
+	// 日志清理时长/大小上限：value 是已保存值（0=永不清理/无限制）。custom 与 text 由调用方跨帧保留，
+	// 使“选中自定义但尚未提交”的状态不会被仍匹配预设的已保存值覆盖。
+	struct CanvasCacheDraft
+	{
+		int tier;
+		int customUndoMB;
+		int customCompositionMB;
+		// 非“自定义”档位显示的实际容量（MB），由调用方按当前档位解析。
+		int displayUndoMB = 0;
+		int displayCompositionMB = 0;
+	};
+	// 绘制·保存页的“缓存”节；返回本帧是否有提交的修改。
+	bool RenderCanvasCache(CanvasCacheDraft& draft);
+
+	struct LogLimitDraft
+	{
+		int value = 0;
+		bool custom = false;
+		std::string text;
+	};
+
 	struct GeneralDraft
 	{
 		bool startup;
@@ -319,22 +403,25 @@ namespace Inkeys::UI::Setting::Design
 		bool animation = true;
 		float animationRate = 1.0F;
 		bool dynamicEdgeLighting = false;
+		bool desktopCanvasNonFullscreen = false;
 		int startupPlacement = 0;
 		int taskbarScaleBase = 0;
 		int selectMode = 0, iconOrder = 0, expansionDirection = 1;
 		// 交互模式：0 大屏触控模式，1 桌面交互模式（沿用原绘图设备选项）。
 		int paintDevice = 1;
-		std::array<int, 4> autoCollapse{ 1, 0, 0, 0 };
+		std::array<int, 4> autoCollapse{ 0, 0, 0, 0 };
 		std::array<bool, 6> shortcuts{ true, true, true, true, true, true };
 		std::string shortcutGlobalStatus, shortcutHookStatus;
 		bool shortcutStatusWarning = false;
 		int settingEntryAnimation = 1;
 		bool allowMultipleInstances = false;
 		int themeMode = 0; // 0=深色，1=浅色；配置值映射在 Setting.cpp 完成。
+		int sizeMode = 0; // 界面尺寸：0=大尺寸，1=小尺寸，与配置值一致。
 		int settingThemeMode = 1; // 设置窗口自身配色，选项顺序与主栏主题一致：0=深色，1=浅色。
 		// 常驻透明度为绝对值（0.30~1.00）；背景默认值随主栏主题变化，供显示与重置。
 		float backgroundOpacity = 0.80F, backgroundOpacityDefault = 0.80F;
 		float contentOpacity = 1.0F;
+		int settingBackdropBlur = 1; // 设置窗口背景动态模糊：0=关闭、1=透明度标准、2=透明度高。
 		DesktopShortcutDraft desktopShortcut;
 		DesktopShortcutDraft whiteboardShortcut{ Business::DesktopShortcut::Kind::Whiteboard };
 		int startupEffect = 0;
@@ -343,11 +430,18 @@ namespace Inkeys::UI::Setting::Design
 		std::array<bool, 3> statusIndicatorTypes{ true, true, true };
 		// 场景进入策略：掩码 bit0 底栏、bit1 底栏折叠、bit2 悬浮窗、bit3 悬浮窗折叠；方向 0 不改变、1 向右、2 向左。
 		int pptDockMask = 1, pptDockDirection = 0;
-		int whiteboardDockMask = 1, whiteboardDockDirection = 0;
+		// 日志与配置·日志：输出等级 0 调试..4 关闭；清理时长单位天，大小上限单位 MB。
+		int logThreshold = 1;
+		LogLimitDraft logRetention, logMaxSize;
+		// 教学安全模式：崩溃重启后自动恢复墨迹。放在末尾，避免打乱上方字段的位置初始化。
+		bool crashRecoverInk = true;
 	};
+
+	enum class RelatedSetting { None, Layout, SuperTop, Device, Performance, Position, Collapse, Cache, Animation };
 
 	struct GeneralEvents
 	{
+		RelatedSetting related = RelatedSetting::None;
 		bool startupChanged = false;
 		bool createShortcut = false;
 		bool desktopNamePresetChanged = false, desktopNameCommitted = false;
@@ -360,7 +454,9 @@ namespace Inkeys::UI::Setting::Design
 		bool edgeLightingChanged = false;
 		bool topIntervalChanged = false;
 		bool rightClickCloseChanged = false;
+		bool desktopCanvasNonFullscreenChanged = false;
 		bool safetyModeChanged = false;
+		bool crashRecoverInkChanged = false;
 		bool allowMultipleInstancesChanged = false;
 		bool startupPreviewChanged = false;
 		bool startupEffectChanged = false;
@@ -369,19 +465,35 @@ namespace Inkeys::UI::Setting::Design
 		bool dynamicEdgeLightingChanged = false;
 		bool startupPlacementChanged = false;
 		bool pptDockMaskChanged = false, pptDockDirectionChanged = false;
-		bool whiteboardDockMaskChanged = false, whiteboardDockDirectionChanged = false;
 		bool taskbarScaleBaseChanged = false;
 		bool themeModeChanged = false;
+		bool sizeModeChanged = false;
 		bool settingThemeModeChanged = false;
 		bool backgroundOpacityChanged = false, backgroundOpacityActive = false, backgroundOpacityReset = false;
 		bool contentOpacityChanged = false, contentOpacityActive = false;
+		bool settingBackdropBlurChanged = false;
 		bool selectModeChanged = false, iconOrderChanged = false, expansionDirectionChanged = false;
 		bool paintDeviceChanged = false;
 		std::array<bool, 4> autoCollapseChanged{};
 		std::array<bool, 6> shortcutsChanged{};
 		bool statusIndicatorChanged = false;
 		std::array<bool, 3> statusIndicatorTypesChanged{};
+		bool logThresholdChanged = false, logRetentionChanged = false, logMaxSizeChanged = false;
+		bool openLogFolder = false;
 	};
+
+	enum class VersionAction { None, Changes, Download, BuildDetails };
+	enum class VersionStatus { Unknown, Latest, Available, Ahead };
+	struct VersionContent
+	{
+		std::string version, date, channel, architectures, buildTime;
+		bool release, automated;
+		VersionStatus status;
+	};
+	struct VersionParts { std::string main, suffix, date; };
+	VersionParts FormatVersion(const std::string& version, const std::string& date);
+	VersionAction RenderVersionOverview(const VersionContent& content);
+	bool RenderVersionDownload(const char* status, const char* check, unsigned long long downloaded, unsigned long long total);
 
 	struct CicdContent
 	{
@@ -390,6 +502,8 @@ namespace Inkeys::UI::Setting::Design
 	};
 	enum class CicdAction { None, Run, Repository };
 	CicdAction RenderCicdDetails(const CicdContent& content);
+	[[nodiscard]] const char* LanguageGreeting(int localeIndex) noexcept;
+	void RenderLanguagePoster(int localeIndex);
 	void RenderSponsorThanks(const char* text, float widthPixels);
 	enum class FeedbackAction { None, Issues, Questionnaire, Community, Contact };
 	FeedbackAction RenderFeedback(ImTextureID qrTexture, float qrAspect, ImTextureID githubTexture = 0);
@@ -403,8 +517,11 @@ namespace Inkeys::UI::Setting::Design
 		return RenderGeneral(draft, NavigationDestination{ PageForSection(section), section });
 	}
 	// translucentBackdrop 取调用方本帧 backdrop 快照，与根清屏/标题栏/正文同源。
+	// 按当前语言的实际标签宽度更新展开侧栏与折叠浮层宽度；须在推进导航动画和解析外壳几何之前调用。
+	void UpdateNavigationOpenWidth(NavigationState& state, ImFont* regular, ImFont* strong);
 	NavigationAction RenderNavigationPane(const ShellGeometry& geometry,
-		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false);
+		NavigationState& state, NavigationDestination selected, bool translucentBackdrop = false, bool detailPage = false,
+		const HomeMotionState* entry = nullptr);
 	// >=0 是 PageId；-1 无事件，-2 社区，-3 重启，-4 退出。
 	int RenderNavigationPane(const ShellGeometry& geometry,
 		NavigationState& state, int selectedPage);

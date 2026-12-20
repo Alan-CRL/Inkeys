@@ -229,7 +229,7 @@ GPU 加速的自主研發繪圖引擎，配合即時平滑、筆跡預測與壓�
 
 ## 版權聲明
 
-使用 Inkeys 需同意我們的 [Inkeys Terms of Use](https://www.inkeys.top/tos/en-us) | [備用連結](./TOS/en-US.md)。以下內容譯自使用條款，如有歧義，以英文版使用條款為準。
+使用 Inkeys 需同意我們的 [Inkeys Terms of Use](https://www.inkeys.top/tos/en-us) | [備用連結](./TOS/en-US.md)。下方「自有智慧財產權」一節譯自使用條款，如有歧義，以英文版使用條款為準。
 
 ### 自有智慧財產權
 
@@ -253,29 +253,11 @@ GPU 加速的自主研發繪圖引擎，配合即時平滑、筆跡預測與壓�
 
 ### 第三方字型與設計資源
 
-本軟體在介面展示中使用了部分第三方字型和圖示字型等設計資源，例如（包括但不限於）：
+Inkeys 內嵌下列字型。各字型適用各自的授權條款，原始碼的 GPLv3 授權條款不影響這些規定。版權聲明及來源請見 [NOTICE](NOTICE)。
 
-- **HarmonyOS Sans** 系列字型；
-- **Noto Sans JP / Noto Sans KR** 字型；
-- **Segoe Fluent Icons / Segoe Fluent UI** 等圖示字型或相關圖示集；
-- **Douyu Font** 字型（已不再使用）。
-
-關於上述第三方字型和設計資源，請您理解並同意：
-
-1. **權利歸屬**  
-   - 上述字型、圖示字型及相關設計資源的著作權、商標權及其他權利，均歸各自權利人所有；  
-   - 我們僅在其各自授權條款允許的範圍內，將其用於本軟體的介面展示等用途；  
-   - 本使用條款中的任何內容，均不應被理解為將這些第三方字型或設計資源的任何權益轉讓或授權給您。
-
-2. **您的使用限制**  
-   - 您不得將這些第三方字型或設計資源從本軟體中單獨抽取出來，作為獨立資源另行散布、出售、出租或提供下載；  
-   - 若您希望在本軟體之外自行使用上述字型或圖示字型（包括但不限於商用情境），應自行向其權利人或官方管道查閱並遵守相應授權條款，並在必要時單獨取得授權；
-   - 對於我們無權再授權的第三方設計資源，我們不向您提供任何形式的再授權承諾或法律保證。
-
-3. **與本軟體開源屬性的關係**  
-   - 本軟體的原始碼（在 GPLv3 範圍內）為開源；  
-   - 但本軟體中包含的某些字型、圖示字型或其他設計資源可能 **不隨原始碼一起以開源授權條款授權**；  
-   - 若您基於本軟體進行再散布或二次開發，**有責任自行確認和遵守這些第三方資源的授權條款**，必要時應替換為您有權合法使用的資源。
+- **HarmonyOS Sans SC 和 HarmonyOS Sans TC**（一般、粗體，© 2021–2023 Huawei Device Co., Ltd.）分別用於簡體中文和繁體中文介面，大多數其他語言也使用 SC。[HarmonyOS Sans 字型授權協議](ThirdpartyLicenses/HarmonyOS%20Sans%20License)要求在軟體中明顯標示使用該字型，並在每份字型副本中保留版權聲明及完整協議。不得修改字型，也不得單獨散布或出售字型。
+- **Noto Sans JP 和 Noto Sans KR**（一般、粗體，© 2014–2021 Adobe）分別是日文和韓文介面的主要字型，也為多語言混排補足缺少的字形。兩者均採用 SIL 開放字型授權條款 1.1（[JP 原文](Inkeys/src/ttf/NotoSansJP-OFL.txt)、[KR 原文](Inkeys/src/ttf/NotoSansKR-OFL.txt)）。
+- **[Microsoft Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons)**（Regular，© 2020 Microsoft Corporation）用於設定介面的圖示，採用 [MIT 授權條款](ThirdpartyLicenses/Fluent%20UI%20System%20Icons%20License)。
 
 ### 版權
 

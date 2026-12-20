@@ -1,5 +1,9 @@
-module;
+﻿module;
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "../../Helper/Ui3PresentationFixtureAuth.h"
 #include "../../../IdtMain.h"
 
 #include "../../../IdtI18n.h"
@@ -7,18 +11,13 @@ module;
 // 历史遗留问题
 #include "../../../IdtState.h"
 #include "../../Drawing/Draw3/Draw3.Product.h"
+#include "../../Drawing/Draw3/Draw3.HapticDiagnostics.h"
+#include "../../Drawing/Draw3/Draw3.PresentationState.h"
 
 #include "../../../IdtConfiguration.h"
 #include "../../Window/Window.Legacy.hpp"
-#include "Bar.A2.h"
-#include "Bar.PresentationProbe.h"
-#include "Bar.Presentation.Source.h"
-#include "Bar.InteractionWorker.h"
-#include "Bar.Haptics.h"
-#include "Bar.BottomDock.h"
-#include "Bar.WindowGeometry.h"
+#include <optional>
 #include "../../Input/UiTouchRouting.h"
-#include "Bar.ThemeMaterial.h"
 
 #include <d2d1_1.h>
 #include <algorithm>
@@ -29,22 +28,38 @@ module;
 #include <unordered_map>
 #include <unordered_set>
 
+#include <cstdint>
+
 module Inkeys.UI.Bar;
 import :Button;
+import :MainContent;
 
 import :Main;
 import :Layout;
 import :Theme;
 import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.Bar.EraserAttributeLayout;
 
 import Inkeys.Conv.Color;
 import Inkeys.Other.Inputs;
 import Inkeys.Conv.Text;
 import Inkeys.Other.Config;
+import Inkeys.UI.Bar.LayoutModel;
+import Inkeys.UI.Bar.PanelLayoutModel;
 import Inkeys.Business.ComponentActions;
 import Inkeys.UI.Freeze;
 import Inkeys.UI.Setting;
 import Inkeys.Window;
+import Inkeys.UI.UI3.PresentationProbe;
+import Inkeys.UI.UI3.Material;
+import Inkeys.UI.Bar.BottomDock;
+import Inkeys.UI.Bar.WindowGeometry;
+import Inkeys.UI.Bar.A2;
+import Inkeys.UI.Bar.PresentationSource;
+import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Policy;
+
+using namespace Inkeys::UI::UI3;
 
 using Inkeys::Business::BuiltInComponentAction;
 using Inkeys::Business::ExecuteBuiltInComponentAction;
@@ -63,8 +78,9 @@ bool BarButtonClass::TransitionContent(
 		if (compactMultilineLabel && name.size.val > 9.0) name.size.SetDirect(9.0);
 	}
 	bool changed = false;
-	if (iconKind == BarButtonIconKindEnum::Svg && !iconResourceName.empty())
-		changed |= icon.TransitionToResource(L"UI", iconResourceName);
+	// 立即模式（首次投影、换语言）图标也零时长切换，不经缩放中点。
+	if (iconKind == ButtonIconKindEnum::Svg && !iconResourceName.empty())
+		changed |= icon.TransitionToResource(L"UI", iconResourceName, immediateLabel ? std::optional<double>(0.0) : std::nullopt);
 	// 跨字族切换不能在新字体下等待旧语言文字的淡出中点。
 	changed |= immediateLabel ? name.SetStringImmediate(label) : name.TransitionToString(label);
 	return changed;
@@ -72,6 +88,10 @@ bool BarButtonClass::TransitionContent(
 
 void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 {
+	using Inkeys::Drawing::Draw3::Bridge::SceneActionScope;
+	if (!owner_.CanExecuteInputAction("clear", doubleClickContinuation ? SceneActionScope::Page : SceneActionScope::Revision)) return;
+	// 清空按钮不经过 DispatchButtonAction，按它自己的组件 ID 在这里查插件策略开关（“进入批注”不影响清空）。
+	if (Inkeys::Plugin::GlobalPolicyCenter().DeniedBarButtons()->contains(Inkeys::BarButtonId::Clean)) return;
 	if (!doubleClickContinuation)
 	{
 		clearAttemptedForDoubleClick = false;
@@ -79,8 +99,9 @@ void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 	}
 	const bool selectionMode =
 		GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection;
+	// 清空只针对墨迹：页面上只有激光轨迹时按空页处理，激光照常走完自己的留存与飘散。
 	const BarClearClickAction action = ResolveBarClearClickAction(
-		selectionMode, Inkeys::UI::Bar::CurrentPageHasContent(),
+		selectionMode, Inkeys::Drawing::Draw3::Bridge::ControlFactsFor(owner_.ReadSceneFacts()).hasContent,
 		doubleClickContinuation, clearAttemptedForDoubleClick,
 		clearAcceptedForDoubleClick);
 	if (action == BarClearClickAction::EnterSelection)
@@ -92,7 +113,6 @@ void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 	}
 	if (action != BarClearClickAction::PublishClear)
 	{
-		Inkeys::UI::Bar::Haptics::RejectButtonAction();
 		clearAttemptedForDoubleClick = false;
 		clearAcceptedForDoubleClick = false;
 		return;
@@ -104,7 +124,6 @@ void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 	clearAttemptedForDoubleClick = true;
 	clearAcceptedForDoubleClick =
 		result == Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted;
-	if (!clearAcceptedForDoubleClick) Inkeys::UI::Bar::Haptics::RejectButtonAction();
 }
 
 bool BarButtonSetClass::RegisterButton(
@@ -113,8 +132,6 @@ bool BarButtonSetClass::RegisterButton(
 	bool allowMultiple,
 	BarButtonLayoutZoneEnum zone,
 	bool defaultUserVisible,
-	const std::string& legacyField,
-	function<bool()> legacyEnabled,
 	const wstring& categoryName,
 	const wstring& settingsName,
 	bool closeMoreAfterAction)
@@ -136,6 +153,7 @@ bool BarButtonSetClass::RegisterButton(
 	unique_lock lock(registrationMutex);
 	if (registrations.contains(id)) return false;
 
+	if (!owner_.policy.actionsLive) button->clickFunc = {};
 	button->id = id;
 	button->only = !allowMultiple;
 	button->baseSize = button->size.load();
@@ -153,8 +171,6 @@ bool BarButtonSetClass::RegisterButton(
 			zone,
 			button->size.load(),
 			defaultUserVisible,
-			legacyField,
-			move(legacyEnabled),
 			categoryName,
 			settingsName,
 			closeMoreAfterAction
@@ -174,16 +190,275 @@ bool BarButtonSetClass::RegisterLayoutMarker(const std::string& id)
 		BarButtonRegistrationKindEnum::LayoutMarker,
 		false,
 		BarButtonLayoutZoneEnum::Extension,
-		BarButtonSizeEnum::twoTwo,
+		ButtonSizeEnum::twoTwo,
 		true,
-		{},
-		{},
 		{},
 		{},
 		true
 	});
 	registrationOrder.push_back(id);
 	return true;
+}
+
+bool BarButtonSetClass::UnregisterExtensionButton(const std::string& id)
+{
+	// 扩展 ID 的格式本身就排除了固定区按钮、分割线与设置按钮。
+	if (!Inkeys::IsExtensionBarButtonId(id)) return false;
+	shared_ptr<BarButtonClass> prototype;
+	{
+		lock_guard lock(presentationMutex);
+		unique_lock registrationLock(registrationMutex);
+		const auto registration = registrations.find(id);
+		if (registration == registrations.end()
+			|| registration->second.kind != BarButtonRegistrationKindEnum::EntityButton
+			|| registration->second.zone != BarButtonLayoutZoneEnum::Extension
+			|| !registration->second.allowMultiple) return false;
+		prototype = std::move(registration->second.button);
+		registrations.erase(registration);
+		std::erase(registrationOrder, id);
+		// 布局里的副本可能正在被命中或绘制，这里不动它们：下一次装载布局时注册项已经查不到，
+		// 它们按“未复用的实例”进退休列表，等新帧成功呈现后释放。只记下这个 ID，防止它在这之前
+		// 重新注册时，旧副本被当成新组件的副本复用。
+		pluginStaleIds_.insert(id);
+	}
+	// 可多份项的原型只是复制模板，不在任何列表里；放到锁外析构。
+	return true;
+}
+
+namespace
+{
+	// 图标数据不可用（PNG 解码失败、SVG 解析不出尺寸）的那几次注册。几个主栏实例各自建按钮，
+	// 靠它保证同一次注册只尝试一次、只记一条日志；之后的实例直接建成没有图标的按钮。
+	std::mutex pluginIconFailureMutex;
+	std::unordered_set<std::uint64_t> pluginIconFailures;
+
+	bool PluginIconFailed(std::uint64_t token)
+	{
+		std::lock_guard lock(pluginIconFailureMutex);
+		return pluginIconFailures.contains(token);
+	}
+
+	void NotePluginIconFailure(const Inkeys::Plugin::BarComponent& component, const char* kind)
+	{
+		{
+			std::lock_guard lock(pluginIconFailureMutex);
+			if (!pluginIconFailures.insert(component.token).second) return;
+		}
+		// 同步可能发生在渲染线程上，只用非阻塞日志。
+		Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::Plugin,
+			"插件主栏组件的图标无法使用，按钮不显示图标: id={}, kind={}", component.id, kind);
+	}
+
+	// 没能登记进主栏的组件 ID（与已有的非插件注册项重名，或 ID 不合扩展区的规则）：每个 ID 只记一条日志。
+	std::mutex pluginRejectedMutex;
+	std::unordered_set<std::string> pluginRejectedIds;
+
+	void NotePluginComponentRejected(const std::string& id, const char* reason)
+	{
+		{
+			std::lock_guard lock(pluginRejectedMutex);
+			if (!pluginRejectedIds.insert(id).second) return;
+		}
+		Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::Plugin,
+			"插件主栏组件未登记到主栏: id={}, reason={}", id, reason);
+	}
+
+	// 按目录里的一项建注册原型。与内置组件同一套初值，区别只在文字、图标与点击的来源。
+	BarButtonClass* MakePluginComponentButton(const Inkeys::Plugin::BarComponent& component, std::uint32_t environment)
+	{
+		using Inkeys::Plugin::BarIconKind;
+		auto* obj = new BarButtonClass;
+		obj->size = ButtonSizeEnum::twoTwo;
+		obj->hide = false;
+		obj->only = true;
+
+		obj->name.Initialization(0.0, 0.0, 0.0, 0.0, component.label, 0.0);
+		obj->name.enable.Initialization(true);
+		obj->button.Initialization(0.0, 0.0, 0.0, 0.0, 4.0, 4.0, nullopt, GetThemeColor(ThemeColorEnum::Surface), nullopt);
+		obj->button.enable.Initialization(true);
+
+		// icon 承载布局、透明度与动画；SVG 图标的内容也在它里面，随主题与选中态着色。
+		obj->icon.Initialization(0.0, 0.0, GetThemeColor(ThemeColorEnum::IconPrimary), nullopt);
+		if (!PluginIconFailed(component.token))
+		{
+			if (component.icon.kind == BarIconKind::Svg)
+			{
+				if (component.icon.svg) obj->icon.InitializationFromString(utf8ToUtf16(*component.icon.svg));
+				// 解析不出尺寸的图元宽高恒为零，不会进入逐帧的光栅化。
+				if (!(obj->icon.rW > 0.0 && obj->icon.rH > 0.0)) NotePluginIconFailure(component, "svg");
+			}
+			else
+			{
+				// PNG 按原样绘制、不着色：解码成预乘位图放进 PNG 载荷，icon 只借它的宽高比做布局。
+				obj->pngIcon.Initialization(0.0, 0.0);
+				if (component.icon.png
+					&& obj->pngIcon.InitializationFromMemory(component.icon.png->data(), component.icon.png->size()))
+				{
+					obj->iconKind = ButtonIconKindEnum::Png;
+					obj->icon.rW = obj->pngIcon.rW;
+					obj->icon.rH = obj->pngIcon.rH;
+				}
+				else NotePluginIconFailure(component, "png");
+			}
+		}
+		obj->icon.enable.Initialization(true);
+
+		// 点击只转给目录：目录在自己的锁之外调用处理函数，处理函数只把事件投递到插件的工作线程。
+		// 这里是界面交互线程，不运行插件代码，也不持有主栏的锁。
+		obj->clickFunc = [id = component.id, environment](BarUISetClass&)
+		{
+			(void)Inkeys::Plugin::GlobalBarCatalog().Click(id, environment);
+		};
+		return obj;
+	}
+
+	WidgetState PluginWidgetState(bool enabled, bool selected) noexcept
+	{
+		// 三态互斥：禁用优先于选中。
+		return !enabled ? WidgetState::Disable : selected ? WidgetState::Selected : WidgetState::None;
+	}
+}
+
+BarPluginSyncResult BarButtonSetClass::SyncPluginComponents()
+{
+	using namespace Inkeys::Plugin;
+	BarPluginSyncResult result;
+	auto& catalog = GlobalBarCatalog();
+	// 先读修订号再取快照：快照不会比修订号旧；其间目录又变了的话，下一次比较仍不相等，不会漏掉。
+	const auto structure = catalog.StructureRevision();
+	const auto state = catalog.StateRevision();
+	const bool structureChanged = structure != pluginStructureRevision_.load(std::memory_order_acquire);
+	if (!structureChanged && state == pluginStateRevision_.load(std::memory_order_acquire)) return result;
+	// 目录的锁只在取快照时持有，不与主栏的锁嵌套。
+	const auto components = catalog.Snapshot();
+
+	if (structureChanged)
+	{
+		// pluginComponents_ 只有本函数会写，而本函数只在本实例自己的线程上运行：
+		// 先在锁内算出差异，建按钮（解析 SVG、解码 PNG）放到锁外，再回到锁内改注册表。
+		vector<std::string> removed;
+		vector<const BarComponent*> added;
+		{
+			lock_guard lock(presentationMutex);
+			for (const auto& [id, known] : pluginComponents_)
+			{
+				const auto found = std::find_if(components.begin(), components.end(),
+					[&](const BarComponent& component) { return component.id == id; });
+				// 目录里已经没有，或同一 ID 换了一次注册（注销后重新注册）。
+				if (found == components.end() || found->token != known.token) removed.push_back(id);
+			}
+			shared_lock registrationLock(registrationMutex);
+			for (const auto& component : components)
+			{
+				const auto known = pluginComponents_.find(component.id);
+				if (known != pluginComponents_.end() && known->second.token == component.token) continue;
+				// 撞号防护：这个 ID 已经被本实例的非插件注册项（内置组件或固定按钮）占用时跳过，
+				// 既不覆盖也不替换已有的注册项。插件 ID 的保留前缀已经挡住了正常途径，这里是最后一道。
+				if (known == pluginComponents_.end() && registrations.contains(component.id))
+				{
+					NotePluginComponentRejected(component.id, "id-taken");
+					continue;
+				}
+				added.push_back(&component);
+			}
+		}
+		const std::uint32_t environment = owner_.policy.TrimForWhiteboard() ? BarEnvironmentWhiteboard : BarEnvironmentDesktop;
+		vector<BarButtonClass*> buttons;
+		buttons.reserve(added.size());
+		for (const auto* component : added) buttons.push_back(MakePluginComponentButton(*component, environment));
+		const wstring category = IW(I18nKey.SettingsUI.Component.PluginSection);
+
+		lock_guard lock(presentationMutex);
+		for (const auto& id : removed)
+		{
+			(void)UnregisterExtensionButton(id);
+			pluginComponents_.erase(id);
+			result.removed.push_back(id);
+			result.structure = true;
+		}
+		for (size_t index = 0; index < added.size(); ++index)
+		{
+			const auto& component = *added[index];
+			// 与内置组件一样可多份；组件库分类统一为“插件”，条目名取插件给的名称。预览实例的点击由注册入口清掉。
+			if (!RegisterButton(component.id, buttons[index], true, BarButtonLayoutZoneEnum::Extension, true,
+				category, component.title))
+			{
+				// ID 不合扩展区的规则：这个组件不进主栏。
+				delete buttons[index];
+				NotePluginComponentRejected(component.id, "invalid-id");
+				continue;
+			}
+			pluginComponents_.insert_or_assign(component.id, PluginComponent{ component.token, true, false, component.title });
+			result.registered.push_back(component.id);
+			result.structure = true;
+		}
+	}
+
+	{
+		// 状态与栏内文字。结构变化之后也过一遍：新注册的原型取到当前状态，之后克隆出的副本随之带上。
+		lock_guard lock(presentationMutex);
+		for (const auto& component : components)
+		{
+			const auto known = pluginComponents_.find(component.id);
+			if (known == pluginComponents_.end() || known->second.token != component.token) continue;
+			bool changed = known->second.enabled != component.enabled || known->second.selected != component.selected;
+			known->second.enabled = component.enabled;
+			known->second.selected = component.selected;
+			const WidgetState widgetState = PluginWidgetState(component.enabled, component.selected);
+			const auto apply = [&](BarButtonClass* button)
+			{
+				if (!button) return;
+				// 与语言切换相同：原位换字，不重建按钮，也不丢按压状态。
+				changed |= button->name.SetStringImmediate(component.label);
+				button->state->state = widgetState;
+			};
+			{
+				shared_lock registrationLock(registrationMutex);
+				if (const auto registration = registrations.find(component.id); registration != registrations.end())
+					apply(registration->second.button.get());
+			}
+			// 刚换过注册的 ID，旧副本即将在重载时退休，不必再改。
+			if (!pluginStaleIds_.contains(component.id))
+				for (const auto& segment : instances)
+					if (const auto group = segment.find(component.id); group != segment.end())
+						for (const auto& instance : group->second) apply(instance.button.get());
+			result.state |= changed;
+		}
+	}
+	pluginStructureRevision_.store(structure, std::memory_order_release);
+	pluginStateRevision_.store(state, std::memory_order_release);
+	return result;
+}
+
+std::optional<WidgetState> BarButtonSetClass::PluginComponentState(const std::string& id) const
+{
+	lock_guard lock(presentationMutex);
+	const auto known = pluginComponents_.find(id);
+	if (known == pluginComponents_.end()) return std::nullopt;
+	return PluginWidgetState(known->second.enabled, known->second.selected);
+}
+
+std::wstring BarButtonSetClass::PluginComponentTitle(const std::string& id) const
+{
+	lock_guard lock(presentationMutex);
+	const auto known = pluginComponents_.find(id);
+	return known == pluginComponents_.end() ? std::wstring{} : known->second.title;
+}
+
+bool BarButtonSetClass::PluginSyncAffectsLayout(const BarPluginSyncResult& sync) const
+{
+	using namespace Inkeys::UI::Bar;
+	if (!sync.structure) return false;
+	// 与 Load 取同一份：已提交的布局，没有时回落到配置。
+	const auto size = owner_.AppliedSizeMode();
+	const auto committed = ReadBarLayout(size);
+	return sync.AffectsLayout(committed ? *committed : FromConfig(Inkeys::config.GetBarLayout(), GetLayoutCatalog(), size));
+}
+
+bool BarButtonSetClass::IsRegistered(const std::string& id) const
+{
+	shared_lock lock(registrationMutex);
+	return registrations.contains(id);
 }
 
 bool BarButtonSetClass::TryGetRegistration(const std::string& id, BarButtonRegistrationClass& outRegistration) const
@@ -217,17 +492,41 @@ BarMoreButtonSnapshotClass BarButtonSetClass::GetMoreButtonSnapshot() const
 	return moreSnapshot;
 }
 
+vector<shared_ptr<BarButtonClass>> BarButtonSetClass::GetReusableButtons() const
+{
+	vector<shared_ptr<BarButtonClass>> result;
+	{
+		shared_lock lock(registrationMutex);
+		result.reserve(registrations.size() + 3);
+		// 多份项的注册对象只是复制模板，布局中的副本见下方实例组。
+		for (const auto& [id, registration] : registrations)
+			if (registration.button && !registration.allowMultiple) result.push_back(registration.button);
+	}
+	{
+		// 多份项（扩展组件、用户分割线）的布局实例：隐藏项仍留在实例组中，下次重载按位置复用同一对象。
+		lock_guard lock(presentationMutex);
+		for (const auto& segment : instances)
+			for (const auto& [id, group] : segment)
+				for (const auto& instance : group)
+					if (instance.button) result.push_back(instance.button);
+	}
+	for (const auto* runtime : { &moreButton, &mainPierceButton, &mainCanvasDebugButton })
+		if (*runtime) result.push_back(*runtime);
+	return result;
+}
+
 void BarButtonSetClass::PresetInitialization()
 {
-	const COLORREF defaultButtonFill = GetThemeColor(BarThemeColorEnum::Surface);
-	const COLORREF defaultIconColor = GetThemeColor(BarThemeColorEnum::IconPrimary);
+	const COLORREF defaultButtonFill = GetThemeColor(ThemeColorEnum::Surface);
+	const COLORREF defaultIconColor = GetThemeColor(ThemeColorEnum::IconPrimary);
+	contentProjected_ = false;
 
 	// 分隔线
 	{
 		BarButtonClass* obj = new BarButtonClass;
-		const COLORREF dividerColor = GetThemeColor(BarThemeColorEnum::Divider);
+		const COLORREF dividerColor = GetThemeColor(ThemeColorEnum::Divider);
 		{
-			obj->size = BarButtonSizeEnum::oneTwo;
+			obj->size = ButtonSizeEnum::oneTwo;
 			obj->preset = BarButtonPresetEnum::Divider;
 			obj->hide = false;
 
@@ -243,10 +542,10 @@ void BarButtonSetClass::PresetInitialization()
 			obj->button.Initialization(0.0, 0.0, 1.0, 50.0, 0.5, 0.5,
 				1.0, dividerColor, dividerColor);
 			obj->button.pct.Initialization(0.30);
-			obj->button.framePct = BarUiPctClass(0.0);
-			obj->button.frameLightPct = BarUiPctClass(0.0);
-			obj->button.frameRendering = BarUiFrameRenderingEnum::PointLight;
-			obj->button.frameLightColor = BarUiFrameLightColorEnum::Frame;
+			obj->button.framePct = UiPctClass(0.0);
+			obj->button.frameLightPct = UiPctClass(0.0);
+			obj->button.frameRendering = UiFrameRenderingEnum::PointLight;
+			obj->button.frameLightColor = UiFrameLightColorEnum::Frame;
 			obj->button.framePrimaryLightEnabled = false;
 			obj->button.enable.Initialization(true);
 		}
@@ -264,14 +563,16 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::Select;
 			obj->hide = false;
 		}
 
+		// 首帧内容按实例策略给出：白板窗口每次进入都新建白板栏，一出现就是“拖动”，不从桌面的“选择”过渡。
+		const auto selectStyle = Inkeys::UI::Bar::ResolveSelectStyle(owner_.policy.TrimForWhiteboard(), false, true);
 		{
 			obj->name.Initialization(0.0, 0.0, 0.0, 0.0,
-				IW(I18nKey.UI.Bar.MainButtons.SelectLabel), 0.0);
+				selectStyle.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), 0.0);
 			obj->name.enable.Initialization(true);
 		}
 		{
@@ -280,12 +581,12 @@ void BarButtonSetClass::PresetInitialization()
 		}
 		{
 			obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
-			obj->icon.InitializationFromResource(L"UI", L"barSelect");
+			obj->icon.InitializationFromResource(L"UI", selectStyle.icon);
 			obj->icon.enable.Initialization(true);
 		}
 
 		{
-			obj->clickFunc = [&]() -> void
+			obj->clickFunc = [](BarUISetClass&) -> void
 				{
 					ChangeStateModeToSelectionFromButton();
 				};
@@ -298,7 +599,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::Draw;
 			obj->hide = false;
 		}
@@ -319,41 +620,35 @@ void BarButtonSetClass::PresetInitialization()
 		}
 
 		{
-			obj->clickFunc = [&]() -> void
+			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
 					// 真 Draw callback 第一业务写前再核当前 Up 和同一个 Pen baseline。
-					if (!Inkeys::UI::Bar::PermitAuthorizedFixtureAction(Inkeys::UI::Bar::Ui3FiniteScene::DrawAttribute,
-						Inkeys::UI::Bar::Ui3FixtureActionPoint::Callback)) { Inkeys::UI::Bar::Haptics::RejectButtonAction(); return; }
+					if (!Inkeys::UI::Bar::PermitAuthorizedFixtureAction(Inkeys::UI::UI3::Ui3FiniteScene::DrawAttribute,
+						Inkeys::UI::Bar::Ui3FixtureActionPoint::Callback)) return;
 					// 可视化期间底层借用的工具身份不算已选中：点击必须真正切换工具才能退出可视化。
 					if (stateMode.StateModeSelect != StateModeSelectEnum::IdtPen || IsCanvasDebugVisualActive())
 					{
-						Inkeys::UI::Bar::RejectCurrentUi3FiniteBusiness(Inkeys::UI::Bar::Ui3FiniteStatus::UnsupportedState);
+						Inkeys::UI::UI3::RejectCurrentUi3FiniteBusiness(Inkeys::UI::UI3::Ui3FiniteStatus::UnsupportedState);
 						if (ChangeStateModeToPen())
 						{
-							barUISet.barState.drawAttribute = false;
-							barUISet.barState.geometryAttribute = false;
+							barOwner.barState.drawAttribute = false;
+							barOwner.barState.geometryAttribute = false;
 						}
-						else Inkeys::UI::Bar::Haptics::RejectButtonAction();
 					}
 					else
 					{
-						if (!barUISet.TryBeginToggle(
+						if (!barOwner.TryBeginToggle(
 							BarToggleChannel::DrawAttribute))
 						{
-							Inkeys::UI::Bar::RejectCurrentUi3FiniteBusiness(Inkeys::UI::Bar::Ui3FiniteStatus::RejectedByBusiness);
-							Inkeys::UI::Bar::Haptics::RejectButtonAction();
+							Inkeys::UI::UI3::RejectCurrentUi3FiniteBusiness(Inkeys::UI::UI3::Ui3FiniteStatus::RejectedByBusiness);
 							return;
 						}
 						// 只在真实toggle接受点标记，之后仍走原决策与StateUpdate规范化。
-						Inkeys::UI::Bar::MarkCurrentUi3FiniteBusinessAccepted();
+						Inkeys::UI::UI3::MarkCurrentUi3FiniteBusinessAccepted();
 						const auto decision = ResolveBarDrawButtonToggleDecision(
-							barUISet.barState.drawAttribute);
-						if (decision.openDrawAttribute)
-						{
-							barUISet.barState.moreExpanded = false;
-							barUISet.barState.geometryAttribute = false;
-						}
-						barUISet.barState.drawAttribute =
+							barOwner.barState.drawAttribute);
+						if (decision.openDrawAttribute) barOwner.PanelOpening();
+						barOwner.barState.drawAttribute =
 							decision.openDrawAttribute;
 					}
 				};
@@ -366,7 +661,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::Eraser;
 			obj->hide = false;
 		}
@@ -387,24 +682,24 @@ void BarButtonSetClass::PresetInitialization()
 		}
 
 		{
-			obj->clickFunc = [&]() -> void
+			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
 					const auto selectedMode = GetStateModeSnapshot().StateModeSelect;
 					if (selectedMode != StateModeSelectEnum::IdtEraser || IsCanvasDebugVisualActive())
 					{
 						// 切工具的首击不参与开合合并，下一击仍可立即展开属性栏。
-						barUISet.eraserAttribute.RememberEntryFromSelection(
+						barOwner.eraserAttribute.RememberEntryFromSelection(
 							selectedMode == StateModeSelectEnum::IdtSelection &&
-							Inkeys::UI::Bar::CurrentPageHasContent());
+							Inkeys::Drawing::Draw3::Bridge::ControlFactsFor(barOwner.ReadSceneFacts()).hasContent);
 						ChangeStateModeToEraser();
 					}
-					else if (barUISet.TryBeginToggle(BarToggleChannel::EraserAttribute))
+					else if (barOwner.TryBeginToggle(BarToggleChannel::EraserAttribute))
 					{
-						const bool open = !barUISet.barState.eraserAttribute;
-						barUISet.CollapseAuxiliaryPanels();
-						barUISet.barState.eraserAttribute = open;
+						const bool open = !barOwner.barState.eraserAttribute;
+						if (open) barOwner.PanelOpening();
+						else barOwner.CollapseAuxiliaryPanels();
+						barOwner.barState.eraserAttribute = open;
 					}
-					else Inkeys::UI::Bar::Haptics::RejectButtonAction();
 				};
 		}
 
@@ -415,7 +710,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::Geometry;
 			obj->hide = false;
 		}
@@ -435,34 +730,28 @@ void BarButtonSetClass::PresetInitialization()
 			obj->icon.enable.Initialization(true);
 			// 固定工具的大头针角标；在发布给渲染线程前挂载。
 			obj->badge.emplace();
-			Inkeys::UI::Bar::InitializeBarButtonBadge(*obj->badge);
+			Inkeys::UI::UI3::InitializeButtonBadge(*obj->badge);
 		}
 
 		{
-			obj->clickFunc = [&]() -> void
+			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
 					if (stateMode.StateModeSelect != StateModeSelectEnum::IdtShape || IsCanvasDebugVisualActive())
 					{
 						// 首次只切换工具；和绘制属性一致，再次点击才展开面板。
 						if (ChangeStateModeToShape())
 						{
-							barUISet.barState.drawAttribute = false;
-							barUISet.barState.geometryAttribute = false;
+							barOwner.barState.drawAttribute = false;
+							barOwner.barState.geometryAttribute = false;
 						}
-						else Inkeys::UI::Bar::Haptics::RejectButtonAction();
 					}
 					else
 					{
-						if (!barUISet.TryBeginToggle(
-							BarToggleChannel::GeometryAttribute)) { Inkeys::UI::Bar::Haptics::RejectButtonAction(); return; }
-						bool open = !static_cast<bool>(barUISet.barState.geometryAttribute);
-						if (open)
-						{
-							barUISet.barState.moreExpanded = false;
-							barUISet.barState.drawAttribute = false;
-						}
-						if (open) barUISet.recallAttribute.Close(barUISet);
-						barUISet.barState.geometryAttribute = open;
+						if (!barOwner.TryBeginToggle(
+							BarToggleChannel::GeometryAttribute)) return;
+						bool open = !static_cast<bool>(barOwner.barState.geometryAttribute);
+						if (open) barOwner.PanelOpening();
+						barOwner.barState.geometryAttribute = open;
 					}
 				};
 		}
@@ -475,7 +764,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::Recall;
 			obj->hide = false;
 		}
@@ -496,10 +785,10 @@ void BarButtonSetClass::PresetInitialization()
 		}
 
 		{
-			obj->clickFunc = [&]() -> void
+			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
 					// 灰色不可用时不发命令，但连点会延长已有的 3 秒保护。
-					barUISet.OpenRecallFromUndo();
+					barOwner.OpenRecallFromUndo();
 				};
 		}
 
@@ -508,9 +797,8 @@ void BarButtonSetClass::PresetInitialization()
 	}
 	// 主栏 Redo：默认隐藏。浮窗收起且 Redo 仍可用时变成 Undo 上方的 2×1。
 	{
-		mainRedoButton = std::make_shared<BarButtonClass>();
-		BarButtonClass* obj = mainRedoButton.get();
-		obj->size = BarButtonSizeEnum::twoOne;
+		auto* obj = new BarButtonClass;
+		obj->size = ButtonSizeEnum::twoTwo;
 		obj->preset = BarButtonPresetEnum::Redo;
 		obj->hide = true;
 		obj->userVisible = true;
@@ -522,10 +810,10 @@ void BarButtonSetClass::PresetInitialization()
 		obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
 		obj->icon.InitializationFromResource(L"UI", L"barRedo");
 		obj->icon.enable.Initialization(true);
-		obj->clickFunc = []() -> void
+		obj->clickFunc = [](BarUISetClass& barOwner) -> void
 			{
 				// 点中后 Redo 变成 2×2，Undo 进入浮窗；灰色时不发命令。
-				barUISet.OpenRecallFromRedo();
+				barOwner.OpenRecallFromRedo();
 			};
 		obj->state = &barButtonState[(int)BarButtonPresetEnum::Redo];
 		preset[(int)BarButtonPresetEnum::Redo] = obj;
@@ -534,7 +822,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::Clean;
 			obj->hide = false;
 		}
@@ -555,9 +843,9 @@ void BarButtonSetClass::PresetInitialization()
 		}
 
 		{
-			obj->clickFunc = [&]() -> void
+			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
-					ExecuteClearClick(false);
+					barOwner.barButtonSet.ExecuteClearClick(false);
 				};
 		}
 
@@ -569,14 +857,16 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoOne;
+			obj->size = ButtonSizeEnum::twoOne;
 			obj->preset = BarButtonPresetEnum::Whiteboard;
 			obj->hide = false;
 		}
 
+		// 白板栏的白板按钮首帧即为“关闭白板”，不从桌面的“白板”过渡。
+		const auto whiteboardStyle = Inkeys::UI::Bar::ResolveWhiteboardStyle(owner_.policy.TrimForWhiteboard(), false, false);
 		{
 			obj->name.Initialization(0.0, 0.0, 0.0, 0.0,
-				IW(I18nKey.UI.Bar.MainButtons.WhiteboardLabel), 0.0);
+				whiteboardStyle.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), 0.0);
 			obj->name.enable.Initialization(true);
 		}
 		{
@@ -586,17 +876,34 @@ void BarButtonSetClass::PresetInitialization()
 		}
 		{
 			obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
-			obj->icon.InitializationFromResource(L"UI", L"barWhiteboard");
+			obj->icon.InitializationFromResource(L"UI", whiteboardStyle.icon);
 			obj->icon.enable.Initialization(true);
 		}
 
 		{
-			obj->clickFunc = []() -> void
+			obj->clickFunc = [](BarUISetClass& owner) -> void
 				{
 					auto& service = Inkeys::Window::GetService();
-					Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(WhiteboardRequested(),
-						Inkeys::UI::Bar::WhiteboardActive() && service.WhiteboardWindowGroupMinimized(), WorkspaceTransitionFailureRevision(),
-						[] { if (!RequestWhiteboardWindowView(false)) Inkeys::UI::Bar::Haptics::RejectButtonAction(); },
+					const auto failure = WorkspaceTransitionFailureRevision();
+					// 回滚后活动环境已恢复，按钮仍按失败请求的工作区版本处理取消。
+					const bool requested = failure ? (failure & 1U) != 0 : WhiteboardRequested();
+					const bool minimized = service.WhiteboardWindowMinimized();
+					const bool whiteboardInstance = owner.policy.TrimForWhiteboard();
+					// 双击保护跨桌面栏与白板栏：只有会真正进入/退出/恢复的按下才计时，窗口内的再次触发一律忽略；
+					// 不产生动作的按下（如白板已请求时再按桌面栏）不占用窗口；失败回滚的取消不受限。
+					if (!(requested && failure))
+					{
+						const auto action = Inkeys::UI::Bar::ResolveBarWhiteboardButtonActionFor(whiteboardInstance, requested, minimized);
+						// 记下这一击的位置：对面主栏只吞落在它附近的第二击。
+						POINT cursor{};
+						(void)GetCursorPos(&cursor);
+						if (action == Inkeys::UI::Bar::BarWhiteboardButtonAction::None
+							|| !Inkeys::UI::Bar::WhiteboardRequestGuard().TryBegin(whiteboardInstance, cursor.x, cursor.y,
+								Inkeys::UI::Bar::WhiteboardDoubleClickWindow(GetDoubleClickTime()))) return;
+					}
+					Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(whiteboardInstance, requested,
+						minimized, failure,
+						[] { (void)RequestWhiteboardWindowView(false); },
 						[](bool active) { RequestWhiteboardActive(active); },
 						[](std::uint64_t failure) { (void)CancelFailedWhiteboardTransitionIfRevision(failure); });
 				};
@@ -610,7 +917,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		mainPierceButton = std::make_shared<BarButtonClass>();
 		auto* obj = mainPierceButton.get();
-		obj->size = BarButtonSizeEnum::twoOne;
+		obj->size = ButtonSizeEnum::twoOne;
 		obj->preset = BarButtonPresetEnum::Pierce;
 		obj->hide = true;
 		obj->name.Initialization(0.0, 0.0, 0.0, 0.0,
@@ -621,7 +928,7 @@ void BarButtonSetClass::PresetInitialization()
 		obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
 		obj->icon.InitializationFromResource(L"UI", L"barPierce");
 		obj->icon.enable.Initialization(true);
-		obj->clickFunc = [] { ToggleClickThroughFromButton(); };
+		obj->clickFunc = [](BarUISetClass&) { ToggleClickThroughFromButton(); };
 		obj->state = &barButtonState[(int)BarButtonPresetEnum::Pierce];
 		preset[(int)BarButtonPresetEnum::Pierce] = obj;
 	}
@@ -630,7 +937,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		mainCanvasDebugButton = std::make_shared<BarButtonClass>();
 		auto* obj = mainCanvasDebugButton.get();
-		obj->size = BarButtonSizeEnum::twoTwo;
+		obj->size = ButtonSizeEnum::twoTwo;
 		obj->preset = BarButtonPresetEnum::CanvasDebug;
 		obj->hide = true;
 		obj->userVisible = true;
@@ -642,9 +949,9 @@ void BarButtonSetClass::PresetInitialization()
 		obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
 		obj->icon.InitializationFromResource(L"UI", L"barCanvasDebug");
 		obj->icon.enable.Initialization(true);
-		obj->clickFunc = []
+		obj->clickFunc = [](BarUISetClass&)
 			{
-				if (!ToggleCanvasDebugVisualFromButton()) Inkeys::UI::Bar::Haptics::RejectButtonAction();
+				(void)ToggleCanvasDebugVisualFromButton();
 			};
 		obj->state = &barButtonState[(int)BarButtonPresetEnum::CanvasDebug];
 		preset[(int)BarButtonPresetEnum::CanvasDebug] = obj;
@@ -654,7 +961,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::Freeze;
 			obj->hide = false;
 		}
@@ -675,9 +982,9 @@ void BarButtonSetClass::PresetInitialization()
 		}
 
 		{
-			obj->clickFunc = [&]() -> void
+			obj->clickFunc = [](BarUISetClass&) -> void
 				{
-					if (!ToggleFreezeFromButton()) Inkeys::UI::Bar::Haptics::RejectButtonAction();
+					(void)ToggleFreezeFromButton();
 				};
 		}
 
@@ -689,7 +996,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::EndShow;
 			obj->hide = true;
 		}
@@ -710,7 +1017,7 @@ void BarButtonSetClass::PresetInitialization()
 			obj->icon.enable.Initialization(true);
 		}
 
-		obj->clickFunc = []() { Inkeys::UI::Bar::RequestEndShow(); };
+		obj->clickFunc = [](BarUISetClass&) { Inkeys::UI::Bar::RequestEndShow(); };
 		obj->state = &barButtonState[(int)obj->preset.load()];
 		preset[(int)obj->preset.load()] = obj;
 	}
@@ -719,7 +1026,7 @@ void BarButtonSetClass::PresetInitialization()
 	{
 		BarButtonClass* obj = new BarButtonClass;
 		{
-			obj->size = BarButtonSizeEnum::twoTwo;
+			obj->size = ButtonSizeEnum::twoTwo;
 			obj->preset = BarButtonPresetEnum::Setting;
 			obj->hide = false;
 
@@ -741,7 +1048,7 @@ void BarButtonSetClass::PresetInitialization()
 		}
 
 		{
-			obj->clickFunc = [&]() -> void
+			obj->clickFunc = [](BarUISetClass&) -> void
 				{
 					Inkeys::UI::Setting::Toggle();
 				};
@@ -752,11 +1059,18 @@ void BarButtonSetClass::PresetInitialization()
 	}
 
 	// 官方按钮使用稳定 ID；A1/A2 固定区与扩展区在注册时写死分区和默认显隐。
+	// 穿透和画布调试是运行时伴随项，不经过注册表。
+	if (!owner_.policy.actionsLive)
+	{
+		mainPierceButton->clickFunc = {};
+		mainCanvasDebugButton->clickFunc = {};
+	}
 	RegisterButton(Inkeys::BarButtonId::Select, preset[(int)BarButtonPresetEnum::Select], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Draw, preset[(int)BarButtonPresetEnum::Draw], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Eraser, preset[(int)BarButtonPresetEnum::Eraser], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Geometry, preset[(int)BarButtonPresetEnum::Geometry], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Recall, preset[(int)BarButtonPresetEnum::Recall], false, BarButtonLayoutZoneEnum::FixedA1);
+	RegisterButton(Inkeys::BarButtonId::Redo, preset[(int)BarButtonPresetEnum::Redo], false, BarButtonLayoutZoneEnum::FixedA1);
 	RegisterButton(Inkeys::BarButtonId::Clean, preset[(int)BarButtonPresetEnum::Clean], false, BarButtonLayoutZoneEnum::FixedA1);
 	// Divider 不进 A1 配置 required 集；仅作运行时交界注入模板（可多实例拷贝）。
 	RegisterButton(Inkeys::BarButtonId::Divider, preset[(int)BarButtonPresetEnum::Divider], true, BarButtonLayoutZoneEnum::FixedA1);
@@ -771,6 +1085,10 @@ void BarButtonSetClass::PresetInitialization()
 		&& dividerRegistration.button)
 	{
 		// 两条交界线由集合长期持有，运行时替换列表时不会释放正在绘制的对象。
+		auto* userDivider = new BarButtonClass(*dividerRegistration.button);
+		userDivider->state = &userDivider->localState;
+		if (!RegisterButton(Inkeys::BarButtonId::UserDivider, userDivider, true, BarButtonLayoutZoneEnum::FixedA1))
+			delete userDivider;
 		boundaryDividers[0] = make_shared<BarButtonClass>(*dividerRegistration.button);
 		boundaryDividers[1] = make_shared<BarButtonClass>(*dividerRegistration.button);
 	}
@@ -778,7 +1096,7 @@ void BarButtonSetClass::PresetInitialization()
 	moreButton = make_shared<BarButtonClass>();
 	moreButton->id = Inkeys::BarButtonId::MoreBoundary;
 	moreButton->preset = BarButtonPresetEnum::More;
-	moreButton->size = BarButtonSizeEnum::twoTwo;
+	moreButton->size = ButtonSizeEnum::twoTwo;
 	moreButton->hide = false;
 	moreButton->userVisible = true;
 	moreButton->name.Initialization(0.0, 0.0, 0.0, 0.0,
@@ -796,12 +1114,10 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 {
 	const auto& componentText = I18nKey.SettingsUI.Component;
 	const auto& componentLabels = I18nKey.UI.Bar.Components;
-	const COLORREF defaultButtonFill = GetThemeColor(BarThemeColorEnum::Surface);
-	const COLORREF defaultIconColor = GetThemeColor(BarThemeColorEnum::IconPrimary);
+	const COLORREF defaultButtonFill = GetThemeColor(ThemeColorEnum::Surface);
+	const COLORREF defaultIconColor = GetThemeColor(ThemeColorEnum::IconPrimary);
 
 	auto registerComponent = [&](const char* id,
-		const char* legacyField,
-		function<bool()> legacyEnabled,
 		const wchar_t* categoryName,
 		const wchar_t* settingsName,
 		const wchar_t* shortText,
@@ -812,7 +1128,7 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 		if (TryGetRegistration(id, existingRegistration)) return;
 
 		BarButtonClass* obj = new BarButtonClass;
-		obj->size = BarButtonSizeEnum::twoTwo;
+		obj->size = ButtonSizeEnum::twoTwo;
 		obj->hide = false;
 		obj->only = true;
 
@@ -830,7 +1146,7 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 			return;
 		}
 		obj->icon.enable.Initialization(true);
-		obj->clickFunc = [action]()
+		obj->clickFunc = [action](BarUISetClass& owner)
 		{
 			switch (action)
 			{
@@ -840,114 +1156,67 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 				ExecuteBuiltInComponentAction(action);
 				break;
 			default:
-				// 组件 Shell/COM/URI 与 quickDraw join 交给有序业务队列，不阻塞 UI3 worker。
-				if (!Inkeys::UI::Bar::QueueInteractionComponentAction([action] { ExecuteBuiltInComponentAction(action); }))
-					Inkeys::UI::Bar::Haptics::RejectButtonAction();
+				// 组件 Shell/COM/URI 交给有序业务队列，不阻塞 UI3 worker。
+				(void)owner.QueueComponentAction([action] { ExecuteBuiltInComponentAction(action); });
 				break;
 			}
 		};
 
 		if (!RegisterButton(
-			id, obj, false, BarButtonLayoutZoneEnum::Extension, true,
-			legacyField, move(legacyEnabled), categoryName, settingsName))
+			id, obj, true, BarButtonLayoutZoneEnum::Extension, true,
+			categoryName, settingsName))
 		{
 			delete obj;
 		}
 	};
 
-	// 顺序与设置页的分组顺序一致，运行时 B 也始终按此顺序投影。
+	// 顺序与设置页的分组顺序一致，启动导入按同一顺序处理。
 	registerComponent(
-		"Component.ShortcutButton.Appliance.Explorer",
-		"component.shortcutButton.appliance.explorer",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.Appliance.Explorer.load(); },
+		Inkeys::BarComponentId::Explorer,
 		IW(componentText.SoftwareSection).c_str(), IW(componentText.ExplorerTitle).c_str(), IW(componentLabels.ExplorerLabel).c_str(), L"compExplorer",
 		BuiltInComponentAction::Explorer);
 	registerComponent(
-		"Component.ShortcutButton.Appliance.Taskmgr",
-		"component.shortcutButton.appliance.taskmgr",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.Appliance.Taskmgr.load(); },
+		Inkeys::BarComponentId::Taskmgr,
 		IW(componentText.SoftwareSection).c_str(), IW(componentText.TaskManagerTitle).c_str(), IW(componentLabels.TaskManagerLabel).c_str(), L"compTaskManager",
 		BuiltInComponentAction::TaskManager);
 	registerComponent(
-		"Component.ShortcutButton.Appliance.Control",
-		"component.shortcutButton.appliance.control",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.Appliance.Control.load(); },
+		Inkeys::BarComponentId::Control,
 		IW(componentText.SoftwareSection).c_str(), IW(componentText.ControlPanelTitle).c_str(), IW(componentLabels.ControlPanelLabel).c_str(), L"compControlPanel",
 		BuiltInComponentAction::ControlPanel);
 
 	registerComponent(
-		"Component.ShortcutButton.System.Desktop",
-		"component.shortcutButton.system.desktop",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.System.Desktop.load(); },
+		Inkeys::BarComponentId::Desktop,
 		IW(componentText.SystemSection).c_str(), IW(componentText.ShowDesktopTitle).c_str(), IW(componentLabels.ShowDesktopLabel).c_str(), L"compShowDesktop",
 		BuiltInComponentAction::ShowDesktop);
 	registerComponent(
-		"Component.ShortcutButton.System.LockWorkStation",
-		"component.shortcutButton.system.lockWorkStation",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.System.LockWorkStation.load(); },
+		Inkeys::BarComponentId::LockWorkStation,
 		IW(componentText.SystemSection).c_str(), IW(componentText.LockScreenTitle).c_str(), IW(componentLabels.LockScreenLabel).c_str(), L"compLockScreen",
 		BuiltInComponentAction::LockWorkStation);
 
 	registerComponent(
-		"Component.ShortcutButton.Keyboard.Keyboardesc",
-		"component.shortcutButton.keyboard.keyboardesc",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.Keyboard.Keyboardesc.load(); },
+		Inkeys::BarComponentId::Keyboardesc,
 		IW(componentText.KeyboardSection).c_str(), IW(componentText.EscapeTitle).c_str(), IW(componentLabels.EscapeLabel).c_str(), L"compEscape",
 		BuiltInComponentAction::Escape);
 	registerComponent(
-		"Component.ShortcutButton.Keyboard.KeyboardAltF4",
-		"component.shortcutButton.keyboard.keyboardAltF4",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.Keyboard.KeyboardAltF4.load(); },
+		Inkeys::BarComponentId::KeyboardAltF4,
 		IW(componentText.KeyboardSection).c_str(), IW(componentText.AltF4Title).c_str(), L"Alt+F4", L"compAltF4",
 		BuiltInComponentAction::AltF4);
 
 	registerComponent(
-		"Component.ShortcutButton.RollCall.IslandCaller2",
-		"component.shortcutButton.rollCall.IslandCaller2",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.RollCall.IslandCaller2.load(); },
-		IW(componentText.RollCallSection).c_str(), IW(componentText.IslandCaller2Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallSingle",
-		BuiltInComponentAction::IslandCallerIpcLite);
-	registerComponent(
-		"Component.ShortcutButton.RollCall.SecRandom1",
-		"component.shortcutButton.rollCall.SecRandom1",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.RollCall.SecRandom1.load(); },
-		IW(componentText.RollCallSection).c_str(), IW(componentText.SecRandom1Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallQuick",
-		BuiltInComponentAction::SecRandomDirect);
-	registerComponent(
-		"Component.ShortcutButton.RollCall.SecRandom2",
-		"component.shortcutButton.rollCall.SecRandom2",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.RollCall.SecRandom2.load(); },
-		IW(componentText.RollCallSection).c_str(), IW(componentText.SecRandom2Title).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallQuick2",
-		BuiltInComponentAction::SecRandomQuickDraw);
-	registerComponent(
-		"Component.ShortcutButton.RollCall.SecRandom2Compat",
-		"component.shortcutButton.rollCall.SecRandom2Compat",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.RollCall.SecRandom2Compat.load(); },
-		IW(componentText.RollCallSection).c_str(), IW(componentText.SecRandom2CompatTitle).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compRollCallQuickCompat",
-		BuiltInComponentAction::SecRandomQuickDrawCompat);
-	registerComponent(
-		"Component.ShortcutButton.RollCall.NamePicker",
-		"component.shortcutButton.rollCall.NamePicker",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.RollCall.NamePicker.load(); },
+		Inkeys::BarComponentId::NamePicker,
 		IW(componentText.RollCallSection).c_str(), IW(componentText.NamePickerTitle).c_str(), IW(componentLabels.RollCallLabel).c_str(), L"compNamePicker",
 		BuiltInComponentAction::NamePicker);
 
 	registerComponent(
-		"Component.ShortcutButton.Linkage.ClassislandSettings",
-		"component.shortcutButton.linkage.classislandSettings",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.Linkage.ClassislandSettings.load(); },
+		Inkeys::BarComponentId::ClassislandSettings,
 		IW(componentText.ClassIslandSection).c_str(), IW(componentText.ClassIslandSettingsTitle).c_str(), IW(componentLabels.ClassIslandSettingsLabel).c_str(), L"compClassSettings",
 		BuiltInComponentAction::ClassIslandSettings);
 	registerComponent(
-		"Component.ShortcutButton.Linkage.ClassislandProfile",
-		"component.shortcutButton.linkage.classislandProfile",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.Linkage.ClassislandProfile.load(); },
+		Inkeys::BarComponentId::ClassislandProfile,
 		IW(componentText.ClassIslandSection).c_str(), IW(componentText.ClassIslandProfileTitle).c_str(), IW(componentLabels.ClassIslandProfileLabel).c_str(), L"compClassProfile",
 		BuiltInComponentAction::ClassIslandProfile);
 	registerComponent(
-		"Component.ShortcutButton.Linkage.ClassislandClassswap",
-		"component.shortcutButton.linkage.classislandClassswap",
-		[] { return Inkeys::config.UI.Bar.ShortcutButton.Linkage.ClassislandClassswap.load(); },
+		Inkeys::BarComponentId::ClassislandClassswap,
 		IW(componentText.ClassIslandSection).c_str(), IW(componentText.ClassIslandSwapTitle).c_str(), IW(componentLabels.ClassIslandSwapLabel).c_str(), L"compClassSwap",
 		BuiltInComponentAction::ClassIslandClassSwap);
 }
@@ -982,115 +1251,104 @@ vector<BarMainButtonLayoutEntry> BarButtonSetClass::MainLayoutSnapshot()
 			result.push_back({ button, button->size.load(), button->IsVisible() });
 	return result;
 }
+BarPresentationEnvironment BarButtonSetClass::ReadPresentationEnvironment() const
+{
+	const auto scene = owner_.ReadSceneFacts();
+	const auto controls = Inkeys::Drawing::Draw3::Bridge::ControlFactsFor(scene);
+	return {owner_.policy.TrimForWhiteboard(),
+		owner_.policy.workspaceTrim == Inkeys::UI::Bar::BarWorkspaceTrim::Workspace &&
+			Inkeys::UI::Bar::PptPresentationActive(), controls.hasContent,
+		IsWhiteboardFeatureEnabled(), GetSelectAndClickThroughMode() == 1, controls.laserHoldsBar,
+		Inkeys::UI::Freeze::IsAvailable(), Inkeys::UI::Freeze::IsActive(), Inkeys::UI::Freeze::IsSupported(),
+		IsCanvasDebugEnabled(), IsCanvasDebugVisualActive(), Inkeys::UI::Setting::IsVisible(),
+		Inkeys::Window::GetService().WhiteboardWindowMinimized(), scene.revision != 0,
+		controls.canUndo, controls.canRedo};
+}
+
 void BarButtonSetClass::ApplyMainPresentationLocked(const StateModeClass& stateMode, bool immediateLabel)
 {
 	if (!preset[(int)BarButtonPresetEnum::Draw]) return;
+	// 首次投影直接落定（文字与图标都不过渡）：新建的白板栏不会从初始化内容变到实际内容。
+	immediateLabel = immediateLabel || !contentProjected_;
+	contentProjected_ = true;
 	// 所有动态网格共用这一组输入，内容缓存不能短路几何投影。
-	const bool whiteboard = Inkeys::UI::Bar::WhiteboardActive();
-	const bool presentation = Inkeys::UI::Bar::PptPresentationActive();
-	const bool hasContent = Inkeys::UI::Bar::CurrentPageHasContent();
-	const bool featureEnabled = IsWhiteboardFeatureEnabled();
-	const bool separate = GetSelectAndClickThroughMode() == 1;
+	const auto env = externalPresentation_ ? *externalPresentation_ : ReadPresentationEnvironment();
+	const bool whiteboard = env.whiteboard;
 	const bool selection = stateMode.StateModeSelect == StateModeSelectEnum::IdtSelection;
-	const bool compactSelection = !whiteboard && selection && !hasContent;
-	const bool freezeAvailable = Inkeys::UI::Freeze::IsAvailable();
-	const bool freezeActive = Inkeys::UI::Freeze::IsActive();
-	// 画布调试开关与可视化位均为无锁读取，不会在表现锁内嵌套模式锁。
-	const bool canvasDebugEnabled = IsCanvasDebugEnabled();
-	const bool canvasDebugVisual = IsCanvasDebugVisualActive();
-	const bool settingVisible = Inkeys::UI::Setting::IsVisible();
-	const bool fold = barUISet.barState.fold;
+	const bool compactSelection = Inkeys::Drawing::Draw3::ShouldCompactDrawpadBar(
+		whiteboard, selection, env.hasContent, env.laserVisible);
+	const bool selectionWithoutContent = selection &&
+		!Inkeys::Drawing::Draw3::DrawpadHasVisibleContent(env.hasContent, env.laserVisible);
+	const bool fold = owner_.barState.fold;
 	const bool hasMoreButtons = GetMoreButtonSnapshot().HasButtons();
-	const bool moreOpen = !fold && barUISet.barState.moreExpanded && hasMoreButtons;
+	const bool moreOpen = !fold && owner_.barState.moreExpanded && hasMoreButtons;
 	const auto a2 = Inkeys::UI::Bar::ResolveBarA2Projection(
-		presentation, whiteboard, featureEnabled, separate, selection && !hasContent, freezeAvailable);
-	const auto recall = barUISet.RecallChromeView(compactSelection);
-	if (fold || !hasMoreButtons) barUISet.barState.moreExpanded = false;
+		owner_.policy.workspaceTrim == Inkeys::UI::Bar::BarWorkspaceTrim::Workspace && env.presentation,
+		whiteboard, env.featureEnabled, env.separate, selectionWithoutContent, env.freezeAvailable);
+	// 外部图元只投影交互 owner 已发布的历史，不在渲染线程重新读取产品历史或安排桌面定时器。
+	const auto recall = externalPresentation_
+		? Inkeys::UI::Bar::ResolveRecallChrome(owner_.recallChrome, compactSelection, owner_.AppliedSizeMode() == BarSizeMode::Compact)
+		: env.sceneHistoryKnown ? owner_.RecallChromeView(compactSelection, {env.canUndo, env.canRedo})
+		: owner_.RecallChromeView(compactSelection);
+	if (externalPresentation_) owner_.recallChromePresentation = recall;
+	if (fold || !hasMoreButtons) owner_.barState.moreExpanded = false;
+	// 读取渲染线程已落地的档位，保证投影与本帧布局使用同一尺寸。
+	const bool compactSize = NormalizeBarSizeMode(owner_.barStyle.appliedSizeMode.load(
+		std::memory_order_acquire)) == BarSizeMode::Compact;
+	const Inkeys::UI::Bar::MainBarPresentationInput input{ stateMode.StateModeSelect,
+		whiteboard, env.hasContent, env.featureEnabled, env.freezeAvailable,
+		env.freezeActive, env.canvasDebugEnabled, env.canvasDebugVisual, env.settingsVisible, moreOpen, compactSize, a2, recall,
+		env.laserVisible, env.freezeSupported };
+	// 插件策略开关的外观：每次投影取一次快照（只拷贝指针）。
+	const auto deniedButtons = Inkeys::Plugin::GlobalPolicyCenter().DeniedBarButtons();
+	// “进入批注”被禁用（不作用于白板）：批注类工具按钮中不是当前工具的显示禁用；当前工具的按钮保持选中、可点
+	// （点它是开属性面板）。“当前工具”与状态层的判定一致，取顶层工具本身。
+	const bool annotationEntryDenied = !whiteboard && Inkeys::Plugin::GlobalPolicyCenter().AnnotationEntryDenied();
+	const auto deniedAnnotationTool = [&](BarButtonPresetEnum buttonPreset)
+	{
+		if (!annotationEntryDenied) return false;
+		switch (buttonPreset)
+		{
+		case BarButtonPresetEnum::Draw: return stateMode.StateModeSelect != StateModeSelectEnum::IdtPen;
+		case BarButtonPresetEnum::Eraser: return stateMode.StateModeSelect != StateModeSelectEnum::IdtEraser;
+		case BarButtonPresetEnum::Geometry: return stateMode.StateModeSelect != StateModeSelectEnum::IdtShape;
+		default: return false;
+		}
+	};
 	const auto apply = [&](BarButtonClass* button)
 	{
 		if (!button) return;
-		auto size = button->baseSize.load();
-		bool hide = false;
-		BarWidgetState state = BarWidgetState::None;
-		switch (button->preset.load())
-		{
-		case BarButtonPresetEnum::Select:
-			state = selection && !canvasDebugVisual ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::Draw:
-			state = !canvasDebugVisual && stateMode.StateModeSelect == StateModeSelectEnum::IdtPen ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::Eraser:
-			hide = compactSelection;
-			state = !canvasDebugVisual && stateMode.StateModeSelect == StateModeSelectEnum::IdtEraser ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::Geometry:
-			hide = compactSelection;
-			state = !canvasDebugVisual && stateMode.StateModeSelect == StateModeSelectEnum::IdtShape ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::Clean:
-			state = selection && !hasContent ? BarWidgetState::Disable : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::Whiteboard:
-			size = a2.whiteboardTwoTwo ? BarButtonSizeEnum::twoTwo : BarButtonSizeEnum::twoOne;
-			hide = !featureEnabled;
-			state = whiteboard ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::Freeze:
-			size = a2.freezeTwoTwo ? BarButtonSizeEnum::twoTwo : BarButtonSizeEnum::twoOne;
-			hide = !a2.freezeVisible;
-			state = !freezeAvailable ? BarWidgetState::Disable : (freezeActive ? BarWidgetState::Selected : BarWidgetState::None);
-			break;
-		case BarButtonPresetEnum::Pierce:
-			size = a2.pierceTwoTwo ? BarButtonSizeEnum::twoTwo : BarButtonSizeEnum::twoOne;
-			hide = !a2.pierceVisible;
-			state = !canvasDebugVisual && stateMode.StateModeSelect == StateModeSelectEnum::IdtClickThrough ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::EndShow:
-			hide = !a2.endShowVisible;
-			break;
-		case BarButtonPresetEnum::CanvasDebug:
-			hide = !canvasDebugEnabled;
-			state = canvasDebugVisual ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::Recall:
-			size = recall.undoExpanded ? BarButtonSizeEnum::twoTwo : BarButtonSizeEnum::twoOne;
-			hide = !recall.mainUndoVisible;
-			// 灰色历史按钮仍可点击延期，由命令可用性阻止发布，不能设成Disable。
-			break;
-		case BarButtonPresetEnum::Redo:
-			size = recall.redoExpanded ? BarButtonSizeEnum::twoTwo : BarButtonSizeEnum::twoOne;
-			hide = !recall.mainRedoVisible;
-			break;
-		case BarButtonPresetEnum::More:
-			state = moreOpen ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		case BarButtonPresetEnum::Setting:
-			state = settingVisible ? BarWidgetState::Selected : BarWidgetState::None;
-			break;
-		default: break;
-		}
+		auto [size, hide, state] = Inkeys::UI::Bar::ResolveMainBarPresentation(
+			button->preset.load(), button->baseSize.load(), input);
 		button->size = size;
 		button->userVisible = button->baseUserVisible.load();
 		button->hide = hide;
+		// 插件组件的状态取自目录（同步时记在 pluginComponents_ 里）；内置组件仍按上面的预设投影。
+		if (!pluginComponents_.empty() && button->preset.load() == BarButtonPresetEnum::None)
+			if (const auto known = pluginComponents_.find(button->id); known != pluginComponents_.end())
+				state = PluginWidgetState(known->second.enabled, known->second.selected);
+		// 被策略禁用的按钮显示禁用：三态互斥，禁用优先于选中。没有组件 ID 的伴随按钮不属于功能点。
+		if ((!button->id.empty() && deniedButtons->contains(button->id)) || deniedAnnotationTool(button->preset.load()))
+			state = WidgetState::Disable;
 		button->state->state = state;
 	};
 	{
 		shared_lock lock(registrationMutex);
 		for (const auto& [id, registration] : registrations) apply(registration.button.get());
 	}
+	for (const auto& segment : instances)
+		for (const auto& [id, group] : segment)
+			for (const auto& instance : group) apply(instance.button.get());
 	for (const auto& divider : boundaryDividers) apply(divider.get());
-	apply(moreButton.get()); apply(mainRedoButton.get()); apply(mainPierceButton.get());
+	apply(moreButton.get()); apply(mainPierceButton.get());
 	apply(mainCanvasDebugButton.get());
-	barUISet.barState.recallAttribute = recall.popupOpen;
+	owner_.barState.recallAttribute = recall.popupOpen;
 	// 内容仍从当前动画值过渡；同目标不会重启文字或图标动画。
 	// 长标签换行由语言资源指定，翻译调整不再依赖英文原文匹配。
-	auto label = whiteboard ? IW(I18nKey.UI.Bar.MainButtons.MoveLabel)
-		: IW(separate && !selection ? I18nKey.UI.Bar.MainButtons.SelectClearLabel : I18nKey.UI.Bar.MainButtons.SelectLabel);
-	preset[(int)BarButtonPresetEnum::Select]->TransitionContent(whiteboard ? L"barMove" : L"barSelect", label, immediateLabel);
+	const auto style = Inkeys::UI::Bar::ResolveSelectStyle(whiteboard, env.separate, selection);
+	preset[(int)BarButtonPresetEnum::Select]->TransitionContent(style.icon, style.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), immediateLabel);
 	UpdateDrawButtonStyle(stateMode, immediateLabel);
-	UpdateWhiteboardButtonStyle(whiteboard,
-		Inkeys::Window::GetService().WhiteboardWindowGroupMinimized(), immediateLabel);
+	UpdateWhiteboardButtonStyle(whiteboard, env.whiteboardMinimized, immediateLabel);
 	UpdateEraserButtonStyle(stateMode, immediateLabel);
 	UpdateGeometryButtonStyle(stateMode, immediateLabel);
 }
@@ -1104,108 +1362,97 @@ void BarButtonSetClass::RefreshLocalizedText()
 	if (auto* button = preset[(int)BarButtonPresetEnum::EndShow]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.EndPresentationLabel));
 	if (auto* button = preset[(int)BarButtonPresetEnum::Setting]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.SettingsLabel));
 	if (moreButton) moreButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.MoreLabel));
-	if (mainRedoButton) mainRedoButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.RedoLabel));
+	if (auto* button = preset[(int)BarButtonPresetEnum::Redo]) button->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.RedoLabel));
 	if (mainCanvasDebugButton) mainCanvasDebugButton->name.SetStringImmediate(IW(I18nKey.UI.Bar.MainButtons.CanvasDebugLabel));
 	drawButtonStyleKey = -1; eraserButtonStyleKey = -1; geometryButtonStyleKey = -1;
 	unique_lock registrationsLock(registrationMutex);
-	if (auto it = registrations.find("Component.ShortcutButton.Appliance.Explorer"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::Explorer); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.SoftwareSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.ExplorerTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.ExplorerLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.Appliance.Taskmgr"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::Taskmgr); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.SoftwareSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.TaskManagerTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.TaskManagerLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.Appliance.Control"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::Control); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.SoftwareSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.ControlPanelTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.ControlPanelLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.System.Desktop"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::Desktop); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.SystemSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.ShowDesktopTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.ShowDesktopLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.System.LockWorkStation"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::LockWorkStation); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.SystemSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.LockScreenTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.LockScreenLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.Keyboard.Keyboardesc"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::Keyboardesc); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.KeyboardSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.EscapeTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.EscapeLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.Keyboard.KeyboardAltF4"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::KeyboardAltF4); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.KeyboardSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.AltF4Title);
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.RollCall.IslandCaller2"); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.IslandCaller2Title);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
-	}
-	if (auto it = registrations.find("Component.ShortcutButton.RollCall.SecRandom1"); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.SecRandom1Title);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
-	}
-	if (auto it = registrations.find("Component.ShortcutButton.RollCall.SecRandom2"); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.SecRandom2Title);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
-	}
-	if (auto it = registrations.find("Component.ShortcutButton.RollCall.SecRandom2Compat"); it != registrations.end()) {
-		auto& entry = it->second;
-		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
-		entry.settingsName = IW(I18nKey.SettingsUI.Component.SecRandom2CompatTitle);
-		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
-	}
-	if (auto it = registrations.find("Component.ShortcutButton.RollCall.NamePicker"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::NamePicker); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.RollCallSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.NamePickerTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.RollCallLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.Linkage.ClassislandSettings"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::ClassislandSettings); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.ClassIslandSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.ClassIslandSettingsTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.ClassIslandSettingsLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.Linkage.ClassislandProfile"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::ClassislandProfile); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.ClassIslandSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.ClassIslandProfileTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.ClassIslandProfileLabel));
 	}
-	if (auto it = registrations.find("Component.ShortcutButton.Linkage.ClassislandClassswap"); it != registrations.end()) {
+	if (auto it = registrations.find(Inkeys::BarComponentId::ClassislandClassswap); it != registrations.end()) {
 		auto& entry = it->second;
 		entry.categoryName = IW(I18nKey.SettingsUI.Component.ClassIslandSection);
 		entry.settingsName = IW(I18nKey.SettingsUI.Component.ClassIslandSwapTitle);
 		if (entry.button) entry.button->name.SetStringImmediate(IW(I18nKey.UI.Bar.Components.ClassIslandSwapLabel));
 	}
+	// 插件组件只有分类名跟随界面语言；条目名与栏内文字由插件提供，这里不改。
+	for (const auto& [id, known] : pluginComponents_)
+		if (auto it = registrations.find(id); it != registrations.end())
+			it->second.categoryName = IW(I18nKey.SettingsUI.Component.PluginSection);
+	for (const auto& segment : instances)
+		for (const auto& [id, group] : segment)
+		{
+			// 已注销、尚未重载的插件组件没有注册项：副本留到重载时退休，这里跳过。
+			const auto registration = registrations.find(id);
+			if (registration == registrations.end() || !registration->second.button) continue;
+			for (const auto& instance : group)
+				instance.button->name.SetStringImmediate(registration->second.button->name.content.GetTar());
+		}
 	registrationsLock.unlock();
 	// 复用当前业务状态投影，立即替换动态文案而不重新触发工具动作。
-	ApplyMainPresentationLocked(GetStateModeSnapshot(), true);
+	if (owner_.policy.workspaceTrim != Inkeys::UI::Bar::BarWorkspaceTrim::Page)
+		ApplyMainPresentationLocked(GetBarWorkspaceStateModeSnapshot(owner_.policy.TrimForWhiteboard()), true);
 }
 
 void BarButtonSetClass::UpdateDrawButtonStyle(const StateModeClass& stateMode, bool immediateLabel)
 {
-	static mutex mtx;
-	bool selected = stateMode.StateModeSelect == StateModeSelectEnum::IdtPen && !IsCanvasDebugVisualActive();
+	bool selected = stateMode.StateModeSelect == StateModeSelectEnum::IdtPen && !(externalPresentation_ ? externalPresentation_->canvasDebugVisual : IsCanvasDebugVisualActive());
 	bool laser = stateMode.laserActive;
 	bool highlighter =
 		!laser && stateMode.Pen.ModeSelect == PenModeSelectEnum::IdtPenHighlighter1;
@@ -1215,18 +1462,12 @@ void BarButtonSetClass::UpdateDrawButtonStyle(const StateModeClass& stateMode, b
 		(laser ? 4 : 0) + (hardPen ? 8 : 0);
 	if (drawButtonStyleKey == styleKey) return;
 
-	lock_guard<mutex> lock(mtx);
+	lock_guard<mutex> lock(drawStyleMutex);
 	if (drawButtonStyleKey == styleKey) return;
 	auto button = preset[(int)BarButtonPresetEnum::Draw];
 	if (!button) return;
-	button->TransitionContent(
-		laser ? L"barLaser" : (highlighter ? L"barHighlighter1" :
-			(hardPen ? L"barBrush1" : L"barBrush2")),
-		selected ? (laser ? IW(I18nKey.UI.Bar.MainButtons.LaserLabel)
-			: (highlighter ? IW(I18nKey.UI.Bar.MainButtons.HighlighterLabel)
-				: (hardPen ? IW(I18nKey.UI.Bar.MainButtons.HardPenLabel)
-					: IW(I18nKey.UI.Bar.MainButtons.SoftPenLabel))))
-			: IW(I18nKey.UI.Bar.MainButtons.DrawLabel), immediateLabel);
+	const auto style = Inkeys::UI::Bar::ResolveDrawStyle(selected, laser, highlighter, hardPen);
+	button->TransitionContent(style.icon, style.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), immediateLabel);
 	drawButtonStyleKey = styleKey;
 }
 void BarButtonSetClass::UpdateWhiteboardButtonStyle(bool active, bool minimized, bool immediateLabel)
@@ -1235,303 +1476,239 @@ void BarButtonSetClass::UpdateWhiteboardButtonStyle(bool active, bool minimized,
 	if (!whiteboard) return;
 	if (auto* pierce = preset[(int)BarButtonPresetEnum::Pierce])
 	{
-		auto label = IW(I18nKey.UI.Bar.MainButtons.ClickThroughLabel);
-		pierce->TransitionContent(L"barPierce", label, immediateLabel);
+		const auto style = Inkeys::UI::Bar::ResolvePierceStyle();
+		pierce->TransitionContent(style.icon, style.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), immediateLabel);
 	}
 	const bool resume = active && minimized;
-	const bool returnToShow = active && !resume && Inkeys::UI::Bar::PptPresentationActive();
-	// 每个状态使用专属图标：回到白板、返回放映、关闭白板与打开白板。
-	whiteboard->TransitionContent(resume ? L"barResumeWhiteboard"
-			: returnToShow ? L"barReturnShow"
-			: active ? L"barCloseWhiteboard" : L"barWhiteboard",
-		resume ? IW(I18nKey.UI.Bar.MainButtons.ResumeWhiteboardLabel)
-			: returnToShow ? IW(I18nKey.UI.Bar.MainButtons.ReturnToShowLabel)
-			: active ? IW(I18nKey.UI.Bar.MainButtons.CloseWhiteboardLabel)
-				: IW(I18nKey.UI.Bar.MainButtons.WhiteboardLabel), immediateLabel);
+	const bool returnToShow = active && !resume && (externalPresentation_ ? externalPresentation_->presentation : Inkeys::UI::Bar::PptPresentationActive());
+	const auto style = Inkeys::UI::Bar::ResolveWhiteboardStyle(active, resume, returnToShow);
+	whiteboard->TransitionContent(style.icon, style.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), immediateLabel);
 }
 void BarButtonSetClass::UpdateEraserButtonStyle(const StateModeClass& stateMode, bool immediateLabel)
 {
-	static mutex mtx;
-	bool selected = stateMode.StateModeSelect == StateModeSelectEnum::IdtEraser && !IsCanvasDebugVisualActive();
+	bool selected = stateMode.StateModeSelect == StateModeSelectEnum::IdtEraser && !(externalPresentation_ ? externalPresentation_->canvasDebugVisual : IsCanvasDebugVisualActive());
 	int styleKey = selected ? 1 : 0;
 	if (eraserButtonStyleKey == styleKey) return;
 
-	lock_guard<mutex> lock(mtx);
+	lock_guard<mutex> lock(eraserStyleMutex);
 	if (eraserButtonStyleKey == styleKey) return;
 	auto button = preset[(int)BarButtonPresetEnum::Eraser];
 	if (!button) return;
-	button->TransitionContent(
-		L"barEraser", selected
-			? IW(I18nKey.UI.Bar.MainButtons.AreaEraserLabel)
-			: IW(I18nKey.UI.Bar.MainButtons.EraserLabel), immediateLabel);
+	const auto style = Inkeys::UI::Bar::ResolveEraserStyle(selected);
+	button->TransitionContent(style.icon, style.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), immediateLabel);
 	eraserButtonStyleKey = styleKey;
 }
 void BarButtonSetClass::UpdateGeometryButtonStyle(const StateModeClass& stateMode, bool immediateLabel)
 {
-	static mutex mtx;
-	const bool selected = stateMode.StateModeSelect == StateModeSelectEnum::IdtShape && !IsCanvasDebugVisualActive();
+	const bool selected = stateMode.StateModeSelect == StateModeSelectEnum::IdtShape && !(externalPresentation_ ? externalPresentation_->canvasDebugVisual : IsCanvasDebugVisualActive());
 	const auto tool = GetShapeToolSpec(stateMode);
 	// 当前图形工具处于固定状态时显示角标；固定位并入 styleKey，切换时才重投影。
 	const bool pinned = selected && IsShapeToolPinned(stateMode);
 	const int styleKey = selected ? 1 + static_cast<int>(tool.preset) * 100
 		+ static_cast<int>(tool.creationMode) * 16 + static_cast<int>(tool.sides) + (pinned ? 1 << 20 : 0) : 0;
 	if (geometryButtonStyleKey == styleKey) return;
-	lock_guard<mutex> lock(mtx);
+	lock_guard<mutex> lock(geometryStyleMutex);
 	if (geometryButtonStyleKey == styleKey) return;
 	auto* button = preset[(int)BarButtonPresetEnum::Geometry];
 	if (!button) return;
-	if (button->badge) button->badge->shown = pinned;
-	button->TransitionContent(selected ? Inkeys::UI::Bar::ShapeToolIconResource(tool) : L"barGeometry",
-		selected ? Inkeys::UI::Bar::ShapeToolLabel(tool.preset) : IW(I18nKey.UI.Bar.MainButtons.GeometryLabel), immediateLabel);
+	const auto style = Inkeys::UI::Bar::ResolveGeometryStyle(selected, pinned, tool);
+	if (button->badge) button->badge->shown = style.badge;
+	button->TransitionContent(style.icon, style.LocalizedLabel(I18n::getW, Inkeys::UI::Bar::ShapeToolLabel), immediateLabel);
 	geometryButtonStyleKey = styleKey;
 }
 
-Inkeys::BarButtonSizeKind BarButtonSetClass::ToConfigSize(BarButtonSizeEnum size)
+Inkeys::BarButtonSizeKind BarButtonSetClass::ToConfigSize(ButtonSizeEnum size)
 {
 	switch (size)
 	{
-	case BarButtonSizeEnum::twoTwo: return Inkeys::BarButtonSizeKind::TwoTwo;
-	case BarButtonSizeEnum::twoOne: return Inkeys::BarButtonSizeKind::TwoOne;
-	case BarButtonSizeEnum::oneTwo: return Inkeys::BarButtonSizeKind::OneTwo;
-	case BarButtonSizeEnum::oneOne: return Inkeys::BarButtonSizeKind::OneOne;
+	case ButtonSizeEnum::twoTwo: return Inkeys::BarButtonSizeKind::TwoTwo;
+	case ButtonSizeEnum::twoOne: return Inkeys::BarButtonSizeKind::TwoOne;
+	case ButtonSizeEnum::oneTwo: return Inkeys::BarButtonSizeKind::OneTwo;
+	case ButtonSizeEnum::oneOne: return Inkeys::BarButtonSizeKind::OneOne;
 	}
 	return Inkeys::BarButtonSizeKind::TwoTwo;
 }
 
-BarButtonSizeEnum BarButtonSetClass::ToRuntimeSize(Inkeys::BarButtonSizeKind size)
+ButtonSizeEnum BarButtonSetClass::ToRuntimeSize(Inkeys::BarButtonSizeKind size)
 {
 	switch (size)
 	{
-	case Inkeys::BarButtonSizeKind::TwoTwo: return BarButtonSizeEnum::twoTwo;
-	case Inkeys::BarButtonSizeKind::TwoOne: return BarButtonSizeEnum::twoOne;
-	case Inkeys::BarButtonSizeKind::OneTwo: return BarButtonSizeEnum::oneTwo;
-	case Inkeys::BarButtonSizeKind::OneOne: return BarButtonSizeEnum::oneOne;
+	case Inkeys::BarButtonSizeKind::TwoTwo: return ButtonSizeEnum::twoTwo;
+	case Inkeys::BarButtonSizeKind::TwoOne: return ButtonSizeEnum::twoOne;
+	case Inkeys::BarButtonSizeKind::OneTwo: return ButtonSizeEnum::oneTwo;
+	case Inkeys::BarButtonSizeKind::OneOne: return ButtonSizeEnum::oneOne;
 	}
-	return BarButtonSizeEnum::twoTwo;
+	return ButtonSizeEnum::twoTwo;
 }
 
-bool BarButtonSetClass::IsExactFixedZonePermutation(
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry>& configured,
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry>& defaults)
+Inkeys::UI::Bar::BarLayoutCatalog BarButtonSetClass::GetLayoutCatalog() const
 {
-	if (configured.size() != defaults.size()) return false;
-
-	std::unordered_map<std::string, int> expectedCounts;
-	expectedCounts.reserve(defaults.size());
-	for (const Inkeys::BarFixedButtonLayoutEntry& entry : defaults)
+	using namespace Inkeys::UI::Bar;
+	BarLayoutCatalog catalog;
+	shared_lock lock(registrationMutex);
+	for (const auto& [id, entry] : registrations)
 	{
-		expectedCounts[entry.Id] += 1;
+		auto zone = entry.zone == BarButtonLayoutZoneEnum::FixedA1 ? Segment::A1 :
+			entry.zone == BarButtonLayoutZoneEnum::FixedA2 ? Segment::A2 : Segment::B1;
+		catalog.emplace(id, BarLayoutDescriptor{ zone, ToConfigSize(entry.defaultSize),
+			entry.kind == BarButtonRegistrationKindEnum::EntityButton, entry.allowMultiple, id == Inkeys::BarButtonId::Redo });
 	}
-
-	std::unordered_map<std::string, int> actualCounts;
-	actualCounts.reserve(configured.size());
-	for (const Inkeys::BarFixedButtonLayoutEntry& entry : configured)
-	{
-		if (!expectedCounts.contains(entry.Id)) return false;
-		actualCounts[entry.Id] += 1;
-	}
-
-	return actualCounts == expectedCounts;
+	return catalog;
 }
 
-std::vector<Inkeys::BarFixedButtonLayoutEntry> BarButtonSetClass::NormalizeFixedZone(
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry>& configured,
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry>& defaults,
-	BarButtonLayoutZoneEnum zone)
+namespace
 {
-	// 固定区配置不含交界 Divider；旧配置里的 Divider 先剥离再严校验。
-	std::vector<Inkeys::BarFixedButtonLayoutEntry> configuredWithoutDivider;
-	configuredWithoutDivider.reserve(configured.size());
-	for (const Inkeys::BarFixedButtonLayoutEntry& entry : configured)
+	Inkeys::UI::Bar::PanelLayoutValues NormalizePanelLayout(Inkeys::UI::Bar::PanelLayoutValues values)
 	{
-		if (Inkeys::IsRuntimeBoundaryDividerId(entry.Id)) continue;
-		configuredWithoutDivider.push_back(entry);
-	}
-	// 旧 A2 只有 Whiteboard/Freeze；两种合法顺序都保留，并在末尾补 EndShow。
-	if (zone == BarButtonLayoutZoneEnum::FixedA2
-		&& configuredWithoutDivider.size() == 2)
-	{
-		if (Inkeys::UI::Bar::IsLegacyBarA2Pair(
-			configuredWithoutDivider[0].Id, configuredWithoutDivider[1].Id))
-			configuredWithoutDivider.push_back({ Inkeys::BarButtonId::EndShow,
-				Inkeys::BarButtonSizeKind::TwoTwo });
-	}
-
-	// 旧版默认顺序只迁移一次；其他合法自定义排列仍按原顺序保留。
-	const std::string_view legacyA1Order[] =
-	{
-		Inkeys::BarButtonId::Select,
-		Inkeys::BarButtonId::Draw,
-		Inkeys::BarButtonId::Eraser,
-		Inkeys::BarButtonId::Geometry,
-		Inkeys::BarButtonId::Recall,
-		Inkeys::BarButtonId::Clean,
-	};
-	bool legacyA1Default = zone == BarButtonLayoutZoneEnum::FixedA1
-		&& configuredWithoutDivider.size() == std::size(legacyA1Order);
-	for (size_t index = 0; legacyA1Default && index < std::size(legacyA1Order); ++index)
-		legacyA1Default = configuredWithoutDivider[index].Id == legacyA1Order[index];
-
-	// 严校验：必须是该区 required 集合的恰好排列，否则整区回默认。
-	bool useConfigured = !legacyA1Default
-		&& IsExactFixedZonePermutation(configuredWithoutDivider, defaults);
-	std::vector<Inkeys::BarFixedButtonLayoutEntry> source =
-		useConfigured ? configuredWithoutDivider : defaults;
-
-	std::vector<Inkeys::BarFixedButtonLayoutEntry> normalized;
-	normalized.reserve(source.size());
-	for (const Inkeys::BarFixedButtonLayoutEntry& entry : source)
-	{
-		if (Inkeys::IsRuntimeBoundaryDividerId(entry.Id)) continue;
-
-		BarButtonRegistrationClass registration;
-		if (!TryGetRegistration(entry.Id, registration)) continue;
-		if (registration.zone != zone) continue;
-
-		// Size 本轮只镜像注册默认；后续开放用户改尺寸时再保留合法非默认值。
-		normalized.push_back({ entry.Id, ToConfigSize(registration.defaultSize) });
-	}
-
-	if (normalized.size() != defaults.size())
-	{
-		normalized.clear();
-		for (const Inkeys::BarFixedButtonLayoutEntry& entry : defaults)
+		using namespace Inkeys::UI::Bar;
+		for (size_t i = 0; i < values.lists.size(); ++i)
 		{
-			if (Inkeys::IsRuntimeBoundaryDividerId(entry.Id)) continue;
-			normalized.push_back({ entry.Id, entry.Size });
+			const auto id = static_cast<PanelListId>(i);
+			values[id] = Normalize(id, std::move(values[id])).list;
 		}
-	}
-	return normalized;
-}
-
-std::vector<Inkeys::BarExtensionButtonLayoutEntry> BarButtonSetClass::NormalizeExtensionZone(
-	const std::vector<Inkeys::BarExtensionButtonLayoutEntry>& configured)
-{
-	std::vector<Inkeys::BarExtensionButtonLayoutEntry> normalized;
-	normalized.reserve(configured.size());
-	std::unordered_set<std::string> loadedSingletons;
-
-	for (const Inkeys::BarExtensionButtonLayoutEntry& entry : configured)
-	{
-		BarButtonRegistrationClass registration;
-		const bool registered = TryGetRegistration(entry.Id, registration);
-		if (registered)
-		{
-			if (registration.zone != BarButtonLayoutZoneEnum::Extension) continue;
-			if (registration.kind == BarButtonRegistrationKindEnum::LayoutMarker)
-			{
-				if (!loadedSingletons.emplace(entry.Id).second) continue;
-				// 布局标识没有实体，Visible/Size 仅写回稳定规范值。
-				normalized.push_back({
-					entry.Id,
-					ToConfigSize(registration.defaultSize),
-					true
-				});
-				continue;
-			}
-			if (!registration.allowMultiple && !loadedSingletons.emplace(entry.Id).second) continue;
-
-			// 配置中相邻分割线只保留一条（扩展区若未来出现同类装饰项时同样适用）。
-			if (!normalized.empty()
-				&& Inkeys::IsRuntimeBoundaryDividerId(normalized.back().Id)
-				&& Inkeys::IsRuntimeBoundaryDividerId(entry.Id))
-			{
-				continue;
-			}
-
-			normalized.push_back({
-				entry.Id,
-				ToConfigSize(registration.defaultSize),
-				entry.Visible
-			});
-		}
-		else
-		{
-			// 未注册的官方 ID 不可伪装成插件；合法插件 ID 仍永久保留。
-			if (!Inkeys::IsExtensionBarButtonId(entry.Id)) continue;
-			// 未知插件 ID 永久保留，Size 仍纠正为通用默认，Visible 保留。
-			normalized.push_back({
-				entry.Id,
-				Inkeys::DefaultSizeForBarButtonId(entry.Id),
-				entry.Visible
-			});
-		}
-	}
-
-	return normalized;
-}
-
-void BarButtonSetClass::AppendFixedButtons(
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry>& entries,
-	vector<shared_ptr<BarButtonClass>>& activeButtons)
-{
-	for (const Inkeys::BarFixedButtonLayoutEntry& entry : entries)
-	{
-		BarButtonRegistrationClass registration;
-		if (!TryGetRegistration(entry.Id, registration) || registration.button == nullptr) continue;
-
-		// A 区显隐只来自注册默认，不读配置 Visible。
-		registration.button->baseUserVisible = registration.defaultUserVisible;
-		registration.button->baseSize = ToRuntimeSize(entry.Size);
-		activeButtons.push_back(registration.button);
+		return values;
 	}
 }
 
-vector<shared_ptr<BarButtonClass>> BarButtonSetClass::GetLegacyExtensionButtons()
+void BarButtonSetClass::InitializeBarLayout()
 {
-	vector<BarButtonRegistrationClass> registrationsSnapshot = GetExtensionRegistrations();
-	unordered_map<std::string, BarButtonRegistrationClass> registrationsById;
-	unordered_set<std::string> enabledIds;
-	for (const BarButtonRegistrationClass& registration : registrationsSnapshot)
+	using namespace Inkeys::UI::Bar;
+	lock_guard applyLock(layoutApplyMutex);
+	if (ReadBarLayout()) return;
+	const auto enabled = Inkeys::config.GetLegacyBarComponents();
+	const auto values = Inkeys::config.GetBarLayout();
+	const auto panels = Inkeys::config.GetPanelLayout();
+	const auto catalog = GetLayoutCatalog();
+	const bool deriveCompact = values.compactA1.empty() && values.compactA2.empty()
+		&& !Inkeys::config.ReadAllHasValue("UI.Bar.CompactFixedButtonsA1")
+		&& !Inkeys::config.ReadAllHasValue("UI.Bar.CompactFixedButtonsA2");
+	auto normalized = NormalizeBarLayoutForStartup(values, catalog, enabled, deriveCompact);
+	auto normalizedPanels = NormalizePanelLayout(panels);
+	std::array sizeLayouts{ FromConfig(normalized, catalog, BarSizeMode::Large),
+		FromConfig(normalized, catalog, BarSizeMode::Compact) };
+	const bool needsSave = !enabled.empty() || values != normalized || panels != normalizedPanels;
+	PanelLayoutRevisions panelRevisions{};
+	for (size_t i = 0; i < normalizedPanels.lists.size(); ++i)
+		if (normalizedPanels.lists[i] != DefaultList(static_cast<PanelListId>(i))) ++panelRevisions[i];
+	Inkeys::config.ReplaceBarLayout(normalized, true, normalizedPanels);
 	{
-		if (registration.kind != BarButtonRegistrationKindEnum::EntityButton
-			|| registration.id == Inkeys::BarButtonId::Setting)
-			continue;
-		registrationsById.emplace(registration.id, registration);
-		if (registration.legacyEnabled && registration.legacyEnabled())
-			enabledIds.insert(registration.id);
+		lock_guard lock(layoutCommitMutex);
+		committedLayout = std::move(normalized);
+		committedSizeLayouts = std::move(sizeLayouts);
+		committedPanelLayout = std::move(normalizedPanels);
+		panelLayoutRevisions = panelRevisions;
 	}
+	// 启动初始化在渲染回调之外；主栏与面板共用一次同步保存。
+	// 保存失败不丢弃内存结果，下次完整保存仍会包含此次规范化。
+	if (needsSave) (void)Inkeys::config.Write();
+}
 
-	vector<std::string> activeOrder;
-	{
-		lock_guard lock(legacyOrderMutex);
-		if (!legacyOrderInitialized)
-		{
-			for (const BarButtonRegistrationClass& registration : registrationsSnapshot)
-				if (registration.kind == BarButtonRegistrationKindEnum::EntityButton
-					&& registration.id != Inkeys::BarButtonId::Setting
-					&& enabledIds.contains(registration.id))
-					legacyActiveOrder.push_back(registration.id);
-			legacyOrderInitialized = true;
-		}
-		else
-		{
-			legacyActiveOrder.erase(
-				remove_if(legacyActiveOrder.begin(), legacyActiveOrder.end(),
-					[&](const std::string& id) { return !enabledIds.contains(id); }),
-				legacyActiveOrder.end());
-			for (const BarButtonRegistrationClass& registration : registrationsSnapshot)
-				if (registration.kind == BarButtonRegistrationKindEnum::EntityButton
-					&& registration.id != Inkeys::BarButtonId::Setting
-					&& enabledIds.contains(registration.id)
-					&& find(legacyActiveOrder.begin(), legacyActiveOrder.end(), registration.id)
-						== legacyActiveOrder.end())
-					legacyActiveOrder.push_back(registration.id);
-		}
-		activeOrder = legacyActiveOrder;
-	}
+std::optional<Inkeys::UI::Bar::BarLayoutModel> BarButtonSetClass::ReadBarLayout() const
+{
+	return ReadBarLayout(owner_.AppliedSizeMode());
+}
 
-	vector<shared_ptr<BarButtonClass>> result;
-	result.reserve(activeOrder.size());
-	for (const std::string& id : activeOrder)
+std::optional<Inkeys::UI::Bar::BarLayoutModel> BarButtonSetClass::ReadBarLayout(BarSizeMode size) const
+{
+	lock_guard lock(layoutCommitMutex);
+	if (!committedLayout) return std::nullopt;
+	return committedSizeLayouts[static_cast<size_t>(size)];
+}
+
+BarButtonSetClass::ApplyResult BarButtonSetClass::ApplyBarLayout(
+	const Inkeys::UI::Bar::BarLayoutModel& expected, const Inkeys::UI::Bar::BarLayoutModel& next, bool resetLegacy)
+{
+	using namespace Inkeys::UI::Bar;
+	// ApplyBarLayout / ApplyPanelLayout 的调用与 ConsumeLayoutReload(nextSize) 换档必须在同一串行渲染调度器执行。
+	// 写回使用校验时捕获的尺寸；调用方负责排队保存。
+	lock_guard applyLock(layoutApplyMutex);
+	const auto size = owner_.AppliedSizeMode();
+	Inkeys::BarLayoutConfigValues base;
 	{
-		auto registration = registrationsById.find(id);
-		if (registration == registrationsById.end() || !registration->second.button) continue;
-		registration->second.button->baseUserVisible = true;
-		registration->second.button->baseSize = registration->second.defaultSize;
-		result.push_back(registration->second.button);
+		lock_guard lock(layoutCommitMutex);
+		if (!committedLayout || committedSizeLayouts[static_cast<size_t>(size)] != expected)
+			return ApplyResult::Stale;
+		base = *committedLayout;
 	}
-	return result;
+	const auto catalog = GetLayoutCatalog();
+	const auto model = FromConfig(ToConfig(next, size, base), catalog, size);
+	auto normalized = ToConfig(model, size, base);
+	const bool changed = base != normalized;
+	if (!changed)
+	{
+		const bool cleared = resetLegacy && Inkeys::config.ReplaceBarLayout(std::move(normalized), true);
+		return cleared ? ApplyResult::Applied : ApplyResult::Unchanged;
+	}
+	std::array sizeLayouts{ FromConfig(normalized, catalog, BarSizeMode::Large),
+		FromConfig(normalized, catalog, BarSizeMode::Compact) };
+	Inkeys::config.ReplaceBarLayout(normalized, resetLegacy);
+	{
+		lock_guard lock(layoutCommitMutex);
+		committedLayout = std::move(normalized);
+		committedSizeLayouts = std::move(sizeLayouts);
+		reloadPending.store(true);
+	}
+	owner_.UpdateRendering(false);
+	return ApplyResult::Applied;
+}
+
+std::optional<Inkeys::UI::Bar::PanelLayoutValues> BarButtonSetClass::ReadPanelLayout() const
+{
+	lock_guard lock(layoutCommitMutex);
+	return committedPanelLayout;
+}
+
+BarButtonSetClass::ApplyResult BarButtonSetClass::ApplyPanelLayout(
+	const Inkeys::UI::Bar::PanelLayoutValues& expected, const Inkeys::UI::Bar::PanelLayoutValues& next)
+{
+	lock_guard applyLock(layoutApplyMutex);
+	if (ReadPanelLayout() != expected) return ApplyResult::Stale;
+	auto normalized = NormalizePanelLayout(next);
+	if (normalized == expected) return ApplyResult::Unchanged;
+	Inkeys::config.ReplacePanelLayout(normalized);
+	{
+		lock_guard lock(layoutCommitMutex);
+		// 仅实际变更的列表递增，命中帧可以独立校验网格与页签。
+		for (size_t i = 0; i < normalized.lists.size(); ++i)
+			if (normalized.lists[i] != expected.lists[i]) ++panelLayoutRevisions[i];
+		committedPanelLayout = std::move(normalized);
+	}
+	// 请求一帧供属性面板读取新快照；保存由提交者排队。
+	owner_.UpdateRendering(false);
+	return ApplyResult::Applied;
+}
+
+Inkeys::UI::Bar::PanelLayoutRevisions BarButtonSetClass::PublishedPanelRevisions(
+	const std::optional<Inkeys::UI::Bar::PanelLayoutValues>* previous,
+	const std::optional<Inkeys::UI::Bar::PanelLayoutValues>& next)
+{
+	lock_guard lock(layoutCommitMutex);
+	// 已提交布局的代次由 ApplyPanelLayout 维护；这里只补没有已提交布局的实例，
+	// 使按下校验读到的代次与渲染对象随快照采用的代次同源。
+	if (!committedPanelLayout && previous && *previous != next)
+		for (size_t i = 0; i < panelLayoutRevisions.size(); ++i)
+			if (!*previous || !next || (**previous).lists[i] != next->lists[i]) ++panelLayoutRevisions[i];
+	return panelLayoutRevisions;
+}
+
+bool BarButtonSetClass::ConsumeLayoutReload(std::optional<BarSizeMode> nextSize)
+{
+	if (!reloadPending.exchange(false) && !nextSize) return false;
+	// 先暂停命中、递增代次，再替换列表：交互线程此后冻结的命中一律作废，
+	// 之前已按下的手势在抬起时因代次不符而不执行动作（实例被复用时同样有效）。
+	layoutHitSuspended.store(true, std::memory_order_release);
+	layoutGeneration.fetch_add(1, std::memory_order_acq_rel);
+	if (nextSize)
+		owner_.barStyle.appliedSizeMode.store(static_cast<int>(*nextSize), std::memory_order_release);
+	Load();
+	return true;
+}
+
+bool BarButtonSetClass::IsActiveLayoutButton(const shared_ptr<BarButtonClass>& button, bool inMore) const
+{
+	lock_guard lock(presentationMutex);
+	const auto members = inMore ? GetMoreButtonSnapshot().explicitMore : buttonList.Snapshot();
+	return button && button->IsVisible() && std::find(members.begin(), members.end(), button) != members.end();
 }
 
 void BarButtonSetClass::AppendBoundaryDivider(
@@ -1550,77 +1727,92 @@ void BarButtonSetClass::AppendBoundaryDivider(
 
 void BarButtonSetClass::Load()
 {
+	using namespace Inkeys::UI::Bar;
+	const auto size = owner_.AppliedSizeMode();
+	auto committed = ReadBarLayout(size);
+	const auto model = committed ? std::move(*committed) : FromConfig(Inkeys::config.GetBarLayout(), GetLayoutCatalog(), size);
 	unique_lock lock(presentationMutex);
-	// UI3 与 UI2 并行期间，B 区只由旧组件开关投影，完全忽略新版 ExtensionButtons。
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry> defaultA1 =
-		Inkeys::MakeDefaultFixedButtonsA1().Snapshot();
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry> defaultA2 =
-		Inkeys::MakeDefaultFixedButtonsA2().Snapshot();
+	LoadLayoutLocked(model);
+	ApplyMainPresentationLocked(GetBarWorkspaceStateModeSnapshot(owner_.policy.TrimForWhiteboard()));
+}
 
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry> configuredA1 =
-		Inkeys::config.UI.Bar.FixedButtonsA1.Snapshot();
-	const std::vector<Inkeys::BarFixedButtonLayoutEntry> configuredA2 =
-		Inkeys::config.UI.Bar.FixedButtonsA2.Snapshot();
-	std::vector<Inkeys::BarFixedButtonLayoutEntry> normalizedA1 = NormalizeFixedZone(
-		configuredA1,
-		defaultA1,
-		BarButtonLayoutZoneEnum::FixedA1);
-	std::vector<Inkeys::BarFixedButtonLayoutEntry> normalizedA2 = NormalizeFixedZone(
-		configuredA2,
-		defaultA2,
-		BarButtonLayoutZoneEnum::FixedA2);
-	auto fixedEntriesEqual = [](const auto& left, const auto& right)
+void BarButtonSetClass::LoadLayoutLocked(const Inkeys::UI::Bar::BarLayoutModel& model)
+{
+	using namespace Inkeys::UI::Bar;
+	const auto size = model.sizeMode;
+	auto append = [&](Segment zone, vector<shared_ptr<BarButtonClass>>& output)
+	{
+		const auto& entries = model[zone];
+		auto& previous = instances[static_cast<size_t>(zone)];
+		InstanceGroups next;
+		vector<shared_ptr<BarButtonClass>> ordered(entries.size());
+		for (size_t i = 0; i < entries.size(); ++i)
 		{
-			if (left.size() != right.size()) return false;
-			for (size_t index = 0; index < left.size(); ++index)
-				if (left[index].Id != right[index].Id ||
-					left[index].Size != right[index].Size) return false;
-			return true;
-		};
-	const bool fixedLayoutMigrated =
-		!fixedEntriesEqual(configuredA1, normalizedA1) ||
-		!fixedEntriesEqual(configuredA2, normalizedA2);
+			const auto& entry = entries[i];
+			BarButtonRegistrationClass registration;
+			if (!TryGetRegistration(entry.Id, registration) || !registration.button) continue;
+			if (registration.allowMultiple) next[entry.Id].push_back({ i, entry.Visible, registration.button });
+			else ordered[i] = registration.button;
+		}
+		for (auto& [id, group] : next)
+		{
+			auto old = previous.find(id);
+			// 单份可随排序移动；多份同 ID 的身份有歧义时整组换新，避免旧手势提交到另一份。
+			// 注销后重新注册的 ID 一律换新：旧副本属于上一次注册。
+			bool reuse = old != previous.end() && !pluginStaleIds_.contains(id) && group.size() == old->second.size() &&
+				(group.size() == 1 || std::equal(group.begin(), group.end(), old->second.begin(),
+					[](const Instance& a, const Instance& b) { return a.index == b.index && a.visible == b.visible; }));
+			for (size_t i = 0; i < group.size(); ++i)
+			{
+				auto& instance = group[i];
+				if (reuse) instance.button = std::move(old->second[i].button);
+				else
+				{
+					instance.button = make_shared<BarButtonClass>(*instance.button);
+					instance.button->state = &instance.button->localState;
+				}
+				ordered[instance.index] = instance.button;
+			}
+		}
+		// 未复用的地址仍可能出现在上一成功帧的命中表中。
+		for (auto& [id, group] : previous)
+			for (auto& instance : group)
+				if (instance.button) retiredInstances.push_back(std::move(instance.button));
+		previous = std::move(next);
+		for (size_t i = 0; i < ordered.size(); ++i)
+		{
+			if (!ordered[i]) continue;
+			ordered[i]->baseUserVisible = entries[i].Visible;
+			ordered[i]->baseSize = ToRuntimeSize(entries[i].Size);
+			if (entries[i].Visible) output.push_back(ordered[i]);
+		}
+	};
 
 	vector<shared_ptr<BarButtonClass>> activeButtons;
-	AppendFixedButtons(normalizedA1, activeButtons);
-	if (mainRedoButton)
+	append(Segment::A1, activeButtons);
+	BarButtonRegistrationClass redo;
+	if (size == BarSizeMode::Large && TryGetRegistration(Inkeys::BarButtonId::Redo, redo))
 	{
-		// 插在撤回前面，两个 2×1 才会叠进原来的 2×2 格子，且 Redo 在上。
+		// 大尺寸仍在撤回前插入伴随项，两个 2×1 叠进原来的 2×2 格子。
 		const auto recall = std::find_if(activeButtons.begin(), activeButtons.end(),
 			[](const shared_ptr<BarButtonClass>& button)
 			{
 				return button && button->preset == BarButtonPresetEnum::Recall;
 			});
 		// 用户移除固定区撤回时，不额外插入依附于它的重做。
-		if (recall != activeButtons.end()) activeButtons.insert(recall, mainRedoButton);
+		if (recall != activeButtons.end()) activeButtons.insert(recall, redo.button);
 	}
-	vector<shared_ptr<BarButtonClass>> legacyButtons = GetLegacyExtensionButtons();
-	vector<shared_ptr<BarButtonClass>> forcedOverflow;
-	vector<shared_ptr<BarButtonClass>> mainButtons;
-	for (const shared_ptr<BarButtonClass>& button : legacyButtons)
+	BarMoreButtonSnapshotClass more;
+	append(Segment::More, more.explicitMore);
 	{
-		if (mainButtons.size() < 2) mainButtons.push_back(button);
-		else forcedOverflow.push_back(button);
+		lock_guard snapshotLock(moreSnapshotMutex);
+		moreSnapshot = std::move(more);
 	}
-	vector<shared_ptr<BarButtonClass>> explicitMore;
-	BarButtonRegistrationClass settingRegistration;
-	if (TryGetRegistration(Inkeys::BarButtonId::Setting, settingRegistration)
-		&& settingRegistration.button)
-	{
-		settingRegistration.button->baseUserVisible = true;
-		settingRegistration.button->baseSize = settingRegistration.defaultSize;
-		explicitMore.push_back(settingRegistration.button);
-	}
-	{
-		lock_guard lock(moreSnapshotMutex);
-		moreSnapshot.forcedOverflow = forcedOverflow;
-		moreSnapshot.explicitMore = explicitMore;
-	}
-	AppendBoundaryDivider(activeButtons, 0); // A1 | B
-	activeButtons.insert(activeButtons.end(), mainButtons.begin(), mainButtons.end());
+	AppendBoundaryDivider(activeButtons, 0);
+	append(Segment::B1, activeButtons);
 	if (moreButton) activeButtons.push_back(moreButton);
 	AppendBoundaryDivider(activeButtons, 1); // B | A2
-	AppendFixedButtons(normalizedA2, activeButtons);
+	append(Segment::A2, activeButtons);
 	if (mainCanvasDebugButton)
 	{
 		// 紧跟 A1 的清空按钮；固定区被用户精简掉清空时退到最前。
@@ -1647,80 +1839,89 @@ void BarButtonSetClass::Load()
 	const int activeButtonCount = static_cast<int>(activeButtons.size());
 	buttonList.Replace(move(activeButtons));
 	tot = activeButtonCount;
+	// 各段都已按当前注册表重建，已注销 ID 的旧副本全部进了退休列表。
+	pluginStaleIds_.clear();
 
-	// 只规范化 A1/A2；运行时投影不读取、修改或写回持久化 B 区。
-	Inkeys::config.UI.Bar.FixedButtonsA1.Replace(std::move(normalizedA1));
-	Inkeys::config.UI.Bar.FixedButtonsA2.Replace(std::move(normalizedA2));
-	// 列表和基准发布后套同一最终投影，不把配置尺寸短暂写回有效网格。
-	ApplyMainPresentationLocked(GetStateModeSnapshot());
-	lock.unlock();
-	if (fixedLayoutMigrated)
-		(void)Inkeys::config.Write(); // 迁移保存不占用主栏表现锁。
 }
 
-void BarButtonSetClass::SyncLegacyExtensionButtons()
+void BarButtonSetClass::ReleaseRetiredLayoutInstances(std::optional<std::uint64_t> expectedGeneration)
 {
-	Load();
+	lock_guard lock(presentationMutex);
+	if (expectedGeneration && *expectedGeneration != LayoutGeneration()) return;
+	retiredInstances.clear();
+	// 本函数只在帧成功呈现、新命中表发布之后调用：此时恢复按钮命中准入。
+	layoutHitSuspended.store(false, std::memory_order_release);
 }
 
 void BarButtonSetClass::ResetIconCaches()
 {
-	shared_lock lock(registrationMutex);
-	for (const auto& [id, registration] : registrations)
+	vector<shared_ptr<BarButtonClass>> buttons;
 	{
-		if (!registration.button) continue;
-		registration.button->icon.ResetCache();
-		if (registration.button->iconKind == BarButtonIconKindEnum::Png)
-			registration.button->pngIcon.ResetCache();
+		lock_guard lock(presentationMutex);
+		shared_lock registrationLock(registrationMutex);
+		for (const auto& [id, registration] : registrations) buttons.push_back(registration.button);
+		for (const auto& segment : instances)
+			for (const auto& [id, group] : segment)
+				for (const auto& instance : group) buttons.push_back(instance.button);
+		buttons.insert(buttons.end(), retiredInstances.begin(), retiredInstances.end());
+		for (const auto& divider : boundaryDividers) buttons.push_back(divider);
+		buttons.push_back(moreButton);
 	}
-	for (const shared_ptr<BarButtonClass>& divider : boundaryDividers)
+	for (const auto& button : buttons)
 	{
-		if (!divider) continue;
-		divider->icon.ResetCache();
-		if (divider->iconKind == BarButtonIconKindEnum::Png)
-			divider->pngIcon.ResetCache();
+		if (!button) continue;
+		button->icon.ResetCache();
+		if (button->iconKind == ButtonIconKindEnum::Png) button->pngIcon.ResetCache();
 	}
-	if (moreButton) moreButton->icon.ResetCache();
 }
 
 void BarButtonSetClass::PresetHoming(const StateModeClass& stateMode)
 {
 	// 白板内切换工具或折叠主栏时，也要收起已展开的绘制属性。
 	const bool canvasDebugVisual = IsCanvasDebugVisualActive();
+	// 外部渲染图上的 Close 不会回写交互实例，切走工具时须同时撤下源端的橡皮面板请求。
+	if (owner_.policy.TrimForWhiteboard() && owner_.barState.eraserAttribute &&
+		(stateMode.StateModeSelect != StateModeSelectEnum::IdtEraser || canvasDebugVisual || owner_.barState.fold))
+		owner_.eraserAttribute.Close(owner_);
 	if (stateMode.StateModeSelect != StateModeSelectEnum::IdtPen
 		|| canvasDebugVisual
-		|| barUISet.barState.fold
+		|| owner_.barState.fold
 		|| !preset[(int)BarButtonPresetEnum::Draw]->IsVisible())
 	{
-		barUISet.barState.drawAttribute = false;
+		owner_.barState.drawAttribute = false;
 	}
 	if (stateMode.StateModeSelect != StateModeSelectEnum::IdtShape
 		|| canvasDebugVisual
-		|| barUISet.barState.fold
+		|| owner_.barState.fold
 		|| !preset[(int)BarButtonPresetEnum::Geometry]->IsVisible())
 	{
-		barUISet.barState.geometryAttribute = false;
+		owner_.barState.geometryAttribute = false;
 	}
-	if (barUISet.barState.fold) barUISet.barState.moreExpanded = false;
+	if (owner_.barState.fold) owner_.barState.moreExpanded = false;
 	// 折叠收起浮窗；Redo 仍可用时收成 2×1，而不是重新弹出。
-	if (barUISet.barState.fold) barUISet.recallAttribute.Close(barUISet);
+	if (owner_.barState.fold) owner_.recallAttribute.Close(owner_);
 }
 
 namespace
 {
-	bool IsCompactSelectionBar()
+	// 主栏已落地小尺寸档位：撤回外观改为两键常驻、无弹窗。
+	bool IsCompactSizeBar(const BarUISetClass& owner)
 	{
-		return !Inkeys::UI::Bar::WhiteboardActive()
-			&& GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection
-			&& !Inkeys::UI::Bar::CurrentPageHasContent();
+		return NormalizeBarSizeMode(owner.barStyle.appliedSizeMode.load(std::memory_order_acquire))
+			== BarSizeMode::Compact;
 	}
 
-	void ApplyRecallAvailabilityLocked(BarUISetClass& owner,
-		Inkeys::UI::Bar::RecallHistoryAvailability availability)
+	bool IsCompactSelectionBar(const BarUISetClass& owner)
+	{
+		const auto controls = Inkeys::Drawing::Draw3::Bridge::ControlFactsFor(owner.ReadSceneFacts());
+		return Inkeys::Drawing::Draw3::ShouldCompactDrawpadBar(owner.policy.TrimForWhiteboard(),
+			GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection,
+			controls.hasContent, controls.laserHoldsBar);
+	}
+
+	void UpdateRecallDeadlineLocked(BarUISetClass& owner, Inkeys::UI::Bar::RecallChromeState before)
 	{
 		using namespace Inkeys::UI::Bar;
-		const auto before = owner.recallChrome;
-		owner.recallChrome = ApplyRecallChromeEvent(before, RecallChromeEvent::Availability, availability);
 		if (RecallChromeNeedsIdleRestart(before, owner.recallChrome))
 		{
 			owner.ArmRecallChromeIdleDeadline();
@@ -1733,17 +1934,19 @@ namespace
 		}
 	}
 
-	void RefreshRecallAvailabilityLocked(BarUISetClass& owner)
+	void ApplyRecallAvailabilityLocked(BarUISetClass& owner,
+		Inkeys::UI::Bar::RecallHistoryAvailability availability)
 	{
 		using namespace Inkeys::UI::Bar;
-		RecallHistoryAvailability availability{};
-		if (Inkeys::Drawing::Draw3::ProductRunning())
-		{
-			const auto snapshot = Inkeys::Drawing::Draw3::ProductRuntimeSnapshot();
-			availability.canUndo = snapshot.canUndo;
-			availability.canRedo = snapshot.canRedo;
-		}
-		ApplyRecallAvailabilityLocked(owner, availability);
+		const auto before = owner.recallChrome;
+		owner.recallChrome = ApplyRecallChromeEvent(before, RecallChromeEvent::Availability, availability);
+		UpdateRecallDeadlineLocked(owner, before);
+	}
+
+	void RefreshRecallAvailabilityLocked(BarUISetClass& owner)
+	{
+		const auto& facts = owner.ReadSceneFacts().facts;
+		ApplyRecallAvailabilityLocked(owner, {facts.canUndo, facts.canRedo});
 	}
 
 	void ApplyRecallCommandResultLocked(BarUISetClass& owner, bool redo,
@@ -1752,11 +1955,7 @@ namespace
 		using namespace Inkeys::UI::Bar;
 		const auto before = owner.recallChrome;
 		owner.recallChrome = ApplyRecallChromeCommandResult(before, redo, clickAvailability, accepted);
-		if (RecallChromeNeedsIdleRestart(before, owner.recallChrome))
-		{
-			owner.ArmRecallChromeIdleDeadline();
-			owner.ArmRecallChromeIdleTimer();
-		}
+		UpdateRecallDeadlineLocked(owner, before);
 	}
 
 	bool EngageRecallCommand(BarUISetClass& owner, bool redo, bool popupCommand = false)
@@ -1764,19 +1963,34 @@ namespace
 		using namespace Inkeys::UI::Bar;
 		RecallHistoryAvailability clickAvailability;
 		bool commandEnabled = false;
+		bool stalePopup = false;
+		const auto trace = [&](const char* reason, int result = -1) {
+			namespace Diag = Inkeys::Drawing::Draw3::HapticDiagnostics;
+			if (Diag::Enabled() && owner.policy.TrimForWhiteboard())
+				Diag::Log("whiteboard_history", "tid=%lu redo=%d popup=%d canUndo=%d canRedo=%d reason=%s result=%d",
+					GetCurrentThreadId(), redo, popupCommand, clickAvailability.canUndo, clickAvailability.canRedo, reason, result);
+		};
 		{
 			std::scoped_lock lock(owner.recallChromeMutex);
 			RefreshRecallAvailabilityLocked(owner);
 			clickAvailability = owner.recallChrome.availability;
-			const auto view = ResolveRecallChrome(owner.recallChrome, IsCompactSelectionBar());
-			if (popupCommand && (!view.popupOpen || view.popupShowsRedo != redo)) return false;
+			const auto view = ResolveRecallChrome(owner.recallChrome, IsCompactSelectionBar(owner), IsCompactSizeBar(owner));
+			stalePopup = popupCommand && (!view.popupOpen || view.popupShowsRedo != redo);
 			commandEnabled = RecallChromeCommandEnabled(clickAvailability, redo);
-			if (!commandEnabled) ApplyRecallCommandResultLocked(owner, redo, clickAvailability, false);
+			if (!stalePopup && !commandEnabled) ApplyRecallCommandResultLocked(owner, redo, clickAvailability, false);
 		}
-		if (!commandEnabled) { owner.UpdateRendering(false); return false; }
+		if (stalePopup) { trace("stale_popup"); return false; }
+		if (!commandEnabled) { trace("disabled"); owner.UpdateRendering(false); return false; }
+		// 撤回/重做会改变同页修订，连续点击只要求仍是原页。
+		if (!owner.CanExecuteInputAction(redo ? "redo" : "undo", Inkeys::Drawing::Draw3::Bridge::SceneActionScope::Page))
+		{
+			trace("action_rejected");
+			return false;
+		}
 		const auto result = Inkeys::Drawing::Draw3::PublishProductCommand(redo
 			? Inkeys::Drawing::Draw3::Bridge::CommandType::Redo
 			: Inkeys::Drawing::Draw3::Bridge::CommandType::Undo);
+		trace(result == Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted ? "accepted" : "rejected", static_cast<int>(result));
 		if (result != Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted)
 		{
 			{
@@ -1786,9 +2000,16 @@ namespace
 			owner.UpdateRendering(false);
 			return false;
 		}
-		// 弹窗点击保留现有身份；主栏只合并面板互斥，不合并 Undo/Redo 命令。
-		if (!popupCommand && owner.TryBeginToggle(BarToggleChannel::RecallAttribute))
-			owner.CollapseAuxiliaryPanels();
+		// 连点合并期间如果已让位，新的有效命令也必须先收起其他面板。
+		const bool toggle = !popupCommand && owner.TryBeginToggle(BarToggleChannel::RecallAttribute);
+		bool opening = false;
+		{
+			std::scoped_lock lock(owner.recallChromeMutex);
+			opening = !popupCommand && !IsCompactSizeBar(owner) && !IsCompactSelectionBar(owner)
+				&& !ResolveRecallChrome(owner.recallChrome).popupOpen;
+		}
+		if (opening) owner.PanelOpening(true);
+		else if (toggle) owner.CollapseAuxiliaryPanels();
 		{
 			std::scoped_lock lock(owner.recallChromeMutex);
 			ApplyRecallCommandResultLocked(owner, redo, clickAvailability, true);
@@ -1807,7 +2028,16 @@ Inkeys::UI::Bar::RecallChromeView BarUISetClass::RecallChromeView(bool compactSe
 {
 	std::scoped_lock lock(recallChromeMutex);
 	RefreshRecallAvailabilityLocked(*this);
-	recallChromePresentation = Inkeys::UI::Bar::ResolveRecallChrome(recallChrome, compactSelection);
+	recallChromePresentation = Inkeys::UI::Bar::ResolveRecallChrome(recallChrome, compactSelection, IsCompactSizeBar(*this));
+	return recallChromePresentation;
+}
+
+Inkeys::UI::Bar::RecallChromeView BarUISetClass::RecallChromeView(bool compactSelection,
+	Inkeys::UI::Bar::RecallHistoryAvailability availability)
+{
+	std::scoped_lock lock(recallChromeMutex);
+	ApplyRecallAvailabilityLocked(*this, availability);
+	recallChromePresentation = Inkeys::UI::Bar::ResolveRecallChrome(recallChrome, compactSelection, IsCompactSizeBar(*this));
 	return recallChromePresentation;
 }
 
@@ -1851,12 +2081,12 @@ void BarUISetClass::ArmRecallChromeIdleDeadline()
 
 void BarUISetClass::OpenRecallFromUndo()
 {
-	if (!EngageRecallCommand(*this, false)) Inkeys::UI::Bar::Haptics::RejectButtonAction();
+	(void)EngageRecallCommand(*this, false);
 }
 
 void BarUISetClass::OpenRecallFromRedo()
 {
-	if (!EngageRecallCommand(*this, true)) Inkeys::UI::Bar::Haptics::RejectButtonAction();
+	(void)EngageRecallCommand(*this, true);
 }
 
 void BarUISetClass::NoteRecallPopupRedo()
@@ -1870,11 +2100,28 @@ bool BarUISetClass::ActivateRecallPopupCommand()
 	{
 		std::scoped_lock lock(recallChromeMutex);
 		RefreshRecallAvailabilityLocked(*this);
-		const auto view = Inkeys::UI::Bar::ResolveRecallChrome(recallChrome, IsCompactSelectionBar());
+		const auto view = Inkeys::UI::Bar::ResolveRecallChrome(recallChrome, IsCompactSelectionBar(*this), IsCompactSizeBar(*this));
 		if (!view.popupOpen) return false;
 		showsRedo = view.popupShowsRedo;
 	}
 	return EngageRecallCommand(*this, showsRedo, true);
+}
+
+void BarUISetClass::YieldRecallToPanel()
+{
+	using namespace Inkeys::UI::Bar;
+	{
+		std::scoped_lock lock(recallChromeMutex);
+		// barState 可能还没投影刚受理的命令，按交互所有者锁内的弹窗身份判断。
+		const auto before = recallChrome;
+		if (!ResolveRecallChrome(before).popupOpen || IsCompactSizeBar(*this) || IsCompactSelectionBar(*this)) return;
+		const auto& facts = ReadSceneFacts().facts;
+		recallChrome = ApplyRecallChromeEvent(before, RecallChromeEvent::YieldToPanel, {facts.canUndo, facts.canRedo});
+		recallYieldPageEpoch = facts.pageEpoch;
+		barState.recallAttribute = false;
+		UpdateRecallDeadlineLocked(*this, before);
+	}
+	recallAttribute.ResetPointerFeedback();
 }
 
 void BarUISetClass::NoteRecallPopupDismissed()
@@ -1888,17 +2135,25 @@ void BarUISetClass::NoteRecallPopupDismissed()
 	UpdateRendering(false);
 }
 
-void BarUISetClass::ClearRecallForDrawing()
+bool BarUISetClass::ClearRecallForDrawing()
 {
+	bool changed = false;
 	{
 		std::scoped_lock lock(recallChromeMutex);
-		RefreshRecallAvailabilityLocked(*this);
-		// 落笔只关掉浮窗。3 秒按住还在时，大按钮保持到计时结束。
+		const auto oldAvailability = recallChrome.availability;
+		const auto before = recallChrome;
 		recallChrome = Inkeys::UI::Bar::ApplyRecallChromeEvent(
 			recallChrome, Inkeys::UI::Bar::RecallChromeEvent::SuppressPopup);
+		// 短笔画可能在交互线程处理起笔前就已提交。
+		if (before.yieldPending) UpdateRecallDeadlineLocked(*this, before);
+		RefreshRecallAvailabilityLocked(*this);
+		changed = oldAvailability.canUndo != recallChrome.availability.canUndo
+			|| oldAvailability.canRedo != recallChrome.availability.canRedo
+			|| before.layout != recallChrome.layout || before.hold != recallChrome.hold
+			|| Inkeys::UI::Bar::ResolveRecallChrome(before,
+				IsCompactSelectionBar(*this), IsCompactSizeBar(*this)).popupOpen;
 	}
-	recallAttribute.ResetPointerFeedback();
-	UpdateRendering(false);
+	return recallAttribute.ResetPointerFeedback() || changed;
 }
 
 void BarUISetClass::SettleRecallChromeForWorkspace()
@@ -1917,11 +2172,25 @@ bool BarUISetClass::AdvanceRecallChromeIdle(double)
 {
 	{
 		std::scoped_lock lock(recallChromeMutex);
-		// 只结算已发布的业务状态；本帧统一投影再读取一次最新历史事实。
 		if (!recallChrome.settlePending || !recallChromeIdleArmed)
 			return false;
 		if (std::chrono::steady_clock::now() < recallChromeIdleDeadline)
 			return false;
+		if (recallChrome.yieldPending)
+		{
+			// 旧定时消息可能在换页或清空历史后才被消费，锁内复核并按新一页重新计时。
+			const auto before = recallChrome;
+			const auto& facts = ReadSceneFacts().facts;
+			recallChrome = Inkeys::UI::Bar::ApplyRecallChromeEvent(before,
+				Inkeys::UI::Bar::RecallChromeEvent::Availability, {facts.canUndo, facts.canRedo});
+			if (recallYieldPageEpoch != facts.pageEpoch)
+			{
+				recallYieldPageEpoch = facts.pageEpoch;
+				++recallChrome.idleResetSerial;
+			}
+			UpdateRecallDeadlineLocked(*this, before);
+			if (!recallChrome.settlePending || recallChrome.idleResetSerial != before.idleResetSerial) return true;
+		}
 		recallChrome = Inkeys::UI::Bar::ApplyRecallChromeEvent(
 			recallChrome, Inkeys::UI::Bar::RecallChromeEvent::IdleElapsed);
 		recallChromeIdleArmed = false;
@@ -1933,708 +2202,54 @@ bool BarUISetClass::AdvanceRecallChromeIdle(double)
 
 namespace Inkeys::UI::Bar
 {
-	bool StartBarButtonHoverVisual(BarUiPctClass* hoverPct, BarUiColorClass* hoverFill,
-		IdtAtomic<BarButtonHoverStageEnum>* hoverStage)
+	bool StartButtonHoverVisual(BarButtonClass& button) noexcept
 	{
-		if (!hoverPct || !hoverFill || !hoverStage) return false;
-		hoverPct->animateWhenDisabled = true;
-		hoverFill->animateWhenDisabled = true;
-		const BarUiCurveSpecClass curve{
-			BarUiCurveEnum::EaseOutSine,
-			BarUiCurveEnum::EaseOutSine, 0.0, false };
-		hoverFill->SetTar(GetThemeColor(BarThemeColorEnum::PressedFill),
-			BarButtonHoverTransitionDuration, curve);
-		hoverPct->SetTar(BarButtonHoverOpacity,
-			BarButtonHoverTransitionDuration, std::nullopt, true, curve);
-		*hoverStage = BarButtonHoverStageEnum::Showing;
-		return true;
+		return Inkeys::UI::UI3::StartButtonHoverVisual(button,
+			button.preset == BarButtonPresetEnum::Divider);
 	}
 
-	bool StopBarButtonHoverVisual(BarUiPctClass* hoverPct, BarUiColorClass* hoverFill,
-		IdtAtomic<BarButtonHoverStageEnum>* hoverStage, bool immediate, bool preserveVisual)
-	{
-		if (!hoverPct || !hoverStage) return false;
-		if (immediate)
-		{
-			*hoverStage = BarButtonHoverStageEnum::None;
-			// 按下时保留当前视觉值交给按压态续接，隐藏等场景仍立即清零。
-			if (!preserveVisual) hoverPct->SetDirect(0.0);
-			hoverPct->animateWhenDisabled = false;
-			if (hoverFill) hoverFill->animateWhenDisabled = false;
-		}
-		else
-		{
-			// 离开后保持背景颜色，透明度自然降为零后再结束悬停。
-			hoverPct->animateWhenDisabled = true;
-			if (hoverFill) hoverFill->animateWhenDisabled = true;
-			*hoverStage = BarButtonHoverStageEnum::Fading;
-			const BarUiCurveSpecClass curve{
-				BarUiCurveEnum::EaseOutSine,
-				BarUiCurveEnum::EaseOutSine, 0.0, false };
-			hoverPct->SetTar(0.0,
-				BarButtonHoverTransitionDuration,
-				std::nullopt, true, curve);
-		}
-		return true;
-	}
-
-	bool StartBarButtonHoverVisual(BarButtonClass& button) noexcept
-	{
-		if (button.preset == BarButtonPresetEnum::Divider
-			|| !button.button.fill.has_value()) return false;
-		// 属性面板的 Shape 与完整按钮共用悬停动画，按钮仅保留自身门控。
-		return StartBarButtonHoverVisual(&button.button.pct,
-			&button.button.fill.value(), &button.hoverStage);
-	}
-
-	bool StopBarButtonHoverVisual(BarButtonClass& button, bool immediate,
+	bool StopButtonHoverVisual(BarButtonClass& button, bool immediate,
 		bool preserveVisual) noexcept
 	{
-		if (button.preset == BarButtonPresetEnum::Divider)
-		{
-			button.hoverStage = BarButtonHoverStageEnum::None;
-			button.state->emph = BarWidgetEmphasize::None;
-			button.pressScale.SetDirect(1.0);
-			button.button.pct.animateWhenDisabled = false;
-			if (button.button.fill.has_value())
-				button.button.fill->animateWhenDisabled = false;
-			return true;
-		}
-		if (!button.button.fill.has_value()) return false;
-		return StopBarButtonHoverVisual(&button.button.pct,
-			&button.button.fill.value(), &button.hoverStage, immediate, preserveVisual);
+		return Inkeys::UI::UI3::StopButtonHoverVisual(button, immediate, preserveVisual,
+			button.preset == BarButtonPresetEnum::Divider);
 	}
 
-	bool UpdateBarButtonHoverVisual(BarUiPctClass& pct, BarUiColorClass* fill,
-		IdtAtomic<BarButtonHoverStageEnum>& stage, bool visible,
-		bool hoverAllowed, double fadeDurationSeconds) noexcept
+	void ConfigureButtonVisualTargets(UIRendering& renderer, BarButtonClass& button,
+		ButtonVisualLayoutKind layoutKind, double duration, double scale, bool direct,
+		std::optional<double> iconHeightOverride, std::optional<double> fontTargetScale)
 	{
-		auto Finish = [&]() noexcept
-			{
-				stage = BarButtonHoverStageEnum::None;
-				pct.animateWhenDisabled = false;
-				if (fill != nullptr)
-					fill->animateWhenDisabled = false;
-			};
-		if (!visible)
-		{
-			if (stage != BarButtonHoverStageEnum::None)
-				pct.SetDirect(0.0);
-			Finish();
-			return true;
-		}
-		if (!hoverAllowed)
-		{
-			Finish();
-			return true;
-		}
-		if (stage == BarButtonHoverStageEnum::Showing
-			&& pct.IsSame())
-		{
-			stage = BarButtonHoverStageEnum::Fading;
-			const BarUiCurveSpecClass curve{
-				BarUiCurveEnum::EaseInSine,
-				BarUiCurveEnum::EaseInSine, 0.0, false };
-			pct.SetTar(0.0, fadeDurationSeconds,
-				std::nullopt, true, curve);
-			return true;
-		}
-		if (stage == BarButtonHoverStageEnum::Fading
-			&& pct.IsSame())
-		{
-			Finish();
-			return true;
-		}
-		return false;
+		const auto metrics = ResolveButtonVisualMetrics(layoutKind);
+		const double labelSize = button.LabelFontSize(metrics.primaryFontSizeDip);
+		// 只为图形标签按实际宿主测量；其他按钮沿用网格字号。
+		auto* measurement = button.preset == BarButtonPresetEnum::Geometry
+			&& metrics.primarySlotWidthDip > 4 && labelSize > 0 ? &renderer : nullptr;
+		Inkeys::UI::UI3::ConfigureButtonVisualTargets(button, layoutKind, duration, scale,
+			direct, iconHeightOverride, fontTargetScale, labelSize, measurement);
 	}
 
-	bool UpdateBarButtonHoverVisual(BarButtonClass& button, bool visible,
-		bool hoverAllowed, double fadeDurationSeconds) noexcept
+	ButtonAnimationResult AdvanceButtonVisual(BarButtonClass& button,
+		const ButtonAnimationContext& frame, UiWordClass* secondary)
 	{
-		return UpdateBarButtonHoverVisual(button.button.pct,
-			button.button.fill ? &*button.button.fill : nullptr,
-			button.hoverStage, visible, hoverAllowed, fadeDurationSeconds);
+		return Inkeys::UI::UI3::AdvanceButtonVisual(button, frame, secondary,
+			button.preset == BarButtonPresetEnum::Divider);
 	}
 
-	void SetBarButtonPressedVisual(BarButtonClass& button, bool pressed) noexcept
+	ButtonHitSnapshot ResolveButtonHitSnapshot(BarButtonClass& button,
+		const UiInheritClass& inherit) noexcept
 	{
-		button.state->emph = pressed
-			? BarWidgetEmphasize::Pressed : BarWidgetEmphasize::None;
+		return Inkeys::UI::UI3::ResolveButtonHitSnapshot(button, inherit,
+			button.IsVisible() && button.button.enable.val && button.preset != BarButtonPresetEnum::Divider,
+			button.state->state != WidgetState::Disable);
 	}
 
-	void RetargetBarFixedButtonVisual(const BarButtonVisualParts& parts,
-		bool visible, bool enabled, bool selected, bool pressed, double duration,
-		std::optional<COLORREF> contentOverride, bool iconVisible,
-		std::optional<COLORREF> fillOverride, std::optional<COLORREF> frameOverride) noexcept
-	{
-		auto& shape=parts.background;
-		const COLORREF frameColor=frameOverride.value_or(GetThemeColor(selected
-			?BarThemeColorEnum::Accent:BarThemeColorEnum::TextPrimary));
-		if(!shape.fill)shape.fill.emplace(GetThemeColor(BarThemeColorEnum::PressedFill));
-		if(!shape.frame)shape.frame.emplace(frameColor);
-		if(!shape.framePct)shape.framePct.emplace(0.0);
-		if(!shape.frameLightPct)shape.frameLightPct.emplace(0.0);
-		if(!shape.ft)shape.ft.emplace(BarButtonFrameThicknessDip);
-		shape.frameRendering=BarUiFrameRenderingEnum::PointLight;
-		shape.framePrimaryLightEnabled=false;
-		shape.frameCursorLightIntensityScale=BarButtonCursorLightIntensity;
-		shape.frameLightCursorLightIntensityScale=BarButtonLightCursorLightIntensity;
-		shape.frame->SetTar(frameColor);
-		// 主题选中底色在浅色端为不透明浅青色；显式配色的客户端保持原透明度。
-		const double lightWeight=barUISet.barStyle.darkStyle?0.0:1.0;
-		if(!visible)shape.pct.SetTar(0.0,duration);
-		else if(pressed)shape.pct.SetTar(selected&&!fillOverride
-			?BarThemeMaterial::SelectedFillOpacity(lightWeight,BarButtonPressedOpacity)
-			:BarButtonPressedOpacity,duration);
-		else if(selected)shape.pct.SetTar(fillOverride?0.20
-			:BarThemeMaterial::SelectedFillOpacity(lightWeight),duration);
-		else if(!parts.hoverStage || *parts.hoverStage==BarButtonHoverStageEnum::None)
-			shape.pct.SetTar(0.0,duration);
-		shape.fill->SetTar(fillOverride.value_or(GetThemeColor(selected
-			?BarThemeColorEnum::SelectedFill:BarThemeColorEnum::PressedFill)));
-		shape.frameLightPct->SetTar(visible && enabled && selected
-			?(pressed?BarButtonPressedLightOpacity:1.0):0.0,duration);
-		if(parts.pressScale)parts.pressScale->SetTar(pressed?BarButtonPressScale:1.0,
-			static_cast<double>(BarUiDefaultOperationDur),std::nullopt,false,
-			pressed?BarButtonPressCurve():BarButtonReleaseCurve());
-		const double opacity=visible?(enabled?1.0:BarThemeMaterial::DisabledContentOpacity(lightWeight)):0.0;
-		const COLORREF content=contentOverride.value_or(GetThemeColor(selected
-			?BarThemeColorEnum::Accent:BarThemeColorEnum::TextPrimary));
-		const COLORREF iconContent=contentOverride.value_or(GetThemeColor(selected
-			?BarThemeColorEnum::Accent:BarThemeColorEnum::IconPrimary));
-		if(parts.icon)
-		{
-			parts.icon->pct.SetTar(iconVisible?opacity:0.0,BarButtonHoverTransitionDuration);
-			if(parts.icon->color1)parts.icon->color1->SetTar(iconContent);
-		}
-		if(parts.primary)
-		{
-			parts.primary->pct.SetTar(opacity,BarButtonHoverTransitionDuration);
-			parts.primary->color.SetTar(content);
-		}
-	}
-
-	void RetargetBarButtonInteractionVisual(BarButtonClass& button,
-		bool visible,bool enabled,bool selected,double duration,
-		std::optional<COLORREF> content,bool iconVisible,
-		std::optional<COLORREF> fill,std::optional<COLORREF> frame) noexcept
-	{
-		RetargetBarFixedButtonVisual({button.button,&button.icon,&button.name,
-			&button.pressScale,&button.hoverStage},visible,enabled,selected,
-			button.state->emph==BarWidgetEmphasize::Pressed,duration,content,iconVisible,fill,frame);
-		if(button.icon.color2)button.icon.color2->SetTar(content.value_or(GetThemeColor(selected
-			?BarThemeColorEnum::Accent:BarThemeColorEnum::IconPrimary)));
-	}
-
-	BarButtonVisualInheritance PrepareBarButtonVisualInheritance(
-		BarButtonClass& button, const BarUiInheritClass& inherit,
-		BarUiWordClass* secondary) noexcept
-	{
-		const BarUiInheritClass buttonInherit = button.button.UpInh(inherit);
-		const auto iconPoint = ResolveBarButtonChildTopLeft(
-			buttonInherit.x, buttonInherit.y,
-			button.button.w.val, button.button.h.val,
-			button.icon.x.val, button.icon.y.val,
-			button.icon.w.val, button.icon.h.val);
-		const BarUiInheritClass iconInherit = button.icon.UpInh(
-			BarUiInheritClass(iconPoint.x, iconPoint.y));
-		const auto primaryPoint = ResolveBarButtonChildTopLeft(
-			buttonInherit.x, buttonInherit.y,
-			button.button.w.val, button.button.h.val,
-			button.name.x.val, button.name.y.val,
-			button.name.w.val, button.name.h.val);
-		const BarUiInheritClass primaryInherit = button.name.UpInh(
-			BarUiInheritClass(primaryPoint.x, primaryPoint.y));
-		std::optional<BarUiInheritClass> secondaryInherit;
-		if (secondary)
-		{
-			const auto secondaryPoint = ResolveBarButtonChildTopLeft(
-				buttonInherit.x, buttonInherit.y,
-				button.button.w.val, button.button.h.val,
-				secondary->x.val, secondary->y.val,
-				secondary->w.val, secondary->h.val);
-			secondaryInherit = secondary->UpInh(
-				BarUiInheritClass(secondaryPoint.x, secondaryPoint.y));
-		}
-		return { buttonInherit, iconInherit, primaryInherit,
-			secondaryInherit };
-	}
-
-	namespace
-	{
-		std::optional<D2D1_RECT_F> ComputeBarButtonVisualBounds(BarUIRendering& renderer,
-			const BarButtonVisualParts& parts, const BarButtonVisualInheritance& inherit,
-			const BarUiWordClass* secondary = nullptr)
-		{
-			const double zoom = renderer.GetFrameZoom();
-			D2D1_RECT_F bounds{}; bool first = true, valid = true;
-			const auto Include = [&](double left, double top, double right, double bottom, double padding)
-			{
-				const auto next = D2D1::RectF(static_cast<FLOAT>(left - padding), static_cast<FLOAT>(top - padding),
-					static_cast<FLOAT>(right + padding), static_cast<FLOAT>(bottom + padding));
-				if (!std::isfinite(next.left) || !std::isfinite(next.top) || !std::isfinite(next.right)
-					|| !std::isfinite(next.bottom)) { valid = false; return; }
-				if (next.left >= next.right || next.top >= next.bottom) return;
-				if (first) { bounds = next; first = false; return; }
-				bounds.left = (std::min)(bounds.left, next.left); bounds.top = (std::min)(bounds.top, next.top);
-				bounds.right = (std::max)(bounds.right, next.right); bounds.bottom = (std::max)(bounds.bottom, next.bottom);
-			};
-			Include(inherit.button.x * zoom, inherit.button.y * zoom,
-				(inherit.button.x + parts.background.w.val) * zoom,
-				(inherit.button.y + parts.background.h.val) * zoom, renderer.GetFrameShapeDrawOutset(parts.background));
-			if (parts.icon)
-			{
-				const auto& icon = *parts.icon;
-				const double x = inherit.icon.x, y = inherit.icon.y, width = icon.w.val, height = icon.h.val;
-				const double angle = icon.angle.val, scale = icon.contentScale;
-				// 沿用现有旋转图像 dirty 规则；非有限/极端元数据不进入整数包络计算。
-				constexpr double limit = 10000000.0;
-				if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height)
-					|| !std::isfinite(angle) || !std::isfinite(scale) || scale <= 0
-					|| std::abs(x * zoom) + std::abs(width * zoom * (std::max)(1.0, scale)) > limit
-					|| std::abs(y * zoom) + std::abs(height * zoom * (std::max)(1.0, scale)) > limit) return std::nullopt;
-				if (width > 0 && height > 0)
-				{
-					const auto image = BarRenderingAttribute::GetRotatedImageRect(x, y, width, height,
-						std::fmod(angle, 360.0), zoom, scale);
-					Include(image.left, image.top, image.right, image.bottom, 0);
-				}
-			}
-			const auto IncludeWord = [&](const BarUiWordClass* word, const BarUiInheritClass& origin)
-			{
-				if (!word) return;
-				const double scale = word->contentScale;
-				if (!std::isfinite(scale)) { valid = false; return; }
-				const double width = word->w.val, height = word->h.val;
-				const double paddedWidth = width * (std::max)(1.0, scale), paddedHeight = height * (std::max)(1.0, scale);
-				Include((origin.x + (width - paddedWidth) / 2) * zoom,
-					(origin.y + (height - paddedHeight) / 2) * zoom,
-					(origin.x + (width + paddedWidth) / 2) * zoom,
-					(origin.y + (height + paddedHeight) / 2) * zoom, BarRenderingAttribute::dirtyAntialiasPadding);
-			};
-			IncludeWord(parts.primary, inherit.primary);
-			if (secondary && inherit.secondary) IncludeWord(secondary, *inherit.secondary);
-			return valid && !first ? std::optional<D2D1_RECT_F>(bounds) : std::nullopt;
-		}
-
-		class ButtonDrawTransform
-		{
-		public:
-			ButtonDrawTransform(BarUIRendering& renderer, ID2D1DeviceContext* context,
-				const BarUiShapeClass& background, const BarUiInheritClass& inherit, double scale, double targetScale, double duration)
-				: fontScope_(renderer, targetScale, duration), context_(context)
-			{
-				context_->GetTransform(&original_);
-				if(!std::isfinite(scale) || scale<=0.0)scale=1.0;
-				changed_=std::abs(scale-1.0)>0.000001;
-				if(!changed_)return;
-				const FLOAT zoom=static_cast<FLOAT>(renderer.GetFrameZoom());
-				context_->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<FLOAT>(scale),
-					static_cast<FLOAT>(scale),D2D1::Point2F(
-						static_cast<FLOAT>((inherit.x+background.w.val/2.0)*zoom),
-						static_cast<FLOAT>((inherit.y+background.h.val/2.0)*zoom)))*original_);
-			}
-			~ButtonDrawTransform(){if(changed_)context_->SetTransform(original_);}
-		private:
-			BarUIRendering::FontTargetScope fontScope_;
-			ID2D1DeviceContext* context_;
-			D2D1_MATRIX_3X2_F original_{};
-			bool changed_=false;
-		};
-	}
-
-	void InitializeBarButtonBadge(BarButtonBadgeClass& badge, const wchar_t* resource)
-	{
-		const COLORREF color = GetThemeColor(BarThemeColorEnum::IconPrimary);
-		badge.svg.Initialization(0, 0, color, color);
-		badge.svg.InitializationFromResource(L"UI", resource);
-		badge.svg.enable.Initialization(true);
-		badge.svg.pct.SetDirect(1);
-	}
-
-	BarButtonBadgeGeometry ResolveBarButtonBadgeGeometry(BarButtonClass& button,
-		const BarUiInheritClass& buttonInherit) noexcept
-	{
-		if (!button.badge) return {};
-		auto& badge = *button.badge;
-		double unit = badge.scale;
-		if (!std::isfinite(unit) || unit <= 0.0) unit = 1.0;
-		const double diameter = BarButtonBadgeDiameterDip * unit, inset = BarButtonBadgeInsetDip * unit;
-		const double below = std::clamp(static_cast<double>(badge.below.val), 0.0, 1.0);
-		const double progress = (std::max)(0.0, static_cast<double>(badge.progress.val));
-		BarButtonBadgeGeometry result;
-		result.diameter = diameter;
-		result.centerX = buttonInherit.x + button.button.w.val - inset - diameter / 2;
-		// 倒转时沿按钮右边在右上与右下之间插值，按钮尺寸动画只平移角标。
-		result.centerY = buttonInherit.y + inset + diameter / 2
-			+ below * (static_cast<double>(button.button.h.val) - 2 * inset - diameter);
-		result.scale = progress;
-		result.angle = badge.angle.val;
-		return result;
-	}
-
-	RECT ResolveBarButtonBadgeBounds(BarButtonClass& button,
-		const BarUiInheritClass& buttonInherit, double zoom) noexcept
-	{
-		const auto g = ResolveBarButtonBadgeGeometry(button, buttonInherit);
-		if (g.scale <= 0.000001 || g.diameter <= 0 || !std::isfinite(zoom) || zoom <= 0
-			|| !std::isfinite(g.centerX) || !std::isfinite(g.centerY)) return {};
-		// 旋转方块取外接圆，回弹超出 1 的缩放也包含在内。
-		const double radius = g.diameter * g.scale * 0.70710678118654752;
-		const LONG padding = BarRenderingAttribute::dirtyAntialiasPadding;
-		return { static_cast<LONG>(std::floor((g.centerX - radius) * zoom)) - padding,
-			static_cast<LONG>(std::floor((g.centerY - radius) * zoom)) - padding,
-			static_cast<LONG>(std::ceil((g.centerX + radius) * zoom)) + padding,
-			static_cast<LONG>(std::ceil((g.centerY + radius) * zoom)) + padding };
-	}
-
-	namespace
-	{
-		bool DrawBarButtonBadge(BarUIRendering& renderer, ID2D1DeviceContext* context,
-			BarButtonClass& button, const BarUiInheritClass& buttonInherit)
-		{
-			if (!button.badge) return false;
-			const auto g = ResolveBarButtonBadgeGeometry(button, buttonInherit);
-			if (g.scale <= 0.000001 || g.diameter <= 0) return false;
-			auto& svg = button.badge->svg;
-			// 角标跟随按钮图标的颜色与透明度，自身只负责显隐的缩放和旋转。
-			svg.w.SetDirect(g.diameter); svg.h.SetDirect(g.diameter);
-			svg.angle.SetDirect(g.angle); svg.contentScale = g.scale;
-			svg.pct.SetDirect(button.icon.pct.val);
-			if (button.icon.color1 && svg.color1) svg.color1->SetDirect(button.icon.color1->val);
-			if (button.icon.color1 && svg.color2) svg.color2->SetDirect(button.icon.color1->val);
-			return renderer.Svg(context, svg, svg.UpInh({ g.centerX - g.diameter / 2, g.centerY - g.diameter / 2 }));
-		}
-	}
-
-	bool DrawBarButtonVisual(BarUIRendering& renderer,
+	bool DrawButtonVisual(UIRendering& renderer,
 		ID2D1DeviceContext* deviceContext, BarButtonClass& button,
-		const BarUiInheritClass& inherit,
-		const BarButtonDrawOptions& options)
+		const UiInheritClass& inherit, const ButtonDrawOptions& options)
 	{
-		if (!deviceContext) return false;
-		const auto visualInheritance = PrepareBarButtonVisualInheritance(
-			button, inherit, options.secondary);
-		ButtonDrawTransform transform(renderer,deviceContext,button.button,
-			visualInheritance.button,button.pressScale.val,button.pressScale.tar,button.pressScale.dur);
-		// 先更新继承坐标再拒绝绘制，成功呈现后的命中快照仍可读取本帧几何。
-		// 自定义内容没有额外包络合同，不能连同标准按钮一起猜测裁掉。
-		if (!options.underlay && !options.content)
-		{
-			auto bounds = ComputeBarButtonVisualBounds(renderer, { button.button,
-				options.drawIcon ? &button.icon : nullptr, &button.name }, visualInheritance, options.secondary);
-			if (bounds && button.badge)
-			{
-				const RECT badge = ResolveBarButtonBadgeBounds(button, visualInheritance.button, renderer.GetFrameZoom());
-				if (badge.left < badge.right && badge.top < badge.bottom)
-				{
-					bounds->left = (std::min)(bounds->left, static_cast<FLOAT>(badge.left));
-					bounds->top = (std::min)(bounds->top, static_cast<FLOAT>(badge.top));
-					bounds->right = (std::max)(bounds->right, static_cast<FLOAT>(badge.right));
-					bounds->bottom = (std::max)(bounds->bottom, static_cast<FLOAT>(badge.bottom));
-				}
-			}
-			if (bounds && !renderer.ShouldDrawFrameBounds(deviceContext, *bounds)) return false;
-		}
-
-		bool rendered = options.underlay
-			? options.underlay(renderer, deviceContext, button, visualInheritance) : false;
-		rendered = renderer.Shape(
-			deviceContext, button.button, visualInheritance.button) || rendered;
-		if (button.preset != BarButtonPresetEnum::Divider)
-		{
-			if (options.drawIcon && button.iconKind == BarButtonIconKindEnum::Png)
-			{
-				button.pngIcon.x.SetDirect(button.icon.x.val);
-				button.pngIcon.y.SetDirect(button.icon.y.val);
-				button.pngIcon.w.SetDirect(button.icon.w.val);
-				button.pngIcon.h.SetDirect(button.icon.h.val);
-				button.pngIcon.angle.SetDirect(button.icon.angle.val);
-				button.pngIcon.pct.SetDirect(button.icon.pct.val);
-				button.pngIcon.enable.val = button.icon.enable.val;
-				button.pngIcon.enable.tar = button.icon.enable.tar;
-				rendered = renderer.Png(deviceContext, button.pngIcon,
-					button.pngIcon.UpInh(visualInheritance.icon)) || rendered;
-			}
-			else if (options.drawIcon)
-				rendered = renderer.Svg(deviceContext, button.icon,
-					visualInheritance.icon) || rendered;
-			if (options.content)
-				rendered = options.content(renderer, deviceContext, button,
-					visualInheritance) || rendered;
-			rendered = renderer.Word(deviceContext, button.name,
-				visualInheritance.primary,
-				options.primaryWeight, options.primaryAlignment, true) || rendered;
-			if (options.secondary && visualInheritance.secondary)
-				rendered = renderer.Word(deviceContext, *options.secondary,
-					*visualInheritance.secondary,
-					options.secondaryWeight) || rendered;
-			// 角标在图标和文字之上，位于按压变换之内。
-			rendered = DrawBarButtonBadge(renderer, deviceContext, button,
-				visualInheritance.button) || rendered;
-		}
-		return rendered;
+		return Inkeys::UI::UI3::DrawButtonVisual(renderer, deviceContext, button, inherit,
+			options, button.preset == BarButtonPresetEnum::Divider);
 	}
-
-	bool DrawBarFixedButtonVisual(BarUIRendering& renderer,ID2D1DeviceContext* context,
-		const BarButtonVisualParts& parts,const BarButtonVisualInheritance& inherit,
-		DWRITE_FONT_WEIGHT weight,DWRITE_TEXT_ALIGNMENT alignment)
-	{
-		if(!context)return false;
-		ButtonDrawTransform transform(renderer,context,parts.background,inherit.button,
-			parts.pressScale?static_cast<double>(parts.pressScale->val):1.0,
-			parts.pressScale?static_cast<double>(parts.pressScale->tar):1.0,
-			parts.pressScale?static_cast<double>(parts.pressScale->dur):0.0);
-		const auto bounds = ComputeBarButtonVisualBounds(renderer, parts, inherit);
-		if (bounds && !renderer.ShouldDrawFrameBounds(context, *bounds)) return false;
-		bool rendered=renderer.Shape(context,parts.background,inherit.button);
-		if(parts.icon)rendered=renderer.Svg(context,*parts.icon,inherit.icon)||rendered;
-		if(parts.primary)rendered=renderer.Word(context,*parts.primary,inherit.primary,weight,alignment)||rendered;
-		return rendered;
-	}
-
-	bool DrawBarBackgroundVisual(BarUIRendering& renderer,
-		ID2D1DeviceContext* deviceContext, BarUiShapeClass& background,
-		const BarUiInheritClass& inherit, RECT* targetRect, bool clip)
-	{
-		return renderer.Shape(deviceContext, background, inherit,
-			targetRect, clip);
-	}
-
-}
-
-namespace Inkeys::UI::Bar
-{
-	void ConfigureBarButtonVisualTargets(BarButtonClass& button,
-		BarButtonVisualLayoutKind layoutKind,double duration,double scale,bool direct,
-		std::optional<double> iconHeightOverride,std::optional<double> fontTargetScale)
-	{
-		const auto metrics = ResolveBarButtonVisualMetrics(layoutKind);
-		if (!std::isfinite(scale) || scale <= 0.0) scale = 1.0;
-		auto Set = [&](BarUiValueClass& value, double target)
-		{
-			if (direct) value.SetDirect(target * scale);
-			else value.SetTar(target * scale, duration);
-		};
-		Set(button.button.w, metrics.buttonWidthDip);
-		Set(button.button.h, metrics.buttonHeightDip);
-		if (button.button.rw) Set(*button.button.rw, BarButtonCornerRadiusDip);
-		if (button.button.rh) Set(*button.button.rh, BarButtonCornerRadiusDip);
-		if (button.button.ft) Set(*button.button.ft, BarButtonFrameThicknessDip);
-		if (button.icon.enable.tar)
-		{
-			button.icon.SetWH(std::nullopt, iconHeightOverride.value_or(metrics.iconSizeDip) * scale);
-			if (direct)
-			{
-				button.icon.w.SetDirect(button.icon.w.tar);
-				button.icon.h.SetDirect(button.icon.h.tar);
-			}
-			Set(button.icon.x, metrics.iconOffsetXDip);
-			Set(button.icon.y, metrics.iconOffsetYDip);
-		}
-		Set(button.name.x, metrics.primaryOffsetXDip);
-		Set(button.name.y, metrics.primaryOffsetYDip);
-		Set(button.name.w, metrics.primarySlotWidthDip);
-		Set(button.name.h, metrics.primarySlotHeightDip);
-		double labelSize = button.LabelFontSize(metrics.primaryFontSizeDip);
-		if (button.preset == BarButtonPresetEnum::Geometry && metrics.primarySlotWidthDip > 4 && labelSize > 0)
-		{
-			// Geometry由唯一主栏render owner配置；测量当前字和待切换字，先收字号再跨透明中点换字。
-			struct LabelFitCache
-			{
-				wstring current, target, family, locale;
-				double slot = 0, sourceSize = 0, fitted = 0;
-				unsigned long long generation = 0;
-			};
-			static thread_local LabelFitCache cache;
-			const auto current = button.name.content.GetVal(), target = button.name.TargetContent();
-			auto& renderer = barUISet.spec;
-			if (cache.current != current || cache.target != target || cache.family != renderer.GetFontFamily() ||
-				cache.locale != renderer.GetTextLocale() || cache.slot != metrics.primarySlotWidthDip ||
-				cache.sourceSize != labelSize || cache.generation != renderer.GetDeviceGeneration())
-			{
-				const double measured = (std::max)(renderer.MeasureText(current, labelSize, DWRITE_FONT_WEIGHT_BOLD).width,
-					renderer.MeasureText(target, labelSize, DWRITE_FONT_WEIGHT_BOLD).width);
-				const double available = metrics.primarySlotWidthDip - 4;
-				const double fitted = measured > available ? labelSize * available / measured : labelSize;
-				cache = {current, target, renderer.GetFontFamily(), renderer.GetTextLocale(), metrics.primarySlotWidthDip,
-					labelSize, fitted, renderer.GetDeviceGeneration()};
-			}
-			labelSize = cache.fitted;
-			if (labelSize * scale < button.name.size.val) button.name.size.SetDirect(labelSize * scale);
-		}
-		Set(button.name.size, labelSize);
-		// 派生布局传入最终倍率；回到普通布局时清除覆盖，恢复原 size.tar 目标。
-		button.name.fontTargetSize = fontTargetScale ? labelSize * *fontTargetScale : -1.0;
-	}
-
-	namespace
-	{
-		using Part = BarButtonAnimationPart;
-		using Property = BarButtonAnimationProperty;
-		// 完整按钮和固定属性中的独立 Shape/SVG/Word 使用同一属性访问与推进代码。
-		struct ButtonAnimationVisitor
-		{
-			const BarButtonAnimationContext& frame;
-			const void* visual;
-			Part part;
-			BarButtonAnimationResult result;
-			void Observe(Property property, bool changed, bool active, bool same)
-			{
-				result.changed |= changed; result.active |= active;
-				if (frame.observe) frame.observe(visual, part, property, changed, active, same);
-			}
-			template<class Value> void Advance(Value& value, bool replace, Property property)
-			{
-				if (value.IsSame()) { Observe(property, false, false, true); return; }
-				// 零时间用于同帧重定向，不能被底层解释为立即落定。
-				if (frame.animationEnabled && !replace
-					&& (!std::isfinite(frame.dtSeconds) || frame.dtSeconds <= 0.0))
-				{ Observe(property, false, true, false); return; }
-				const auto advanced = BarUiAdvanceAnimation(value,
-					{frame.dtSeconds, frame.speedRate, frame.animationEnabled, replace});
-				Observe(property, advanced.changed, advanced.active, value.IsSame());
-			}
-			void String(BarUiStringClass& value, BarUiSVGClass* svg = nullptr)
-			{
-				const bool changed = !value.IsSame();
-				if (changed) { value.ApplyTar(); if (svg) svg->NotifyObservedContentValueWrite(); }
-				Observe(Property::Content, changed, false, value.IsSame());
-			}
-			template<class Visual> bool Replace(Visual& value)
-			{
-				const bool replace = frame.forceReplace || static_cast<bool>(value.forceReplace);
-				value.forceReplace = false; return replace;
-			}
-		};
-	}
-
-	BarButtonAnimationResult AdvanceBarShapeVisual(BarUiShapeClass& shape,
-		const BarButtonAnimationContext& frame)
-	{
-		ButtonAnimationVisitor v{frame, &shape, Part::Shape};
-		const bool replace = v.Replace(shape);
-		v.Advance(shape.enable, replace, Property::Geometry);
-		for (auto* value : {&shape.x, &shape.y, &shape.w, &shape.h})
-			v.Advance(*value, replace, Property::Geometry);
-		for (auto* value : {&shape.rw, &shape.rh, &shape.ft})
-			if (*value) v.Advance(**value, replace, Property::Geometry);
-		for (auto* value : {&shape.fill, &shape.frame})
-			if (*value) v.Advance(**value, replace, Property::Color);
-		for (auto* value : {&shape.framePct, &shape.frameLightPct})
-			if (*value) v.Advance(**value, replace, Property::Visibility);
-		v.Advance(shape.pct, replace, Property::Visibility);
-		return v.result;
-	}
-
-	BarButtonAnimationResult AdvanceBarSvgVisual(BarUiSVGClass& icon,
-		const BarButtonAnimationContext& frame)
-	{
-		ButtonAnimationVisitor v{frame, &icon, Part::Icon};
-		const bool replace = v.Replace(icon);
-		const bool content = icon.AdvanceContentTransition(frame.dtSeconds, frame.speedRate);
-		v.Observe(Property::Content, content, content, !content);
-		v.Advance(icon.enable, replace, Property::Visibility);
-		for (auto* value : {&icon.x, &icon.y, &icon.w, &icon.h, &icon.angle})
-			v.Advance(*value, replace, Property::Geometry);
-		v.String(icon.svg, frame.finiteSvgProbe ? &icon : nullptr);
-		for (auto* value : {&icon.color1, &icon.color2})
-			if (*value) v.Advance(**value, replace, Property::Color);
-		v.Advance(icon.pct, replace, Property::Visibility);
-		return v.result;
-	}
-
-	BarButtonAnimationResult AdvanceBarWordVisual(BarUiWordClass& word,
-		const BarButtonAnimationContext& frame, BarButtonAnimationPart part)
-	{
-		ButtonAnimationVisitor v{frame, &word, part};
-		const bool replace = v.Replace(word);
-		if (replace) word.fontCorrection.ForceNext();
-		const bool content = word.AdvanceContentTransition(frame.dtSeconds, frame.speedRate);
-		v.Observe(Property::Content, content, content, !content);
-		v.Advance(word.enable, replace, Property::Visibility);
-		for (auto* value : {&word.x, &word.y, &word.w, &word.h, &word.size})
-			v.Advance(*value, replace, Property::Geometry);
-		v.String(word.content);
-		v.Advance(word.color, replace, Property::Color);
-		v.Advance(word.pct, replace, Property::Visibility);
-		return v.result;
-	}
-
-	BarButtonAnimationResult AdvanceBarButtonVisual(BarButtonClass& button,
-		const BarButtonAnimationContext& frame, BarUiWordClass* secondary)
-	{
-		const bool divider = button.preset == BarButtonPresetEnum::Divider;
-		if (divider)
-		{
-			(void)StopBarButtonHoverVisual(button, true);
-			SetBarButtonPressedVisual(button, false);
-		}
-		else (void)UpdateBarButtonHoverVisual(button, frame.visible,
-			frame.hoverAllowed, BarButtonHoverFadeDurationSeconds);
-		ButtonAnimationVisitor press{frame, &button.button, Part::Press};
-		press.Advance(button.pressScale, frame.forceReplace, Property::Geometry);
-		BarButtonAnimationResult result = press.result;
-		auto Join = [&](BarButtonAnimationResult next)
-		{ result.changed |= next.changed; result.active |= next.active; };
-		Join(AdvanceBarShapeVisual(button.button, frame));
-		Join(AdvanceBarSvgVisual(button.icon, frame));
-		if (frame.finiteSvgProbe)
-			button.icon.ObserveFiniteRequirement(button.iconKind == BarButtonIconKindEnum::Svg && !divider);
-		Join(AdvanceBarWordVisual(button.name, frame));
-		if (secondary) Join(AdvanceBarWordVisual(*secondary, frame, Part::Secondary));
-		if (button.badge)
-		{
-			// 角标显隐时长与曲线沿用图标换图的单程：进场 EaseOutBack，离场 EaseInBack。
-			auto& badge = *button.badge;
-			const bool shown = badge.shown;
-			const auto curve = shown ? BarUiCurveEnum::EaseOutBack : BarUiCurveEnum::EaseInBack;
-			// 仅从完全隐藏进场时把角度置为 -45 起点；中途反向沿当前角度继续。
-			const bool enterFromHidden = shown && badge.progress.tar < 0.5 && badge.progress.val <= 0.000001;
-			badge.progress.SetTar(shown ? 1.0 : 0.0, BarUiDefaultOperationDur * 0.5,
-				std::nullopt, false, { curve, curve, 0.0, false });
-			if (enterFromHidden) badge.angle.SetDirect(-45.0);
-			badge.angle.SetTar(shown ? 0.0 : 45.0, BarUiDefaultOperationDur * 0.5,
-				std::nullopt, false, { curve, curve, 0.0, false });
-			badge.below.SetTar(badge.belowTarget ? 1.0 : 0.0, BarUiDefaultOperationDur,
-				std::nullopt, false, { BarUiCurveEnum::EaseInOutCubic, BarUiCurveEnum::EaseInOutCubic, 0.0, false });
-			ButtonAnimationVisitor v{frame, &badge, Part::Badge};
-			v.Advance(badge.progress, frame.forceReplace, Property::Visibility);
-			v.Advance(badge.angle, frame.forceReplace, Property::Geometry);
-			v.Advance(badge.below, frame.forceReplace, Property::Geometry);
-			Join(v.result);
-		}
-		return result;
-	}
-
-	BarButtonHitSnapshot ResolveBarShapeHitSnapshot(const BarUiShapeClass& shape,
-		const BarUiInheritClass& inherit,bool visible,bool enabled) noexcept
-	{
-		BarButtonHitSnapshot hit;
-		hit.boundsDip=D2D1::RectF(static_cast<FLOAT>(inherit.x),static_cast<FLOAT>(inherit.y),
-			static_cast<FLOAT>(inherit.x+shape.w.val),static_cast<FLOAT>(inherit.y+shape.h.val));
-		hit.visible=visible && shape.w.val>0 && shape.h.val>0;
-		hit.enabled=enabled;hit.radiusX=shape.rw?static_cast<double>(shape.rw->val):0.0;
-		hit.radiusY=shape.rh?static_cast<double>(shape.rh->val):0.0;
-		return hit;
-	}
-	BarButtonHitSnapshot ResolveBarButtonHitSnapshot(BarButtonClass& button,
-		const BarUiInheritClass& inherit) noexcept
-	{
-		const auto current=PrepareBarButtonVisualInheritance(button,inherit);
-		return ResolveBarShapeHitSnapshot(button.button,current.button,
-			button.IsVisible() && button.button.enable.val && button.preset!=BarButtonPresetEnum::Divider,
-			button.state->state!=BarWidgetState::Disable);
-	}
-	bool HitTestBarButton(const BarButtonHitSnapshot& hit,double x,double y) noexcept
-	{
-		if(!hit.visible || !hit.enabled || !std::isfinite(x) || !std::isfinite(y))return false;
-		const auto& r=hit.boundsDip;
-		return hit.superellipseExponent>0
-			?BarUiSuperellipseContainsPoint(x,y,1.0,r.left,r.top,r.right-r.left,r.bottom-r.top,hit.superellipseExponent)
-			:BarUiRoundedRectContainsPoint(x,y,1.0,r.left,r.top,r.right-r.left,r.bottom-r.top,hit.radiusX,hit.radiusY);
-	}
-
 }
 
 namespace Inkeys::UI::Bar
@@ -2642,185 +2257,642 @@ namespace Inkeys::UI::Bar
 	BarButtonListLayout ResolveBarButtonListLayout(
 		const std::vector<std::shared_ptr<BarButtonClass>>& buttons,
 		BarButtonListLayoutKind kind,
-		const std::vector<std::shared_ptr<BarButtonClass>>& secondGroup)
+		const std::vector<std::shared_ptr<BarButtonClass>>& secondGroup,
+		BarSizeMode sizeMode)
 	{
-		BarButtonListLayout layout;
-		constexpr double gap = BarButtonGapDip;
-		constexpr double one = BarButtonOneSideDip, two = BarButtonTwoSideDip;
-		constexpr double oneStep = one + gap, twoStep = two + gap;
-		auto Span = [](BarButtonSizeEnum size) -> std::pair<int, int>
+		const auto& sizeMetrics = ResolveBarSizeMetrics(sizeMode);
+		const bool compact = sizeMode == BarSizeMode::Compact;
+		const ListLayoutMetrics listMetrics{ sizeMetrics.gap, sizeMetrics.one, sizeMetrics.two };
+		ListLayoutSpec spec;
+		spec.height = sizeMetrics.barHeight;
+		std::vector<ListLayoutItem> items;
+		std::vector<std::shared_ptr<BarButtonClass>> identities;
+		auto Append = [&](const auto& group)
 		{
-			switch (size)
+			for (const auto& button : group)
 			{
-			case BarButtonSizeEnum::oneOne: return {1, 1};
-			case BarButtonSizeEnum::twoOne: return {2, 1};
-			case BarButtonSizeEnum::oneTwo: return {1, 2};
-			default: return {2, 2};
-			}
-		};
-		if (kind == BarButtonListLayoutKind::GeometryGrid)
-		{
-			// 图形类别自有排列：标准2×2按钮按行布置，最多六列；没有更多的分组/溢出语义。
-			const auto count = std::count_if(buttons.begin(), buttons.end(), [](const auto& button) { return button && button->IsVisible(); });
-			const int columns = (std::min)(6, (std::max)(1, static_cast<int>(count)));
-			int index = 0;
-			for (const auto& button : buttons)
-			{
-				if (!button || !button->IsVisible()) continue;
-				const int column = index % columns, row = index / columns;
-				BarButtonListPlacement placement;
-				placement.button = button; placement.column = column * 2; placement.row = row * 2;
-				placement.columnSpan = placement.rowSpan = 2; placement.width = placement.height = two;
-				placement.x = column * twoStep + two / 2; placement.y = row * twoStep + two / 2;
-				layout.placements.push_back(std::move(placement)); ++index;
-			}
-			const int rows = (index + columns - 1) / columns;
-			layout.subColumns = index ? columns * 2 : 0; layout.explicitRows = layout.totalRows = rows * 2;
-			layout.width = index ? columns * two + (columns - 1) * gap : 0;
-			layout.height = rows ? rows * two + (rows - 1) * gap : 0;
-			return layout;
-		}
-		if (kind == BarButtonListLayoutKind::GroupedGrid)
-		{
-			const auto count = (std::max)(size_t{1}, buttons.size() + secondGroup.size());
-			layout.subColumns = 2 * (std::min)(5, (std::max)(1,
-				static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count))))));
-			std::vector<std::vector<bool>> occupied;
-			auto Pack = [&](const auto& group, int start, bool forced)
-			{
-				int used = start;
-				for (const auto& button : group)
+				if (!button) continue;
+				const auto size = button->size.load();
+				ListLayoutItem item;
+				switch (size)
 				{
-					if (!button) continue;
-					const auto [columns, rows] = Span(button->size);
-					bool placed = false;
-					for (int row = start; !placed; ++row)
+				case ButtonSizeEnum::oneOne: item.columnSpan = 1; item.rowSpan = 1; break;
+				case ButtonSizeEnum::twoOne: item.columnSpan = 2; item.rowSpan = 1; break;
+				case ButtonSizeEnum::oneTwo: item.columnSpan = 1; item.rowSpan = 2; break;
+				default: item.columnSpan = item.rowSpan = 2; break;
+				}
+				item.width = item.columnSpan == 2 ? sizeMetrics.two : sizeMetrics.one;
+				item.height = item.rowSpan == 2 ? sizeMetrics.two : sizeMetrics.one;
+				item.visible = button->IsVisible(); item.separator = button->preset == BarButtonPresetEnum::Divider;
+				if (kind == BarButtonListLayoutKind::Main && button->id == Inkeys::BarButtonId::UserDivider)
+				{
+					item.width = 1.0;
+					item.height = compact ? sizeMetrics.dividerHeight : 50.0;
+					item.centerHeight = sizeMetrics.one;
+					item.exclusiveColumn = !compact;
+					item.columnSpan = 1;
+					item.rowSpan = compact ? 1 : 2;
+				}
+				else if (kind == BarButtonListLayoutKind::GeometryGrid)
+				{
+					// 形状类别：大尺寸固定 2×2，小尺寸统一 1×1。
+					item.columnSpan = item.rowSpan = compact ? 1 : 2;
+					item.width = item.height = compact ? sizeMetrics.one : ButtonTwoSideDip;
+				}
+				else if (kind == BarButtonListLayoutKind::GroupedGrid)
+				{
+					if (size == ButtonSizeEnum::oneTwo) item.width = 10.0;
+				}
+				else if (kind == BarButtonListLayoutKind::SingleRow
+					|| (compact && kind == BarButtonListLayoutKind::Main))
+				{
+					if (item.separator && compact && kind == BarButtonListLayoutKind::Main)
 					{
-						while (occupied.size() < static_cast<size_t>(row + rows))
-							occupied.emplace_back(layout.subColumns, false);
-						for (int column = 0; column + columns <= layout.subColumns; ++column)
-						{
-							bool free = true;
-							for (int y = 0; free && y < rows; ++y)
-								for (int x = 0; x < columns; ++x)
-									if (occupied[row + y][column + x]) { free = false; break; }
-							if (!free) continue;
-							for (int y = 0; y < rows; ++y)
-								for (int x = 0; x < columns; ++x) occupied[row + y][column + x] = true;
-							BarButtonListPlacement placement;
-							placement.button = button; placement.column = column; placement.row = row;
-							placement.columnSpan = columns; placement.rowSpan = rows; placement.forced = forced;
-							placement.width = columns == 2 ? two : one;
-							placement.height = rows == 2 ? two : one;
-							if (button->size == BarButtonSizeEnum::oneTwo) placement.width = 10.0;
-							layout.placements.push_back(std::move(placement));
-							used = (std::max)(used, row + rows); placed = true; break;
-						}
+						// 小尺寸主栏分割线：与大尺寸同语义，落在两按钮之间的间隙正中，不额外占宽；按 1×1 行高居中。
+						item.width = ButtonFrameThicknessDip; item.height = sizeMetrics.dividerHeight;
+						item.columnSpan = item.rowSpan = 1; item.centerHeight = sizeMetrics.one;
+						item.columnBoundary = true;
+					}
+					else if (item.separator)
+					{
+						item.width = ButtonFrameThicknessDip; item.height = ButtonOneSideDip - 4;
+						item.columnSpan = item.rowSpan = 1; item.centerHeight = ButtonOneSideDip;
 					}
 				}
-				return used;
-			};
-			layout.explicitRows = Pack(buttons, 0, false);
-			if (layout.explicitRows % 2) ++layout.explicitRows;
-			layout.showDivider = !buttons.empty() && !secondGroup.empty();
-			const int forcedRows = Pack(secondGroup, layout.showDivider ? layout.explicitRows : 0, true);
-			layout.totalRows = (std::max)(1, (std::max)(layout.explicitRows, forcedRows));
-			layout.width = layout.subColumns * one + (layout.subColumns - 1) * gap;
-			layout.height = layout.totalRows * one + (layout.totalRows - 1) * gap;
-			return layout;
+				else if (size != ButtonSizeEnum::oneOne && size != ButtonSizeEnum::twoOne
+					&& size != ButtonSizeEnum::twoTwo)
+				{
+					// 主栏边界线不占网格；尺寸与位置偏移仍由产品侧提供。
+					item.columnBoundary = true; item.boundaryInsetX = ButtonGapDip / 2.0;
+					item.width = 1.0; item.height = 50.0;
+				}
+				items.push_back(item); identities.push_back(button);
+			}
+		};
+		Append(buttons);
+		const auto firstEnd = items.size();
+		if (kind == BarButtonListLayoutKind::GeometryGrid)
+		{
+			spec.kind = ListLayoutKind::FixedGrid;
+			// 列数固定为一整行（大尺寸 6 个 2×2、小尺寸 12 个 1×1，宽度均为 445），
+			// 图形不足一行时靠左排列，面板与顶栏宽度不随本类图形数量收窄。
+			spec.columns = compact ? 12 : 6;
+			if (compact) spec.cellColumnSpan = spec.cellRowSpan = 1;
 		}
+		else if (kind == BarButtonListLayoutKind::GroupedGrid)
+		{
+			// 列数使用原始快照长度（含空引用），分组边界也保留原快照的非空判定。
+			const auto count = (std::max)(size_t{1}, buttons.size() + secondGroup.size());
+			spec.kind = ListLayoutKind::GroupedGrid;
+			// 小尺寸全部为 1×1：一行最多 10 个，列数随数量增长，保持接近方形。
+			spec.columns = compact
+				? (std::min)(10, (std::max)(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count)) * 1.5))))
+				: 2 * (std::min)(5, (std::max)(1,
+					static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count))))));
+			spec.minimumRows = 1;
+			Append(secondGroup);
+			const bool showDivider = !buttons.empty() && !secondGroup.empty();
+			if (compact)
+			{
+				// 小尺寸列数不超过单行实际项数（两组分行时取较多的一组），避免两个按钮占三列宽。
+				const std::size_t rowItems = showDivider
+					? (std::max)(firstEnd, items.size() - firstEnd) : items.size();
+				spec.columns = (std::min)(spec.columns, (std::max)(1, static_cast<int>(rowItems)));
+			}
+			spec.groups.push_back({0, firstEnd, spec.columns, false, compact ? 1 : 2, false});
+			spec.groups.push_back({firstEnd, items.size(), spec.columns, showDivider, 1, showDivider});
+		}
+		else if (kind != BarButtonListLayoutKind::SingleRow && !compact)
+		{
+			spec.kind = ListLayoutKind::GroupedGrid; spec.packing = ListGridPacking::PairedRows;
+		}
+		// 小尺寸主栏走单行流：起步与间距 5，行中心 = 5 + 32.5/2 = 21.25，恰为 42.5 高的中线。
+		// 小尺寸形状网格的定列格边取 1×1 边长。
+		const auto packed = ResolveListLayout(items, spec, compact && kind == BarButtonListLayoutKind::GeometryGrid
+			? ListLayoutMetrics{ sizeMetrics.gap, sizeMetrics.one, sizeMetrics.one } : listMetrics);
+		BarButtonListLayout layout;
+		layout.width = packed.width; layout.height = packed.height; layout.subColumns = packed.columns;
+		layout.totalRows = packed.rows; layout.showDivider = packed.showDivider;
+		layout.explicitRows = packed.groups.empty() ? packed.rows : packed.groups.front().endRow;
+		for (const auto& p : packed.placements)
+		{
+			BarButtonListPlacement placement;
+			placement.button = identities[p.itemIndex];
+			placement.x = p.x; placement.y = p.y; placement.width = p.width; placement.height = p.height;
+			placement.column = p.column; placement.row = p.row;
+			placement.columnSpan = p.columnSpan; placement.rowSpan = p.rowSpan;
+			placement.forced = p.groupIndex == 1;
+			layout.placements.push_back(std::move(placement));
+		}
+		return layout;
+	}
+}
 
-		double x = gap, y = gap, width = gap;
-		layout.height = BarMainBarHeightDip;
+std::shared_ptr<const BarUISetClass::ExternalHits> BarUISetClass::CaptureExternalHits(
+	std::uint64_t version, std::uint64_t layoutGeneration, const RECT& clip, double zoom,
+	const Inkeys::UI::Bar::BarBottomDockHorizontalMapping& horizontal,
+	const Inkeys::UI::Bar::BarBottomDockVerticalMapping& vertical)
+{
+	auto hits = std::make_shared<ExternalHits>();
+	hits->version = version;
+	hits->layoutGeneration = layoutGeneration;
+	hits->clip = clip;
+	hits->zoom = zoom;
+	hits->horizontal = horizontal;
+	hits->vertical = vertical;
+	// 渲染图和交互实例的节点地址不同，只有已投影的按钮身份能跨实例交付。
+	const auto captureButtons = [&](const auto& buttons) {
 		for (const auto& button : buttons)
 		{
 			if (!button) continue;
-			BarButtonListPlacement p; p.button = button;
-			const auto size = button->size.load();
-			const auto [columns, rows] = Span(size); p.columnSpan = columns; p.rowSpan = rows;
-			p.width = columns == 2 ? two : one; p.height = rows == 2 ? two : one;
-			const bool visible = button->IsVisible();
-			if (kind == BarButtonListLayoutKind::SingleRow)
-			{
-				// 单行属性list的分隔项跟随同一打包结果，细线居中且不额外占一枚按钮高度。
-				if (button->preset == BarButtonPresetEnum::Divider)
-				{
-					p.width = BarButtonFrameThicknessDip; p.height = one - 4;
-					p.columnSpan = p.rowSpan = 1;
-				}
-				p.x = x + p.width / 2.0; p.y = gap + (button->preset == BarButtonPresetEnum::Divider ? one : p.height) / 2.0;
-				if (visible) x += p.width + gap;
-				width = x;
-			}
-			else if (size == BarButtonSizeEnum::oneOne)
-			{
-				p.x = x + one / 2.0; p.y = y + one / 2.0;
-				if (visible)
-				{
-					if (y <= gap) { y += oneStep; width += oneStep; }
-					else if (x + oneStep >= width) { x += oneStep; y = gap; }
-					else x += oneStep;
-				}
-			}
-			else if (size == BarButtonSizeEnum::twoOne)
-			{
-				if (y > gap && x + twoStep > width) { x = width; y = gap; }
-				p.x = x + two / 2.0; p.y = y + one / 2.0;
-				if (visible)
-				{
-					if (y <= gap) { y += oneStep; width += twoStep; }
-					else { x += twoStep; y = gap; }
-				}
-			}
-			else if (size == BarButtonSizeEnum::twoTwo)
-			{
-				if (y > gap) { y = gap; x = width; }
-				p.x = x + two / 2.0; p.y = y + two / 2.0;
-				if (visible) { x += twoStep; width += twoStep; }
-			}
-			else
-			{
-				if (visible) { x = width; y = gap; }
-				p.x = x - gap / 2.0; p.y = y + two / 2.0;
-				p.width = 1.0; p.height = 50.0;
-			}
-			layout.placements.push_back(std::move(p));
+			const auto hit = candidateButtonHits_.find(button.get());
+			if (hit != candidateButtonHits_.end()) hits->buttonById.emplace(button->id,hit->second);
 		}
-		layout.width = width;
-		return layout;
+	};
+	captureButtons(barButtonSet.buttonList.Snapshot());
+	const auto more = barButtonSet.GetMoreButtonSnapshot();
+	captureButtons(more.explicitMore);
+	captureButtons(more.forcedOverflow);
+	hits->buttons = std::move(candidateInstanceHits_.buttons);
+	hits->moreButtons = std::move(candidateInstanceHits_.moreButtons);
+	hits->grip = candidateInstanceHits_.grip;
+	hits->visiblePanels = std::move(candidateInstanceHits_.visiblePanels);
+	for (const auto& entry : panelStack.DrawOrder())
+	{
+		hits->inputPriority[entry.id] = entry.inputPriority;
+		if (candidateInstanceHits_.visiblePanelMask & (1u << entry.id))
+			hits->panels[entry.id] = entry.panel->Candidate();
 	}
+	const auto visible = [&](BarPanelId id) { return hits->panels[static_cast<PanelId>(id)].visible; };
+	if (visible(BarPanelId::DrawAttribute) || visible(BarPanelId::More)
+		|| visible(BarPanelId::OverflowTooltip) || visible(BarPanelId::AnnotationTooltip))
+	{
+		for (const auto& [id, shape] : shapeMap)
+			if (const auto it = candidateVisualHits_.find(shape.get()); it != candidateVisualHits_.end())
+				hits->shapeMembers.emplace(id, it->second);
+	}
+	if (visible(BarPanelId::DrawAttribute))
+	{
+		using namespace Inkeys::UI::Bar;
+		const auto& base = *shapeMap.at(BarUISetShapeEnum::DrawAttributeBar);
+		const auto& region = *shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_ThicknessSelect);
+		const auto& adjust = *shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_ThicknessAdjust);
+		const auto& thumb = *shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderThumb);
+		const auto& popup = *shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface);
+		hits->slider = CalculateBarThicknessPreviewGeometry(base,region,UiInheritClass(region.inhX,region.inhY),adjust,UiInheritClass(adjust.inhX,adjust.inhY));
+		const bool hasThumb = thumb.w.val > 0 && thumb.h.val > 0;
+		hits->overflowHintPresent = barState.drawAttributeBar.thicknessOverflowHintPresent;
+		hits->thumbReady = hasThumb && thumb.pct.val >= 0.999999;
+		hits->popupVisible = popup.w.val > 0 && popup.h.val > 0 && popup.pct.val > 0.000001;
+		hits->dial = CalculateBarThicknessFineDialGeometry(hits->slider, hasThumb ? thumb.inhY + thumb.h.val/2 : hits->slider.sliderCenterY,
+			base.inhY, base.inhY + base.h.val);
+	}
+	if (visible(BarPanelId::ColorPicker)) hits->picker = colorPicker.Snapshot();
+	if (visible(BarPanelId::GeometryAttribute))
+		hits->geometry = std::make_shared<Inkeys::UI::Bar::GeometryAttributePresentation>(geometryAttribute.frame_);
+	if (visible(BarPanelId::EraserAttribute) || visible(BarPanelId::EraserMenu))
+		hits->eraser = eraserAttribute.parts_.frame_;
+	if (visible(BarPanelId::RecallAttribute)) hits->recall = recallAttribute.frame_;
+	hits->eraserReordering = !eraserAttribute.motion_.reorderProgress_.IsSame();
+	if (visible(BarPanelId::ConstructionPrompt))
+	{
+		hits->promptButtons = constructionPrompt.frame_.buttons;
+		hits->promptIdentity = constructionPrompt.frame_.identity;
+		hits->promptInput = constructionPrompt.frame_.input;
+	}
+	if (policy.showMainButton)
+	{
+		hits->indicatorZoom = statusIndicator.zoom_;
+		for (const auto& item : statusIndicator.layout_.entries)
+			if (item.role != Inkeys::UI::Bar::StatusIndicatorRole::None)
+				hits->indicators.push_back(item);
+	}
+	return hits;
+}
+
+void BarUISetClass::AcceptExternalHits(std::shared_ptr<const ExternalHits> hits, POINT translation, POINT clientOrigin, double dpi)
+{
+	std::lock_guard lock(presentedButtonHitsMutex_);
+	if (!hits || (presentedExternalHits_ && hits->version <= presentedExternalHits_->version)) return;
+	presentedExternalHits_ = std::move(hits);
+	presentedExternalTranslation_ = translation;
+	presentedExternalOrigin_ = clientOrigin;
+	presentedExternalDpi_ = dpi;
+}
+
+Inkeys::UI::Bar::BarExternalInputFrame BarUISetClass::CaptureInputFrame() const
+{
+	std::lock_guard lock(presentedButtonHitsMutex_);
+	return {presentedExternalHits_,presentedExternalTranslation_,presentedExternalOrigin_,presentedExternalDpi_};
+}
+void BarUISetClass::BindInputFrame(const Inkeys::UI::Bar::BarExternalInputFrame& frame)
+{
+	const auto& hits = frame.hits;
+	{
+		std::scoped_lock lock(presentedButtonHitsMutex_, geometryAttribute.presentationMutex_,
+			eraserAttribute.presentationMutex_, recallAttribute.presentationMutex_, constructionPrompt.mutex_);
+		// 翻页让位和历史到期只发布快照，交互树的 StateUpdate 还可能在两次输入之间重写 hide。
+		// 两个历史按钮均为固定单例，即使复用同一帧，按下、抬起也须按已受理的显隐判定。
+		if (hits && hits->layoutGeneration == barButtonSet.LayoutGeneration())
+		{
+			for (const auto preset : {BarButtonPresetEnum::Recall, BarButtonPresetEnum::Redo})
+			{
+				auto* button = barButtonSet.preset[static_cast<int>(preset)];
+				if (!button) continue;
+				const auto it = hits->buttonById.find(button->id);
+				if (it != hits->buttonById.end() && button->hide.load() == it->second.visible)
+					button->hide = !it->second.visible;
+			}
+		}
+		if (workerInputFrame_.hits == hits) return;
+		workerInputFrame_ = frame;
+		barStyle.zoom = hits->zoom;
+		barStyle.dpiZoom = frame.dpi;
+		// 溢出入口由渲染图按实际笔宽生成，输入使用此次接触绑定的可见版本。
+		barState.drawAttributeBar.thicknessOverflowHintPresent = hits->overflowHintPresent;
+		// 同一扩展按钮可以重复配置。相同 ID 按同一版本的主栏、显式 More、溢出序列对应。
+		presentedButtonHits_.clear();
+		std::map<std::string,decltype(hits->buttonById.cbegin())> nextHit;
+		const auto bindButtons = [&](const auto& buttons) {
+			for (const auto& button : buttons)
+			{
+				if (!button) continue;
+				auto it = nextHit.try_emplace(button->id,hits->buttonById.lower_bound(button->id)).first;
+				auto& next = it->second;
+				if (next != hits->buttonById.end() && next->first == button->id)
+				{
+					presentedButtonHits_[button.get()] = next->second;
+					++next;
+				}
+			}
+		};
+		bindButtons(barButtonSet.buttonList.Snapshot());
+		const auto more = barButtonSet.GetMoreButtonSnapshot();
+		bindButtons(more.explicitMore);
+		bindButtons(more.forcedOverflow);
+		// 属性面板的 Pointer 读取所属实例的已呈现成员；与同一批面板外框一起交付。
+		const auto panel = [&](Panel& p, BarPanelId id) {
+			p.SetCandidate(hits->panels[static_cast<PanelId>(id)]);
+			p.CommitPresented();
+		};
+		panel(geometryAttribute.panel_, BarPanelId::GeometryAttribute);
+		panel(eraserAttribute.parts_.panel_, BarPanelId::EraserAttribute);
+		panel(eraserAttribute.parts_.menuPanel_, BarPanelId::EraserMenu);
+		panel(recallAttribute.panel_, BarPanelId::RecallAttribute);
+		panel(constructionPrompt.panel_, BarPanelId::ConstructionPrompt);
+		geometryAttribute.presented_ = hits->geometry ? *hits->geometry : Inkeys::UI::Bar::GeometryAttributePresentation{};
+		eraserAttribute.presented_ = hits->eraser.value_or(Inkeys::UI::Bar::EraserAttributePresentation{});
+		eraserAttribute.reorderBlocksItems_ = hits->eraserReordering;
+		recallAttribute.presented_ = hits->recall.value_or(Inkeys::UI::Bar::RecallAttributePresentation{});
+		auto& prompt = constructionPrompt.presented_;
+		prompt.visible = hits->panels[static_cast<PanelId>(BarPanelId::ConstructionPrompt)].visible;
+		prompt.buttons = hits->promptButtons;
+		prompt.identity = hits->promptIdentity;
+		prompt.input = hits->promptInput;
+		prompt.zoom = hits->zoom;
+	}
+	colorPicker.CommitPresented(hits->picker.value_or(ColorPickerSnapshot{}));
+	barButtonSet.ReleaseRetiredLayoutInstances(hits->layoutGeneration);
+}
+
+Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits, POINT point, bool* auxiliary)
+{
+	using namespace Inkeys::UI::Bar;
+	if (!PtInRect(&hits.clip, point)) return BarHit::None;
+	const double zoom = hits.zoom;
+	const auto pixel = [](const auto& p)
+	{ return POINT{static_cast<LONG>(std::lround(p.logicalX)), static_cast<LONG>(std::lround(p.logicalY))}; };
+	const POINT rigid = pixel(ResolveBarBottomDockRigidHitTestPoint(point.x, point.y, hits.horizontal, hits.vertical, zoom));
+	const POINT body = pixel(ResolveBarBottomDockBodyHitTestPointFromRigid(rigid.x, rigid.y, hits.horizontal, hits.vertical, zoom));
+	const POINT grip = pixel(ResolveBarBottomDockGripHitTestPointFromRigid(rigid.x, rigid.y, hits.horizontal, hits.vertical, zoom));
+	if (BarStatusIndicatorPanel::HitTestEntries(hits.indicators, grip, hits.indicatorZoom))
+		return BarHit::Button;
+	// 面板栈仅提供固定的输入优先级；范围与坐标倍率全部取自同一候选。
+	const auto containsPanel = [&](PanelId id)
+	{
+		const auto& frame = hits.panels[id];
+		switch (static_cast<BarPanelId>(id))
+		{
+		case BarPanelId::GeometryAttribute: case BarPanelId::EraserAttribute:
+		case BarPanelId::EraserMenu: case BarPanelId::RecallAttribute:
+			return frame.OwnsPoint(rigid.x, rigid.y);
+		case BarPanelId::BottomDockIndicator:
+			return frame.OwnsPoint(point.x, point.y);
+		case BarPanelId::Main:
+			return frame.OwnsPoint(body.x / zoom, body.y / zoom);
+		default:
+			return frame.OwnsPoint(rigid.x / zoom, rigid.y / zoom);
+		}
+	};
+	std::optional<PanelId> front;
+	for (std::size_t i = 0; i < hits.panels.size(); ++i)
+	{
+		const auto id = static_cast<PanelId>(i);
+		if (containsPanel(id) && (!front || hits.inputPriority[id] > hits.inputPriority[*front])) front = id;
+	}
+	const bool main = front == static_cast<PanelId>(BarPanelId::Main);
+	const bool more = front == static_cast<PanelId>(BarPanelId::More);
+	if (auxiliary) *auxiliary = front && !main;
+	if (front && !main && !more) return BarHit::Panel;
+	const auto contains = [zoom](const auto& list, POINT p)
+	{
+		return std::any_of(list.begin(), list.end(), [&](const auto& hit)
+			{ return HitTestButton(hit, p.x / zoom, p.y / zoom); });
+	};
+	if ((more && contains(hits.moreButtons, rigid)) || (!more && (contains(hits.buttons, body)
+		|| HitTestButton(hits.grip, grip.x / zoom, grip.y / zoom)))) return BarHit::Button;
+	if (more || contains(hits.visiblePanels, rigid)) return BarHit::Panel;
+	return main ? BarHit::Body : BarHit::None;
+}
+
+std::function<bool(POINT)> BarUISetClass::ExternalNavigationHit() const
+{
+	std::lock_guard lock(presentedButtonHitsMutex_);
+	if (!presentedExternalHits_) return {};
+	// 导航回调可晚于宿主销毁，只持有上屏版 CPU 命中与固定优先级。
+	return [hits = presentedExternalHits_, translation = presentedExternalTranslation_](POINT point) {
+		point.x -= translation.x;
+		point.y -= translation.y;
+		return HitTestExternal(*hits, point) != Inkeys::UI::Bar::BarHit::None;
+	};
+}
+
+Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint, bool* auxiliary) const
+{
+	using Inkeys::UI::Bar::BarHit;
+	if (auxiliary) *auxiliary = false;
+	if (!committedPresentationAlpha.load(std::memory_order_acquire)) return BarHit::None;
+	if (specTarget.Kind() == FrameTargetKind::ExternalContext)
+	{
+		std::shared_ptr<const ExternalHits> hits;
+		{
+			std::lock_guard lock(presentedButtonHitsMutex_);
+			hits = presentedExternalHits_;
+			layoutPoint.x -= presentedExternalTranslation_.x;
+			layoutPoint.y -= presentedExternalTranslation_.y;
+		}
+		if (hits) return HitTestExternal(*hits, layoutPoint, auxiliary);
+	}
+	for (;;)
+	{
+		const auto before = BottomDockPresentedSnapshot();
+		const POINT rigid = BottomDockRigidHitTestPoint(layoutPoint);
+		const POINT body = BottomDockBodyHitTestPointFromRigid(rigid);
+		const POINT grip = BottomDockGripHitTestPointFromRigid(rigid);
+		const double zoom = (std::max)(0.000001, before.zoom);
+		std::uint32_t visiblePanels;
+		{
+			std::lock_guard lock(presentedButtonHitsMutex_);
+			const auto& clip = presentedInstanceHits_.clip;
+			if (clip && !PtInRect(&*clip, layoutPoint)) return BarHit::None;
+			visiblePanels = presentedInstanceHits_.visiblePanelMask;
+		}
+		const auto front = FrontPresentedPanel(rigid.x, rigid.y, visiblePanels);
+		BarHit result = BarHit::None;
+		const bool main = front == static_cast<PanelId>(BarPanelId::Main);
+		const bool more = front == static_cast<PanelId>(BarPanelId::More);
+		if (statusIndicator.HitTestPresented(grip)) result = BarHit::Button;
+		else if (front && !main && !more) result = BarHit::Panel;
+		else
+		{
+			std::lock_guard lock(presentedButtonHitsMutex_);
+			const auto hits = [&](const auto& buttons, POINT point)
+			{
+				return std::any_of(buttons.begin(), buttons.end(), [&](const auto& button)
+					{ return HitTestButton(button, point.x / zoom, point.y / zoom); });
+			};
+			if ((more && hits(presentedInstanceHits_.moreButtons, rigid))
+				|| (!more && hits(presentedInstanceHits_.buttons, body))
+				|| (!more && HitTestButton(presentedInstanceHits_.grip, grip.x / zoom, grip.y / zoom)))
+				result = BarHit::Button;
+			else if (more || hits(presentedInstanceHits_.visiblePanels, rigid)) result = BarHit::Panel;
+			else if (main) result = BarHit::Body;
+		}
+		if (BottomDockPresentedSnapshot().serial == before.serial) return result;
+	}
+}
+
+// 隐藏自检从已提交按钮的几何反算客户区中心，再经窗口注入真实接触。
+bool BarUISetClass::TestExternalButtonPoint(unsigned id, POINT& client) const
+{
+	using namespace Inkeys::UI::Bar;
+	std::lock_guard lock(presentedButtonHitsMutex_);
+	if (!presentedExternalHits_) return false;
+	const auto& hits = *presentedExternalHits_;
+	const ButtonHitSnapshot* hit = nullptr;
+	const bool main = id < 3 || id == 6;
+	double x, y;
+	if (id == 9)
+	{
+		// 灵敏度入口是自动粗细按钮右侧的独立区域，用已提交姿态计算中心。
+		if (!hits.eraser || !hits.eraser->panelVisible) return false;
+		const auto& r = hits.eraser->geometry.items[static_cast<int>(EraserAttributeItem::Extension)];
+		if (r.Width() <= 0 || r.Height() <= 0) return false;
+		x = (r.left + r.right) * 0.5 * hits.eraser->zoom;
+		y = (r.top + r.bottom) * 0.5 * hits.eraser->zoom;
+	}
+	else if (id == 12)
+	{
+		if (!hits.recall || !hits.recall->panelVisible) return false;
+		const auto& r = hits.recall->geometry.items[0];
+		x = (r.left + r.right) * 0.5 * hits.recall->zoom;
+		y = (r.top + r.bottom) * 0.5 * hits.recall->zoom;
+	}
+	else
+	{
+		if (main)
+		{
+			const auto button = id == 0 ? Inkeys::BarButtonId::Draw : id == 1 ? Inkeys::BarButtonId::Eraser :
+				id == 2 ? Inkeys::BarButtonId::Recall : Inkeys::BarButtonId::Geometry;
+			const auto found = hits.buttonById.find(std::string(button));
+			if (found == hits.buttonById.end()) return false;
+			hit = &found->second;
+		}
+		else if (id == 14)
+		{
+			if (!hits.geometry) return false;
+			hit = &hits.geometry->hits[GeometryCloseButton];
+		}
+		else if (id == 13)
+		{
+			if (!hits.promptInput) return false;
+			hit = &hits.promptButtons[3]; // 构造提示的取消按钮。
+		}
+		else if (id == 8 || id == 10)
+		{
+			if (!hits.picker) return false;
+			hit = id == 8 ? &hits.picker->close : &hits.picker->palette;
+		}
+		else
+		{
+			if ((id > 7 && !(id == 11 && hits.overflowHintPresent)) || !hits.panels[static_cast<PanelId>(BarPanelId::DrawAttribute)].visible) return false;
+			const auto key = id == 11 ? BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowInfoHit :
+				id == 4 ? BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderHit :
+				id == 7 ? BarUISetShapeEnum::DrawAttributeBar_ColorSelect12 :
+				id == 3 ? BarUISetShapeEnum::DrawAttributeBar_ColorSelect2 : BarUISetShapeEnum::DrawAttributeBar_ColorSelect3;
+			const auto found = hits.shapeMembers.find(key);
+			if (found == hits.shapeMembers.end()) return false;
+			hit = &found->second;
+		}
+		if (!hit->visible || !hit->enabled) return false;
+		const auto& r = hit->boundsDip;
+		x = (r.left + r.right) * 0.5 * hits.zoom;
+		y = (r.top + r.bottom) * 0.5 * hits.zoom;
+	}
+	if (main)
+	{
+		x = MapBarBottomDockBodyPixelX(x, hits.horizontal, hits.zoom);
+		y = MapBarBottomDockBodyPixelY(y, hits.vertical, hits.zoom);
+	}
+	else
+	{
+		x += hits.horizontal.rigidOverlayTranslationXDip * hits.zoom;
+		y += hits.vertical.rigidOverlayTranslationYDip * hits.zoom;
+	}
+	client = {static_cast<LONG>(std::lround(x)) + presentedExternalTranslation_.x,
+		static_cast<LONG>(std::lround(y)) + presentedExternalTranslation_.y};
+	return true;
 }
 
 bool BarUISetClass::HitTestPresentedButton(const BarButtonClass& button,
 	double x, double y) const
 {
 	std::lock_guard lock(presentedButtonHitsMutex_);
+	const auto& current = workerInputFrame_.hits ? workerInputFrame_.hits : presentedExternalHits_;
+	if (current && current->layoutGeneration != barButtonSet.LayoutGeneration()) return false;
+	if (current && !workerInputFrame_.hits)
+	{
+		const auto [first,last] = current->buttonById.equal_range(button.id);
+		return std::any_of(first,last,[&](const auto& item) { return Inkeys::UI::UI3::HitTestButton(item.second,x,y); });
+	}
 	const auto hit = presentedButtonHits_.find(&button);
-	return hit != presentedButtonHits_.end() && Inkeys::UI::Bar::HitTestBarButton(hit->second, x, y);
+	return hit != presentedButtonHits_.end() && Inkeys::UI::UI3::HitTestButton(hit->second, x, y);
 }
 
-bool BarUISetClass::HitTestPresentedShape(const BarUiShapeClass& shape,double x,double y) const
+const Panel* BarUISetClass::PanelForShape(const UiShapeClass& shape) const
+{
+	const std::pair<BarUISetShapeEnum, const Panel*> panels[] = {
+		{BarUISetShapeEnum::MainBar, &mainPanel}, {BarUISetShapeEnum::MorePanel, &morePanel},
+		{BarUISetShapeEnum::DrawAttributeBar, &drawAttributePanel},
+		{BarUISetShapeEnum::DrawAttributeBar_ThicknessAnnotationPopup, &annotationTooltipPanel},
+		{BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopup, &overflowTooltipPanel}
+	};
+	for (const auto& [id, panel] : panels)
+		if (const auto it = shapeMap.find(id); it != shapeMap.end() && it->second.get() == &shape) return panel;
+	return colorPicker.Shape(ColorPickerPart::Panel).get() == &shape ? &colorPickerPanel : nullptr;
+}
+
+bool BarUISetClass::HitTestPresentedShape(const UiShapeClass& shape,double x,double y) const
+{
+	std::lock_guard lock(presentedButtonHitsMutex_);
+	const auto& current = workerInputFrame_.hits ? workerInputFrame_.hits : presentedExternalHits_;
+	if (current)
+	{
+		if (const auto panel = PanelForShape(shape))
+			for (const auto& entry : panelStack.DrawOrder())
+				if (entry.panel == panel) return current->panels[entry.id].OwnsPoint(x,y);
+		if (const auto& picker = current->picker; picker)
+		{
+			if (colorPicker.Shape(ColorPickerPart::Palette).get() == &shape) return HitTestButton(picker->palette,x,y);
+			if (colorPicker.Shape(ColorPickerPart::Tone).get() == &shape) return HitTestButton(picker->tone,x,y);
+			if (colorPicker.Shape(ColorPickerPart::Close).get() == &shape) return HitTestButton(picker->close,x,y);
+		}
+		for (const auto& [id, member] : shapeMap)
+			if (member.get() == &shape)
+			{
+				const auto hit = current->shapeMembers.find(id);
+				return hit != current->shapeMembers.end() && Inkeys::UI::UI3::HitTestButton(hit->second,x,y);
+			}
+		return false;
+	}
+	if (const auto panel = PanelForShape(shape))
+		return std::isfinite(x) && std::isfinite(y) && panel->Presented().OwnsPoint(x, y);
+	const auto hit=presentedVisualHits_.find(&shape);
+	return hit!=presentedVisualHits_.end() && Inkeys::UI::UI3::HitTestButton(hit->second,x,y);
+}
+
+std::optional<PanelId> BarUISetClass::FrontPresentedPanel(double x, double y, std::uint32_t mask) const
+{
+	if (!std::isfinite(x) || !std::isfinite(y)) return std::nullopt;
+	for (;;)
+	{
+		const auto before = BottomDockPresentedSnapshot();
+		const double zoom = (std::max)(0.000001, before.zoom);
+		const auto front = panelStack.FrontPanelIf([&](const PanelStackEntry& entry) {
+			if (!(mask & (1u << entry.id))) return false;
+			const auto id = static_cast<BarPanelId>(entry.id);
+			{
+				std::lock_guard lock(presentedButtonHitsMutex_);
+				const auto& current = workerInputFrame_.hits ? workerInputFrame_.hits : presentedExternalHits_;
+				if (current)
+				{
+					const auto& hits = *current;
+					double px = x, py = y;
+					if (id == BarPanelId::Main)
+					{
+						const auto p = Inkeys::UI::Bar::ResolveBarBottomDockBodyHitTestPointFromRigid(x,y,hits.horizontal,hits.vertical,hits.zoom);
+						px = p.logicalX; py = p.logicalY;
+					}
+					if (id != BarPanelId::GeometryAttribute && id != BarPanelId::EraserAttribute
+						&& id != BarPanelId::EraserMenu && id != BarPanelId::RecallAttribute)
+					{ px /= hits.zoom; py /= hits.zoom; }
+					return hits.panels[entry.id].OwnsPoint(px,py);
+				}
+			}
+			PanelFrame frame;
+			double px = x, py = y;
+			switch (id)
+			{
+			case BarPanelId::GeometryAttribute:
+				{ std::lock_guard lock(geometryAttribute.presentationMutex_); frame = geometryAttribute.panel_.Presented(); } break;
+			case BarPanelId::EraserAttribute: case BarPanelId::EraserMenu:
+				{ std::lock_guard lock(eraserAttribute.presentationMutex_); frame = entry.panel->Presented(); } break;
+			case BarPanelId::RecallAttribute:
+				{ std::lock_guard lock(recallAttribute.presentationMutex_); frame = recallAttribute.panel_.Presented(); } break;
+			case BarPanelId::ConstructionPrompt:
+				{ std::lock_guard lock(constructionPrompt.mutex_); frame = constructionPrompt.panel_.Presented(); px /= constructionPrompt.presented_.zoom; py /= constructionPrompt.presented_.zoom; } break;
+			case BarPanelId::BottomDockIndicator:
+				// 原生直移会重定位旧像素；范围继续取同一 seqlock 快照，不能读未重定位的副本。
+				frame.visible = before.indicatorVisible && before.indicatorOccluding;
+				frame.interaction.bounds = {static_cast<double>(before.indicatorBounds.left), static_cast<double>(before.indicatorBounds.top),
+					static_cast<double>(before.indicatorBounds.right), static_cast<double>(before.indicatorBounds.bottom)};
+				px = std::lround(x + before.horizontalMapping.rigidOverlayTranslationXDip * before.zoom);
+				py = std::lround(y + before.rigidTranslationDip * before.zoom);
+				break;
+			default:
+				{ std::lock_guard lock(presentedButtonHitsMutex_); frame = entry.panel->Presented(); }
+				if (id == BarPanelId::Main)
+				{
+					const auto point = BottomDockBodyHitTestPointFromRigid({static_cast<LONG>(x), static_cast<LONG>(y)});
+					px = point.x; py = point.y;
+				}
+				px /= zoom; py /= zoom;
+				break;
+			}
+			return frame.OwnsPoint(px, py);
+		});
+		if (BottomDockPresentedSnapshot().serial == before.serial) return front;
+	}
+}
+bool BarUISetClass::HitTestPresentedShape(const UiSuperellipseClass& shape,double x,double y) const
 {
 	std::lock_guard lock(presentedButtonHitsMutex_);
 	const auto hit=presentedVisualHits_.find(&shape);
-	return hit!=presentedVisualHits_.end() && Inkeys::UI::Bar::HitTestBarButton(hit->second,x,y);
-}
-bool BarUISetClass::HitTestPresentedShape(const BarUiSuperellipseClass& shape,double x,double y) const
-{
-	std::lock_guard lock(presentedButtonHitsMutex_);
-	const auto hit=presentedVisualHits_.find(&shape);
-	return hit!=presentedVisualHits_.end() && Inkeys::UI::Bar::HitTestBarButton(hit->second,x,y);
+	return hit!=presentedVisualHits_.end() && Inkeys::UI::UI3::HitTestButton(hit->second,x,y);
 }
 
-void BarUISetClass::PreparePresentedButtonHits(const StateModeClass& /*stateMode*/)
+void BarUISetClass::PreparePresentedButtonHits(const StateModeClass& /*stateMode*/, double frameZoom)
 {
-	std::unordered_map<const BarButtonClass*, Inkeys::UI::Bar::BarButtonHitSnapshot> next;
+	if (frameZoom <= 0) frameZoom = static_cast<double>(barStyle.zoom);
+	candidateInstanceHits_ = {};
+	std::unordered_map<const BarButtonClass*, Inkeys::UI::UI3::ButtonHitSnapshot> next;
 	auto Add = [&](const std::shared_ptr<BarButtonClass>& button, bool more)
 	{
 		if (!button) return;
-		auto hit = Inkeys::UI::Bar::ResolveBarButtonHitSnapshot(*button,
-			BarUiInheritClass(button->button.inhX, button->button.inhY));
+		auto hit = Inkeys::UI::Bar::ResolveButtonHitSnapshot(*button,
+			UiInheritClass(button->button.inhX, button->button.inhY));
 		hit.visible = hit.visible && !barState.fold && (!more || barState.moreExpanded);
+		if (hit.visible) (more ? candidateInstanceHits_.moreButtons : candidateInstanceHits_.buttons).push_back(hit);
 		next.emplace(button.get(), hit);
 	};
 	for (const auto& button : barButtonSet.buttonList.Snapshot()) Add(button, false);
@@ -2828,19 +2900,56 @@ void BarUISetClass::PreparePresentedButtonHits(const StateModeClass& /*stateMode
 	for (const auto& button : more.explicitMore) Add(button, true);
 	for (const auto& button : more.forcedOverflow) Add(button, true);
 	// 透明 hit area 的 pct=0 是有意设计，沿用原 IsClick 几何语义；可用性仍由交互调用方门控。
-	std::unordered_map<const void*,Inkeys::UI::Bar::BarButtonHitSnapshot> visualHits;
+	std::unordered_map<const void*,Inkeys::UI::UI3::ButtonHitSnapshot> visualHits;
+	for (Panel* panel : {&mainPanel, &morePanel, &colorPickerPanel, &annotationTooltipPanel,
+		&overflowTooltipPanel, &drawAttributePanel}) panel->SetCandidate(PanelFrame{});
+	auto SetPanel = [&](Panel& panel, const UiShapeClass& shape, const ButtonHitSnapshot& hit)
+	{
+		const auto& r = hit.boundsDip;
+		// 与原命中表共用 FLOAT 舍入与 DIP 容差；透明 hit area 不以 pct 判断可用性。
+		PanelFrame frame;
+		frame.interaction = {{r.left, r.top, r.right, r.bottom}, hit.radiusX, hit.radiusY,
+			PanelHitGeometry::RoundedWithPixelTolerance, 1, true};
+		frame.visible = hit.visible && hit.enabled;
+		const RECT bounds = RenderingAttribute::GetWeigetRect(shape, frameZoom);
+		frame.visualBounds = {static_cast<double>(bounds.left), static_cast<double>(bounds.top),
+			static_cast<double>(bounds.right), static_cast<double>(bounds.bottom)};
+		panel.SetCandidate(frame);
+		if (!shape.enable.val || shape.pct.val <= 0)
+			for (const auto& entry : panelStack.DrawOrder())
+				if (entry.panel == &panel) candidateInstanceHits_.visiblePanelMask &= ~(1u << entry.id);
+	};
 	for(const auto& [id,shape]:shapeMap)if(shape)
-		visualHits.emplace(shape.get(),Inkeys::UI::Bar::ResolveBarShapeHitSnapshot(*shape,
-			BarUiInheritClass(shape->inhX,shape->inhY),
+	{
+		const auto hit = Inkeys::UI::UI3::ResolveShapeHitSnapshot(*shape,
+			UiInheritClass(shape->inhX,shape->inhY),
 			// 新面板独立发布命中，原透明控件不再接受输入。
-			id < BarUISetShapeEnum::GeometryAttributeBar || id > BarUISetShapeEnum::GeometryAttributeBar_Close));
+			id < BarUISetShapeEnum::GeometryAttributeBar || id > BarUISetShapeEnum::GeometryAttributeBar_Close);
+		if ((id == BarUISetShapeEnum::DrawAttributeBar_PenTypeMenu
+			|| id == BarUISetShapeEnum::DrawAttributeBar_ThicknessSliderThumb
+			|| id == BarUISetShapeEnum::DrawAttributeBar_ThicknessPreviewPopupSurface)
+			&& shape->enable.val && shape->pct.val > 0) candidateInstanceHits_.visiblePanels.push_back(hit);
+		if (const auto panel = PanelForShape(*shape)) SetPanel(*const_cast<Panel*>(panel), *shape, hit);
+		else visualHits.emplace(shape.get(), hit);
+	}
+	for (const auto& shape : colorPicker.Shapes())
+	{
+		const auto hit = ResolveShapeHitSnapshot(*shape, {shape->inhX, shape->inhY});
+		if ((shape == colorPicker.Shape(ColorPickerPart::Preview) || shape == colorPicker.Shape(ColorPickerPart::HoldHint))
+			&& shape->enable.val && shape->pct.val > 0)
+			candidateInstanceHits_.visiblePanels.push_back(hit);
+		if (shape == colorPicker.Shape(ColorPickerPart::Panel)) SetPanel(colorPickerPanel, *shape, hit);
+		else visualHits.emplace(shape.get(), hit);
+	}
 	for(const auto& [id,shape]:superellipseMap)if(shape)
 	{
-		Inkeys::UI::Bar::BarButtonHitSnapshot hit;
+		Inkeys::UI::UI3::ButtonHitSnapshot hit;
 		hit.boundsDip=D2D1::RectF(static_cast<FLOAT>(shape->inhX),static_cast<FLOAT>(shape->inhY),
 			static_cast<FLOAT>(shape->inhX+shape->w.val),static_cast<FLOAT>(shape->inhY+shape->h.val));
 		hit.visible=shape->w.val>0 && shape->h.val>0;hit.enabled=true;
 		hit.superellipseExponent=shape->n?static_cast<double>(shape->n->val):0.0;
+		if (id == BarUISetSuperellipseEnum::MainButton && policy.showMainButton
+			&& shape->enable.val && shape->pct.val > 0) candidateInstanceHits_.grip = hit;
 		visualHits.emplace(shape.get(),hit);
 	}
 	// 分配和几何整理在 seqlock 奇数区之外完成，提交段只交换已经构造好的表。
@@ -2850,5 +2959,9 @@ void BarUISetClass::PreparePresentedButtonHits(const StateModeClass& /*stateMode
 void BarUISetClass::PublishPresentedButtonHits()
 {
 	std::lock_guard lock(presentedButtonHitsMutex_);
+	std::swap(presentedInstanceHits_, candidateInstanceHits_);
 	presentedButtonHits_.swap(candidateButtonHits_);presentedVisualHits_.swap(candidateVisualHits_);
+	for (Panel* panel : {&mainPanel, &morePanel, &colorPickerPanel, &annotationTooltipPanel,
+		&overflowTooltipPanel, &bottomDockIndicatorPanel, &drawAttributePanel}) panel->CommitPresented();
+	colorPicker.CommitPresented(colorPicker.Snapshot());
 }

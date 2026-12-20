@@ -1,0 +1,41 @@
+; S30 haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 1
+#1 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 down
+s1 route canvas-hit cid=7
+s1 mb Begin cursor=7 cid=7 -> 1 matched_range
+s1 route stroke cid=7
+s2 mb Take p1 cursor=7 rev=1 hint=0
+s2 B12 Tick Ink -> 1
+s2 B13 Tick Ink -> 1
+s3 B13 Tick Ink -> 1
+  sections=3 b6=3 leave0=3 click0=3
+#3 down
+s1 B13 Tick Ink -> 1
+s1 route canvas-hit cid=8
+s1 mb Begin cursor=8 cid=8 -> 0 multiple_pens
+s1 B2 Detach
+s1 route stroke cid=8
+s2 mb TakeLeave
+s2 mb Reset @gate
+s3 mb TakeLeave
+s3 mb Reset @gate
+  sections=3 b6=3 leave0=1 click0=3
+#4 next
+s1 mb Reset @gate
+  sections=1 b6=1 leave0=1 click0=1
+#5 up
+s1 mb Reset @gate
+s1 consume cid=7 Up
+s1 mb End cid=7 cancelled=0 -> 0
+s1 retire cid=7
+  sections=2 b6=2 leave0=2 click0=2
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 191
-- **Last Active**: 2026-11-16
+- **Total Sessions**: 220
+- **Last Active**: 2026-12-20
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~641 | Active |
+| `journal-3.md` | ~1356 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,35 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 220 | 2026-12-20 | 修复放映结束页控制与长按页码闪烁 | `66033045`, `fc6d2e99` | `bugfix/draw` |
+| 219 | 2026-12-20 | 白板持久化与主栏容量修复验收 | `ca330793`, `83714d92` | `refactoring/draw` |
+| 218 | 2026-12-19 | Draw3 远控急弯向心尖角修复与验收 | `c40bc548` | `bugfix/draw` |
+| 217 | 2026-12-18 | 设置关联跳转与组件和预设交互引导 | `42b3a67e` | `feature/search` |
+| 216 | 2026-12-18 | 设置页多语言搜索与结果定位 | `047b680c`, `daeac8f2`, `a457139e`, `f7bfb332`, `4f0ff94c` | `feature/search` |
+| 215 | 2026-12-18 | 智能绘图子页与识别图解 | `ed675b34` | `refactoring/draw` |
+| 214 | 2026-12-18 | 优化软件版本概览与更新进度展示 | `b8d418be7` | `refactoring/draw` |
+| 213 | 2026-12-17 | 合并 refactoring/draw2 到 refactoring/draw | `26e8e74b9` | `refactoring/draw` |
+| 212 | 2026-12-17 | 形状调色板交互与编辑层脏区更新 | `0020e5c56`, `4ce7946a7` | `refactoring/draw2` |
+| 211 | 2026-12-17 | 白板控件层置顶与脏区合成 | `56da8ff00` | `refactoring/draw` |
+| 210 | 2026-12-17 | 手掌橡皮触摸面积测试与反馈 | `45effdb8f`, `32ec70c65` | `feature/touch-reflection` |
+| 209 | 2026-12-17 | UI3 主栏更多动效和设置预览缩放 | `d305c1b9d`, `6f25555b7` | `refactoring/draw2` |
+| 208 | 2026-12-17 | PPT long-press: owner yields the View; device options | `64c1c297`, `ec4da35d`, `0f1e7b46`, `8e3c5ed2`, `e253545c` | `refactoring/draw` |
+| 207 | 2026-12-16 | PPT long-press View.Next stall A/B/v2 experiment | `e70c84bc8`, `c5399a9ea` | `refactoring/draw` |
+| 206 | 2026-12-16 | PPT long-press self-release fix | `0e234f9f1`, `879fde89c`, `eeb064411` | `refactoring/draw` |
+| 205 | 2026-12-16 | PPT 翻页打断放映动画：改回直连翻页 | `f6cd11f5c`, `e633af555`, `6a83b57ee` | `refactoring/draw` |
+| 204 | 2026-12-12 | 形状纠正收尾：停留门槛减半、全分支审查与回找连通性 | `bcacff07` | `feature/recognition` |
+| 203 | 2026-12-10 | 停留纠正 | `c6d23a1b`, `7cd7f340`, `1c6846ca` | `feature/recognition` |
+| 202 | 2026-12-10 | 识别线程优先级、接触暂停与平移不作废 | `7f4e0821`, `34ba42de` | `feature/recognition` |
+| 201 | 2026-12-10 | 直线拉直：实现、审核、实机与归档 | `5f273131`, `95cb96d2` | `feature/recognition` |
+| 200 | 2026-12-02 | 合并 refactoring/drawpad-ui 到 refactoring/draw | `10db0ee2`, `639bf2a5` | `refactoring/draw` |
+| 199 | 2026-11-27 | C1.6 教学安全模式与崩溃自动恢复墨迹 | `8def29db`, `de49be90`, `f56a4962`, `1fa8d721` | `refactoring/draw` |
+| 198 | 2026-11-20 | UI3 小尺寸界面模式实机反馈修正与收尾 | `de0f5e5b`, `b177ddc8` | `refactoring/drawpad-ui` |
+| 197 | 2026-11-19 | 修复主栏宽度意外拉伸/压缩 | `83e41105`, `c2470ae3` | `refactoring/drawpad-ui` |
+| 196 | 2026-11-19 | 阶段 E：桌面合成时机对齐 | `4b95186c` | `refactoring/draw` |
+| 195 | 2026-11-19 | 脏区调试帧率显示改造 | `72a430db`, `11c5212d` | `refactoring/drawpad-ui` |
+| 194 | 2026-11-19 | 阶段 D：Win7Dwm 手动呈现与回退诊断 | `4a7c4680` | `refactoring/draw` |
+| 193 | 2026-11-19 | UI3 自动脏区提交与任务归档 | `24f7eee7`, `dbd3b850` | `refactoring/drawpad-ui` |
+| 192 | 2026-11-16 | Inkeys3 中期重构第0步：统一日志系统重构 | `cfe8329d`, `f8990ad6` | `refactoring/drawpad-ui` |
 | 191 | 2026-11-16 | PR #274 审阅修正：去除旧配置兼容与统一保存入口 | `6e6fa6ef`, `a0bfb1f5`, `6da5b204`, `0cedeb8a`, `a6c3c87e`, `3518132b` | `chore/setting-item` |
 | 190 | 2026-11-16 | Legacy config migration and project cleanup | `65c67655`, `326f6410`, `78e95172` | `chore/setting-item` |
 | 189 | 2026-11-16 | 白板工作区切换超时放宽与进展归零 | `a2af6815` | `fix/workspace-transition-timeout` |

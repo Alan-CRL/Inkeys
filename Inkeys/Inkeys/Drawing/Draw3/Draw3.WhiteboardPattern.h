@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -131,10 +131,10 @@ namespace Inkeys::Drawing::Draw3
 		{
 			for (long long ix = xFirst; ix <= xLast; ++ix)
 			{
-				const float x = static_cast<float>(params.phaseX + static_cast<double>(ix) * step);
+				const double x = params.phaseX + static_cast<double>(ix) * step;
 				for (long long iy = yFirst; iy <= yLast; ++iy)
 				{
-					const float y = static_cast<float>(params.phaseY + static_cast<double>(iy) * step);
+					const double y = params.phaseY + static_cast<double>(iy) * step;
 					emit(x, y, x, y, half);
 					++count;
 				}
@@ -148,13 +148,13 @@ namespace Inkeys::Drawing::Draw3
 		const float lineEndX = static_cast<float>(static_cast<double>(params.canvasWidth) + halfWidth + 4.0);
 		for (long long ix = xFirst; ix <= xLast; ++ix)
 		{
-			const float x = static_cast<float>(params.phaseX + static_cast<double>(ix) * step);
+			const double x = params.phaseX + static_cast<double>(ix) * step;
 			emit(x, lineStartY, x, lineEndY, half);
 			++count;
 		}
 		for (long long iy = yFirst; iy <= yLast; ++iy)
 		{
-			const float y = static_cast<float>(params.phaseY + static_cast<double>(iy) * step);
+			const double y = params.phaseY + static_cast<double>(iy) * step;
 			emit(lineStartX, y, lineEndX, y, half);
 			++count;
 		}

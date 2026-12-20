@@ -24,8 +24,8 @@ export namespace Inkeys::Drawing::Draw3::CanvasDebug
 	inline constexpr double kContactLingerMs = 1000.0;      // 抬起后保留的时间。
 
 	enum class ContactKind : std::uint8_t { Touch, Pen, PenEraser, MouseLeft, MouseRight };
-	// 输入通路：与 Host 的 HostInputMode 数值一致（0 未知/不可用，1 RTS 扩展属性，2 RTS 基础 X/Y，3 Win32 鼠标兼容）。
-	enum class InputPath : std::uint8_t { Unknown = 0, RtsExtended = 1, RtsBasicXY = 2, Win32Mouse = 3 };
+	// 输入通路：与 Host 的 HostInputMode 数值一致（0 未知/不可用，1 RTS 扩展属性，2 RTS 基础 X/Y，3 Win32 鼠标兼容，4 WM_POINTER）。
+	enum class InputPath : std::uint8_t { Unknown = 0, RtsExtended = 1, RtsBasicXY = 2, Win32Mouse = 3, Pointer = 4 };
 	// 接触生命周期阶段，与 ContactPhase 同序（Unknown 表示尚无快照）。
 	enum class ContactStage : std::uint8_t { Unknown, Down, Move, Up, Cancelled };
 	// 设备来源分类，与 SpeedEraser::SourceKind 同序，但本单元不依赖它。
@@ -100,11 +100,14 @@ export namespace Inkeys::Drawing::Draw3::CanvasDebug
 	// 最近一次 0.5s 结算的快照，仅供测试和诊断读取。
 	struct PerformanceSnapshot
 	{
-		double fps = 0.0;
-		double unlimitedFps = 0.0;
-		double loadPercent = 0.0;
+		double fps = 0.0;          // 渲染帧率：落进新 DWM 合成周期的提交帧数 / 窗口时长
+		double unlimitedFps = 0.0; // 无限制渲染帧率：渲染帧数 / 无限制渲染耗时之和
+		double loadPercent = 0.0;  // 平均无限制渲染耗时 / 画布帧间隔
 		double cpuPercent = 0.0;
 		std::size_t chartCount = 0;
+		double computeFps = 0.0;   // 计算帧率：按帧率推进的帧循环数 / 窗口时长
+		int displayMinHz = 0;      // 窗口内测得的显示器刷新率范围，0 = 未测到
+		int displayMaxHz = 0;
 	};
 
 	class Overlay
@@ -118,10 +121,12 @@ export namespace Inkeys::Drawing::Draw3::CanvasDebug
 
 		// 结算计时、接触表与标记，必要时重绘板子位图。返回本迭代需要并入 frameDirty 的矩形
 		// （板子/标记的上一次与当前范围并集）；无变化时为空矩形。
-		RECT Update(const FrameParams& params);
+		RECT Update(const FrameParams& params, bool* separateMarkerDamage = nullptr);
 
-		// 每个真正呈现的帧完成后调用；counted=false 的调试自刷新帧不计入帧率。
-		void OnFrame(double workMs, bool counted) noexcept;
+		// 每轮帧循环结算一次（绘制线程在下一轮开始时调用，口径与设备性能看板一致）：
+		// rendered = 有脏区且 Present 成功（调试自刷新帧为 false）；displayed = 提交落进新的 DWM 合成周期；
+		// paced = 本轮以帧率截止等待结束（计算帧）；costMs = 无限制渲染耗时；displayHz = 测得的刷新率，0 = 未知。
+		void OnFrame(double costMs, bool rendered, bool displayed, bool paced, int displayHz) noexcept;
 		// 承载最新输入的那一帧 Present 返回之后调用（QPC 计数）；每个新输入快照只结算一次延迟。
 		void OnPresented(std::int64_t nowQpc) noexcept;
 		bool ContactLatency(std::uint64_t key, float& milliseconds) const noexcept;
@@ -152,7 +157,7 @@ export namespace Inkeys::Drawing::Draw3::CanvasDebug
 
 		PerformanceSnapshot Performance() const noexcept
 		{
-			return { fps_, unlimitedFps_, loadPercent_, cpuPercent_, chartCount_ };
+			return { fps_, unlimitedFps_, loadPercent_, cpuPercent_, chartCount_, computeFps_, displayMinHz_, displayMaxHz_ };
 		}
 		// 读取指定接触当前的测得速度（供测试/诊断）；找不到接触返回 false，未知值为负。
 		bool ContactSpeed(std::uint64_t key, float& pxPerSec, float& cmPerSec) const noexcept;
@@ -215,11 +220,18 @@ export namespace Inkeys::Drawing::Draw3::CanvasDebug
 		// 性能窗口与快照。
 		bool perfStarted_ = false;
 		double windowStartMs_ = 0.0;
-		std::uint64_t frameCount_ = 0;
-		double workSumMs_ = 0.0;
+		std::uint64_t frameCount_ = 0;     // 渲染帧
+		std::uint64_t displayedCount_ = 0; // 落进新 DWM 合成周期的帧
+		std::uint64_t computeCount_ = 0;   // 按帧率推进的帧循环
+		double costSumMs_ = 0.0;
+		int windowDisplayMinHz_ = 0;
+		int windowDisplayMaxHz_ = 0;
 		double fps_ = 0.0;
+		double computeFps_ = 0.0;
 		double unlimitedFps_ = 0.0;
 		double loadPercent_ = 0.0;
+		int displayMinHz_ = 0;
+		int displayMaxHz_ = 0;
 		double cpuPercent_ = 0.0;
 		std::array<float, kChartSamples> chart_ = {};
 		std::size_t chartCount_ = 0;
@@ -232,7 +244,7 @@ export namespace Inkeys::Drawing::Draw3::CanvasDebug
 		InputPath inputPath_ = InputPath::Unknown;
 		bool perfDirty_ = false;
 		// 上次绘制到板子上的性能文本与曲线；仅显示内容变化时才重绘，静止画布无多余脏区。
-		std::array<long, 4> shownPerf_ = {};
+		std::array<long, 7> shownPerf_ = {};
 		std::array<float, kChartSamples> shownChart_ = {};
 		std::size_t shownChartCount_ = 0;
 
@@ -261,6 +273,52 @@ export namespace Inkeys::Drawing::Draw3::CanvasDebug
 		RECT committedMarkerBounds_ = {};
 		int labelTileWidth_ = 0;
 		int labelTileHeight_ = 0;
+	};
+
+	// 帧脏区统计（阶段 C1 诊断）：只记录、不改变脏区。约每秒给出一份汇总，
+	// 用来比较“单个外接矩形”与“相交才合并的多个区域”的面积差距。
+	struct DirtyStatsSummary
+	{
+		std::uint32_t frames = 0;        // 有脏区且未强制整屏的帧
+		std::uint32_t fullFrames = 0;    // 强制整屏的帧（不计入下面的面积）
+		std::uint32_t multiFrames = 0;   // 区域数不少于 2 的帧
+		std::uint32_t untracked = 0;     // 脏区被未登记的路径扩大的次数（按外接矩形保守计入）
+		std::uint32_t overflow = 0;      // 单帧来源超过容量的次数
+		std::uint32_t regionsMax = 0;
+		double rawAvg = 0.0;             // 平均每帧来源矩形数
+		double regionsAvg = 0.0;         // 平均每帧区域数
+		double boundsPercent = 0.0;      // 外接矩形面积占画布的平均百分比
+		double regionPercent = 0.0;      // 区域面积之和占画布的平均百分比
+		double multiBoundsPercent = 0.0; // 同上，只统计多区域帧
+		double multiRegionPercent = 0.0;
+	};
+
+	class DirtyStatsProbe
+	{
+	public:
+		void BeginFrame(bool enabled) noexcept;
+		bool Enabled() const noexcept { return enabled_; }
+		// 在矩形并入帧脏区之前调用；frameDirty 为并入前的值。
+		void Add(const RECT& frameDirty, const RECT& rect) noexcept;
+		// 帧脏区被未登记的路径扩大时，按当前外接矩形保守计入一个来源。
+		void Reconcile(const RECT& frameDirty) noexcept;
+		// 调试覆盖层自身并入的范围不计入统计，只同步镜像。
+		void Resync(const RECT& frameDirty) noexcept { mirror_ = frameDirty; }
+		// 帧脏区定稿后调用；窗口满一秒且有数据时填充 summary 并返回 true。
+		bool EndFrame(bool forcedFull, int canvasWidth, int canvasHeight,
+			std::uint64_t nowMs, DirtyStatsSummary& summary) noexcept;
+
+	private:
+		static constexpr std::size_t kCapacity = 64;
+		std::array<RECT, kCapacity> rects_ = {};
+		std::size_t count_ = 0;
+		RECT mirror_ = {};
+		bool enabled_ = false;
+		std::uint64_t windowStartMs_ = 0;
+		DirtyStatsSummary window_ = {};
+		double rawSum_ = 0.0, regionsSum_ = 0.0;
+		double boundsSum_ = 0.0, regionSum_ = 0.0;
+		double multiBoundsSum_ = 0.0, multiRegionSum_ = 0.0;
 	};
 
 	// 纯函数，便于离屏测试直接断言（无 GDI/D3D 依赖）。

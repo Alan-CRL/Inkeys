@@ -4,7 +4,16 @@ ShapePixelInput main(uint vertex : SV_VertexID)
 {
     ShapePixelInput result = (ShapePixelInput)0;
     float2 lo = shapeRect.xy, hi = shapeRect.zw;
-    if (shapePass == 0)
+    if (shapePass == 2)
+    {
+        uint offset = shapeBufferOffset + (vertex / 6) * 2;
+        result.a = ShapeData[offset];
+        result.b = ShapeData[offset + 1];
+        float margin = result.a.z + 2;
+        lo = result.a.xy - margin;
+        hi = result.b.xy + margin;
+    }
+    else if (shapePass == 0)
     {
         uint offset = shapeBufferOffset + (vertex / 6) * 4;
         result.a = ShapeData[offset];

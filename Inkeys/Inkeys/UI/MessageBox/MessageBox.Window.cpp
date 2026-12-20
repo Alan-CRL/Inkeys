@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -44,6 +44,10 @@ namespace Inkeys::UI::MessageBox::Detail
 		using namespace Gdiplus;
 
 		constexpr UINT TestAutomationTimerId = 0x494B4D42;
+		// 无所有者的提示框（启动报错、崩溃提示、无主栏时的恢复询问）周期重新置顶：
+		// 程序自己的置顶链会周期性抬到最上层，只在创建时置顶的框会被压到后面。只动本窗口，不依赖其他线程。
+		constexpr UINT OwnerlessTopmostTimerId = 0x494B544D;
+		constexpr UINT OwnerlessTopmostIntervalMilliseconds = 500;
 		constexpr UINT AbortDialogMessage = WM_APP + 0x4D;
 		constexpr DWORD OwnerHealthTimeoutMilliseconds = 250;
 		constexpr DWORD DwmWindowAttributeCloak = 13;
@@ -103,7 +107,7 @@ namespace Inkeys::UI::MessageBox::Detail
 			bool initialized_ = false;
 		};
 
-		bool IsWindows8OrLater() noexcept
+		bool QueryOsVersion(RTL_OSVERSIONINFOW& version) noexcept
 		{
 			using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
 			const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -111,11 +115,30 @@ namespace Inkeys::UI::MessageBox::Detail
 				? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"))
 				: nullptr;
 			if (!rtlGetVersion) return false;
-			RTL_OSVERSIONINFOW version{};
+			version = {};
 			version.dwOSVersionInfoSize = sizeof(version);
-			if (rtlGetVersion(&version) != 0) return false;
+			return rtlGetVersion(&version) == 0;
+		}
+
+		bool IsWindows8OrLater() noexcept
+		{
+			RTL_OSVERSIONINFOW version{};
+			if (!QueryOsVersion(version)) return false;
 			return version.dwMajorVersion > 6
 				|| version.dwMajorVersion == 6 && version.dwMinorVersion >= 2;
+		}
+
+		// 与设置窗口一致：只有 Win11（10.0 build ≥ 22000）由 DWM 把窗口裁成圆角；
+		// Win7/8/8.1/10 的窗口是直角，外描边也必须画成直角，否则四角会露出圆弧外的底色。
+		bool UsesRoundedWindowCorners() noexcept
+		{
+			static const bool rounded = []() noexcept
+			{
+				RTL_OSVERSIONINFOW version{};
+				return QueryOsVersion(version) && (version.dwMajorVersion > 10
+					|| version.dwMajorVersion == 10 && version.dwBuildNumber >= 22000);
+			}();
+			return rounded;
 		}
 
 		BOOL CALLBACK InitializeLegacyGdiplus(PINIT_ONCE, PVOID, PVOID*) noexcept
@@ -1207,8 +1230,8 @@ namespace Inkeys::UI::MessageBox::Detail
 					static_cast<REAL>(layout.width) - borderWidth,
 					static_cast<REAL>(layout.height) - borderWidth);
 				GraphicsPath outerPath;
-				AddRoundedRectangle(outerPath, outer,
-					static_cast<REAL>(ScaleDipValue(8, layout.dpi)));
+				AddRoundedRectangle(outerPath, outer, UsesRoundedWindowCorners()
+					? static_cast<REAL>(ScaleDipValue(8, layout.dpi)) : 0.0f);
 				// 激活强调由客户区自行绘制，避免重新启用 Win32 原生标题栏。
 				const Color borderColor = windowActive
 					? Color(153, 96, 205, 255)
@@ -1288,6 +1311,8 @@ namespace Inkeys::UI::MessageBox::Detail
 				session.HideWindow();
 				return false;
 			}
+			// 首帧已揭示、可交互：通知调用方（崩溃提示据此撤销建窗截止，之后才无限等待用户）。
+			if (session.request->interactiveEvent) SetEvent(session.request->interactiveEvent);
 			return true;
 		}
 
@@ -1534,8 +1559,14 @@ namespace Inkeys::UI::MessageBox::Detail
 				}
 				return 0;
 			}
-#ifdef INKEYS_MESSAGE_BOX_TESTING
 			case WM_TIMER:
+				if (wParam == OwnerlessTopmostTimerId)
+				{
+					(void)SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+					return 0;
+				}
+#ifdef INKEYS_MESSAGE_BOX_TESTING
 				if (wParam == TestAutomationTimerId)
 				{
 					KillTimer(hwnd, TestAutomationTimerId);
@@ -1547,8 +1578,8 @@ namespace Inkeys::UI::MessageBox::Detail
 						PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0);
 					return 0;
 				}
-				break;
 #endif
+				break;
 			case WM_DESTROY:
 				PostQuitMessage(0);
 				return 0;
@@ -1689,6 +1720,12 @@ namespace Inkeys::UI::MessageBox::Detail
 				SetFocus(hwnd);
 				if (!session->request->owner)
 					session->ownerlessForegroundAcquired = GetForegroundWindow() == hwnd;
+				if (!session->request->owner && session->request->ownerlessTopmostAtCreation)
+				{
+					(void)SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+					(void)SetTimer(hwnd, OwnerlessTopmostTimerId, OwnerlessTopmostIntervalMilliseconds, nullptr);
+				}
 #ifdef INKEYS_MESSAGE_BOX_TESTING
 				if (session->request->automation.visibleCallback)
 					SetTimer(hwnd, TestAutomationTimerId,

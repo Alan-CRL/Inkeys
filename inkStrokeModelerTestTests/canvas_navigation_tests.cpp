@@ -366,9 +366,6 @@ int RunCanvasNavigationTests()
 	draw3::StopCanvasPan(motion);
 	CANVAS_NAVIGATION_CHECK(!motion.inertiaActive);
 
-	CANVAS_NAVIGATION_CHECK(draw3::CanvasPanFallbackBlurDip(300.0f) == 0.0f);
-	CANVAS_NAVIGATION_CHECK(draw3::CanvasPanFallbackBlurDip(100000.0f) ==
-		draw3::kCanvasPanMaximumFallbackBlurDip);
 	const draw3::CanvasRenderBudget budget = draw3::ComputeCanvasRenderBudget({
 		8.333, 2.0, 1.0, 0.5 });
 	CANVAS_NAVIGATION_CHECK(budget.milliseconds == 4.0);
@@ -415,15 +412,6 @@ int RunCanvasNavigationTests()
 	CANVAS_NAVIGATION_CHECK(oppositeTilePlan.tiles[1].priority ==
 		draw3::CanvasTilePriority::LeadingEdge);
 	CANVAS_NAVIGATION_CHECK(oppositeTilePlan.tiles[1].tile.x < 0);
-
-	const auto snapshotIntersection = draw3::ComputeCanvasSnapshotScreenIntersection(
-		{ -128.0f, -64.0f }, { 0.0f, 0.0f }, 256.0f, 256.0f);
-	CANVAS_NAVIGATION_CHECK(snapshotIntersection.has_value());
-	CANVAS_NAVIGATION_CHECK(snapshotIntersection->left == 0.0f);
-	CANVAS_NAVIGATION_CHECK(snapshotIntersection->right == 128.0f);
-	CANVAS_NAVIGATION_CHECK(snapshotIntersection->bottom == 192.0f);
-	CANVAS_NAVIGATION_CHECK(!draw3::ComputeCanvasSnapshotScreenIntersection(
-		{ -512.0f, 0.0f }, { 0.0f, 0.0f }, 256.0f, 256.0f).has_value());
 
 	return failures;
 }

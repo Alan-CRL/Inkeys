@@ -639,3 +639,718 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
+
+
+## Session 192: Inkeys3 中期重构第0步：统一日志系统重构
+<!-- trellis-session: v=2 fp=4c7d9659d55521e9 -->
+
+**Date**: 2026-11-16
+**Task**: Inkeys3 中期重构第0步：统一日志系统重构
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+新建中期重构总任务与第0步日志子任务；重建统一日志服务（Inkeys\Logs 本地时间命名、双缓冲+SRWLock 单写线程、模块标头与分级、Warn 即时/每秒落盘）；迁移 114 处 IDTLogger，移除调试控制台，6 个调试开关改为不受等级过滤的日志通道，DiagnosticOutput 分日志/标准流模式；PptCOM 经 IPptCOMLogging(Int64) 回调写入同一文件；设置页日志等级/清理时长/大小上限/打开文件夹；Claude 独立审查与 Codex Sol High 审查共修复 8 项；构建、无头测试、诊断输出测试、PptCOM 测试与 GUI 实机（含 PPT、关闭档）验证通过；未验证 Win7 实机与人为溢出。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `cfe8329d` | feat(log): rebuild unified logging and route diagnostics into log files |
+| `f8990ad6` | docs(spec): record unified log service, PptCOM logging interface and log config contracts |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 194: 阶段 D：Win7Dwm 手动呈现与回退诊断
+<!-- trellis-session: v=2 fp=0b15ba4ec8d8a7f4 -->
+
+**Date**: 2026-11-19
+**Task**: 阶段 D：Win7Dwm 手动呈现与回退诊断
+**Branch**: `refactoring/draw`
+
+### Summary
+
+完成呈现与交换链选择、软件调试页回退提示和 x86/x64 测试包。ARM64 无窗口测试通过。Win7 SP1 + KB2670838 的动态背景、残影和 FLIP 稳定性留待用户实机补测。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `4a7c4680` | feat(draw3): add opt-in Win7 DWM presentation and swap chain fallback diagnostics |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 196: 阶段 E：桌面合成时机对齐
+<!-- trellis-session: v=2 fp=cbf2af125ee24bea -->
+
+**Date**: 2026-11-19
+**Task**: 阶段 E：桌面合成时机对齐
+**Branch**: `refactoring/draw`
+
+### Summary
+
+完成 DComp 合成时机对齐、性能页统一设置及本机对照验证，仅归档阶段 E。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `4b95186c` | feat(draw3): align DComp frame timing and unify composition alignment settings |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 199: C1.6 教学安全模式与崩溃自动恢复墨迹
+<!-- trellis-session: v=2 fp=7dd09fdbbf742e54 -->
+
+**Date**: 2026-11-27
+**Task**: C1.6 教学安全模式与崩溃自动恢复墨迹
+**Branch**: `refactoring/draw`
+
+### Summary
+
+完成 C1.6a 教学安全模式（三档崩溃处理、所有致命路径统一重启、5 分钟防循环窗口内提示改为是否重启）、C1.6b 抬笔异步追加写入与崩溃恢复（UInk 续接、写前登记、会话记录、按场景恢复、≤5 分钟静默恢复、可见时切画笔、桌面恢复后可撤回到上一区间）、C1.6c 调试页崩溃测试按钮；无所有者弹窗周期置顶、崩溃提示前暂停置顶刷新。Codex 五轮审查与一轮独立复审均已处理，两次实机通过；落笔延迟对比与 Win7/兆芯留到最终集成。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8def29db` | feat: add teaching safety mode and crash recovery of ink (C1.6) |
+| `de49be90` | docs(trellis): record C1.6 teaching safety mode and ink recovery |
+| `f56a4962` | fix: harden C1.6 ink recovery settlement and keep crash prompts on top |
+| `1fa8d721` | docs(trellis): record C1.6 review rounds 4-5, dialog z-order and sign-off |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 193: UI3 自动脏区提交与任务归档
+<!-- trellis-session: v=2 fp=40e90cbfc6042ae8 -->
+
+**Date**: 2026-11-19
+**Task**: UI3 自动脏区提交与任务归档
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+用户确认 11-18 UI3 自动脏区实机检查通过（脏区与居中吸底窗口跳变均已解决）。提交前在 v10n+109c66e2 组合状态复跑：构建 0 错误、Headless 退出码 0、host 38/0、golden 35/0、属性脏区测试 0 越界 0 不一致（动画帧 206 未分类 0）、居中 PASS、底栏吸附全部通过（原 28 条 PPT/白板既有失败已由 109c66e2 消除）。提交代码与规范后归档 11-18 与 11-16-ui3-layered-encapsulation；中期重构总任务保留。后续另开任务：脏区调试中的帧率显示。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `24f7eee7` | feat(ui3): derive dirty regions automatically from a visual registry |
+| `dbd3b850` | docs(spec): record UI3 visual dirty registry contracts |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 195: 脏区调试帧率显示改造
+<!-- trellis-session: v=2 fp=0735f61107fc7f9a -->
+
+**Date**: 2026-11-19
+**Task**: 脏区调试帧率显示改造
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+子任务 11-19-debug-frame-rate-display：显示帧率缺省改为关；新增 UI3 InstantFrameRate，帧率改为逐帧实时值（相邻呈现间隔与本帧工作耗时，休眠恢复丢弃上一帧时刻）；文字与 10 个刷新指示点整体居中于主栏底板（含收起与底栏吸附 Body 映射），平时红色、休眠前最终帧随绿框变绿，指示点按成功呈现序号轮转隐藏一个。验证：构建 0 错误、Headless 0、host 38/0、golden 35/0、属性脏区 0/0/0；用户实机确认通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `72a430db` | feat(bar): show per-frame FPS and a refresh indicator in the dirty debug overlay |
+| `11c5212d` | docs(spec): record per-frame FPS and refresh indicator contracts |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 197: 修复主栏宽度意外拉伸/压缩
+<!-- trellis-session: v=2 fp=b749601a594c456b -->
+
+**Date**: 2026-11-19
+**Task**: 修复主栏宽度意外拉伸/压缩
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+定位并修复主栏在缩放倍率、DPI 与场景切换时被底栏水平果冻映射拉伸/压缩：像素级交接仅限手势、程序性根动画期间远端刚性跟随、居中远端取主栏自身远端；补场景接管防重播种与交接帧外框重收集。新增 scaleX/端点/窗口覆盖回归，UI3 居中与底栏过渡自检全过；Codex Sol High+Fast 只读审查 1 个 P1 与测试漏洞已修，另 1 个 P1 反证未复现作防御保留；用户实机验证通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `83e41105` | fix(bar): keep the main bar rigid on programmatic zoom, display and scene moves |
+| `c2470ae3` | docs(spec): record gesture-only horizontal jelly handoff contract |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 198: UI3 小尺寸界面模式实机反馈修正与收尾
+<!-- trellis-session: v=2 fp=2d0f41c2148b31e3 -->
+
+**Date**: 2026-11-20
+**Task**: UI3 小尺寸界面模式实机反馈修正与收尾
+**Branch**: `refactoring/drawpad-ui`
+
+### Summary
+
+小尺寸改为 42.5 DIP 网格（间距 5、分割线居中不占宽、圆角 8、主按钮超椭圆指数 5.14）；界面尺寸设置移到窗口页缩放分区首项，两档任务栏基础量统一 48；修复主图标与状态文字重叠、停靠方块压边框、形状面板整行宽与顶栏铺满、More 列数、1x1 角标角点、精简选择态隐藏撤回重做；非居中底栏时属性窗不越过主按钮。golden 仅形状面板顶栏一处有意差异，几何/橡皮/headless 全通过，人工验证通过并归档父子任务。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `de0f5e5b` | feat(bar): add a compact UI size mode |
+| `b177ddc8` | docs(spec): record UI3 compact size mode contracts |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 200: 合并 refactoring/drawpad-ui 到 refactoring/draw
+<!-- trellis-session: v=2 fp=e9224f8a6d6165c5 -->
+
+**Date**: 2026-12-02
+**Task**: 合并 refactoring/drawpad-ui 到 refactoring/draw
+**Branch**: `refactoring/draw`
+
+### Summary
+
+以 UI3 宿主与组件库结构为基底解决 15 个冲突，移植 Draw 的教学安全记账、激光可见内容与 Freeze 支持位；修正 UI 侧遗留的 UseTaskbarHeightAsScaleBase 过期断言；构建、i18n、41 项隐藏自检通过，3 条窗口合同失败为既有项；归档第三步资料并记录荧光笔多指混合、形状与画笔颜色不同步两条第3步后续待办
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `10db0ee2` | Merge branch 'refactoring/drawpad-ui' into refactoring/draw |
+| `639bf2a5` | docs(trellis): record the merged main bar inputs and two step 3 follow-ups |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 201: 直线拉直：实现、审核、实机与归档
+<!-- trellis-session: v=2 fp=d7918626444254a3 -->
+
+**Date**: 2026-12-10
+**Task**: 直线拉直：实现、审核、实机与归档
+**Branch**: `feature/recognition`
+
+### Summary
+
+实现直线拉直（运动采集、调度权移到绘制线程、直线判定、延后落地与多组再识别、开关与 20 种语言文案），三轮 Codex 设计审核与三轮代码审核，两轮实机修正；规范更新后签名提交并归档。讨论了识别性能，下一步新建识别线程优先级与接触暂停任务。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5f273131` | feat(draw3): straighten intended lines with motion-aware recognition |
+| `95cb96d2` | chore(task): record line straightening planning, reviews and device tests |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 202: 识别线程优先级、接触暂停与平移不作废
+<!-- trellis-session: v=2 fp=897b1c1589c3e7f2 -->
+
+**Date**: 2026-12-10
+**Task**: 识别线程优先级、接触暂停与平移不作废
+**Branch**: `feature/recognition`
+
+### Summary
+
+后台识别优先级（低：BELOW_NORMAL 且接触/平移时暂停；标准：现行行为），检查点加密，平移停下后照常落地，设置页“交互和手势”新增“形状识别”分组；识别断言 329/329、回放一致、全量 --no-window 通过；两份实机日志核对，用户确认基本通过并归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7f4e0821` | feat(draw3): pause background recognition during contact and keep results across pans |
+| `34ba42de` | chore(task): record recognition priority planning, implementation and device tests |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 203: 停留纠正
+<!-- trellis-session: v=2 fp=fa229781aa10562d -->
+
+**Date**: 2026-12-10
+**Task**: 停留纠正
+**Branch**: `feature/recognition`
+
+### Summary
+
+笔停留 1 s 就地拉直直线或纠正形状，可继续拖终点/顶点/半径/轴点，抬笔进入编辑；独立停留识别线程；停留与抬笔纠正落地按钮力度震动。Codex Sol 三轮复审（1 阻断 + 7 条已修），实机基本满意。
+
+### Main Changes
+
+- 设置“停留纠正”（默认开，与两开关独立）、Draw3.DwellDetector.h、Draw3.DwellCorrection.inl、直线/形状停留模式、纠正震动、规范三处
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c6d23a1b` | feat(draw3): add dwell correction with in-place line/shape conversion and correction haptics |
+| `7cd7f340` | chore(task): record dwell correction planning, implementation, reviews and device tests |
+| `1c6846ca` | chore(task): archive 12-10-dwell-correction |
+
+### Testing
+
+- [OK] 识别断言 347/347；三份基线与 10:50 日志回放逐条一致；全量 --no-window 通过；用户实机基本满意
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 阈值按实机日志再微调（可选）；均未 push
+
+
+## Session 204: 形状纠正收尾：停留门槛减半、全分支审查与回找连通性
+<!-- trellis-session: v=2 fp=5dd65fd890290c7c -->
+
+**Date**: 2026-12-12
+**Task**: 形状纠正收尾：停留门槛减半、全分支审查与回找连通性
+**Branch**: `feature/recognition`
+
+### Summary
+
+停留纠正的直线/图形最小门槛在各设备档减半，闭合连接距离随尺寸缩放；Codex Astra 全分支审查修正 11 项；形状回找改为按整段连通判断（任意笔顺的四笔矩形可纠正），斜放细长椭圆可进入完整评估；实机通过，任务已归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bcacff07` | feat(draw3): halve dwell thresholds, group lookback by connectivity, fix review findings |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 205: PPT 翻页打断放映动画：改回直连翻页
+<!-- trellis-session: v=2 fp=118d70f87a6b7c38 -->
+
+**Date**: 2026-12-16
+**Task**: PPT 翻页打断放映动画：改回直连翻页
+**Branch**: `refactoring/draw`
+
+### Summary
+
+盘点中期重构收尾剩余事项；对比 Inkeys2 20261019a 查明动画中翻页被 PptCOM owner 邮箱排在观察之后。按用户裁定改为调用线程直连 View.Next/Previous（rootGate 与 owner 场次推进/换窗/释放互斥），删除结束页预检、polling 与 ROT 让出，换页事件发布同场 TransientBusy 待定防墨迹错页。子代理并行实现，Codex Sol 两轮复核问题已修（第三轮因额度用尽未跑），构建与托管测试通过，用户 PowerPoint 实机通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f6cd11f5c` | fix(ppt): turn slides directly so page turns interrupt animations |
+| `e633af555` | docs(spec): document direct PPT page turns and the same-session pending state |
+| `6a83b57ee` | chore(task): record the PPT page-turn interrupt task |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 206: PPT long-press self-release fix
+<!-- trellis-session: v=2 fp=1542f4a239de4d8f -->
+
+**Date**: 2026-12-16
+**Task**: PPT long-press self-release fix
+**Branch**: `refactoring/draw`
+
+### Summary
+
+Fixed the PPT page-control long-press self-release: Draw3's routine Recovering on every slide change was part of the accepted press identity, so the pointer timer/move/tick cancelled a held arrow. Added a press revision that ignores routine recovery (new Downs keep the raw semantic revision), committed-geometry move-off via BarPageSurface::CommittedButtonContains, drag release on press identity, tick stops on real faults. Codex gpt-6.2-sol implemented and reviewed over four rounds; offscreen and headless page-control/ui-pointer tests pass; user device test passed. The View.Next stall (inside PowerPoint) and the PptCOM cleanup/constraints stay out of scope, recorded in research/.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `0e234f9f1` | fix(ppt): keep an accepted long-press alive across routine canvas recovery |
+| `879fde89c` | docs(spec): note that routine recovery does not end an accepted PPT long-press |
+| `eeb064411` | chore(task): record the PPT long-press self-release task |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 207: PPT long-press View.Next stall A/B/v2 experiment
+<!-- trellis-session: v=2 fp=f0a29c62f1354cc6 -->
+
+**Date**: 2026-12-16
+**Task**: PPT long-press View.Next stall A/B/v2 experiment
+**Branch**: `refactoring/draw`
+
+### Summary
+
+Three device runs on a 30+ step animation slide located the occasional 0.2-1.1 s View.Next stall during PPT button long-press: it happens only when an owner Office call (observe, descriptor, ROT, annotation) is in flight while Office plays animations (owner idle 0/132 slow, owner active 22/406). Skipping only the per-step observation did not help (3.5% vs 3.4%); a full owner quiet window removed the stalls (0/76) but slowed each Next to ~54 ms and kept the waiting prompt up. Temporary switches reverted, rebuilt EXE embeds the HEAD PptCOM.dll (B92C8100), spec note added to ppt-interop/com-contract.md, follow-up planning task 12-16-ppt-longpress-owner-yield opened.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e70c84bc8` | docs(spec): note that concurrent owner Office calls stall View.Next during animations |
+| `c5399a9ea` | chore(task): record the PPT long-press View.Next stall experiment |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 208: PPT long-press: owner yields the View; device options
+<!-- trellis-session: v=2 fp=69adca9b64fce184 -->
+
+**Date**: 2026-12-17
+**Task**: PPT long-press: owner yields the View; device options
+**Branch**: `refactoring/draw`
+
+### Summary
+
+Removed long-press View.Next stalls (owner yields View, post-Next page reads, single pending slot); added per-device long-press options; archived the task; deferred races recorded in 12-17-pptcom-exit-generation-races
+## Session 209: UI3 主栏更多动效和设置预览缩放
+<!-- trellis-session: v=2 fp=47a1dd56fab2d497 -->
+
+**Date**: 2026-12-17
+**Task**: UI3 主栏更多动效和设置预览缩放
+**Branch**: `refactoring/draw2`
+
+### Summary
+
+恢复更多列表布局动效，修复设置控件页预览增行跳变和删减按钮后无法恢复倍率的问题。Debug ARM64 构建与 1166 项 Host 离屏检查通过。分页缩略图像素断言按用户决定暂缓。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `64c1c297` | fix(ppt): stop long-press View.Next stalls by keeping the owner off the View |
+| `ec4da35d` | docs(spec): document continuous long-press paging and the dynamic ruling |
+| `0f1e7b46` | chore(task): record the PPT long-press owner-yield task |
+| `8e3c5ed2` | feat(ppt): choose which input devices may long-press the page buttons |
+| `e253545c` | chore(task): archive 12-16-ppt-longpress-owner-yield |
+
+### Testing
+
+- [OK] Managed tests PASS; InkeysRepo.sln Debug|ARM64 EXIT=0; InkeysHeadlessTests --no-window exit 0; device tests passed (events on/off, animated slides)
+| `d305c1b9d` | fix(bar): animate More layout and stabilize the settings preview |
+| `6f25555b7` | fix(bar): restore settings preview scale after removing buttons |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 210: 手掌橡皮触摸面积测试与反馈
+<!-- trellis-session: v=2 fp=794c2710a8ca65e0 -->
+
+**Date**: 2026-12-17
+**Task**: 手掌橡皮触摸面积测试与反馈
+**Branch**: `feature/touch-reflection`
+
+### Summary
+
+完成手掌橡皮测量子窗口、滚动与动画过渡、深浅主题反馈和阈值实时预览。用户实机验收通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `45effdb8f` | feat(setting): add palm eraser touch feedback in an isolated native child window |
+| `32ec70c65` | fix(setting): keep palm test feedback in sync with scrolling, theme and threshold |
+
+### Testing
+
+- [OK] Debug ARM64 完整构建、指针测试、测量子窗口自检及橡皮专项通过，覆盖 216 项布局和 2053 项手掌策略。
+- [OK] 用户实机复测未发现问题。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Fix the three deferred PptCOM races with the next PptCOM improvement
+
+
+## Session 211: 白板控件层置顶与脏区合成
+<!-- trellis-session: v=2 fp=1f6c56793e816508 -->
+
+**Date**: 2026-12-17
+**Task**: 白板控件层置顶与脏区合成
+**Branch**: `refactoring/draw`
+
+### Summary
+
+白板 DComp 与手动合成统一按形状编辑、画布光标、控件的顺序绘制，保留层索引及桌面行为。
+
+### Main Changes
+
+- 补充层序、半透明控件局部刷新、光标移动及延迟隐藏的回归用例，更新相关规范。
+
+## Session 212: 形状调色板交互与编辑层脏区更新
+<!-- trellis-session: v=2 fp=0bd177960b775adb -->
+
+**Date**: 2026-12-17
+**Task**: 形状调色板交互与编辑层脏区更新
+**Branch**: `refactoring/draw2`
+
+### Summary
+
+恢复色块悬停反馈，编辑层使用 UI3 脏区更新。属性调色板以颜色入口为中心回弹展开，画布调色板与取色器允许就近覆盖下层，两处调色板均支持关闭按钮和外部收起。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `56da8ff00` | fix(draw3): keep whiteboard controls above canvas cursors |
+
+### Testing
+
+- [OK] Debug ARM64 完整解决方案构建通过，58 个警告、0 个错误。无窗口测试和 git diff --check 通过。未运行需创建窗口的呈现自检。
+| `0020e5c56` | fix(shapes): restore swatch hover and compose editor dirty regions |
+| `4ce7946a7` | fix(ui3): 调整形状调色板的回弹定位与关闭交互 |
+
+### Testing
+
+- [OK] ARM64 Debug 构建通过，属性离屏 144 帧、编辑器 552 场景均零失败，用户实测通过。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 213: 合并 refactoring/draw2 到 refactoring/draw
+<!-- trellis-session: v=2 fp=edf990c25096637f -->
+
+**Date**: 2026-12-17
+**Task**: 合并 refactoring/draw2 到 refactoring/draw
+**Branch**: `refactoring/draw`
+
+### Summary
+
+解决 5 个文件冲突，保留 Draw3 分块合成、形状编辑器未上屏损伤、白板控件层序及组件页插件功能。
+
+### Main Changes
+
+- 整合组件库底部预览、动态插件分类与图标、手掌橡皮反馈和设备清理，补充局部光栅不可用时的整块回退测试。
+- 合并组件页规范与两侧会话索引。指定模型 ccs-xxy-codex/gpt-6.2-sol 依据差异摘录及验证证据复审，未发现可证实的合并回归。其本地读取工具失败，未独立读取完整暂存树。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `26e8e74b9` | Merge branch 'refactoring/draw2' into refactoring/draw |
+
+### Testing
+
+- [OK] Debug ARM64 完整解决方案构建通过，0 个错误、332 个警告。20 语言检查、完整 --no-window、形状编辑器、几何属性、主栏宿主和属性脏区四项离屏测试均通过。
+- [OK] 合并提交树与受测树 0420bd3af 一致。未做真实窗口、触摸设备和 PPT 放映验证。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 214: 优化软件版本概览与更新进度展示
+<!-- trellis-session: v=2 fp=fe2934636416ad42 -->
+
+**Date**: 2026-12-18
+**Task**: 优化软件版本概览与更新进度展示
+**Branch**: `refactoring/draw`
+
+### Summary
+
+软件版本页突出主版本并按需显示后缀和日期，分离版本比较与更新进度，保留目标通道选择上方的独立信息块。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b8d418be7` | feat(settings): 优化软件版本概览与更新进度展示 |
+
+### Testing
+
+- [OK] Debug ARM64 完整解决方案构建、全量无窗口测试、设置行专项及国际化检查通过。未启动交互式 GUI 或实际安装更新。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 215: 智能绘图子页与识别图解
+<!-- trellis-session: v=2 fp=15ef6042d218abaf -->
+
+**Date**: 2026-12-18
+**Task**: 智能绘图子页与识别图解
+**Branch**: `refactoring/draw`
+
+### Summary
+
+将四项智能绘图设置移至独立子页，增加线形对照、形状三页自动轮播及停留操作图解。Debug ARM64 构建、全量无窗口测试与 20 种语言检查通过，未启动交互式 GUI。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ed675b34` | feat(settings): 新增智能绘图子页和识别图解轮播 |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 216: 设置页多语言搜索与结果定位
+<!-- trellis-session: v=2 fp=5ca965955af9726f -->
+
+**Date**: 2026-12-18
+**Task**: 设置页多语言搜索与结果定位
+**Branch**: `feature/search`
+
+### Summary
+
+完成设置标题栏搜索、开屏交互、后台预建索引、插件与页面定位、分词排序、组合键匹配、20 种语言的别名和通用同义词、结果高亮。Debug ARM64 构建、全量无窗口测试和 4480 个本地化标题回查通过。用户反馈已实机测试，基本没有问题。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `047b680c` | feat(settings): 支持多语言模糊搜索、联想词和设置项定位 |
+| `daeac8f2` | feat(settings): 支持复合查询拆分排序并在开屏首帧显示搜索栏 |
+| `a457139e` | feat(settings): 限定调试页搜索范围并调整开屏时标题栏与页脚交互 |
+| `f7bfb332` | feat(settings): 优化多语言搜索分词、组合键匹配和结果排序 |
+| `4f0ff94c` | feat(settings): 支持 20 种语言的搜索同义词和结果高亮 |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 217: 设置关联跳转与组件和预设交互引导
+<!-- trellis-session: v=2 fp=4f04079899feb06a -->
+
+**Date**: 2026-12-18
+**Task**: 设置关联跳转与组件和预设交互引导
+**Branch**: `feature/search`
+
+### Summary
+
+完成八个设置关联入口、单行与成组定位高亮、主栏编辑提示和20种语言适配。复审后修复极小浮窗与长译名问题，Debug ARM64 构建、全量无窗口测试和语言及搜索检查通过。未执行 GUI 操作。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `42b3a67e` | feat(settings): 增加关联设置跳转、多项定位高亮和主栏编辑提示 |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 218: Draw3 远控急弯向心尖角修复与验收
+<!-- trellis-session: v=2 fp=681a0bd1ebaeadfc -->
+
+**Date**: 2026-12-19
+**Task**: Draw3 远控急弯向心尖角修复与验收
+**Branch**: `bugfix/draw`
+
+### Summary
+
+普通笔和硬笔在短报点缺口后撤回临时停笔尾迹，避免弯道留下向心尖角。用户远控实测确认问题已解决，任务已归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c40bc548` | fix(draw3): 撤回误判停笔的临时尾迹，避免低频报点时弯道出现向心尖角 |
+
+### Testing
+
+- [OK] ARM64 Debug 和 Release 构建通过，两个配置的笔迹自检均通过 768,103 条断言。用户远控实测通过。
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 219: 白板持久化与主栏容量修复验收
+<!-- trellis-session: v=2 fp=b930f38c47a90ba3 -->
+
+**Date**: 2026-12-20
+**Task**: 白板持久化与主栏容量修复验收
+**Branch**: `refactoring/draw`
+
+### Summary
+
+完成白板追加回执、跨进程恢复、主栏拖动容量与指示器局部更新修复。Debug ARM64 构建、自动化回归和三种呈现模式开窗验证通过。用户实测后同意归档，后续小问题另行跟进。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ca330793` | test(draw3): 覆盖白板追加失配后的补写、迟到回执和退出重入 |
+| `83714d92` | fix(draw3): 修复白板持久化回执与主栏动画容量管理 |
+
+### Status
+
+[OK] **Completed**
+
+
+## Session 220: 修复放映结束页控制与长按页码闪烁
+<!-- trellis-session: v=2 fp=e8c19882b9bef50e -->
+
+**Date**: 2026-12-20
+**Task**: 修复放映结束页控制与长按页码闪烁
+**Branch**: `bugfix/draw`
+
+### Summary
+
+当前环境实测通过，归档结束页加载调查和控制修复父子任务。
+
+### Main Changes
+
+- 普通等待和结束页允许手动双向翻页，主栏退出独立核验。长按保留同场稳定数字，支持进程级强制轮询。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `66033045` | fix(ppt): 兼容动态读取的放映结束页并放宽等待期间的翻页限制 |
+| `fc6d2e99` | fix(ppt): 保持结束页翻页和退出可用，修复长按时页码闪烁 |
+
+### Testing
+
+- [OK] ARM64 Debug、x64 Release 构建及内嵌 DLL 校验通过，页码、场次和状态模式测试通过，ARM64 COM 夹具 49 项通过。x64 组合诊断 3 项和此前离屏预览 45 项仍为已知失败。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 找到原 Win7 机器后再实测注册异常场景。

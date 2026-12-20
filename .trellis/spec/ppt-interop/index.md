@@ -30,7 +30,7 @@ IdtMain: COM + activation context + PptCOM.dll
   → PptInfo 推进身份匹配的 PptInfoStateBuffer
   → Inkeys.UI.Ppt 把缓冲页码发布给 Inkeys.UI.PageControl 的四个共享窗口
   → PageControl 成功提交目标页码，回执到 Draw3 后开放新输入
-  → 主栏 A2 EndShow 在业务线程确认并按会话退出；PageControl 直接退出不弹框
+  → 主栏 A2 EndShow 在业务线程确认并按会话退出；PageControl 结束图标单击按 Next 尝试前进，宿主决定是否退出
   → UI3 交互队列把翻页/结束等业务命令投递回 IdtPlug-in 的 PPT 业务线程
 ~~~
 

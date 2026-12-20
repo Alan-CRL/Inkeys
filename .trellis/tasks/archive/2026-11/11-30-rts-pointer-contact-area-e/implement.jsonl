@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/native-desktop/input-and-ink.md", "reason": "输入后端与接触快照约定"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "日志通道与诊断输出约定"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "新增配置项与调试页 i18n"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 约定（BOM+CRLF）"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "Win7 动态加载与构建"}
+{"file": ".trellis/tasks/archive/2026-11/11-26-rts-contact-probe-v3/findings.md", "reason": "公式 E 调查结论"}
+{"file": ".trellis/spec/native-desktop/palm-eraser.md", "reason": "下游手掌橡皮消费接触面积"}

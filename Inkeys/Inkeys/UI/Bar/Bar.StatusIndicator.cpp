@@ -1,19 +1,26 @@
-module;
+﻿module;
 #include "../../../IdtMain.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
-#include "Bar.StatusIndicator.h"
-#include "Bar.InteractionWorker.h"
-#include "Bar.BottomDock.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <atomic>
+#include <optional>
 #include <cstdio>
-#include "Bar.ThemeMaterial.h"
-#include "../Superellipse.Geometry.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <random>
+
+#include <cstdint>
+#include <d2d1_1.h>
+#include <d2d1helper.h>
+#include <wrl/client.h>
+#include <vector>
 
 module Inkeys.UI.Bar;
 import :Main;
@@ -21,6 +28,13 @@ import :Theme;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.UI.Setting;
 import Inkeys.Net.Update;
+import Inkeys.UI.UI3.Material;
+import Inkeys.UI.UI3.Superellipse;
+import Inkeys.UI.Bar.BottomDock;
+import Inkeys.UI.Bar.StatusIndicatorModel;
+import Inkeys.UI.UI3.Interaction;
+
+using namespace Inkeys::UI::UI3;
 
 using namespace Inkeys::UI::Bar;
 using Microsoft::WRL::ComPtr;
@@ -36,16 +50,25 @@ namespace
 		double progress=-1;
 		bool complete=false;
 		StatusIndicatorRole role=StatusIndicatorRole::None;
+		std::function<bool(BarUISetClass&)> actionCurrent;
 	};
 	std::mutex commandsMutex;
 	std::deque<Command> commands;
 	std::atomic_size_t countSnapshot{0},debugCountSnapshot{0};
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	thread_local const std::chrono::steady_clock::time_point* indicatorTestTime = nullptr;
+#endif
 	double Now() noexcept
-	{ return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+	{
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+		if (indicatorTestTime) return std::chrono::duration<double>(indicatorTestTime->time_since_epoch()).count();
+#endif
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
 	void Queue(Command command)
 	{
 		{ std::lock_guard lock(commandsMutex);commands.push_back(std::move(command)); }
-		barUISet.UpdateRendering(false);
+		DesktopBarInstance().UpdateRendering(false);
 	}
 	COLORREF Accent(std::uint32_t argb) noexcept
 	{ return RGB((argb>>16)&255,(argb>>8)&255,argb&255); }
@@ -77,7 +100,7 @@ namespace
 		}
 	}
 	// 光晕、点光漫反射与描边抗锯齿的外扩（DIP）。
-	double GlowOutsetDip() noexcept { return BarRenderingAttribute::pointLightDiffuseExtraWidth+2; }
+	double GlowOutsetDip() noexcept { return RenderingAttribute::pointLightDiffuseExtraWidth+2; }
 	bool HitRoundedRect(const StatusIndicatorRect& r,double radius,double x,double y,double pad) noexcept
 	{
 		const StatusIndicatorRect hit=OutsetStatusIndicatorRect(r,pad);
@@ -89,6 +112,52 @@ namespace
 }
 namespace Inkeys::UI::Bar
 {
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	void SetStatusIndicatorTestTime(const std::chrono::steady_clock::time_point* time) { indicatorTestTime = time; }
+	// 离屏复用生产队列与模型，只跳过鼠标命中，避免跨帧猜测扇形坐标。
+	// 用同一几何精确推进到选中 10% 和 100%，比较收回首帧的预约面积。
+	bool CheckEarlyStatusIndicatorClose()
+	{
+		const auto area=[](double selection)
+		{
+			StatusIndicatorModel model;
+			StatusIndicatorSpec item;
+			for(std::uint64_t key:{1ULL,2ULL})
+			{
+				item.key=key;
+				model.Publish(item,0);
+				model.SetTextWidth(key,120);
+				model.ClickExpanded(key,0);
+				model.Advance(0,1,1,false);
+			}
+			model.ClickDocked(2,0);
+			model.Advance(0,1,1,false);
+			model.ClickDocked(2,0);
+			const double dt=selection*StatusIndicatorStyle::Select;
+			model.Advance(dt,dt,1,true);
+			if(!model.FanOpen()||model.Selected()!=2||std::abs(model.Find(2)->select-selection)>1e-6)return 0.0;
+			model.ClickOutside(dt);
+			StatusIndicatorLayoutInput input;
+			input.compact=true;input.mainWidth=input.mainHeight=input.compactBaseWidth;
+			const auto bounds=ResolveStatusIndicatorMotionBounds(model,input,false);
+			return bounds.Width()*bounds.Height();
+		};
+		const double early=area(.1),full=area(1);
+		return early>0&&early<full;
+	}
+	void QueueStatusIndicatorTestAction(std::uint64_t key)
+	{
+		Command c;c.kind=key?CommandKind::Click:CommandKind::Outside;
+		c.role=StatusIndicatorRole::Dock;c.key=key;Queue(std::move(c));
+	}
+	thread_local std::uint64_t indicatorTestFront=0,indicatorTestSelection=0;
+	thread_local std::size_t indicatorTestDocked=0;
+	thread_local bool indicatorTestFan=false;
+	void ReadStatusIndicatorTestState(std::uint64_t& front,std::uint64_t& selected,std::size_t& docked,bool& fan)
+	{
+		front=indicatorTestFront;selected=indicatorTestSelection;docked=indicatorTestDocked;fan=indicatorTestFan;
+	}
+#endif
 	void PublishStatusIndicator(const StatusIndicatorSpec& spec) { Command c;c.spec=spec;Queue(std::move(c)); }
 	void RetireStatusIndicator(std::uint64_t key) { Command c;c.kind=CommandKind::Retire;c.key=key;Queue(std::move(c)); }
 	void PublishStatusIndicatorProgress(std::uint64_t key,float progress,bool complete)
@@ -132,6 +201,7 @@ bool BarStatusIndicatorPanel::Advance(BarUISetClass& owner,double dt,double spee
 		case CommandKind::Feedback:hovered_=c.hover;pressed_=c.pressed;break;
 		case CommandKind::Outside:model_.ClickOutside(now);break;
 		case CommandKind::Click:
+			if (c.actionCurrent && !c.actionCurrent(owner)) break;
 			if(c.role==StatusIndicatorRole::Capsule)model_.ClickExpanded(c.key,now);
 			else if(model_.ClickDocked(c.key,now)==StatusIndicatorAction::OpenSoftwareVersion)
 				Inkeys::UI::Setting::ShowSoftwareVersion(); // 同橡皮自动粗细齿轮：走设置 Show FIFO 与开屏策略。
@@ -172,33 +242,44 @@ bool BarStatusIndicatorPanel::Advance(BarUISetClass& owner,double dt,double spee
 	}
 	std::erase_if(simulated_,[&](const auto& p){return !model_.Find(p.first);});
 	changed_|=model_.SetDrawingActive(drawing);
-	changed_|=model_.Advance(now,dt,speed,BarUiAnimationEnabled);
+	changed_|=model_.Advance(now,dt,speed,UiAnimationEnabled);
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+	if(indicatorTestTime)
+	{
+		const auto* front=model_.Front();
+		indicatorTestFront=front?front->spec.key:0;indicatorTestSelection=model_.Selected();
+		indicatorTestDocked=model_.DockedCount();indicatorTestFan=model_.FanOpen();
+	}
+#endif
 	// 倒转跟随主栏所在半屏；拖动中锁存，松手后锚点以弹簧换边。
 	if(!dragLocked)belowTarget_=static_cast<bool>(owner.barState.widgetPosition.primaryBar);
 	if(!orientationInitialized_){orientation_.Snap(belowTarget_?1.0:0.0);orientationInitialized_=true;changed_=true;}
-	const bool orientationChanged=orientation_.Advance(belowTarget_?1.0:0.0,dt*speed,BarUiAnimationEnabled,StatusIndicatorSprings::Orientation);
+	const bool orientationChanged=orientation_.Advance(belowTarget_?1.0:0.0,dt*speed,UiAnimationEnabled,StatusIndicatorSprings::Orientation);
 	changed_|=orientationChanged;
 	feedbackActive_=orientationChanged;
+	// 悬停目标按条目键对账：已施加键的条目已消失时（其悬停状态随后擦除）不调用操作直接复位；
+	// 请求键没有对应条目时不施加。计划在各条目循环内执行（保持原顺序），循环后提交。
+	if(hoverVisual_.Applied()!=hoverVisual_.None()&&!model_.Find(hoverVisual_.Applied()))hoverVisual_.Reset();
+	const std::uint64_t requestedHover=hovered_&&model_.Find(hovered_)?hovered_:hoverVisual_.None();
+	const auto hoverPlan=hoverVisual_.Prepare(requestedHover);
 	for(const auto& entry:model_.Entries())
 	{
 		auto [h,inserted]=hover_.try_emplace(entry.spec.key);
 		auto [p,insertedPress]=press_.try_emplace(entry.spec.key,1.0);
 		auto& hover=h->second;
-		const bool over=hovered_==entry.spec.key,pressed=pressed_==entry.spec.key;
-		if(hover.entered!=over)
-		{
-			if(over)StartBarButtonHoverVisual(&hover.pct,&hover.fill,&hover.stage);
-			else StopBarButtonHoverVisual(&hover.pct,&hover.fill,&hover.stage,pressed,false);
-			hover.entered=over;changed_=true;
-		}
-		if(hover.stage!=BarButtonHoverStageEnum::None)changed_|=UpdateBarButtonHoverVisual(hover.pct,&hover.fill,hover.stage,true,!pressed,BarButtonHoverFadeDurationSeconds);
-		p->second.SetTar(pressed?BarButtonPressScale:1,BarUiDefaultOperationDur,std::nullopt,false,pressed?BarButtonPressCurve():BarButtonReleaseCurve());
-		const BarUiAnimationAdvanceContextClass context{dt,speed,static_cast<bool>(BarUiAnimationEnabled),false};
-		const auto hAdvance=BarUiAdvanceAnimation(hover.pct,context),pAdvance=BarUiAdvanceAnimation(p->second,context);
-		const auto fillAdvance=BarUiAdvanceAnimation(hover.fill,context);
+		const bool pressed=pressed_==entry.spec.key;
+		if(hoverPlan.Enters(entry.spec.key)){Inkeys::UI::UI3::StartButtonHoverVisual(&hover.pct,&hover.fill,&hover.stage);changed_=true;}
+		// 离开方式：按下中的条目立即清零（immediate=pressed），否则淡出。
+		if(hoverPlan.Leaves(entry.spec.key)){Inkeys::UI::UI3::StopButtonHoverVisual(&hover.pct,&hover.fill,&hover.stage,pressed,false);changed_=true;}
+		if(hover.stage!=ButtonHoverStageEnum::None)changed_|=UpdateButtonHoverVisual(hover.pct,&hover.fill,hover.stage,true,!pressed,ButtonHoverFadeDurationSeconds);
+		p->second.SetTar(pressed?ButtonPressScale:1,UiDefaultOperationDur,std::nullopt,false,pressed?ButtonPressCurve():ButtonReleaseCurve());
+		const auto context=UiAnimationAdvanceContextClass::ForFrame(dt,speed);
+		const auto hAdvance=UiAdvanceAnimation(hover.pct,context),pAdvance=UiAdvanceAnimation(p->second,context);
+		const auto fillAdvance=UiAdvanceAnimation(hover.fill,context);
 		changed_|=hAdvance.changed||pAdvance.changed||fillAdvance.changed;
 		feedbackActive_|=hAdvance.active||pAdvance.active||fillAdvance.active;
 	}
+	hoverVisual_.Commit(requestedHover);
 	std::erase_if(hover_,[&](const auto& p){return !model_.Find(p.first);});
 	std::erase_if(press_,[&](const auto& p){return !model_.Find(p.first);});
 	std::erase_if(words_,[&](const auto& p){return !model_.Find(p.first);});
@@ -224,6 +305,9 @@ void BarStatusIndicatorPanel::Layout(StatusIndicatorLayoutInput input,double zoo
 		||input_.below!=input.below||zoom_!=zoom
 		||!sameRect(input_.baseBounds,input.baseBounds)||!sameRect(input_.work,input.work);
 	input_=input;zoom_=zoom;layout_=ResolveStatusIndicatorLayout(model_,input);
+	const bool switchingSide=orientation_.position!=(belowTarget_?1.0:0.0)||orientation_.velocity!=0;
+	const auto motion=ResolveStatusIndicatorMotionBounds(model_,input_,switchingSide);
+	motionBounds_=BoundsPixels(motion,zoom_,GlowOutsetDip()*zoom_);
 }
 RECT BarStatusIndicatorPanel::Bounds() const
 {
@@ -236,9 +320,22 @@ RECT BarStatusIndicatorPanel::Bounds() const
 }
 RECT BarStatusIndicatorPanel::OverflowBounds() const
 {
-	// 胶囊出现、飞行与同心弧从首帧即预留完整回弹包络，避免边播放边扩窗裁切。
-	const auto reserve=UnionStatusIndicatorRect(layout_.reserveBounds,layout_.overflowBounds);
-	return BoundsPixels(reserve,zoom_,GlowOutsetDip()*zoom_);
+	return BoundsPixels(layout_.overflowBounds,zoom_,GlowOutsetDip()*zoom_);
+}
+RECT BarStatusIndicatorPanel::MotionBounds() const noexcept { return motionBounds_; }
+RECT BarStatusIndicatorPanel::CompactHandoffBounds() const noexcept
+{
+	if(!input_.compact||!model_.Front())return {};
+	return BoundsPixels(ResolveStatusIndicatorMotionBounds(model_,input_,false,true),zoom_,GlowOutsetDip()*zoom_);
+}
+RECT BarStatusIndicatorPanel::CapacityBounds() const
+{
+	if(IsRectEmpty(&motionBounds_))return {};
+	const bool switchingSide=orientation_.position!=(belowTarget_?1.0:0.0)||orientation_.velocity!=0;
+	const auto extra=ResolveStatusIndicatorCapacityBounds(model_,input_,layout_,switchingSide);
+	auto result=motionBounds_;
+	Union(result,BoundsPixels(UnionStatusIndicatorRect(layout_.reserveBounds,extra),zoom_,GlowOutsetDip()*zoom_));
+	return result;
 }
 void BarStatusIndicatorPanel::CommitPresented()
 {
@@ -265,14 +362,14 @@ std::chrono::steady_clock::time_point BarStatusIndicatorPanel::PollUpdateSource(
 	nextUpdatePoll_=now+(updateTracker_.IsDownloading()?std::chrono::milliseconds(100):std::chrono::milliseconds(1000));
 	return nextUpdatePoll_;
 }
-std::chrono::steady_clock::time_point BarStatusIndicatorPanel::PollDeadline(std::chrono::steady_clock::time_point now)
+std::chrono::steady_clock::time_point BarStatusIndicatorPanel::PollDeadline(BarUISetClass& owner, std::chrono::steady_clock::time_point now)
 {
 	const auto updatePoll=PollUpdateSource(now);
 	auto ticks=deadlineTicks_.load(std::memory_order_acquire);
 	if(!ticks)return updatePoll;
 	const std::chrono::steady_clock::time_point deadline{std::chrono::steady_clock::duration(ticks)};
 	if(now<deadline)return (std::min)(deadline,updatePoll);
-	if(deadlineTicks_.compare_exchange_strong(ticks,0,std::memory_order_acq_rel))barUISet.UpdateRendering(false);
+	if(deadlineTicks_.compare_exchange_strong(ticks,0,std::memory_order_acq_rel))owner.UpdateRendering(false);
 	return updatePoll;
 }
 bool BarStatusIndicatorPanel::ResetPointerFeedback()
@@ -295,11 +392,25 @@ bool BarStatusIndicatorPanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 		for(auto it=presented.entries.rbegin();it!=presented.entries.rend();++it)
 		{
 			if(it->opacity<.05)continue;
+			if(it->shape==StatusIndicatorShape::Text)
+			{
+				// 小尺寸：只接收加宽多出的部分；原主按钮区域交给主按钮手势（保留拖动），点击再分流为收起。
+				// 与绘制同一门槛：文字可见且文字区有宽度，贴边截断为零时不吞点击。
+				if(it->textOpacity<.05||it->textClip.Width()<=.5)continue;
+				const auto& m=presented.main;
+				if(!StatusIndicatorInsideMainButton(m,x,y,0))continue;
+				StatusIndicatorLayoutInput baseMain=m;baseMain.mainCenterX=m.compactBaseCenterX;baseMain.mainWidth=m.compactBaseWidth;
+				if(StatusIndicatorInsideMainButton(baseMain,x,y,0))continue;
+				hit=it->key;role=it->role;break;
+			}
 			// 停靠方块很小，命中区外扩到 DockHitMin，但只在方块自身周围。
+			const bool compact=presented.main.compact;
+			const double hitMin=compact?StatusIndicatorStyle::CompactDockHitMin:StatusIndicatorStyle::DockHitMin;
 			const double pad=it->role==StatusIndicatorRole::Dock
-				?(std::max)(0.0,(StatusIndicatorStyle::DockHitMin-it->bounds.Width())/2):0.0;
+				?(std::max)(0.0,(hitMin-it->bounds.Width())/2):0.0;
 			// 停靠方块压在主按钮边框上：伸进主按钮内部超过 MainButtonYield 的部分让给主按钮，避免误展开。
-			if(it->role==StatusIndicatorRole::Dock&&StatusIndicatorInsideMainButton(presented.main,x,y,StatusIndicatorStyle::MainButtonYield))continue;
+			// 小尺寸方块本就位于主按钮右上角内侧，不做让位。
+			if(!compact&&it->role==StatusIndicatorRole::Dock&&StatusIndicatorInsideMainButton(presented.main,x,y,StatusIndicatorStyle::MainButtonYield))continue;
 			if(HitRoundedRect(it->bounds,it->radius,x,y,pad)){hit=it->key;role=it->role;break;}
 		}
 		if(owner.BottomDockPresentedSnapshot().serial==before.serial)break;
@@ -311,23 +422,78 @@ bool BarStatusIndicatorPanel::Pointer(BarUISetClass& owner,const ExMessage& mess
 	else if(message.message==WM_LBUTTONUP)event=ButtonPointerEvent::Up;
 	else return false;
 	ButtonPointerResult result;
-	{std::lock_guard lock(presentedMutex_);result=pointer_.Update(event,hit,POINT{message.x,message.y});}
+	{Inkeys::UI::UI3::DeferredActivation deferred; // 激活反馈在 presentedMutex_ 释放后才发布。
+		std::lock_guard lock(presentedMutex_);result=pointer_.Update(event,hit,POINT{message.x,message.y});}
 	// 悬停/按压只用于方块；胶囊没有按钮式反馈。
 	const auto feedback=[&](std::uint64_t key){ return key&&key==hit&&role==StatusIndicatorRole::Capsule?0:key; };
 	if(result.previousHover!=result.hover||result.previousPressed!=result.pressed)
 	{ Command c;c.kind=CommandKind::Feedback;c.hover=feedback(result.hover);c.pressed=feedback(result.pressed);Queue(std::move(c)); }
+	// 小尺寸文字展示中，在加宽主按钮范围内按下属于主按钮手势（随后点击会分流为收起），不能当作点到外部。
+	bool insideCompactMain=false;
 	if(event==ButtonPointerEvent::Down&&!hit)
+	{
+		Presented presented;{std::lock_guard lock(presentedMutex_);presented=presented_;}
+		const bool textShown=presented.main.compact&&std::any_of(presented.entries.begin(),presented.entries.end(),[](const auto& item)
+			{return item.shape==StatusIndicatorShape::Text&&item.textOpacity>=.05&&item.textClip.Width()>.5;});
+		if(textShown)
+		{
+			const auto before=owner.BottomDockPresentedSnapshot();
+			const auto point=ResolveBarBottomDockGripHitTestPointFromRigid(message.x,message.y,before.horizontalMapping,before.mapping,before.zoom);
+			insideCompactMain=StatusIndicatorInsideMainButton(presented.main,point.logicalX/presented.zoom,point.logicalY/presented.zoom,0);
+		}
+	}
+	if(event==ButtonPointerEvent::Down&&!hit&&!insideCompactMain)
 	{ Command c;c.kind=CommandKind::Outside;Queue(std::move(c)); }
 	if(result.activate)
 	{
-		Command c;c.kind=CommandKind::Click;c.key=result.activate;c.role=result.activate==hit?role:StatusIndicatorRole::Dock;Queue(std::move(c));
+		Command c;c.kind=CommandKind::Click;c.key=result.activate;c.role=result.activate==hit?role:StatusIndicatorRole::Dock;
+		c.actionCurrent=owner.CaptureInputActionCheck("status-indicator");Queue(std::move(c));
 		if(accepted)*accepted=true;
 	}
 	if(contactPointer&&event==ButtonPointerEvent::Up)ResetPointerFeedback();
 	return hit||result.previousPressed||result.pressed;
 }
 
-void BarStatusIndicatorPanel::DrawStroke(BarUIRendering& renderer,ID2D1DeviceContext* context,ID2D1Geometry* geometry,
+bool BarStatusIndicatorPanel::HitTestPresented(POINT gripPoint) const
+{
+	std::lock_guard lock(presentedMutex_);
+	return HitTestEntries(presented_.entries, gripPoint, presented_.zoom);
+}
+
+bool BarStatusIndicatorPanel::HitTestEntries(const std::vector<StatusIndicatorEntryLayout>& entries,
+	POINT gripPoint, double zoom)
+{
+	const double x = gripPoint.x / zoom, y = gripPoint.y / zoom;
+	for (const auto& entry : entries)
+	{
+		if (entry.opacity < .05) continue;
+		if (entry.shape == StatusIndicatorShape::Text)
+		{
+			if (entry.textOpacity >= .05 && entry.textClip.Width() > .5
+				&& HitRoundedRect(entry.textClip, 0, x, y, 0)) return true;
+		}
+		else if (HitRoundedRect(entry.bounds, entry.radius, x, y, 0)) return true;
+	}
+	return false;
+}
+
+bool BarStatusIndicatorPanel::ConsumeCompactMainClick(BarUISetClass& owner)
+{
+	// 主按钮手势已判定为点击：若小尺寸状态文字正在展示（可收起），改为收起该状态而不折叠主栏。
+	std::uint64_t key=0;
+	{
+		std::lock_guard lock(presentedMutex_);
+		if(!presented_.main.compact)return false;
+		for(const auto& item:presented_.entries)
+			if(item.shape==StatusIndicatorShape::Text&&item.role==StatusIndicatorRole::Capsule&&item.textOpacity>=.05
+				&&item.textClip.Width()>.5){key=item.key;break;}
+	}
+	if(!key)return false;
+	Command c;c.kind=CommandKind::Click;c.key=key;c.role=StatusIndicatorRole::Capsule;c.actionCurrent=owner.CaptureInputActionCheck("status-indicator-collapse");Queue(std::move(c));
+	return true;
+}
+
+void BarStatusIndicatorPanel::DrawStroke(UIRendering& renderer,ID2D1DeviceContext* context,ID2D1Geometry* geometry,
 	COLORREF color,double opacity,double material,int variant)
 {
 	if(!geometry||opacity<=0)return;
@@ -348,62 +514,83 @@ void BarStatusIndicatorPanel::DrawStroke(BarUIRendering& renderer,ID2D1DeviceCon
 			context->SetAntialiasMode(antialias);
 		}
 	}
-	const auto theme=BarThemeMaterial::Resolve(material,color,color);
-	if(!renderer.DrawPointLightFrame(context,color,theme,BarUiFrameLightColorEnum::Frame,true,1,-1,opacity,opacity,width,nullptr,geometry,variant))
+	const auto theme=ThemeMaterial::Resolve(material,color,color);
+	if(!renderer.DrawPointLightFrame(context,color,theme,UiFrameLightColorEnum::Frame,true,1,-1,opacity,opacity,width,nullptr,geometry,variant))
 	{
 		brush_->SetColor(D2D1::ColorF(GetRValue(color)/255.f,GetGValue(color)/255.f,GetBValue(color)/255.f,static_cast<FLOAT>(std::clamp(opacity,0.0,1.0))));
-		context->DrawGeometry(geometry,brush_.Get(),width,renderer.GetRoundStrokeStyle());
+		context->DrawGeometry(geometry,brush_.Get(),width,renderer.GetRoundStrokeStyle(context));
 	}
 }
 
-void BarStatusIndicatorPanel::DrawRing(BarUIRendering& renderer,ID2D1DeviceContext* context,const BarUiSuperellipseClass& main,double material,double content)
+void BarStatusIndicatorPanel::DrawRing(UIRendering& renderer,ID2D1DeviceContext* context,const UiSuperellipseClass& main,double material,double content)
 {
 	if(std::none_of(layout_.rings.begin(),layout_.rings.end(),[](const auto& ring){return ring.opacity>0;}))return;
 	const double width=main.w.val*zoom_,height=main.h.val*zoom_,n=main.n->val;
 	const std::array<double,3> key{width,height,n};
-	ComPtr<ID2D1Factory> factory;context->GetFactory(&factory);
+	auto* factory=ringFactory_.Get();
 	if(!ringGeometry_||ringKey_!=key)
 	{
-		ringGeometry_.Reset();
-		if(FAILED(Inkeys::UI::CreateSuperellipsePath(factory.Get(),static_cast<FLOAT>(width),static_cast<FLOAT>(height),static_cast<FLOAT>(n),128,&ringGeometry_)))ringGeometry_.Reset();
+		ringGeometry_.Reset();ringPositioned_.Reset();progressCache_.clear();
+		if(FAILED(Inkeys::UI::UI3::CreateSuperellipsePath(factory,static_cast<FLOAT>(width),static_cast<FLOAT>(height),static_cast<FLOAT>(n),128,&ringGeometry_)))ringGeometry_.Reset();
+		else ++drawObjectsCreated_;
 		ringKey_=key;
 	}
 	if(!ringGeometry_)return;
 	const FLOAT left=static_cast<FLOAT>((main.x.val-main.w.val/2)*zoom_),top=static_cast<FLOAT>((main.y.val-main.h.val/2)*zoom_);
-	ComPtr<ID2D1TransformedGeometry> positioned;
-	factory->CreateTransformedGeometry(ringGeometry_.Get(),D2D1::Matrix3x2F::Translation(left,top),&positioned);
-	const int shapeVariant=static_cast<int>(lround(n*4))&255;
-	// 按淡出层、当前层顺序绘制；颜色与段长由各层持有，不再用进度硬切普通环。
-	for(const auto& ring:layout_.rings)
+	// 平移后的环与进度段按位置缓存：主栏静止时连续帧不再新建。
+	if(!ringPositioned_||ringOrigin_.x!=left||ringOrigin_.y!=top)
 	{
+		ringPositioned_.Reset();ringOrigin_={left,top};
+		if(SUCCEEDED(factory->CreateTransformedGeometry(ringGeometry_.Get(),D2D1::Matrix3x2F::Translation(left,top),&ringPositioned_)))++drawObjectsCreated_;
+	}
+	auto* positioned=ringPositioned_.Get();
+	const int shapeVariant=static_cast<int>(lround(n*4))&255;
+	progressCache_.resize(layout_.rings.size());
+	// 按淡出层、当前层顺序绘制；颜色与段长由各层持有，不再用进度硬切普通环。
+	for(std::size_t r=0;r<layout_.rings.size();++r)
+	{
+		const auto& ring=layout_.rings[r];
 		if(ring.opacity<=0)continue;
 		const auto accent=Accent(StatusIndicatorColor::Display(ring.argb,material));
 		if(!ring.progress)
 		{
-			if(positioned)DrawStroke(renderer,context,positioned.Get(),accent,ring.opacity*content,material,0x20000000|shapeVariant);
+			if(positioned)DrawStroke(renderer,context,positioned,accent,ring.opacity*content,material,0x20000000|shapeVariant);
 			continue;
 		}
 		if(ring.value<=0)continue;
-		// 进度段从顶部中点顺时针按路径长度截取，下方原边框为轨道。
-		FLOAT length=0;
-		if(FAILED(ringGeometry_->ComputeLength(nullptr,&length)))continue;
-		ComPtr<ID2D1PathGeometry> progress;ComPtr<ID2D1GeometrySink> sink;
-		if(FAILED(factory->CreatePathGeometry(&progress))||FAILED(progress->Open(&sink)))continue;
-		const int segments=(std::max)(1,static_cast<int>(ceil(192*ring.value)));
-		for(int i=0;i<=segments;++i)
+		auto& cached=progressCache_[r];
+		if(!cached.geometry||cached.value!=ring.value||cached.origin.x!=left||cached.origin.y!=top)
 		{
-			D2D1_POINT_2F point{};ringGeometry_->ComputePointAtLength(static_cast<FLOAT>(length*ring.value*i/segments),nullptr,&point,nullptr);
-			point.x+=left;point.y+=top;if(i==0)sink->BeginFigure(point,D2D1_FIGURE_BEGIN_HOLLOW);else sink->AddLine(point);
+			cached={};
+			// 进度段从顶部中点顺时针按路径长度截取，下方原边框为轨道。
+			FLOAT length=0;
+			if(FAILED(ringGeometry_->ComputeLength(nullptr,&length)))continue;
+			ComPtr<ID2D1PathGeometry> progress;ComPtr<ID2D1GeometrySink> sink;
+			if(FAILED(factory->CreatePathGeometry(&progress))||FAILED(progress->Open(&sink)))continue;
+			++drawObjectsCreated_;
+			const int segments=(std::max)(1,static_cast<int>(ceil(192*ring.value)));
+			for(int i=0;i<=segments;++i)
+			{
+				D2D1_POINT_2F point{};ringGeometry_->ComputePointAtLength(static_cast<FLOAT>(length*ring.value*i/segments),nullptr,&point,nullptr);
+				point.x+=left;point.y+=top;if(i==0)sink->BeginFigure(point,D2D1_FIGURE_BEGIN_HOLLOW);else sink->AddLine(point);
+			}
+			sink->EndFigure(D2D1_FIGURE_END_OPEN);
+			if(FAILED(sink->Close()))continue;
+			cached={ring.value,{left,top},progress};
 		}
-		sink->EndFigure(D2D1_FIGURE_END_OPEN);
-		if(FAILED(sink->Close()))continue;
 		// 模式与段长共同区分遮罩，不能复用完整边框或另一层进度的遮罩。
 		const int variant=0x40000000|shapeVariant|(static_cast<int>(lround(ring.value*1024))<<8);
-		DrawStroke(renderer,context,progress.Get(),accent,ring.opacity*content,material,variant);
+		DrawStroke(renderer,context,cached.geometry.Get(),accent,ring.opacity*content,material,variant);
 	}
 }
 
-void BarStatusIndicatorPanel::Draw(BarUIRendering& renderer,ID2D1DeviceContext* context,const BarUiSuperellipseClass& main,double lightMaterial)
+void BarStatusIndicatorPanel::ResetDrawCaches()
+{
+	shapeCache_.clear();maskCache_.clear();innerCache_.clear();fadeCache_.clear();
+	ringPositioned_.Reset();progressCache_.clear();
+}
+
+void BarStatusIndicatorPanel::Draw(UIRendering& renderer,ID2D1DeviceContext* context,const UiSuperellipseClass& main,double lightMaterial)
 {
 	if(!context)return;
 	if(!initialized_)
@@ -416,46 +603,108 @@ void BarStatusIndicatorPanel::Draw(BarUIRendering& renderer,ID2D1DeviceContext* 
 		}
 		initialized_=true;
 	}
-	if(deviceGeneration_!=renderer.GetDeviceGeneration())
+	auto* factory=renderer.ContextFactory(context);
+	if(ringFactory_.Get()!=factory||deviceGeneration_!=renderer.GetDeviceGeneration())
 	{
-		brush_.Reset();ringGeometry_.Reset();for(auto& icon:icons_)icon.ResetCache();deviceGeneration_=renderer.GetDeviceGeneration();
+		ringFactory_=factory;
+		brush_.Reset();ringGeometry_.Reset();ResetDrawCaches();for(auto& icon:icons_)icon.ResetCache();deviceGeneration_=renderer.GetDeviceGeneration();
 	}
 	if(!brush_&&FAILED(context->CreateSolidColorBrush(D2D1::ColorF(1,1,1,1),&brush_)))return;
-	const double material=BarThemeMaterial::ClampWeight(lightMaterial);
+	// 按项缓存的渐隐画刷与内侧外形只保留当前仍在布局中的项。
+	const auto retired=[&](const auto& cached){return std::none_of(layout_.entries.begin(),layout_.entries.end(),[&](const auto& item){return item.key==cached.first;});};
+	std::erase_if(fadeCache_,retired);std::erase_if(innerCache_,retired);
+	const double material=ThemeMaterial::ClampWeight(lightMaterial);
 	// 强调色边框/图标/文字均属常驻内容：跟随用户内容透明度与 PPT 闲置淡化。
-	const double residentContent=GetThemeResidentContentOpacity();
-	const double content=BarThemeMaterial::ResolveIdleOpacity(residentContent,BarThemeMaterial::IdleContentOpacity,renderer.residentIdleFade);
+	const double residentContent=renderer.ResidentContentOpacity();
+	const double content=ThemeMaterial::ResolveIdleOpacity(residentContent,ThemeMaterial::IdleContentOpacity,renderer.GetResidentIdleFade());
 	DrawRing(renderer,context,main,material,content);
 	if(layout_.entries.empty())return;
 
-	ComPtr<ID2D1Factory> factory;context->GetFactory(&factory);
 	const auto rounded=[&](const StatusIndicatorEntryLayout& item)
 	{
 		const auto r=Pixels(item.bounds,zoom_);const FLOAT radius=static_cast<FLOAT>(item.radius*zoom_);
 		return D2D1::RoundedRect(r,radius,radius);
 	};
 	// 上层外形逐个遮挡下层：下层只在外露部分完整绘制（含图标/文字），不靠半透明叠加或省略绘制。
-	std::vector<ComPtr<ID2D1RoundedRectangleGeometry>> shapes(layout_.entries.size());
-	for(std::size_t i=0;i<layout_.entries.size();++i)factory->CreateRoundedRectangleGeometry(rounded(layout_.entries[i]),&shapes[i]);
+	const auto sameRounded=[](const D2D1_ROUNDED_RECT& a,const D2D1_ROUNDED_RECT& b)
+	{
+		return a.rect.left==b.rect.left&&a.rect.top==b.rect.top&&a.rect.right==b.rect.right&&a.rect.bottom==b.rect.bottom
+			&&a.radiusX==b.radiusX&&a.radiusY==b.radiusY;
+	};
+	shapeCache_.resize(layout_.entries.size());
+	for(std::size_t i=0;i<layout_.entries.size();++i)
+	{
+		const auto rect=rounded(layout_.entries[i]);auto& cached=shapeCache_[i];
+		if(cached.geometry&&sameRounded(cached.rect,rect))continue;
+		cached={rect,nullptr};
+		if(SUCCEEDED(factory->CreateRoundedRectangleGeometry(rect,&cached.geometry)))++drawObjectsCreated_;
+	}
+	// 渐隐画刷：停止点（两端是否渐隐、边缘比例）不变即复用，每帧只按文字裁剪区改起止点。
+	const auto fadeBrush=[&](std::uint64_t key,bool left,bool right,FLOAT edge,const D2D1_RECT_F& clip)->ID2D1LinearGradientBrush*
+	{
+		if(!left&&!right)return nullptr;
+		auto& cached=fadeCache_[key];
+		if(!cached.brush||cached.left!=left||cached.right!=right||cached.edge!=edge)
+		{
+			cached={left,right,edge,nullptr};
+			const std::array<D2D1_GRADIENT_STOP,4> stops{{{0,D2D1::ColorF(0,0,0,left?0.f:1.f)},{edge,D2D1::ColorF(0,0,0,1)},
+				{1-edge,D2D1::ColorF(0,0,0,1)},{1,D2D1::ColorF(0,0,0,right?0.f:1.f)}}};
+			ComPtr<ID2D1GradientStopCollection> collection;
+			if(SUCCEEDED(context->CreateGradientStopCollection(stops.data(),static_cast<UINT32>(stops.size()),&collection)))
+			{
+				++drawObjectsCreated_;
+				if(SUCCEEDED(context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(clip.left,0),D2D1::Point2F(clip.right,0)),collection.Get(),&cached.brush)))
+					++drawObjectsCreated_;
+			}
+		}
+		if(!cached.brush)return nullptr;
+		cached.brush->SetStartPoint(D2D1::Point2F(clip.left,0));cached.brush->SetEndPoint(D2D1::Point2F(clip.right,0));
+		return cached.brush.Get();
+	};
 	const FLOAT glow=static_cast<FLOAT>(GlowOutsetDip()*zoom_);
-	const COLORREF surface=GetThemeColor(BarThemeModeEnum::Dark,BarThemeColorEnum::Surface);
+	const COLORREF surface=GetThemeColor(ThemeModeEnum::Dark,ThemeColorEnum::Surface);
+	maskCache_.resize(layout_.entries.size());
+	std::vector<std::size_t> covers;
 	for(std::size_t i=0;i<layout_.entries.size();++i)
 	{
 		const auto& item=layout_.entries[i];
 		const auto* entry=model_.Find(item.key);if(!entry)continue;
 		const auto rr=rounded(item);
 		const auto area=D2D1::RectF(rr.rect.left-glow,rr.rect.top-glow,rr.rect.right+glow,rr.rect.bottom+glow);
-		ComPtr<ID2D1Geometry> mask;
+		covers.clear();
 		for(std::size_t j=i+1;j<layout_.entries.size();++j)
 		{
-			if(!shapes[j]||layout_.entries[j].opacity<.02||!OutsetStatusIndicatorRect(item.bounds,GlowOutsetDip()).Intersects(layout_.entries[j].bounds))continue;
-			if(!mask)
+			if(!shapeCache_[j].geometry||layout_.entries[j].opacity<.02||layout_.entries[j].shape==StatusIndicatorShape::Text
+				||!OutsetStatusIndicatorRect(item.bounds,GlowOutsetDip()).Intersects(layout_.entries[j].bounds))continue;
+			covers.push_back(j);
+		}
+		// 遮罩按（区域，依次排除的上层外形）缓存；任一步失败时照常使用部分结果但不缓存。
+		ComPtr<ID2D1Geometry> mask;
+		auto& cachedMask=maskCache_[i];
+		const bool hit=!covers.empty()&&cachedMask.geometry&&cachedMask.excluded.size()==covers.size()
+			&&cachedMask.area.left==area.left&&cachedMask.area.top==area.top&&cachedMask.area.right==area.right&&cachedMask.area.bottom==area.bottom
+			&&std::equal(covers.begin(),covers.end(),cachedMask.excluded.begin(),[&](std::size_t j,const D2D1_ROUNDED_RECT& r){return sameRounded(shapeCache_[j].rect,r);});
+		if(hit)mask=cachedMask.geometry;
+		else if(!covers.empty())
+		{
+			cachedMask={};
+			bool complete=true;
+			ComPtr<ID2D1RectangleGeometry> full;
+			if(SUCCEEDED(factory->CreateRectangleGeometry(area,&full))){++drawObjectsCreated_;mask=full;}else complete=false;
+			for(const auto j:covers)
 			{
-				ComPtr<ID2D1RectangleGeometry> full;factory->CreateRectangleGeometry(area,&full);mask=full;
+				if(!mask)break;
+				ComPtr<ID2D1PathGeometry> next;ComPtr<ID2D1GeometrySink> sink;
+				if(FAILED(factory->CreatePathGeometry(&next))||FAILED(next->Open(&sink))){complete=false;continue;}
+				++drawObjectsCreated_;
+				if(SUCCEEDED(mask->CombineWithGeometry(shapeCache_[j].geometry.Get(),D2D1_COMBINE_MODE_EXCLUDE,nullptr,sink.Get()))&&SUCCEEDED(sink->Close()))mask=next;
+				else complete=false;
 			}
-			ComPtr<ID2D1PathGeometry> next;ComPtr<ID2D1GeometrySink> sink;
-			if(FAILED(factory->CreatePathGeometry(&next))||FAILED(next->Open(&sink)))continue;
-			if(SUCCEEDED(mask->CombineWithGeometry(shapes[j].Get(),D2D1_COMBINE_MODE_EXCLUDE,nullptr,sink.Get()))&&SUCCEEDED(sink->Close()))mask=next;
+			if(complete)
+			{
+				cachedMask.area=area;cachedMask.geometry=mask;
+				for(const auto j:covers)cachedMask.excluded.push_back(shapeCache_[j].rect);
+			}
 		}
 		const bool layered=mask||item.opacity<.999;
 		// 整项透明度单次合成：停靠组 50%、出现/退场渐隐不会让边框、图标、文字分别叠加。
@@ -466,12 +715,36 @@ void BarStatusIndicatorPanel::Draw(BarUIRendering& renderer,ID2D1DeviceContext* 
 		const D2D1_POINT_2F center{(rr.rect.left+rr.rect.right)/2,(rr.rect.top+rr.rect.bottom)/2};
 		if(scale!=1)context->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<FLOAT>(scale),static_cast<FLOAT>(scale),center)*original);
 
+		if(item.shape==StatusIndicatorShape::Text)
+		{
+			// 小尺寸：文字画在变宽的主按钮内（表面、边框与进度环由主按钮与环负责），裁入文字区并在滚动时两端渐隐。
+			if(item.textOpacity>.002&&item.textClip.Width()>.5)
+			{
+				const auto accent=Accent(StatusIndicatorColor::Display(item.accentArgb,material));
+				const auto clip=Pixels(item.textClip,zoom_);
+				const FLOAT span=(std::max)(1.0F,clip.right-clip.left),edge=(std::min)(.45F,static_cast<FLOAT>(StatusIndicatorStyle::TextFade*zoom_)/span);
+				context->PushLayer(D2D1::LayerParameters1(clip,nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::IdentityMatrix(),
+					1.0F,fadeBrush(item.key,item.fadeLeft,item.fadeRight,edge,clip),D2D1_LAYER_OPTIONS1_NONE),nullptr);
+				auto [wordIt,created]=words_.try_emplace(item.key);auto& word=wordIt->second;
+				if(created){word.Initialization(0,0,1,StatusIndicatorStyle::CapsuleHeight,DisplayText(entry->spec),StatusIndicatorStyle::TextSize,accent);word.enable.Initialization(true);}
+				word.SetStringImmediate(DisplayText(entry->spec));word.color.SetDirect(accent);word.pct.SetDirect(item.textOpacity);
+				word.w.SetDirect((std::max)(entry->textWidth+4.0,item.textClip.Width()));word.h.SetDirect(item.bounds.Height());
+				word.size.SetDirect(StatusIndicatorStyle::TextSize);word.fontTargetSize=StatusIndicatorStyle::TextSize;
+				renderer.SetResidentContentOpacity(residentContent);
+				renderer.Word(context,word,UiInheritClass(item.textX,item.bounds.top),DWRITE_FONT_WEIGHT_BOLD,DWRITE_TEXT_ALIGNMENT_LEADING);
+				renderer.SetResidentContentOpacity(1);
+				context->PopLayer();
+			}
+			context->SetTransform(original);
+			if(layered)context->PopLayer();
+			continue;
+		}
 		// 表面：主栏同源材质（背景透明度、闲置淡化、浅色缩放由常驻表面规则统一处理）。
-		BarUiShapeClass shape(0,0,item.bounds.Width(),item.bounds.Height(),item.radius,item.radius,std::nullopt,surface,std::nullopt);
+		UiShapeClass shape(0,0,item.bounds.Width(),item.bounds.Height(),item.radius,item.radius,std::nullopt,surface,std::nullopt);
 		shape.enable.Initialization(true);shape.pct.Initialization(BarMainBarFillOpacity);
 		shape.themeSurface=true;shape.residentSurface=true;shape.lightMaterial=material;
-		shape.lightFillOpacityScale=BarThemeMaterial::LightResidentSurfaceOpacityScale;
-		renderer.Shape(context,shape,BarUiInheritClass(item.bounds.left,item.bounds.top),nullptr,false);
+		shape.lightFillOpacityScale=ThemeMaterial::LightResidentSurfaceOpacityScale;
+		renderer.Shape(context,shape,UiInheritClass(item.bounds.left,item.bounds.top),nullptr,false);
 		// 悬停/按压同主栏按钮：表面内高亮填充，不用描边或光影。
 		if(const auto hover=hover_.find(item.key);hover!=hover_.end()&&hover->second.pct.val>0)
 		{
@@ -481,9 +754,9 @@ void BarStatusIndicatorPanel::Draw(BarUIRendering& renderer,ID2D1DeviceContext* 
 		}
 		const auto accent=Accent(StatusIndicatorColor::Display(item.accentArgb,material));
 		// 1 DIP 强调色边框，与主栏边框同粗细，点光规则同主栏。
-		const auto frameMaterial=BarThemeMaterial::Resolve(material,surface,accent);
+		const auto frameMaterial=ThemeMaterial::Resolve(material,surface,accent);
 		const double frameOpacity=.9*content;
-		if(!renderer.DrawPointLightFrame(context,accent,frameMaterial,BarUiFrameLightColorEnum::Frame,true,1,-1,
+		if(!renderer.DrawPointLightFrame(context,accent,frameMaterial,UiFrameLightColorEnum::Frame,true,1,-1,
 			frameOpacity,frameOpacity,static_cast<FLOAT>(StatusIndicatorStyle::FrameWidth*zoom_),&rr,nullptr))
 		{
 			brush_->SetColor(D2D1::ColorF(GetRValue(accent)/255.f,GetGValue(accent)/255.f,GetBValue(accent)/255.f,static_cast<FLOAT>(frameOpacity)));
@@ -491,36 +764,32 @@ void BarStatusIndicatorPanel::Draw(BarUIRendering& renderer,ID2D1DeviceContext* 
 		}
 		auto& icon=icons_[static_cast<std::size_t>(item.icon)];
 		icon.w.SetDirect(item.iconSize);icon.h.SetDirect(item.iconSize);icon.color1->SetDirect(accent);icon.pct.SetDirect(1);
-		BarUIRendering::FontTargetScope fontTarget(renderer,press==press_.end()?1.0:static_cast<double>(press->second.tar));
+		UIRendering::FontTargetScope fontTarget(renderer,press==press_.end()?1.0:static_cast<double>(press->second.tar));
 		renderer.SetResidentContentOpacity(residentContent);
-		renderer.Svg(context,icon,BarUiInheritClass(item.iconCenterX-item.iconSize/2,item.iconCenterY-item.iconSize/2));
+		renderer.Svg(context,icon,UiInheritClass(item.iconCenterX-item.iconSize/2,item.iconCenterY-item.iconSize/2));
 		if(item.shape==StatusIndicatorShape::Capsule&&item.textOpacity>.002&&item.textClip.Width()>.5)
 		{
 			// 文字裁入胶囊内侧圆角，滚动时两端线性渐隐，不留矩形切口。
 			const auto clip=Pixels(item.textClip,zoom_);
 			const FLOAT inset=static_cast<FLOAT>(zoom_);
-			ComPtr<ID2D1RoundedRectangleGeometry> inner;
-			factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(rr.rect.left+inset,rr.rect.top+inset,rr.rect.right-inset,rr.rect.bottom-inset),
-				(std::max)(0.0F,rr.radiusX-inset),(std::max)(0.0F,rr.radiusY-inset)),&inner);
-			ComPtr<ID2D1LinearGradientBrush> fade;
-			if(item.fadeLeft||item.fadeRight)
+			const auto innerRect=D2D1::RoundedRect(D2D1::RectF(rr.rect.left+inset,rr.rect.top+inset,rr.rect.right-inset,rr.rect.bottom-inset),
+				(std::max)(0.0F,rr.radiusX-inset),(std::max)(0.0F,rr.radiusY-inset));
+			auto& inner=innerCache_[item.key];
+			if(!inner.geometry||!sameRounded(inner.rect,innerRect))
 			{
-				const FLOAT span=(std::max)(1.0F,clip.right-clip.left),edge=(std::min)(.45F,static_cast<FLOAT>(StatusIndicatorStyle::TextFade*item.textScale*zoom_)/span);
-				const std::array<D2D1_GRADIENT_STOP,4> stops{{{0,D2D1::ColorF(0,0,0,item.fadeLeft?0.f:1.f)},{edge,D2D1::ColorF(0,0,0,1)},
-					{1-edge,D2D1::ColorF(0,0,0,1)},{1,D2D1::ColorF(0,0,0,item.fadeRight?0.f:1.f)}}};
-				ComPtr<ID2D1GradientStopCollection> collection;
-				if(SUCCEEDED(context->CreateGradientStopCollection(stops.data(),static_cast<UINT32>(stops.size()),&collection)))
-					context->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(clip.left,0),D2D1::Point2F(clip.right,0)),collection.Get(),&fade);
+				inner={innerRect,nullptr};
+				if(SUCCEEDED(factory->CreateRoundedRectangleGeometry(innerRect,&inner.geometry)))++drawObjectsCreated_;
 			}
-			context->PushLayer(D2D1::LayerParameters1(clip,inner.Get(),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::IdentityMatrix(),
-				1.0F,fade.Get(),D2D1_LAYER_OPTIONS1_NONE),nullptr);
+			const FLOAT span=(std::max)(1.0F,clip.right-clip.left),edge=(std::min)(.45F,static_cast<FLOAT>(StatusIndicatorStyle::TextFade*item.textScale*zoom_)/span);
+			context->PushLayer(D2D1::LayerParameters1(clip,inner.geometry.Get(),D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::IdentityMatrix(),
+				1.0F,fadeBrush(item.key,item.fadeLeft,item.fadeRight,edge,clip),D2D1_LAYER_OPTIONS1_NONE),nullptr);
 			auto [wordIt,created]=words_.try_emplace(item.key);auto& word=wordIt->second;
 			if(created){word.Initialization(0,0,1,StatusIndicatorStyle::CapsuleHeight,DisplayText(entry->spec),StatusIndicatorStyle::TextSize,accent);word.enable.Initialization(true);}
 			const auto text=DisplayText(entry->spec);
 			word.SetStringImmediate(text);word.color.SetDirect(accent);word.pct.SetDirect(item.textOpacity);
 			word.w.SetDirect((std::max)(entry->textWidth*item.textScale+4.0,item.textClip.Width()));word.h.SetDirect(item.bounds.Height());
 			word.size.SetDirect(StatusIndicatorStyle::TextSize*item.textScale);word.fontTargetSize=StatusIndicatorStyle::TextSize;
-			renderer.Word(context,word,BarUiInheritClass(item.textX,item.bounds.top),DWRITE_FONT_WEIGHT_BOLD,DWRITE_TEXT_ALIGNMENT_LEADING);
+			renderer.Word(context,word,UiInheritClass(item.textX,item.bounds.top),DWRITE_FONT_WEIGHT_BOLD,DWRITE_TEXT_ALIGNMENT_LEADING);
 			context->PopLayer();
 		}
 		renderer.SetResidentContentOpacity(1);
@@ -536,7 +805,7 @@ int BarStatusIndicatorPanel::RunOffscreenTest(BarUISetClass& owner)
 	int failures=0;
 	int assertion=0;
 	const auto check=[&](bool condition){++assertion;if(!condition){++failures;std::fprintf(stderr,"[StatusIndicator] FAIL assertion %d\n",assertion);}};
-	const bool previousAnimation=BarUiAnimationEnabled;BarUiAnimationEnabled=false;
+	const bool previousAnimation=UiAnimationEnabled;UiAnimationEnabled=false;
 	const auto root=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
 	StatusIndicatorSpec first;first.key=0xDA00000000000001ULL;first.text=L"放映模式";first.accentArgb=0xFFC43E1C;first.icon=StatusIndicatorIcon::Slideshow;
 	auto second=first;second.key++;second.text=L"A very long status message to exercise scrolling";second.accentArgb=0xFF2EA043;second.icon=StatusIndicatorIcon::NewVersion;
@@ -593,15 +862,15 @@ int BarStatusIndicatorPanel::RunOffscreenTest(BarUISetClass& owner)
 	Advance(owner,1,1,1,true,false);layout();check(std::none_of(layout_.rings.begin(),layout_.rings.end(),[](const auto& ring){return ring.opacity>0;}));
 	Advance(owner,1,1,1,false,false);layout();CommitPresented();
 	auto& renderer=owner.spec;renderer.SetFrameZoom(1);
-	const auto ready=renderer.EnsureDeviceResources(Inkeys::UI::RenderPipeline::GetDeviceEpoch(),800,800);
+	const auto ready=owner.specTarget.Ensure(Inkeys::UI::RenderPipeline::GetDeviceEpoch(),800,800);
 	check(SUCCEEDED(ready));
 	if(SUCCEEDED(ready))
 	{
-		auto* context=renderer.GetDeviceContext();
+		auto* context=owner.specTarget.DeviceContext();
 		const auto draw=[&]()
 		{
 			context->BeginDraw();context->SetTransform(D2D1::Matrix3x2F::Identity());context->Clear(D2D1::ColorF(0,0,0,0));
-			renderer.Superellipse(context,*root,BarUiInheritClass(root->x.val-root->w.val/2,root->y.val-root->h.val/2));
+			renderer.Superellipse(context,*root,UiInheritClass(root->x.val-root->w.val/2,root->y.val-root->h.val/2));
 			Draw(renderer,context,*root,0);
 			const auto result=context->EndDraw();check(SUCCEEDED(result));renderer.HandleFrameEndDrawResult(result);
 		};
@@ -618,14 +887,43 @@ int BarStatusIndicatorPanel::RunOffscreenTest(BarUISetClass& owner)
 		model_.Advance(ringNow+.15,.15,1,true);layout();
 		check(layout_.rings[0].progress&&!layout_.rings[1].progress&&layout_.rings[0].opacity>0&&layout_.rings[1].opacity>0);
 		draw();
+		// 布局不变的连续帧：外形、遮罩、环位置、进度段与渐隐画刷全部命中缓存，不再新建。
+		const auto created=drawObjectsCreated_;
+		draw();
+		check(created>0&&drawObjectsCreated_==created);
+		// 缓存键失效：主按钮平移后，沿用缓存的绘制须与清空缓存后重画逐像素一致（外形、遮罩、环位置、进度段都按新位置重建）。
+		check(std::any_of(maskCache_.begin(),maskCache_.end(),[](const auto& cached){return cached.geometry!=nullptr;}));
+		const auto readPixels=[&]
+		{
+			std::vector<std::uint32_t> pixels;
+			auto* target=owner.specTarget.TargetBitmap();if(!target)return pixels;
+			ComPtr<ID2D1Bitmap1> readable;D2D1_MAPPED_RECT map{};
+			const auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,target->GetPixelFormat());
+			const auto size=target->GetPixelSize();
+			if(FAILED(context->CreateBitmap(size,nullptr,0,&props,&readable))||FAILED(readable->CopyFromBitmap(nullptr,target,nullptr))
+				||FAILED(readable->Map(D2D1_MAP_OPTIONS_READ,&map)))return pixels;
+			pixels.resize(static_cast<std::size_t>(size.width)*size.height);
+			for(UINT32 y=0;y<size.height;++y)
+			{
+				const auto* row=reinterpret_cast<const std::uint32_t*>(map.bits+static_cast<std::size_t>(y)*map.pitch);
+				std::copy(row,row+size.width,pixels.begin()+static_cast<std::ptrdiff_t>(static_cast<std::size_t>(y)*size.width));
+			}
+			readable->Unmap();return pixels;
+		};
+		const double originalX=root->x.val;
+		root->x.SetDirect(originalX+9);input.mainCenterX=root->x.val;layout();draw();
+		const auto cachedPixels=readPixels();
+		ResetDrawCaches();draw();
+		check(!cachedPixels.empty()&&cachedPixels==readPixels());
+		root->x.SetDirect(originalX);input.mainCenterX=root->x.val;layout();
 	}
 	model_.Retire(first.key,model_.Now());layout();CommitPresented();
 	{std::lock_guard lock(presentedMutex_);check(std::none_of(presented_.entries.begin(),presented_.entries.end(),[&](const auto& hit){return hit.key==first.key&&hit.role!=StatusIndicatorRole::None;}));}
 	// 清理测试发布，后续离屏用例沿用原始主栏状态和动画偏好。
-	model_=StatusIndicatorModel{};layout_={};simulated_.clear();hover_.clear();press_.clear();words_.clear();pointer_.Reset();
+	model_=StatusIndicatorModel{};layout_={};simulated_.clear();hover_.clear();hoverVisual_.Reset();press_.clear();words_.clear();pointer_.Reset();
 	{std::lock_guard lock(presentedMutex_);presented_={};}
 	{std::lock_guard lock(commandsMutex);commands.clear();}
 	countSnapshot.store(0);debugCountSnapshot.store(0);deadlineTicks_.store(0);
-	BarUiAnimationEnabled=previousAnimation;
+	UiAnimationEnabled=previousAnimation;
 	return failures;
 }

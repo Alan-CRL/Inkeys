@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Urungkan",
-      "Recall": "Pulihkan",
       "Freeze": "Bekukan",
       "Pierce": "Tembus klik"
     },
@@ -120,7 +119,8 @@
         "RollCallLabel": "Acak Nama",
         "ClassIslandSettingsLabel": "Setelan CI",
         "ClassIslandProfileLabel": "Profil",
-        "ClassIslandSwapLabel": "Ganti Kelas"
+        "ClassIslandSwapLabel": "Ganti Kelas",
+        "UnknownLabel": "Tak dikenal"
       },
       "DrawAttributes":
       {
@@ -293,12 +293,27 @@
     },
     "Crash":
     {
-      "Body": "Inkeys mengalami masalah. Pilih OK untuk memulai ulang dan mencoba memulihkan Inkeys."
+      "Body": "Inkeys mengalami masalah. Pilih OK untuk memulai ulang dan mencoba memulihkan Inkeys.",
+      "RepeatBody": "Inkeys kembali mengalami masalah tak lama setelah dimulai ulang. Mulai ulang Inkeys?"
+    },
+    "InkRecovery":
+    {
+      "Title": "Pulihkan tinta",
+      "Desktop": "Inkeys tidak keluar dengan normal terakhir kali. Pulihkan tinta di kanvas desktop?\nTerakhir disimpan: {}",
+      "Whiteboard": "Inkeys tidak keluar dengan normal terakhir kali. Pulihkan tinta di papan tulis?\nTerakhir disimpan: {}",
+      "Yes": "Pulihkan",
+      "No": "Jangan pulihkan"
     }
   },
   "SettingsUI":
   {
     "N": "Opsi Inkeys",
+    "Search":
+    {
+      "Hint": "Cari setelan",
+      "Empty": "Tidak ada setelan yang cocok",
+      "Requires": "Aktifkan “{0}” terlebih dahulu"
+    },
     "Design":
     {
       "NavigationTitle": "Setelan",
@@ -348,6 +363,8 @@
       "GeneralAppearance": "Tampilan dan animasi",
       "NavWindowDisplay": "Jendela dan layar",
       "WindowLayout": "Jendela",
+      "WindowDesktopScene": "Desktop",
+      "WindowPresentationScene": "Presentasi",
       "WindowBehavior": "Perilaku",
       "WindowDisplay": "Layar",
       "NavKeysShortcuts": "Tombol dan pintasan",
@@ -356,15 +373,19 @@
       "LogsConfiguration": "Konfigurasi",
       "DrawEffects": "Efek menggambar",
       "DrawInteraction": "Interaksi dan gestur",
+      "DrawSave": "Penyimpanan",
       "OperationModeSection": "Mode operasi",
       "IconArrangementSection": "Susunan ikon",
       "AnimationSection": "Animasi",
       "LightingSection": "Pencahayaan",
       "ScalingSection": "Skala",
       "ThemeSection": "Tema",
+      "StyleSection": "Gaya",
+      "InkEffectsSection": "Efek tinta",
       "OpacitySection": "Opasitas",
       "WindowBehaviorSection": "Perilaku jendela",
-      "SafetyRecoverySection": "Keamanan dan pemulihan",
+      "OtherOptionsSection": "Opsi lainnya",
+      "SafetyRecoverySection": "Mode aman mengajar",
       "ShortcutGlobalSection": "Tindakan global",
       "ShortcutEditingSection": "Penyuntingan anotasi",
       "ShortcutAuxiliarySection": "Tindakan tambahan",
@@ -419,6 +440,8 @@
     "Language":
     {
       "N": "Bahasa",
+      "Harmony": "Perangkat lunak ini menggunakan HarmonyOS Sans.",
+      "Noto": "Teks bahasa Jepang menggunakan Noto Sans JP dan teks bahasa Korea menggunakan Noto Sans KR.",
       "UI":
       {
         "N": "Bahasa antarmuka",
@@ -447,8 +470,6 @@
       "CanvasSave":
       {
         "N": "Penyimpanan kanvas",
-        "Enable": "Simpan otomatis kanvas desktop",
-        "EnableE": "Simpan kanvas desktop yang berisi tinta secara otomatis saat dibersihkan atau aplikasi ditutup, agar dapat dipulihkan dari riwayat kanvas.",
         "SaveTime":
         {
           "N": "Masa penyimpanan riwayat",
@@ -462,9 +483,87 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Penyimpanan",
+      "CacheSection": "Cache",
+      "Tier":
+      {
+        "N": "Tingkat cache",
+        "Auto": "Otomatis",
+        "Low": "Rendah",
+        "Medium": "Sedang",
+        "High": "Tinggi",
+        "Custom": "Khusus"
+      },
+      "Undo": "Cache untuk mengurungkan tindakan",
+      "Composition": "Cache komposisi",
+      "E": "Cache yang lebih besar membuat penggeseran kanvas dan pembatalan tindakan lebih lancar, tetapi memakai lebih banyak memori video.",
+      "Unit": "MB"
+    },
+    "Logs":
+    {
+      "OutputSection": "Keluaran log",
+      "Level":
+      {
+        "N": "Tingkat log",
+        "E": "Log di bawah tingkat yang dipilih tidak lagi ditulis ke file. Berlaku segera; keluaran diagnostik yang diaktifkan tidak terpengaruh.",
+        "Debug": "Debug",
+        "Info": "Info",
+        "Warn": "Peringatan",
+        "Error": "Galat",
+        "Off": "Mati"
+      },
+      "Folder":
+      {
+        "N": "Buka folder log",
+        "E": "Membuka folder Inkeys\\Logs tempat log disimpan di File Explorer.",
+        "Button": "Buka"
+      },
+      "CleanSection": "Pembersihan log",
+      "Retention":
+      {
+        "N": "Periode pembersihan otomatis",
+        "E": "Saat memulai dan setelah mengubah pengaturan pembersihan, hapus file log yang lebih lama dari periode yang dipilih.",
+        "1d": "1 hari",
+        "3d": "3 hari",
+        "7d": "7 hari",
+        "14d": "14 hari",
+        "30d": "30 hari",
+        "Never": "Tidak pernah",
+        "CustomLabel": "Jumlah hari khusus (1-3650)"
+      },
+      "MaxSize":
+      {
+        "N": "Batas ukuran log",
+        "E": "Jika folder log melebihi batas, log tertua dihapus lebih dulu. Log saat ini tidak pernah dihapus.",
+        "Unlimited": "Tanpa batas",
+        "CustomLabel": "Ukuran khusus dalam MB (1-102400)"
+      },
+      "Custom": "Khusus"
+    },
     "Version":
     {
       "N": "Versi perangkat lunak",
+      "Overview":
+      {
+        "Date": "Tanggal versi",
+        "Channel": "Saluran pembaruan",
+        "Arch": "Arsitektur aplikasi / sistem",
+        "Build": "Mode build / sumber",
+        "Release": "Rilis",
+        "Debug": "Debug",
+        "Manual": "Manual",
+        "Latest": "Sudah terbaru",
+        "Available": "Pembaruan tersedia",
+        "Ahead": "Versi ini lebih baru dari versi terbaru di server",
+        "Changes": "Catatan rilis",
+        "Download": "Unduh dari situs resmi",
+        "Details": "Detail build",
+        "AutoDescription": "Unduh pembaruan di latar belakang.",
+        "ArchDescription": "Pilih arsitektur yang akan diunduh.",
+        "Transfer": "Mengunduh (jalur {})"
+      },
       "ManualUpdate":
       {
         "N": "Versi baru tersedia",
@@ -637,6 +736,14 @@
           "N": "Opasitas konten bilah",
           "E": "Mengatur opasitas ikon dan teks pada bilah utama, tombol utama, dan kontrol halaman."
         },
+        "SettingBackdropBlur":
+        {
+          "N": "Buram latar dinamis pada jendela pengaturan",
+          "E": "Hanya tersedia di Windows 10 dan yang lebih baru.",
+          "Off": "Mati",
+          "Standard": "Transparansi standar (disarankan)",
+          "High": "Transparansi tinggi"
+        },
         "Theme":
         {
           "N": "Tema bilah",
@@ -644,10 +751,17 @@
           "Dark": "Mode gelap",
           "Light": "Mode terang"
         },
+        "UiSize":
+        {
+          "N": "Ukuran antarmuka",
+          "E": "Pada ukuran kecil, bilah utama dan kontrol halaman setinggi 42,5 DIP dan tombol hanya menampilkan ikon; arahkan kursor untuk melihat namanya. Langsung berlaku.",
+          "Large": "Besar",
+          "Small": "Kecil"
+        },
         "TaskbarScaleBase":
         {
           "N": "Dasar skala bilah tugas",
-          "E": "Pada skala 100%, Ukuran dasar bilah tugas menetapkan tinggi bilah utama menjadi 48 DIP; Ukuran aktual bilah tugas mengikuti ketebalan bilah tugas.",
+          "E": "Pada skala 100%, \"Ukuran dasar bilah tugas\" membuat tinggi bilah utama 48 DIP pada ukuran besar dan 35 DIP pada ukuran kecil; \"Ukuran aktual bilah tugas\" menyamakan tingginya dengan ketebalan bilah tugas.",
           "Off": "Nonaktif",
           "Base": "Ukuran dasar bilah tugas",
           "Actual": "Ukuran aktual bilah tugas"
@@ -676,6 +790,8 @@
         },
         "RightClickClose": "Klik kanan ikon utama untuk menutup Inkeys",
         "RightClickCloseE": "Menampilkan dialog konfirmasi.",
+        "DesktopCanvasNonFullscreen": "Gunakan jendela non-layar penuh saat menggambar di kanvas desktop",
+        "DesktopCanvasNonFullscreenE": "Jika diaktifkan, gestur sentuh sistem Windows (seperti menggeser dari tepi layar) tidak dapat diblokir saat menggambar.",
         "DrawingRetract": "Ciutkan bilah utama saat menggambar",
         "ErasingRetract": "Ciutkan bilah utama saat menghapus",
         "DraggingRetract": "Ciutkan bilah utama saat digeser",
@@ -689,11 +805,15 @@
         {
           "N": "Penanganan crash",
           "E": "Pilih tindakan saat aplikasi mengalami crash.",
-          "Mode1": "Tampilkan dialog galat lalu mulai ulang",
+          "Mode1": "Beri tahu lalu mulai ulang",
           "Mode2": "Mulai ulang senyap",
-          "Mode3": "Serahkan ke sistem",
-          "Mode4": "Langsung keluar",
+          "Mode3": "Langsung keluar",
           "Note": "Galat saat memulai tetap menampilkan pesan."
+        },
+        "RecoverInk":
+        {
+          "N": "Pulihkan tinta setelah mulai ulang karena crash",
+          "E": "Saat aplikasi dibuka lagi setelah crash atau berhenti tidak normal, pulihkan tinta yang belum tersimpan terakhir kali."
         },
         "AllowMultipleInstances":
         {
@@ -706,17 +826,81 @@
     {
       "N": "Menggambar",
       "WhiteboardSection": "Papan tulis",
+      "ShapeRecognitionSection": "Pengenalan bentuk",
+      "SmartDrawing":
+      {
+        "Name": "Gambar cerdas",
+        "Entry": "Atur koreksi garis, bentuk, penahanan, dan prioritas pengenalan.",
+        "LineHint": "Gambar searah. Perlambat di ujung dan berhenti sebentar sebelum mengangkat pena agar garis lurus lebih mudah dikenali.",
+        "StraightTip": "Gambar searah",
+        "DashTip": "Minimal tiga garis berjarak sama",
+        "ArrowTip": "Tambahkan dua sayap di ujung",
+        "AgainTitle": "Tambah goresan untuk mengenali ulang",
+        "AgainHint": "Meski tiga sisi telah diluruskan, menambah sisi keempat dapat membuat semuanya dikenali sebagai satu persegi panjang.",
+        "ThreeSides": "Tiga sisi",
+        "FourthSide": "Sisi keempat",
+        "RectangleResult": "Persegi panjang",
+        "OrderTitle": "Urutan menggambar bebas",
+        "OrderHint": "Gambar separuh sisi atas lalu sudut kanan bawah dalam satu goresan. Lengkapi sisanya menjadi persegi panjang.",
+        "HalfSide": "Separuh sisi",
+        "CornerStep": "Sudut siku-siku",
+        "CloseOutline": "Tutup kontur",
+        "OverlapTitle": "Goresan bebas bertumpuk",
+        "OverlapHint": "Saat menggambar lingkaran dengan beberapa goresan, tebalkan bagian mana pun sesuka hati. Bahkan seluruh busur yang diulang bisa membentuk satu lingkaran.",
+        "FirstArc": "Gambar busur",
+        "TraceArc": "Jiplak kembali",
+        "CircleResult": "Lingkaran",
+        "Gallery": "Bentuk yang didukung",
+        "RightTriangle": "Segitiga siku-siku",
+        "ConvexQuad": "Segi empat cembung",
+        "Pentagon": "Segi lima beraturan",
+        "Hexagon": "Segi enam beraturan",
+        "HoldHint": "Penahanan bekerja mandiri. Seret ujung garis lurus atau berhenti di dekat titik kontrol bentuk dan seret titik tersebut.",
+        "KeepDown": "Jangan angkat pena",
+        "OneSecond": "Tahan sekitar 1 detik",
+        "AdjustEnd": "Seret ujungnya"
+      },
       "General":
       {
         "MultiTouch":
         {
           "N": "Menggambar dengan banyak jari",
-          "E": "Tulis atau gambar dengan beberapa jari sekaligus. Saat nonaktif, hanya gambar dengan satu jari yang diterima."
+          "E": "Menulis atau menggambar dengan beberapa jari sekaligus. Atur setiap alat secara terpisah.",
+          "Pen": "Menggambar",
+          "Highlighter": "Penyorot",
+          "Laser": "Pena Laser",
+          "Eraser": "Penghapus",
+          "Shape": "Bentuk (satu goresan)"
         },
-        "PenTailCorrection":
+        "LiveTaper":
         {
-          "N": "Koreksi ujung saat angkat pena",
-          "E": "Kurangi tekukan mendadak pada ujung goresan saat mengangkat pena agar akhir goresan lebih alami."
+          "N": "Ujung goresan menirus langsung",
+          "E": "Ujung goresan menirus saat bergerak dan kembali normal saat berhenti. Dapat diaktifkan atau dinonaktifkan untuk setiap perangkat input.",
+          "Mouse": "Mouse",
+          "Touch": "Sentuhan",
+          "Pen": "Pena"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Koreksi bentuk",
+          "E": "Mengubah kontur tertutup dari satu atau beberapa goresan menjadi bentuk geometris saat pena diangkat."
+        },
+        "LineStraightening":
+        {
+          "N": "Koreksi garis",
+          "E": "Meluruskan garis serta merapikan garis putus-putus dan panah saat pena diangkat."
+        },
+        "DwellCorrection":
+        {
+          "N": "Tahan untuk mengoreksi",
+          "E": "Tahan pena tanpa mengangkatnya sekitar 1 detik untuk mengoreksi garis atau bentuk."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Prioritas pengenalan latar belakang",
+          "E": "Berlaku untuk koreksi garis dan bentuk.",
+          "Low": "Rendah",
+          "Standard": "Standar"
         },
         "InkPrediction":
         {
@@ -730,6 +914,9 @@
         {
           "N": "Inersia seret papan tulis",
           "E": "Terus meluncur setelah dilepas dalam mode seret papan tulis. Atur setiap jenis input secara terpisah.",
+          "TouchpadRequirement": "Gestur touchpad memerlukan Windows 8.1 atau lebih baru dan touchpad presisi.",
+          "RtsNotice": "Saat ini input pesan RealTimeStylus sedang digunakan; tidak kompatibel dengan seret papan tulis menggunakan touchpad.",
+          "RtsGestureUnavailable": "Gestur ini tidak tersedia dalam mode RealTimeStylus pada sistem atau perangkat saat ini.",
           "Mouse": "Mouse",
           "Touchpad": "Touchpad",
           "Touch": "Sentuhan",
@@ -739,16 +926,27 @@
       },
       "Laser":
       {
-        "N": "Penunjuk laser",
-        "MultiTouch":
-        {
-          "N": "Laser banyak jari",
-          "E": "BETA: Gunakan laser dengan beberapa jari sekaligus."
-        },
+        "N": "Efek kanvas",
         "Particles":
         {
-          "N": "Partikel laser",
-          "E": "BETA: Tampilkan partikel di sekitar jejak laser."
+          "N": "Efek partikel kanvas",
+          "E": "Tinta berubah menjadi debu halus dan terbawa angin.",
+          "Direction": "Arah hanyut",
+          "DirectionLeftUp": "Ke kiri atas",
+          "DirectionRightUp": "Ke kanan atas",
+          "Limit": "Batas jumlah partikel",
+          "LimitLow": "Rendah",
+          "LimitMedium": "Sedang",
+          "LimitHigh": "Tinggi",
+          "LimitExtreme": "Ekstrem",
+          "Trail": "Partikel jejak penunjuk laser",
+          "Dissolve": "Peluruhan penunjuk laser",
+          "Clear": "Peluruhan saat mengosongkan"
+        },
+        "ClickWave":
+        {
+          "N": "Gelombang klik penunjuk laser",
+          "E": "Ketukan cepat memunculkan gelombang dari titik tersebut."
         }
       },
       "Haptics":
@@ -869,6 +1067,11 @@
           "SizeWarningTitle": "Ukuran layar yang andal tidak tersedia",
           "SizeWarningDescription": "Ukuran fisik layar gambar saat ini tidak dapat diandalkan. Sentuhan dan pena layar memakai perkiraan DPI, sehingga ukuran penghapus mungkin tidak sesuai tujuan Anda."
         },
+        "ShapeEntry":
+        {
+          "N": "Bentuk penghapus",
+          "E": "Atur bentuk, pola, dan tema penghapus."
+        },
         "PalmEraser":
         {
           "N": "Penghapus telapak tangan",
@@ -887,13 +1090,20 @@
           "PreviewDescription": "Area dalam bingkai menunjukkan ambang piksel pada layar gambar saat ini. Ubah rasio pratinjau untuk melihat proporsi lain. Ukuran fisiknya mungkin berbeda pada layar lain.",
           "PreviewEstimated": "Perkiraan ambang piksel ini memakai area dasar 100×100 DIP sistem dan persentase saat ini. Pilih rasio untuk mengubah bentuk; ukuran fisiknya mungkin berbeda.",
           "PreviewUnavailable": "Skala layar gambar saat ini belum tersedia sehingga contoh luas belum dapat ditampilkan.",
+          "PreviewTestHint": "Letakkan telapak tangan di bawah untuk menguji area",
+          "TestInput": "Input: {}",
+          "TestAreaPixels": "Area: {:.0f}px²",
+          "TestAreaPhysical": "Area: {:.2f}cm²",
+          "TestAreaUnavailable": "Area tidak tersedia",
+          "TestStatusUnmeasured": "Letakkan telapak tangan untuk memulai pengujian",
+          "TestStatusNotActivated": "Penghapus telapak tangan tidak aktif",
+          "TestStatusActivated": "Penghapus telapak tangan aktif",
           "EnabledTools": "Alat yang berlaku",
-          "ParallelWritingMultiTouchNote": "Menggambar multisentuh nonaktif, sehingga menulis sambil menghapus tidak dapat diterapkan.",
-          "ParallelWritingLaserMultiTouchNote": "Laser multisentuh nonaktif, sehingga menulis sambil menghapus tidak berlaku pada pena laser.",
+          "ParallelWritingMultiTouchNote": "Aktifkan menggambar dengan banyak jari, jika tidak menulis sambil menghapus tidak akan berfungsi.",
           "ParallelWriting": "Aktifkan menulis sambil menghapus",
           "ParallelWritingDescription": "Mengaktifkan penghapus telapak tangan hanya mengakhiri tulisan sentuh di dekatnya dan memblokir sentuhan baru di sekitarnya; menulis di tempat lain tetap dapat dilanjutkan. (Untuk dua orang atau lebih yang menulis bersama.)",
           "CursorNoticeTitle": "Tema dan pola mengikuti pengaturan kursor",
-          "CursorNoticeDescription": "Kursor penghapus telapak tangan memakai tema dan pola dari “Menggambar › Kursor › Kursor penghapus”. Di sini hanya bentuknya yang dapat dipilih terpisah.",
+          "CursorNoticeDescription": "Kursor penghapus telapak tangan memakai tema dan pola dari “Menggambar › Interaksi dan gestur › Bentuk penghapus”. Di sini hanya bentuknya yang dapat dipilih terpisah.",
           "Shape": "Bentuk penghapus telapak tangan",
           "ShapeDescription": "Bentuk juga menentukan area yang benar-benar dihapus oleh telapak tangan. “Ikuti default” memakai bentuk yang sama dengan penghapus biasa.",
           "FollowDefault": "Ikuti default",
@@ -926,7 +1136,8 @@
           "MouseRight": "Tombol kanan mouse",
           "Touch": "Sentuh",
           "PenTip": "Ujung pena",
-          "PenTail": "Penghapus pena"
+          "PenTail": "Penghapus pena",
+          "Unknown": "Input tidak dikenal"
         },
         "Kind":
         {
@@ -950,9 +1161,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Desktop",
-      "PptSection": "Presentasi",
-      "WhiteboardSection": "Papan tulis",
+      "PptSection": "Bilah utama",
       "StartupE": "Menentukan lokasi bilah muncul pada peluncuran berikutnya. Bilah atas di tengah hanya posisi awal dan tidak menempel.",
       "TypeBottomBar": "Bilah bawah di tengah",
       "TypeTopBar": "Bilah atas di tengah",
@@ -965,14 +1174,31 @@
       "FloatBottomCenter": "Tengah bawah",
       "PptAutoDock": "Masuk ke mode bilah bawah di tengah saat tayangan slide dimulai",
       "PptAutoDockE": "Jika sebelumnya bilah berada dalam keadaan yang dicentang, bilah otomatis menjadi bilah bawah di tengah yang terbuka saat tayangan dimulai dan dipulihkan setelah selesai.",
-      "WhiteboardAutoDock": "Masuk ke mode bilah bawah di tengah saat masuk ke papan tulis",
-      "WhiteboardAutoDockE": "Jika sebelumnya bilah berada dalam keadaan yang dicentang, bilah otomatis menjadi bilah bawah di tengah yang terbuka saat papan tulis dibuka dan dipulihkan setelah ditutup.",
       "StateBottom": "Keadaan bilah bawah",
       "StateBottomFolded": "Keadaan bilah bawah (diciutkan)",
       "StateFloating": "Keadaan jendela mengambang",
       "StateFloatingFolded": "Keadaan jendela mengambang (diciutkan)",
       "MainButtonDirection": "Arah tombol utama",
       "DirectionKeep": "Tidak diubah"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Menggambar di beberapa layar belum didukung",
+        "E": "Saat beberapa layar terhubung, menggambar belum dapat dilakukan lintas layar. Versi mendatang akan menyempurnakannya."
+      },
+      "Section": "Informasi layar",
+      "Title": "Layar {}",
+      "PrimaryTitle": "Layar {} (utama)",
+      "Name": "Nama",
+      "UnknownName": "Layar tidak dikenal",
+      "WindowsName": "Nama Windows",
+      "Resolution": "Resolusi",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Ukuran fisik",
+      "Unavailable": "Tidak tersedia",
+      "SnapshotUnavailable": "Informasi layar untuk sementara tidak tersedia."
     },
     "Preset":
     {
@@ -1001,17 +1227,145 @@
         "E": "Atur seberapa sering kanvas diperbarui saat menulis. Laju lebih tinggi membuat tinta lebih halus tetapi memakai lebih banyak sumber daya."
       },
       "RenderingSection": "Perenderan dan kompatibilitas",
-      "DirectComposition":
+      "RenderAcceleration":
       {
-        "N": "Utamakan DirectComposition",
-        "E": "Gunakan komposisi sistem untuk menampilkan kanvas pada perangkat yang mendukung; otomatis beralih ke cara kompatibel jika tidak tersedia."
+        "N": "Akselerasi perenderan kanvas",
+        "Automatic": "Otomatis",
+        "Hardware": "Akselerasi perangkat keras",
+        "HardwareCompatibility": "Akselerasi perangkat keras (kompatibilitas 1)",
+        "Software": "Perenderan perangkat lunak",
+        "Info": "Jika menggambar tersendat, coba beralih ke mode kompatibilitas atau perenderan perangkat lunak."
+      },
+      "AdapterPreference":
+      {
+        "N": "Preferensi GPU",
+        "E": "Kartu grafis yang diutamakan kanvas saat akselerasi perangkat keras digunakan. Jika jenis yang dipilih tidak tersedia, kartu lain dicoba secara berurutan.",
+        "Automatic": "Otomatis",
+        "Integrated": "Utamakan grafis terintegrasi",
+        "Discrete": "Utamakan grafis diskret"
+      },
+      "GpuSchedulingPriority":
+      {
+        "N": "Prioritas penjadwalan GPU",
+        "E": "Memberi Inkeys prioritas waktu GPU yang lebih tinggi saat program lain menggunakan kartu grafis, sehingga mengurangi jeda goresan.",
+        "Standard": "Standar",
+        "Balanced": "Seimbang",
+        "Performance": "Performa tinggi",
+        "Info": "Jika pembatasan daya tidak dimatikan, Windows dapat menganggap Inkeys sebagai program latar belakang dan menurunkan prioritasnya, sehingga tingkat yang dipilih mungkin tidak berlaku.",
+        "PerformanceNotice": "Performa tinggi dapat mengambil waktu GPU dari program perekam layar, presentasi, dan sejenisnya. Tidak disarankan saat merekam."
+      },
+      "PowerThrottling":
+      {
+        "N": "Matikan pembatasan daya",
+        "E": "Mencegah Windows memperlakukan Inkeys sebagai program latar belakang dan menurunkan performanya. Berlaku di Windows 10 1709 dan yang lebih baru."
+      },
+      "AdvancedSection": "Pengaturan lanjutan",
+      "LowLevelSection": "Pengaturan tingkat rendah",
+      "InputMode":
+      {
+        "N": "Metode input",
+        "E": "Menentukan cara input perangkat diterima. Beberapa opsi mungkin bertentangan dengan gestur touchpad.",
+        "RtsTouchpadNotice": "Metode input saat ini (RealTimeStylus) tidak mendukung gestur touchpad di Windows 8.1 dan Windows 10.",
+        "PointerUnsupported": "Windows 7 tidak mendukung WM_POINTER. RealTimeStylus akan digunakan secara otomatis.",
+        "MouseCompatibilityNotice": "Metode input saat ini (input kompatibilitas mouse) tidak mendukung menggambar dengan banyak jari. Properti lanjutan sentuhan dan pena (seperti tekanan dan penghapus di ujung pena) tidak tersedia, dan umpan balik sentuh sistem tidak disembunyikan.",
+        "MouseCompatibility": "Input kompatibilitas mouse",
+        "RtsExtended": "RealTimeStylus (properti tambahan)",
+        "RtsBasicXY": "RealTimeStylus (X/Y dasar)",
+        "Unavailable": "Tidak tersedia",
+        "FallbackFormat": "Beralih dari {0} ke {1}.",
+        "PointerUnavailableOnOs": "Sistem saat ini tidak mendukung WM_POINTER.",
+        "PointerInitFailed": "Inisialisasi WM_POINTER gagal.",
+        "RtsExtendedFailed": "Inisialisasi properti tambahan RealTimeStylus gagal.",
+        "RtsFailed": "Inisialisasi RealTimeStylus gagal.",
+        "MouseFailed": "Inisialisasi input kompatibilitas mouse gagal."
+      },
+      "PresentationMode":
+      {
+        "N": "Metode transparansi kanvas desktop",
+        "Automatic": "Otomatis",
+        "DcompUnsupported": "Windows 7 tidak mendukung DirectComposition. UpdateLayeredWindow akan digunakan secara otomatis.",
+        "Win7dwmUnsupportedFormat": "Windows {0} tidak mendukung Win7dwm. UpdateLayeredWindow akan digunakan secara otomatis.",
+        "Win7dwmAeroRequired": "Win7dwm hanya tersedia dengan tema Aero. Jika tidak, UpdateLayeredWindow akan digunakan secara otomatis."
+      },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Metode tampilan papan tulis",
+        "Manual": "Komposisi manual",
+        "DcompUnsupported": "Windows 7 tidak mendukung DirectComposition. Komposisi manual akan digunakan secara otomatis."
+      },
+      "CompositionAlign":
+      {
+        "N": "Sinkronisasi waktu komposisi desktop",
+        "Always": "Selalu",
+        "Off": "Nonaktif",
+        "UlwOnly": "Hanya UpdateLayeredWindow",
+        "Win7dwmOnly": "Hanya Win7dwm",
+        "DcompOnly": "Hanya DirectComposition"
+      },
+      "WaitableWait":
+      {
+        "N": "Aktifkan penantian dalam mode Waitable",
+        "E": "Pada Windows 8.1 dan yang lebih baru, mencegah latensi akibat penumpukan frame."
+      },
+      "UlwAsyncReadback":
+      {
+        "N": "Pembacaan balik asinkron dalam mode UpdateLayeredWindow"
+      },
+      "UlwMultiStepCommit":
+      {
+        "N": "Komposisi beberapa tahap per frame dalam mode UpdateLayeredWindow",
+        "E": "Perubahan di area layar yang berjauhan dikirim secara terpisah untuk mengurangi beban dan latensi saat menulis dengan banyak jari. Perubahan di tiap area dapat tampil dengan selisih satu frame."
+      },
+      "UnthrottledMouseMove":
+      {
+        "N": "Jangan batasi gerakan mouse ke laju bingkai kanvas saat menggambar",
+        "E": "Jika aktif, setiap gerakan mouse saat menggambar dengan tombol ditekan langsung menyegarkan kanvas. Goresan mouse diambil sampelnya lebih rapat, tetapi beban CPU dan GPU meningkat signifikan. Jika nonaktif, kanvas disegarkan sesuai laju bingkai kanvas."
+      },
+      "Dashboard":
+      {
+        "Title": "Performa perangkat",
+        "Expand": "Detail",
+        "Collapse": "Ciutkan",
+        "LoadLabel": "Beban rata-rata",
+        "RenderFpsFormat": "Laju render rata-rata sekitar {0} FPS",
+        "SecondaryFpsFormat": "Laju komputasi sekitar {0} FPS · Render tanpa batas sekitar {1} FPS",
+        "DisplayLimitFormat": "Layar saat ini membatasi laju bingkai hingga {0} FPS",
+        "EmptyHint": "Setelah beberapa goresan, area ini akan menunjukkan seberapa ringan perangkat ini menggambar kanvas.",
+        "PreviousTag": "Sebelum perubahan",
+        "PausedTag": "Perekaman dijeda",
+        "NoDimensionData": "Belum ada data",
+        "DimensionFpsFormat": "Sekitar {0} FPS",
+        "Level":
+        {
+          "Ample": "Longgar",
+          "Moderate": "Sedang",
+          "Tight": "Ketat",
+          "Overloaded": "Kelebihan beban"
+        },
+        "Conclusion":
+        {
+          "Ample": "Perangkat sangat santai, dengan banyak ruang tersisa pada laju bingkai saat ini.",
+          "Moderate": "Beban perangkat sedang; laju bingkai saat ini berjalan stabil.",
+          "Tight": "Beban perangkat cukup tinggi; bingkai sesekali bisa terlewat pada adegan rumit.",
+          "Overloaded": "Perangkat tidak sanggup mengikuti laju bingkai saat ini; menulis bisa tersendat atau tertunda."
+        },
+        "Dimension":
+        {
+          "Writing": "Menulis",
+          "Highlighter": "Penyorot",
+          "Eraser": "Penghapus",
+          "Laser": "Penunjuk laser",
+          "Shape": "Bentuk",
+          "Pan": "Geser",
+          "Particles": "Partikel"
+        },
+        "Recording":
+        {
+          "N": "Rekam data performa perangkat"
+        },
+        "Clear": "Hapus data",
+        "ClearConfirm": "Konfirmasi"
       }
-    },
-    "Linkage":
-    {
-      "N": "Integrasi",
-      "PPT": "Integrasi PPT",
-      "CoreVersion": "Versi inti {}"
     },
     "Experimental":
     {
@@ -1026,12 +1380,6 @@
       },
       "Draw3":
       {
-        "HardwareAcceleration":
-        {
-          "N": "Aktifkan akselerasi perangkat keras untuk menggambar",
-          "E": "Gunakan GPU untuk menggambar kanvas, atau perenderan perangkat lunak saat nonaktif.",
-          "Note": "Coba nonaktifkan jika gambar bermasalah atau sangat lambat. Mulai ulang Inkeys untuk menerapkan."
-        },
         "ZhaoxinCompatibility":
         {
           "N": "Aktifkan mode kompatibilitas Zhaoxin",
@@ -1043,49 +1391,182 @@
         "Haptics":
         {
           "N": "Diagnostik haptik pena",
-          "E": "Catat masukan pena, permintaan tombol, dan hasil pengiriman ke perangkat haptik untuk mendiagnosis getaran yang tidak muncul."
+          "E": "Menulis input pena, permintaan tombol, dan hasil pengiriman ke perangkat haptik ke file log untuk membantu mendiagnosis getaran yang tidak muncul."
         },
         "TouchArea":
         {
-          "N": "Keluaran konsol diagnostik masukan dan penghapus",
-          "E": "Keluarkan cuplikan berkala terbatas tentang EDID, resolusi dan DPI layar, luas sentuhan, koordinat masukan, jenis perangkat, dan ukuran penghapus."
+          "N": "Log diagnostik masukan dan penghapus",
+          "E": "Menulis cuplikan terbatas EDID, resolusi dan DPI layar, area sentuh, koordinat input, jenis perangkat, dan ukuran penghapus ke file log."
         },
         "PptCOM":
         {
-          "N": "Keluaran konsol PptCOM",
-          "E": "Keluarkan diagnostik PptCOM ke konsol."
+          "N": "Log PptCOM",
+          "E": "Menulis diagnostik PptCOM ke file log."
         },
         "Draw3":
         {
-          "N": "Keluaran konsol Draw3",
-          "E": "Keluarkan informasi perangkat dan driver Draw3 ke konsol."
+          "N": "Log Draw3",
+          "E": "Menulis informasi perangkat dan driver Draw3 ke file log."
         },
         "Cursor":
         {
           "N": "Diagnostik kursor",
-          "E": "Keluarkan pemilik masukan kursor dan hasil perenderannya ke konsol."
+          "E": "Menulis kepemilikan input kursor dan hasil gambarnya ke file log."
         },
         "CanvasPan":
         {
           "N": "Diagnostik geser dan inersia papan tulis",
-          "E": "Catat input geser mouse dan sentuh, kecepatan, inersia, serta alasan berhenti untuk menyelidiki masalah gerakan."
+          "E": "Menulis input geser mouse dan sentuh, kecepatan, inersia, dan alasan berhenti ke file log untuk menyelidiki masalah gerakan."
+        },
+        "ContactArea":
+        {
+          "N": "Laporan luas sentuhan",
+          "E": "Tulis properti lebar dan tinggi perangkat sentuh beserta faktor konversinya, serta ukuran mentah dan ukuran piksel hasil konversi untuk setiap sentuhan, ke file log untuk memeriksa ketepatan luas sentuhan."
+        },
+        "InputTrace":
+        {
+          "N": "Titik masukan dan penyambungan goresan",
+          "E": "Tulis titik tekan, gerak, dan angkat setiap kontak, serta kandidat, hasil, dan alasan penolakan penyambungan goresan yang terputus, ke file log untuk menyelidiki masalah seperti goresan beberapa jari yang tersambung secara keliru."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Log diagnostik pengenalan bentuk",
+          "E": "Tulis goresan, metrik bentuk kandidat, dan keputusan pengenalan bentuk setiap kali pena diangkat ke file log untuk menyetel ambang koreksi bentuk."
         }
       }
     },
     "PlugIn":
     {
       "N": "Plugin",
+      "ThirdParty":
+      {
+        "N": "Plugin pihak ketiga",
+        "RiskTitle": "Pahami risikonya sebelum mengaktifkan plugin pihak ketiga",
+        "Risk": "Plugin pihak ketiga berjalan di dalam proses Inkeys dan memiliki hak akses yang sama persis dengan Inkeys: dapat membaca dan mengubah file Anda serta mengakses jaringan; saat SuperTop aktif, plugin juga ikut memperoleh hak akses terkait. Galat pada plugin dapat membuat Inkeys crash. Aktifkan hanya plugin dari sumber tepercaya.",
+        "Acknowledge": "Saya paham risikonya, aktifkan",
+        "EnableTitle": "Aktifkan plugin pihak ketiga",
+        "EnableDescription": "Jika dimatikan, tidak ada plugin pihak ketiga yang dimuat.",
+        "SkippedTitle": "Plugin tidak dimuat pada sesi ini",
+        "SkippedSafeMode": "Kali ini Inkeys dimulai dalam mode aman, sehingga tidak ada plugin yang dimuat. Plugin akan dimuat lagi setelah Inkeys dimulai secara normal.",
+        "SkippedCrash": "Sesi sebelumnya berhenti tidak normal dan plugin penyebabnya tidak dapat ditentukan, sehingga kali ini tidak ada plugin yang dimuat. Plugin akan dimuat lagi setelah Inkeys dimulai secara normal berikutnya.",
+        "FolderTitle": "Folder plugin",
+        "FolderDescription": "Setiap plugin menempati satu subfolder yang dinamai sesuai ID plugin. Letakkan folder plugin di sini, lalu buka kembali halaman ini untuk melihatnya.",
+        "Open": "Buka",
+        "DotnetDownload": "Unduh .NET 10",
+        "Scanning": "Membaca folder plugin…",
+        "Empty": "Tidak ada plugin yang ditemukan.",
+        "DeveloperTag": "mode pengembangan",
+        "BuiltinSection": "Plugin bawaan",
+        "ServiceTitle": "Layanan plugin pihak ketiga",
+        "Import": "Impor plugin",
+        "Disable": "Nonaktifkan plugin pihak ketiga",
+        "Introduction": "Plugin pihak ketiga menambahkan fitur baru ke Inkeys, misalnya tombol di bilah utama atau tautan ke perangkat lunak kelas lainnya. Plugin dibuat oleh pengembang lain; setelah plugin diletakkan di folder plugin, Anda dapat melihat, mengaktifkan, dan mengaturnya di sini.",
+        "RestartTitle": "Berlaku setelah dimulai ulang",
+        "Restart": "Perubahan pada plugin pihak ketiga berlaku setelah Inkeys dimulai ulang.",
+        "RestartNow": "Mulai ulang sekarang",
+        "State":
+        {
+          "Disabled": "Nonaktif",
+          "PendingRestart": "Diaktifkan, akan dimuat setelah dimulai ulang",
+          "Loaded": "Dimuat",
+          "LoadedUpdatable": "Dimuat (ada pembaruan)",
+          "Blocked": "Tidak dapat dimuat",
+          "AutoDisabled": "Dinonaktifkan otomatis",
+          "RuntimeFailed": "Gagal dimuat",
+          "Quarantined": "Dihentikan karena galat saat berjalan",
+          "NotInstalled": "Belum terpasang"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json tidak ditemukan atau tidak dapat dibaca",
+          "ManifestInvalid": "Isi plugin.json tidak valid",
+          "IdMismatch": "ID di plugin.json tidak sama dengan nama folder",
+          "HostTooOld": "Memerlukan versi Inkeys yang lebih baru",
+          "ArchitectureUnsupported": "Arsitektur program saat ini tidak didukung",
+          "EntryMissing": "File program plugin tidak ditemukan",
+          "AbiIncompatible": "Versi SDK yang digunakan plugin tidak kompatibel dengan Inkeys versi ini",
+          "ManagedUnsupported": "Plugin ini memerlukan Windows 10 atau yang lebih baru",
+          "DependencyMissing": "Plugin yang dibutuhkan belum terinstal, belum diaktifkan, atau tidak dapat dimuat",
+          "DependencyTooOld": "Versi plugin yang dibutuhkan terlalu lama",
+          "DependencyCycle": "Ada dependensi melingkar antarplugin",
+          "BuiltinConflict": "ID-nya sama dengan plugin bawaan",
+          "UpdateIncomplete": "Pembaruan gagal di tengah jalan dan versi sebelumnya tidak dapat dipulihkan",
+          "LoadFailed": "Sistem tidak dapat memuat file program plugin",
+          "CreateFailed": "Inisialisasi plugin gagal",
+          "StartupFailed": "Plugin gagal dimulai",
+          "StartupTimedOut": "Waktu tunggu untuk memulai plugin habis",
+          "RuntimeMissing": "Plugin ini memerlukan runtime .NET 10. Pasang versi yang sesuai dengan arsitektur Inkeys, lalu mulai ulang Inkeys",
+          "RuntimeFailed": "Runtime .NET 10 gagal dimulai",
+          "BootstrapFailed": "Komponen bootstrap plugin .NET bawaan Inkeys tidak dapat diekstrak atau dimulai",
+          "RuntimeTimedOut": "Waktu memulai runtime .NET 10 habis",
+          "CrashedInCallback": "Plugin ini sedang berjalan saat sesi sebelumnya berhenti tidak normal",
+          "CrashAttributed": "Crash sebelumnya disebabkan oleh plugin ini",
+          "FaultIsolated": "Plugin ini mengalami galat saat berjalan"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Aktifkan plugin ini",
+          "EnableDescription": "Jika plugin yang dinonaktifkan otomatis diaktifkan kembali, catatan penonaktifannya akan dihapus.",
+          "SettingsTab": "Pengaturan plugin",
+          "PropertiesTab": "Properti plugin",
+          "UpdateSkippedTitle": "Pembaruan terakhir tidak diterapkan",
+          "UpdateSkipped": "Pembaruan di folder plugin tidak diterapkan. Versi sebelumnya masih digunakan.",
+          "Status": "Status",
+          "Id": "ID plugin",
+          "Version": "Versi",
+          "Author": "Pembuat",
+          "Website": "Situs web",
+          "Sdk": "Versi SDK",
+          "MinHost": "Versi Inkeys minimum",
+          "Capabilities": "Kemampuan yang diminta",
+          "Folder": "Lokasi",
+          "PackageTitle": "Pemasangan plugin",
+          "PackageNotInstalled": "Inkeys menyertakan salinan plugin ini yang dapat dipasang. Pasang untuk dapat mengaktifkannya.",
+          "PackageInstalled": "Mencopot pemasangan akan menghapus file program plugin, dan Anda dapat memilih apakah data pengguna disimpan. Meningkatkan atau menurunkan versi akan mengganti versi lokal dengan versi yang disertakan Inkeys dan mempertahankan data pengguna.",
+          "Install": "Pasang",
+          "Uninstall": "Copot",
+          "Upgrade": "Tingkatkan",
+          "Downgrade": "Turunkan",
+          "Working": "Memproses…",
+          "BundledTitle": "Plugin pihak ketiga bawaan",
+          "BundledVersion": "Versi bawaan",
+          "LocalVersion": "Versi lokal",
+          "BundledNote": "Yang berjalan adalah versi lokal. Plugin dapat memperbarui dirinya ke versi yang lebih baru dari versi bawaan, jadi Inkeys tidak pernah menimpa versi lokal secara otomatis.",
+          "PendingUpdateTitle": "Pembaruan berlaku saat mulai berikutnya",
+          "PendingUpdate": "Folder plugin berisi pembaruan yang menunggu diterapkan. Pembaruan berlaku setelah Inkeys dimulai ulang.",
+          "PendingUninstallTitle": "Akan dicopot saat mulai berikutnya",
+          "PendingUninstall": "Plugin sedang berjalan dan filenya sedang digunakan. File akan dihapus setelah Inkeys dimulai ulang.",
+          "OperationFailed": "Operasi tidak selesai. Detailnya telah ditulis ke log.",
+          "UninstallDialogTitle": "Copot plugin",
+          "UninstallDialogBody": "Simpan data pengguna milik “{}”?"
+        },
+        "Settings":
+        {
+          "Empty": "Plugin ini tidak memiliki pengaturan.",
+          "BuiltinConflict": "Folder ini memiliki ID yang sama dengan plugin bawaan. Ubah pengaturannya di plugin bawaan.",
+          "InvalidTitle": "Pengaturan plugin ini tidak dapat ditampilkan",
+          "Invalid": "File deklarasi pengaturan plugin berisi kesalahan sehingga pengaturannya belum dapat ditampilkan. Fungsi plugin lainnya tidak terpengaruh. Silakan hubungi pembuat plugin.",
+          "NotInstalled": "Pasang plugin ini untuk mengubah pengaturannya."
+        }
+      },
       "PPTHelper":
       {
         "N": "Asisten Presentasi PPT 3 Lite",
-        "E": "Sediakan tombol kontrol presentasi dan pena selama tayangan slide. Setiap halaman memiliki kanvas sendiri agar anotasi tinta tetap melekat pada halaman. Tidak memengaruhi fungsi asli atau perangkat eksternal.",
+        "E": "Menyediakan tautan dan interaksi untuk tayangan slide PowerPoint dan WPS yang sedang berjalan. Tetap berfungsi meski lingkungan COM rusak, tanpa perlu memasang add-in di PowerPoint atau WPS.",
         "VersionError": "Versi tidak diketahui (galat plugin)",
         "Solve": "Solusi",
         "Sync": "Penyesuaian tersinkron",
         "Reset": "Atur ulang",
-        "Tip": "Jalankan Inkeys dan PowerPoint/WPS dengan tingkat hak akses yang sama agar proses tayangan slide terdeteksi. Jika masalah berlanjut, lihat solusi.",
+        "TipTitle": "Hak akses",
+        "Tip": "Inkeys dan PowerPoint/WPS harus berjalan dengan tingkat hak akses yang sama agar dapat terhubung. Jika salah satunya berjalan sebagai administrator dan yang lain tidak, tayangan slide tidak dapat dideteksi. Jika ada masalah, lihat solusinya.",
+        "WarnTitle": "Peringatan hak akses",
         "Warn": "PowerPoint/WPS terdeteksi selalu dijalankan sebagai administrator. Inkeys juga harus dijalankan sebagai administrator untuk mendeteksi tayangan slide dan mengaktifkan integrasi PPT. Jika Anda tidak ingin aplikasi presentasi selalu dijalankan sebagai administrator, lihat solusi.",
         "Error": "Plugin gagal dimuat. .NET Framework 4.x mungkin belum terinstal atau lingkungan COM bermasalah.\nDetail: ",
+        "UseSection": "Menggunakan plugin",
+        "EnableTitle": "Aktifkan plugin",
+        "EnableDescription": "Jika dimatikan, tayangan slide PowerPoint dan WPS tidak akan dideteksi lagi.",
+        "PresentationSceneDescription": "Atur tampilan, posisi, dan skala kontrol halaman serta bilah utama selama tayangan slide.",
+        "Details": "Selengkapnya",
         "BasicLogic":
         {
           "N": "Logika dasar",
@@ -1216,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Sesuaikan tata letak bilah utama",
+      "SuperTop": "SuperTop",
+      "Device": "Perangkat tulis",
+      "Performance": "Kinerja menggambar",
+      "Position": "Posisi bilah utama",
+      "Collapse": "Ciutkan bilah utama secara otomatis",
+      "Cache": "Cache kanvas",
+      "Animation": "Kecepatan animasi",
+      "Section": "Pengaturan terkait",
+      "EditBar": "Edit bilah utama",
+      "EditHelp": "Seret tombol di bilah utama untuk mengubah urutannya. Untuk menghapus tombol yang bisa dilepas, seret tombol ke area hapus lalu lepaskan."
+    },
     "Component":
     {
-      "N": "Komponen",
+      "N": "Komponen dan prasetel",
       "SoftwareSection": "Aplikasi",
       "SystemSection": "Sistem",
       "KeyboardSection": "Simulasi papan ketik",
@@ -1231,20 +1726,61 @@
       "LockScreenTitle": "Kunci layar",
       "EscapeTitle": "Tekan Esc",
       "AltF4Title": "Tekan Alt+F4",
-      "IslandCaller2Title": "IslandCaller IpcLite: pilih satu nama",
-      "SecRandom1Title": "SecRandom 1: pilih cepat",
-      "SecRandom2Title": "SecRandom 2: pilih cepat",
-      "SecRandom2CompatTitle": "SecRandom 2: pilih cepat (kompatibel)",
       "NamePickerTitle": "NamePicker: nama acak",
       "ClassIslandSettingsTitle": "Setelan ClassIsland",
       "ClassIslandProfileTitle": "Editor profil ClassIsland",
       "ClassIslandSwapTitle": "Ganti kelas cepat ClassIsland",
-      "IslandCallerRequirement": "Memerlukan plugin IslandCaller yang berjalan di ClassIsland dengan IpcLite diaktifkan.",
-      "SecRandomUrlRequirement": "Memerlukan pendaftaran protokol URL SecRandom.",
-      "SecRandomIpcRequirement": "Memerlukan pendaftaran protokol IPC SecRandom.",
       "NamePickerRequirement": "Memerlukan pendaftaran protokol URL NamePicker.",
       "ClassIslandProtocolNote": "Daftarkan protokol navigasi URL di setelan ClassIsland.",
-      "ClassIslandSwapNote": "Komponen ini tidak berfungsi jika ClassIsland belum memuat jadwal kelas."
+      "ClassIslandSwapNote": "Komponen ini tidak berfungsi jika ClassIsland belum memuat jadwal kelas.",
+      "ShortcutTitle": "Ukuran dan susunan bilah utama",
+      "ShortcutDescription": "Atur bilah utama ke ukuran besar atau kecil, serta urutan tombolnya.",
+      "ResetTitle": "Pulihkan tata letak bawaan",
+      "ResetDescription": "Tombol bilah utama kembali ke urutan awal; komponen dan pemisah yang ditambahkan akan dihapus.",
+      "ResetButton": "Atur ulang",
+      "ResetConfirm": "Konfirmasi atur ulang",
+      "AddSection": "Tambah komponen",
+      "TabAll": "Semua",
+      "TabDesktop": "Kontrol desktop",
+      "BuiltinSection": "Komponen bawaan",
+      "PluginSection": "Plugin",
+      "UnknownHint": "Komponen tidak dikenal: {}",
+      "AddTooltip": "Tambahkan ke bilah utama",
+      "RemoveTooltip": "Hapus semua dari bilah utama",
+      "DividerTitle": "Pemisah",
+      "DividerShort": "Kelompokkan tombol bilah utama",
+      "DividerDescription": "Menambahkan garis pemisah ke bilah utama untuk mengelompokkan tombol. Dapat ditempatkan di area A1, B1, dan A2, dan beberapa pemisah boleh berdampingan.",
+      "ExplorerShort": "Buka File Explorer",
+      "ExplorerDescription": "Membuka File Explorer Windows saat diklik.",
+      "TaskManagerShort": "Buka Pengelola Tugas",
+      "TaskManagerDescription": "Membuka Pengelola Tugas Windows saat diklik untuk melihat atau mengakhiri program yang berjalan.",
+      "ControlPanelShort": "Buka Panel Kontrol",
+      "ControlPanelDescription": "Membuka Panel Kontrol Windows saat diklik.",
+      "ShowDesktopShort": "Minimalkan semua jendela",
+      "ShowDesktopDescription": "Menampilkan desktop saat diklik dengan meminimalkan semua jendela.",
+      "LockScreenShort": "Kunci komputer",
+      "LockScreenDescription": "Langsung mengunci komputer saat diklik dan kembali ke layar kunci.",
+      "EscapeShort": "Simulasikan tombol Esc",
+      "EscapeDescription": "Mengirim tombol Esc ke jendela aktif saat diklik; dapat dipakai untuk keluar dari layar penuh atau menutup dialog.",
+      "AltF4Short": "Simulasikan Alt+F4",
+      "AltF4Description": "Mengirim Alt+F4 ke jendela aktif saat diklik; dapat dipakai untuk menutup jendela tersebut.",
+      "NamePickerShort": "Pilih nama acak",
+      "NamePickerDescription": "Memanggil NamePicker melalui protokol URL untuk memilih nama secara acak.",
+      "ClassIslandSettingsShort": "Buka setelan aplikasi",
+      "ClassIslandSettingsDescription": "Membuka setelan aplikasi ClassIsland melalui protokol URL.",
+      "ClassIslandProfileShort": "Buka editor profil",
+      "ClassIslandProfileDescription": "Membuka editor profil ClassIsland melalui protokol URL.",
+      "ClassIslandSwapShort": "Buka ganti kelas cepat",
+      "ClassIslandSwapDescription": "Membuka ganti kelas cepat ClassIsland melalui protokol URL.",
+      "DragInsert": "Letakkan di sini",
+      "DragStore": "Simpan ke Lainnya",
+      "DragDelete": "Lepaskan untuk menghapus",
+      "DragCancelAdd": "Lepaskan untuk batal menambahkan",
+      "TrashLabel": "Seret ke sini untuk menghapus",
+      "DragNotAllowed": "Tombol ini hanya bisa dipindah di areanya sendiri",
+      "DragFixed": "Pemisah tetap tidak dapat dipindah",
+      "DragNotHere": "Tidak dapat diletakkan di sini",
+      "DragSwap": "Tukar di sini"
     },
     "StatusIndicator":
     {
@@ -1339,6 +1875,18 @@
         "N": "Debug kanvas",
         "E": "Tampilkan frame rate, beban perangkat keras, dan informasi titik input di bawah kanvas, serta tambahkan tombol debug visual pada bilah utama."
       },
+      "PerformancePreview":
+      {
+        "N": "Pratinjau dasbor performa",
+        "E": "Pratinjau status dasbor di bagian atas halaman Performa dengan data virtual. Hanya tampilan yang berubah; perekaman dan statistik sebenarnya tidak terpengaruh. Kembali ke Default setelah dimulai ulang.",
+        "Off": "Default",
+        "Empty": "Belum ada data",
+        "Ample": "Longgar",
+        "Moderate": "Sedang",
+        "Tight": "Ketat",
+        "Overloaded": "Kelebihan beban",
+        "Previous": "Sebelum perubahan"
+      },
       "DelayWaiting":
       {
         "N": "Tunda operasi yang menunggu",
@@ -1352,8 +1900,28 @@
         "Add": "Tambah status acak",
         "Remove": "Hapus satu status"
       },
-      "ConsoleSection": "Keluaran konsol",
+      "CrashTest":
+      {
+        "Section": "Uji pemulihan crash",
+        "N": "Picu kegagalan",
+        "E": "Ditangani sesuai cara penanganan crash saat ini; untuk menguji mulai ulang otomatis dan pemulihan tinta. \"Simulasikan UI macet\" tidak terpicu saat debugger terpasang.",
+        "WildPointer": "Crash pointer liar",
+        "Draw3Fatal": "Simulasikan galat fatal gambar",
+        "UiHang": "Simulasikan UI macet",
+        "ConfirmWildPointer": "Langsung mengakses pointer liar sehingga aplikasi crash, lalu ditangani sesuai cara penanganan crash saat ini. Lanjutkan?",
+        "ConfirmDraw3Fatal": "Membuat utas gambar melempar galat fatal lalu berhenti; aplikasi ditangani sesuai cara penanganan crash saat ini. Lanjutkan?",
+        "ConfirmUiHang": "Membuat utas UI macet selama 20 detik; setelah sekitar 15 detik ditangani sesuai cara penanganan crash saat ini. Lanjutkan?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Cuplikan jendela",
+        "Record": "Catat cuplikan jendela",
+        "Pending": "Dicatat dalam 5 detik"
+      },
+      "ConsoleSection": "Keluaran log debug",
       "CanvasInformation": "Info inisialisasi kanvas",
+      "PresentationFallback": "Metode presentasi cadangan untuk kanvas desktop",
+      "InputFallback": "Metode input cadangan",
       "DisplayInformation": "Layar dan EDID"
     },
     "Update":

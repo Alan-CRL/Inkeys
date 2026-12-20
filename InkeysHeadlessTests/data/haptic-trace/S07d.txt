@@ -1,0 +1,23 @@
+; S07d haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 1
+#1 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 admission close
+s0 seal force=0
+s0 mb Reset @seal
+s0 B5 Detach
+s1 mb TakeLeave
+s1 mb Reset @gate
+  sections=1 b6=1 leave0=0 click0=1
+#3 next
+s1 mb Reset @gate
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 mb Reset @gate
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

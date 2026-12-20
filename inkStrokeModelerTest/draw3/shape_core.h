@@ -84,8 +84,24 @@ namespace draw3::shapes
 		LinePattern linePattern = LinePattern::Solid;
 		float dashOffset = 0;
 		Auxiliary auxiliary = Auxiliary::None;
+		// 自定义虚线（只对 Dashed 生效）：中心线上的实段与间隔，以线宽为单位；两者都为 0 时用预设 4、6。
+		float dashLength = 0, dashGap = 0;
+		// 自定义箭头头部（只对 PresetKind::Arrow 的头部生效）：头长与总宽，以线宽为单位；两者都为 0 时用预设 3、3。
+		float arrowHeadLength = 0, arrowHeadWidth = 0;
 		bool operator==(const ShapeStyle&) const = default;
 	};
+	// Dashed 的中心线实段与间隔（线宽单位）：自定义值或预设 4、6。
+	inline std::array<float, 2> DashedPatternUnits(const ShapeStyle& style) noexcept
+	{
+		if (style.dashLength > 0 && style.dashGap > 0) return { style.dashLength, style.dashGap };
+		return { 4.f, 6.f };
+	}
+	// 箭头头部的头长与总宽（线宽单位）：自定义值或预设 3、3（PRESET-9）。
+	inline std::array<float, 2> ArrowHeadUnits(const ShapeStyle& style) noexcept
+	{
+		if (style.arrowHeadLength > 0 && style.arrowHeadWidth > 0) return { style.arrowHeadLength, style.arrowHeadWidth };
+		return { 3.f, 3.f };
+	}
 	struct ShapePart
 	{
 		uint32_t id = 1;

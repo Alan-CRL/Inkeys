@@ -114,13 +114,26 @@ namespace
 	{
 		Overlay overlay;
 		overlay.Update(Params(1000.0));
-		for (int i = 0; i < 30; ++i) overlay.OnFrame(2.0, true);
-		for (int i = 0; i < 5; ++i) overlay.OnFrame(50.0, false); // 调试自刷新帧不计入。
+		for (int i = 0; i < 30; ++i) overlay.OnFrame(2.0, true, true, true, i < 15 ? 120 : 60);
+		for (int i = 0; i < 10; ++i) overlay.OnFrame(2.0, true, false, true, 60); // ULW 节流合并：画了但没提交。
+		for (int i = 0; i < 5; ++i) overlay.OnFrame(50.0, false, false, false, 0); // 调试自刷新帧不计入。
 		const RECT dirty = overlay.Update(Params(1500.0));
 		const PerformanceSnapshot shot = overlay.Performance();
-		check(std::abs(shot.fps - 60.0) < 0.01, "current fps is frames over the window");
-		check(std::abs(shot.unlimitedFps - 500.0) < 0.01, "unlimited fps excludes pacing waits");
-		check(std::abs(shot.loadPercent - 12.0) < 0.01, "frame load is work time over the target interval");
+		check(std::abs(shot.fps - 60.0) < 0.01, "render fps counts displayed frames over the window");
+		check(std::abs(shot.computeFps - 80.0) < 0.01, "compute fps counts paced frame loops");
+		check(std::abs(shot.unlimitedFps - 500.0) < 0.01, "unlimited render fps uses cost of rendered frames");
+		check(std::abs(shot.loadPercent - 12.0) < 0.01, "frame load is cost over the limit interval");
+		check(shot.displayMinHz == 60 && shot.displayMaxHz == 120, "display range within the window");
+		{
+			// 画布帧率高于刷新率：0.5 s 内提交 120 帧（240/s），显示器 120 Hz，只有一半落进新合成周期。
+			Overlay fast;
+			fast.Update(Params(1000.0));
+			for (int i = 0; i < 120; ++i) fast.OnFrame(1.0, true, i % 2 == 0, true, 120);
+			fast.Update(Params(1500.0));
+			const PerformanceSnapshot shown = fast.Performance();
+			check(std::abs(shown.fps - 120.0) < 0.01 && std::abs(shown.computeFps - 240.0) < 0.01,
+				"render fps counts refresh periods while compute runs faster");
+		}
 		check(shot.chartCount == 1 && !Empty(dirty), "a changed snapshot extends the chart and dirties the plate");
 		// 空闲画布：数值与曲线稳定（曲线满 120 点且全为 0）后不再产生脏区。
 		int stableFrames = 0;
@@ -384,11 +397,57 @@ namespace
 		rtsExtended.nowMs = 1020.0;
 		check(Empty(path.Update(rtsExtended)), "an unchanged input path adds no dirty area");
 	}
+	// 帧脏区统计：相交才合并、整屏帧单独计数、未登记的扩大保守计入。
+	void CheckDirtyStats(Checks& check)
+	{
+		DirtyStatsProbe probe;
+		DirtyStatsSummary summary;
+		RECT frame = {};
+		const auto add = [&](const RECT& rect)
+		{
+			probe.Add(frame, rect);
+			if (frame.left >= frame.right) frame = rect;
+			else
+			{
+				frame.left = (std::min)(frame.left, rect.left); frame.top = (std::min)(frame.top, rect.top);
+				frame.right = (std::max)(frame.right, rect.right); frame.bottom = (std::max)(frame.bottom, rect.bottom);
+			}
+		};
+		// 第一帧：两个相交的矩形加一个远处的矩形，应得到 2 个区域。
+		probe.BeginFrame(true);
+		add(RECT{ 0, 0, 100, 100 });
+		add(RECT{ 50, 50, 150, 150 });
+		add(RECT{ 900, 900, 1000, 1000 });
+		check(!probe.EndFrame(false, 1000, 1000, 1000, summary), "the window stays open within one second");
+		// 第二帧：强制整屏。
+		frame = {};
+		probe.BeginFrame(true);
+		add(RECT{ 0, 0, 10, 10 });
+		check(!probe.EndFrame(true, 1000, 1000, 1500, summary), "a full frame does not close the window early");
+		// 第三帧：脏区被未登记的路径扩大。
+		frame = {};
+		probe.BeginFrame(true);
+		add(RECT{ 0, 0, 100, 100 });
+		frame = RECT{ 0, 0, 500, 500 };
+		probe.Reconcile(frame);
+		check(probe.EndFrame(false, 1000, 1000, 2100, summary), "the window closes after one second");
+		check(summary.frames == 2 && summary.fullFrames == 1 && summary.multiFrames == 1,
+			"frames are split into partial, full and multi-region");
+		check(summary.regionsMax == 2 && summary.untracked == 1 && summary.overflow == 0,
+			"intersecting rectangles merge and untracked growth is counted");
+		// 多区域帧：外接矩形整屏 100%，区域为 150×150 + 100×100 = 3.25%。
+		check(std::abs(summary.multiBoundsPercent - 100.0) < 1e-6 && std::abs(summary.multiRegionPercent - 3.25) < 1e-6,
+			"multi-region areas are reported as canvas percentages");
+		// 第三帧被保守地并成 500×500 一个区域。
+		check(std::abs(summary.boundsPercent - 62.5) < 1e-6 && std::abs(summary.regionPercent - (3.25 + 25.0) / 2.0) < 1e-6,
+			"untracked growth is counted as its bounding rectangle");
+	}
 }
 
 int RunCanvasDebugTests()
 {
 	Checks check;
+	CheckDirtyStats(check);
 	CheckPureFunctions(check);
 	CheckPlateAndDirty(check);
 	CheckPerformanceSnapshot(check);

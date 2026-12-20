@@ -35,7 +35,6 @@
     "Operate":
     {
       "Revoke": "Anulare",
-      "Recall": "Restabilire",
       "Freeze": "Înghețare",
       "Pierce": "Clicuri prin fereastră"
     },
@@ -120,7 +119,8 @@
         "RollCallLabel": "Nume aleator",
         "ClassIslandSettingsLabel": "Setări CI",
         "ClassIslandProfileLabel": "Profiluri",
-        "ClassIslandSwapLabel": "Schimb oră"
+        "ClassIslandSwapLabel": "Schimb oră",
+        "UnknownLabel": "Necunoscut"
       },
       "DrawAttributes":
       {
@@ -293,12 +293,27 @@
     },
     "Crash":
     {
-      "Body": "Inkeys a întâmpinat o problemă. Selectați OK pentru a reporni Inkeys și a încerca restabilirea."
+      "Body": "Inkeys a întâmpinat o problemă. Selectați OK pentru a reporni Inkeys și a încerca restabilirea.",
+      "RepeatBody": "Inkeys a întâmpinat din nou o problemă la scurt timp după repornire. Reporniți Inkeys?"
+    },
+    "InkRecovery":
+    {
+      "Title": "Restabilește cerneala",
+      "Desktop": "Ultima dată Inkeys nu s-a închis normal. Restabiliți cerneala de pe pânza desktopului?\nUltima salvare: {}",
+      "Whiteboard": "Ultima dată Inkeys nu s-a închis normal. Restabiliți cerneala de pe tablă?\nUltima salvare: {}",
+      "Yes": "Restabilește",
+      "No": "Nu restabili"
     }
   },
   "SettingsUI":
   {
     "N": "Opțiuni Inkeys",
+    "Search":
+    {
+      "Hint": "Caută în setări",
+      "Empty": "Nu s-au găsit setări potrivite",
+      "Requires": "Activează mai întâi „{0}”"
+    },
     "Design":
     {
       "NavigationTitle": "Setări",
@@ -348,6 +363,8 @@
       "GeneralAppearance": "Aspect și animații",
       "NavWindowDisplay": "Ferestre și ecrane",
       "WindowLayout": "Fereastră",
+      "WindowDesktopScene": "Desktop",
+      "WindowPresentationScene": "Prezentare",
       "WindowBehavior": "Comportament",
       "WindowDisplay": "Ecrane",
       "NavKeysShortcuts": "Taste și comenzi rapide",
@@ -356,15 +373,19 @@
       "LogsConfiguration": "Configurare",
       "DrawEffects": "Efecte de desen",
       "DrawInteraction": "Interacțiune și gesturi",
+      "DrawSave": "Salvare",
       "OperationModeSection": "Mod de operare",
       "IconArrangementSection": "Aranjarea pictogramelor",
       "AnimationSection": "Animații",
       "LightingSection": "Iluminare",
       "ScalingSection": "Scalare",
       "ThemeSection": "Temă",
+      "StyleSection": "Stil",
+      "InkEffectsSection": "Efecte de cerneală",
       "OpacitySection": "Opacitate",
       "WindowBehaviorSection": "Comportamentul ferestrei",
-      "SafetyRecoverySection": "Siguranță și restabilire",
+      "OtherOptionsSection": "Alte opțiuni",
+      "SafetyRecoverySection": "Mod de siguranță la oră",
       "ShortcutGlobalSection": "Acțiuni globale",
       "ShortcutEditingSection": "Editarea adnotărilor",
       "ShortcutAuxiliarySection": "Acțiuni auxiliare",
@@ -419,6 +440,8 @@
     "Language":
     {
       "N": "Limbă",
+      "Harmony": "Acest program folosește fontul HarmonyOS Sans.",
+      "Noto": "Pentru japoneză se folosește Noto Sans JP, iar pentru coreeană, Noto Sans KR.",
       "UI":
       {
         "N": "Limba interfeței",
@@ -447,8 +470,6 @@
       "CanvasSave":
       {
         "N": "Salvarea pânzei",
-        "Enable": "Salvare automată a pânzei desktop",
-        "EnableE": "Salvează automat pânza desktop care nu este goală la golire sau la ieșire, pentru a o putea restabili ulterior din istoric.",
         "SaveTime":
         {
           "N": "Perioada de păstrare a istoricului",
@@ -462,9 +483,87 @@
         }
       }
     },
+    "Storage":
+    {
+      "N": "Stocare",
+      "CacheSection": "Memorie cache",
+      "Tier":
+      {
+        "N": "Nivelul memoriei cache",
+        "Auto": "Automat",
+        "Low": "Scăzut",
+        "Medium": "Mediu",
+        "High": "Ridicat",
+        "Custom": "Personalizat"
+      },
+      "Undo": "Cache pentru anulare",
+      "Composition": "Cache pentru compoziție",
+      "E": "O memorie cache mai mare face mai fluide deplasarea pânzei și anularea, dar folosește mai multă memorie video.",
+      "Unit": "MB"
+    },
+    "Logs":
+    {
+      "OutputSection": "Ieșirea jurnalelor",
+      "Level":
+      {
+        "N": "Nivel de jurnalizare",
+        "E": "Jurnalele sub nivelul ales nu mai sunt scrise în fișier. Se aplică imediat; ieșirile de diagnosticare activate nu sunt afectate.",
+        "Debug": "Depanare",
+        "Info": "Informații",
+        "Warn": "Avertisment",
+        "Error": "Eroare",
+        "Off": "Dezactivat"
+      },
+      "Folder":
+      {
+        "N": "Deschide folderul jurnalelor",
+        "E": "Deschide în Explorer folderul Inkeys\\Logs în care sunt stocate jurnalele.",
+        "Button": "Deschide"
+      },
+      "CleanSection": "Curățarea jurnalelor",
+      "Retention":
+      {
+        "N": "Perioadă de curățare automată",
+        "E": "La pornire și după modificarea setărilor de curățare, șterge fișierele jurnal mai vechi decât perioada aleasă.",
+        "1d": "1 zi",
+        "3d": "3 zile",
+        "7d": "7 zile",
+        "14d": "14 zile",
+        "30d": "30 zile",
+        "Never": "Niciodată",
+        "CustomLabel": "Număr personalizat de zile (1-3650)"
+      },
+      "MaxSize":
+      {
+        "N": "Limită de dimensiune a jurnalelor",
+        "E": "Când folderul jurnalelor depășește limita, cele mai vechi jurnale sunt șterse primele. Jurnalul curent nu este șters niciodată.",
+        "Unlimited": "Nelimitat",
+        "CustomLabel": "Dimensiune personalizată în MB (1-102400)"
+      },
+      "Custom": "Personalizat"
+    },
     "Version":
     {
       "N": "Versiunea programului",
+      "Overview":
+      {
+        "Date": "Data versiunii",
+        "Channel": "Canal de actualizare",
+        "Arch": "Arhitectura aplicației / sistemului",
+        "Build": "Compilare / sursă",
+        "Release": "Lansare",
+        "Debug": "Depanare",
+        "Manual": "Manuală",
+        "Latest": "La zi",
+        "Available": "Actualizare disponibilă",
+        "Ahead": "Versiune mai nouă decât cea de pe server",
+        "Changes": "Note de lansare",
+        "Download": "Descarcă de pe site",
+        "Details": "Detalii compilare",
+        "AutoDescription": "Descarcă actualizările în fundal.",
+        "ArchDescription": "Alege arhitectura de descărcat.",
+        "Transfer": "Se descarcă (ruta {})"
+      },
       "ManualUpdate":
       {
         "N": "Versiune nouă disponibilă",
@@ -637,6 +736,14 @@
           "N": "Opacitatea conținutului barei",
           "E": "Ajustează opacitatea pictogramelor și a textului de pe bara principală, butonul principal și comenzile de pagină."
         },
+        "SettingBackdropBlur":
+        {
+          "N": "Estompare dinamică a fundalului ferestrei de setări",
+          "E": "Disponibil doar în Windows 10 și versiunile ulterioare.",
+          "Off": "Dezactivat",
+          "Standard": "Transparență standard (recomandat)",
+          "High": "Transparență ridicată"
+        },
         "Theme":
         {
           "N": "Tema barei",
@@ -644,10 +751,17 @@
           "Dark": "Mod întunecat",
           "Light": "Mod luminos"
         },
+        "UiSize":
+        {
+          "N": "Dimensiunea interfeței",
+          "E": "În dimensiunea mică, bara și comenzile de pagină au 42,5 DIP înălțime, iar butoanele afișează doar pictograma; treceți cu mouse-ul pentru a vedea numele. Se aplică imediat.",
+          "Large": "Mare",
+          "Small": "Mică"
+        },
         "TaskbarScaleBase":
         {
           "N": "Scalare după bara de activități",
-          "E": "La scara de 100%, dimensiunea de bază fixează înălțimea barei principale la 48 DIP; dimensiunea reală urmărește grosimea barei de activități.",
+          "E": "La 100%, „Dimensiunea de bază a barei” stabilește înălțimea barei la 48 DIP în dimensiunea mare și la 35 DIP în cea mică; „Dimensiunea reală a barei” o potrivește cu grosimea barei de activități.",
           "Off": "Dezactivat",
           "Base": "Dimensiunea de bază a barei",
           "Actual": "Dimensiunea reală a barei"
@@ -676,6 +790,8 @@
         },
         "RightClickClose": "Ieșire din Inkeys la clic dreapta pe pictograma principală",
         "RightClickCloseE": "Se afișează o casetă de confirmare.",
+        "DesktopCanvasNonFullscreen": "Folosește o fereastră fără ecran complet când desenezi pe pânza desktopului",
+        "DesktopCanvasNonFullscreenE": "Când este activat, gesturile tactile de sistem Windows (cum ar fi glisarea de la marginea ecranului) nu pot fi blocate în timpul desenării.",
         "DrawingRetract": "Restrânge bara principală în timpul desenării",
         "ErasingRetract": "Restrânge bara principală în timpul ștergerii",
         "DraggingRetract": "Restrânge bara principală când o trageți",
@@ -689,11 +805,15 @@
         {
           "N": "Gestionarea căderilor",
           "E": "Alegeți acțiunea la o cădere a programului.",
-          "Mode1": "Afișează eroarea și repornește",
+          "Mode1": "Anunță și repornește",
           "Mode2": "Repornire silențioasă",
-          "Mode3": "Lasă sistemul să gestioneze",
-          "Mode4": "Închide direct",
+          "Mode3": "Închide direct",
           "Note": "Erorile la pornire afișează totuși un mesaj."
+        },
+        "RecoverInk":
+        {
+          "N": "Restabilește cerneala după repornirea din cauza unei erori",
+          "E": "La repornirea după o eroare sau o închidere neașteptată, restabilește cerneala care nu a fost salvată ultima dată."
         },
         "AllowMultipleInstances":
         {
@@ -706,17 +826,81 @@
     {
       "N": "Desen",
       "WhiteboardSection": "Tablă albă",
+      "ShapeRecognitionSection": "Recunoașterea formelor",
+      "SmartDrawing":
+      {
+        "Name": "Desen inteligent",
+        "Entry": "Configurează corectarea liniilor și formelor, menținerea și prioritatea recunoașterii.",
+        "LineHint": "Trasează într-o direcție. Încetinește spre final și oprește-te puțin înainte de a ridica stiloul pentru a facilita recunoașterea liniei drepte.",
+        "StraightTip": "Păstrează direcția",
+        "DashTip": "Cel puțin trei segmente la distanțe egale",
+        "ArrowTip": "Adaugă două aripi la capăt",
+        "AgainTitle": "Adaugă o linie pentru o nouă recunoaștere",
+        "AgainHint": "Chiar dacă trei laturi au fost îndreptate, după adăugarea celei de-a patra pot fi recunoscute împreună ca dreptunghi.",
+        "ThreeSides": "Trei laturi",
+        "FourthSide": "A patra latură",
+        "RectangleResult": "Dreptunghi",
+        "OrderTitle": "Desenează în orice ordine",
+        "OrderHint": "Trasează jumătate din latura de sus, apoi colțul din dreapta jos dintr-o mișcare. Completează conturul dreptunghiului.",
+        "HalfSide": "Jumătate de latură",
+        "CornerStep": "Unghi drept",
+        "CloseOutline": "Închide conturul",
+        "OverlapTitle": "Liniile se pot suprapune liber",
+        "OverlapHint": "Când desenezi un cerc din mai multe mișcări, poți retrasa orice porțiune. Chiar și arcele întregi repetate pot forma un singur cerc.",
+        "FirstArc": "Trasează un arc",
+        "TraceArc": "Retrasează arcul",
+        "CircleResult": "Cerc",
+        "Gallery": "Forme acceptate",
+        "RightTriangle": "Triunghi dreptunghic",
+        "ConvexQuad": "Patrulater convex",
+        "Pentagon": "Pentagon regulat",
+        "Hexagon": "Hexagon regulat",
+        "HoldHint": "Menținerea funcționează independent. Trage de capătul liniei sau oprește-te lângă un punct de control al formei și trage de el.",
+        "KeepDown": "Nu ridica stiloul",
+        "OneSecond": "Așteaptă circa 1 secundă",
+        "AdjustEnd": "Trage de capăt"
+      },
       "General":
       {
         "MultiTouch":
         {
           "N": "Desenare cu mai multe degete",
-          "E": "Permite scrierea sau desenarea simultană cu mai multe degete. Când este dezactivată, se acceptă doar desenarea cu un singur deget."
+          "E": "Scrie sau desenează cu mai multe degete simultan. Se poate regla separat pentru fiecare instrument.",
+          "Pen": "Desen",
+          "Highlighter": "Evidențiator",
+          "Laser": "Indicator laser",
+          "Eraser": "Radieră",
+          "Shape": "Forme (o singură trăsătură)"
         },
-        "PenTailCorrection":
+        "LiveTaper":
         {
-          "N": "Corectarea capătului la ridicarea creionului",
-          "E": "Reduce frângerile bruște de la sfârșitul trăsăturii când ridicați creionul, pentru o încheiere mai naturală."
+          "N": "Subțierea în timp real a vârfului",
+          "E": "Capătul liniei se subțiază în timpul mișcării și revine la normal când te oprești. Poate fi activat sau dezactivat pentru fiecare dispozitiv de intrare.",
+          "Mouse": "Mouse",
+          "Touch": "Atingere",
+          "Pen": "Stilou"
+        },
+        "ShapeCorrection":
+        {
+          "N": "Corectarea formelor",
+          "E": "Transformă conturul închis trasat din una sau mai multe mișcări într-o figură geometrică la ridicarea stiloului."
+        },
+        "LineStraightening":
+        {
+          "N": "Corectarea liniilor",
+          "E": "Îndreaptă liniile și corectează liniile întrerupte și săgețile la ridicarea stiloului."
+        },
+        "DwellCorrection":
+        {
+          "N": "Ține apăsat pentru corectare",
+          "E": "Ține stiloul nemișcat în contact aproximativ 1 secundă pentru a corecta linia sau forma."
+        },
+        "RecognitionPriority":
+        {
+          "N": "Prioritatea recunoașterii în fundal",
+          "E": "Se aplică liniilor și formelor.",
+          "Low": "Scăzută",
+          "Standard": "Standard"
         },
         "InkPrediction":
         {
@@ -730,6 +914,9 @@
         {
           "N": "Inerția glisării tablei albe",
           "E": "Tabla continuă să alunece după eliberare în modul de glisare. Se poate regla separat pentru fiecare tip de intrare.",
+          "TouchpadRequirement": "Gesturile touchpadului necesită Windows 8.1 sau o versiune ulterioară și un touchpad de precizie.",
+          "RtsNotice": "Se utilizează în prezent introducerea prin mesaje RealTimeStylus, care nu este compatibilă cu glisarea tablei albe cu touchpadul.",
+          "RtsGestureUnavailable": "Acest gest nu este disponibil în modul RealTimeStylus pe sistemul sau dispozitivul actual.",
           "Mouse": "Mouse",
           "Touchpad": "Touchpad",
           "Touch": "Atingere",
@@ -739,16 +926,27 @@
       },
       "Laser":
       {
-        "N": "Indicator laser",
-        "MultiTouch":
-        {
-          "N": "Laser cu mai multe degete",
-          "E": "BETA: permite folosirea indicatorului laser cu mai multe degete simultan."
-        },
+        "N": "Efecte ale pânzei",
         "Particles":
         {
-          "N": "Particule pentru indicatorul laser",
-          "E": "BETA: afișează particule în jurul urmei laserului."
+          "N": "Efecte de particule ale pânzei",
+          "E": "Cerneala se preface în praf fin și se risipește în vânt.",
+          "Direction": "Direcția de plutire",
+          "DirectionLeftUp": "Spre stânga sus",
+          "DirectionRightUp": "Spre dreapta sus",
+          "Limit": "Limită pentru numărul de particule",
+          "LimitLow": "Scăzută",
+          "LimitMedium": "Medie",
+          "LimitHigh": "Ridicată",
+          "LimitExtreme": "Extremă",
+          "Trail": "Particule de urmă ale indicatorului laser",
+          "Dissolve": "Risipirea indicatorului laser",
+          "Clear": "Risipire la golire"
+        },
+        "ClickWave":
+        {
+          "N": "Undă la clic a indicatorului laser",
+          "E": "O atingere rapidă pornește o undă din acel punct."
         }
       },
       "Haptics":
@@ -869,6 +1067,11 @@
           "SizeWarningTitle": "Dimensiunile fizice ale ecranului nu sunt fiabile",
           "SizeWarningDescription": "Ecranul de desenare curent nu are dimensiuni fizice fiabile. Atingerile și creioanele de ecran folosesc estimări DPI, astfel că dimensiunea radierei poate să nu corespundă intenției dvs."
         },
+        "ShapeEntry":
+        {
+          "N": "Forma radierei",
+          "E": "Setează forma, modelul și tema radierei."
+        },
         "PalmEraser":
         {
           "N": "Radieră cu palma",
@@ -887,13 +1090,20 @@
           "PreviewDescription": "Suprafața conturată arată pragul în pixeli al ecranului de desenare curent. Schimbați raportul previzualizării pentru a vedea alte proporții. Dimensiunea fizică poate diferi pe alt ecran.",
           "PreviewEstimated": "Acest prag estimat în pixeli folosește suprafața de bază de 100×100 DIP de sistem și procentul curent. Selectați un raport pentru a schimba forma; dimensiunea reală în centimetri poate varia.",
           "PreviewUnavailable": "Scara ecranului de desenare curent nu este disponibilă, deci exemplele de suprafață nu pot fi afișate încă.",
+          "PreviewTestHint": "Așezați palma mai jos pentru a testa suprafața",
+          "TestInput": "Intrare: {}",
+          "TestAreaPixels": "Suprafață: {:.0f}px²",
+          "TestAreaPhysical": "Suprafață: {:.2f}cm²",
+          "TestAreaUnavailable": "Suprafață indisponibilă",
+          "TestStatusUnmeasured": "Așezați palma pentru a începe testul",
+          "TestStatusNotActivated": "Radiera pentru palmă nu este activată",
+          "TestStatusActivated": "Radiera pentru palmă este activată",
           "EnabledTools": "Instrumente vizate",
-          "ParallelWritingMultiTouchNote": "Desenarea cu mai multe degete este dezactivată, deci scrierea simultană cu ștergerea nu poate funcționa.",
-          "ParallelWritingLaserMultiTouchNote": "Intrarea laser cu mai multe degete este dezactivată, deci scrierea simultană cu ștergerea nu funcționează pentru laser.",
+          "ParallelWritingMultiTouchNote": "Activează desenarea cu mai multe degete, altfel scrierea în timp ce ștergi nu va funcționa.",
           "ParallelWriting": "Activare scriere în timpul ștergerii",
           "ParallelWritingDescription": "Activarea radierei cu palma încheie doar scrierea tactilă din apropiere și blochează atingerile noi în jurul ei; în alte zone se poate scrie în continuare. (Pentru două sau mai multe persoane care scriu împreună.)",
           "CursorNoticeTitle": "Tema și modelul urmează setările cursorului",
-          "CursorNoticeDescription": "Cursorul radierei cu palma folosește tema și modelul setate în „Desen › Cursor › Cursorul radierei”. Aici se poate alege separat doar forma.",
+          "CursorNoticeDescription": "Cursorul radierei cu palma folosește tema și modelul setate în „Desen › Interacțiune și gesturi › Forma radierei”. Aici se poate alege separat doar forma.",
           "Shape": "Forma radierei cu palma",
           "ShapeDescription": "Forma stabilește și zona ștearsă efectiv cu palma. „Urmează implicitul” folosește aceeași formă ca radiera obișnuită.",
           "FollowDefault": "Urmează implicitul",
@@ -926,7 +1136,8 @@
           "MouseRight": "Butonul drept al mouse-ului",
           "Touch": "Atingere",
           "PenTip": "Creion (vârf)",
-          "PenTail": "Radiera creionului"
+          "PenTail": "Radiera creionului",
+          "Unknown": "Intrare necunoscută"
         },
         "Kind":
         {
@@ -950,9 +1161,7 @@
     },
     "Position":
     {
-      "DesktopSection": "Desktop",
-      "PptSection": "Prezentare",
-      "WhiteboardSection": "Tablă",
+      "PptSection": "Bara principală",
       "StartupE": "Stabilește unde apare bara la următoarea pornire. Bara de sus centrată este doar o poziție inițială și nu se lipește.",
       "TypeBottomBar": "Bară de jos centrată",
       "TypeTopBar": "Bară de sus centrată",
@@ -965,14 +1174,31 @@
       "FloatBottomCenter": "Jos, centru",
       "PptAutoDock": "Intră în modul bară de jos centrată la începutul prezentării",
       "PptAutoDockE": "Dacă înainte bara se află într-o stare bifată, la începutul prezentării devine o bară de jos centrată și extinsă, iar la final este restaurată.",
-      "WhiteboardAutoDock": "Intră în modul bară de jos centrată la intrarea în tablă",
-      "WhiteboardAutoDockE": "Dacă înainte bara se află într-o stare bifată, la intrarea în tablă devine o bară de jos centrată și extinsă, iar la ieșire este restaurată.",
       "StateBottom": "Starea barei de jos",
       "StateBottomFolded": "Starea barei de jos (restrânsă)",
       "StateFloating": "Starea ferestrei flotante",
       "StateFloatingFolded": "Starea ferestrei flotante (restrânsă)",
       "MainButtonDirection": "Direcția butonului principal",
       "DirectionKeep": "Fără modificare"
+    },
+    "Monitor":
+    {
+      "MultiMonitorNotice":
+      {
+        "N": "Desenarea pe mai multe ecrane nu este încă acceptată",
+        "E": "Când sunt conectate mai multe ecrane, desenarea nu poate trece încă de pe un ecran pe altul. Versiunile viitoare vor îmbunătăți acest lucru."
+      },
+      "Section": "Informații despre ecrane",
+      "Title": "Ecranul {}",
+      "PrimaryTitle": "Ecranul {} (principal)",
+      "Name": "Nume",
+      "UnknownName": "Ecran necunoscut",
+      "WindowsName": "Nume Windows",
+      "Resolution": "Rezoluție",
+      "Dpi": "DPI (X/Y)",
+      "PhysicalSize": "Dimensiune fizică",
+      "Unavailable": "Indisponibil",
+      "SnapshotUnavailable": "Informațiile despre ecrane sunt temporar indisponibile."
     },
     "Preset":
     {
@@ -1001,17 +1227,145 @@
         "E": "Ajustează frecvența actualizării pânzei în timpul scrierii. Ratele mai mari pot face cerneala mai fluidă, dar consumă mai multe resurse."
       },
       "RenderingSection": "Randare și compatibilitate",
-      "DirectComposition":
+      "RenderAcceleration":
       {
-        "N": "Preferă DirectComposition",
-        "E": "Folosește compoziția sistemului pentru afișarea pânzei pe dispozitive compatibile; dacă nu este disponibilă, trece automat la modul de compatibilitate."
+        "N": "Accelerarea randării pânzei",
+        "Automatic": "Automat",
+        "Hardware": "Accelerare hardware",
+        "HardwareCompatibility": "Accelerare hardware (compatibilitate 1)",
+        "Software": "Randare software",
+        "Info": "Dacă desenarea sacadează, încercați modul de compatibilitate sau randarea software."
+      },
+      "AdapterPreference":
+      {
+        "N": "Preferință GPU",
+        "E": "Placa grafică preferată de pânză când se folosește accelerarea hardware. Dacă tipul ales nu este disponibil, se încearcă pe rând celelalte plăci.",
+        "Automatic": "Automat",
+        "Integrated": "Preferă grafica integrată",
+        "Discrete": "Preferă grafica dedicată"
+      },
+      "GpuSchedulingPriority":
+      {
+        "N": "Prioritate de planificare GPU",
+        "E": "Oferă Inkeys o prioritate mai mare la timpul GPU când alte programe folosesc placa grafică, reducând întârzierea scrisului.",
+        "Standard": "Standard",
+        "Balanced": "Echilibrat",
+        "Performance": "Performanță ridicată",
+        "Info": "Dacă limitarea energiei nu este dezactivată, Windows poate considera Inkeys un program în fundal și îi poate reduce prioritatea, astfel încât nivelul ales poate să nu aibă efect.",
+        "PerformanceNotice": "Performanța ridicată poate lua timp GPU programelor de înregistrare a ecranului, de prezentare și altora similare. Nu este recomandată în timpul înregistrării."
+      },
+      "PowerThrottling":
+      {
+        "N": "Dezactivează limitarea energiei",
+        "E": "Împiedică Windows să trateze Inkeys ca pe un program în fundal și să îi reducă performanța. Funcționează pe Windows 10 1709 și versiunile ulterioare."
+      },
+      "AdvancedSection": "Setări avansate",
+      "LowLevelSection": "Setări de nivel scăzut",
+      "InputMode":
+      {
+        "N": "Metodă de introducere",
+        "E": "Stabilește modul în care este primită intrarea de la dispozitive. Unele opțiuni pot intra în conflict cu gesturile touchpadului.",
+        "RtsTouchpadNotice": "Metoda de intrare curentă (RealTimeStylus) nu acceptă gesturi de touchpad pe Windows 8.1 și Windows 10.",
+        "PointerUnsupported": "Windows 7 nu acceptă WM_POINTER. Se va folosi automat RealTimeStylus.",
+        "MouseCompatibilityNotice": "Metoda de introducere curentă (intrare de compatibilitate cu mouse-ul) nu acceptă desenarea cu mai multe degete. Proprietățile extinse pentru atingere și stilou (cum ar fi presiunea și radiera stiloului) nu sunt disponibile, iar feedbackul tactil al sistemului nu este suprimat.",
+        "MouseCompatibility": "Intrare de compatibilitate cu mouse-ul",
+        "RtsExtended": "RealTimeStylus (proprietăți extinse)",
+        "RtsBasicXY": "RealTimeStylus (X/Y de bază)",
+        "Unavailable": "Indisponibil",
+        "FallbackFormat": "S-a revenit de la {0} la {1}.",
+        "PointerUnavailableOnOs": "Sistemul actual nu acceptă WM_POINTER.",
+        "PointerInitFailed": "Inițializarea WM_POINTER a eșuat.",
+        "RtsExtendedFailed": "Inițializarea proprietăților extinse RealTimeStylus a eșuat.",
+        "RtsFailed": "Inițializarea RealTimeStylus a eșuat.",
+        "MouseFailed": "Inițializarea intrării de compatibilitate cu mouse-ul a eșuat."
+      },
+      "PresentationMode":
+      {
+        "N": "Metoda de transparență a pânzei de pe desktop",
+        "Automatic": "Automat",
+        "DcompUnsupported": "Windows 7 nu acceptă DirectComposition. Se va folosi automat UpdateLayeredWindow.",
+        "Win7dwmUnsupportedFormat": "Windows {0} nu acceptă Win7dwm. Se va folosi automat UpdateLayeredWindow.",
+        "Win7dwmAeroRequired": "Win7dwm este disponibil doar cu o temă Aero. În caz contrar, se va folosi automat UpdateLayeredWindow."
+      },
+      "WhiteboardPresentationMode":
+      {
+        "N": "Metoda de afișare a tablei albe",
+        "Manual": "Compoziție manuală",
+        "DcompUnsupported": "Windows 7 nu acceptă DirectComposition. Se va folosi automat compoziția manuală."
+      },
+      "CompositionAlign":
+      {
+        "N": "Sincronizare cu compoziția desktopului",
+        "Always": "Întotdeauna",
+        "Off": "Dezactivată",
+        "UlwOnly": "Doar UpdateLayeredWindow",
+        "Win7dwmOnly": "Doar Win7dwm",
+        "DcompOnly": "Doar DirectComposition"
+      },
+      "WaitableWait":
+      {
+        "N": "Activează așteptarea în modul Waitable",
+        "E": "Pe Windows 8.1 și versiunile ulterioare, previne latența cauzată de acumularea cadrelor."
+      },
+      "UlwAsyncReadback":
+      {
+        "N": "Citire asincronă în modul UpdateLayeredWindow"
+      },
+      "UlwMultiStepCommit":
+      {
+        "N": "Compunere în mai multe etape pe cadru în modul UpdateLayeredWindow",
+        "E": "Modificările din zone îndepărtate ale ecranului sunt trimise separat pentru a reduce sarcina și latența la scrierea cu mai multe degete. Actualizările din zone diferite se pot afișa cu un decalaj de un cadru."
+      },
+      "UnthrottledMouseMove":
+      {
+        "N": "Nu limita mișcarea mouse-ului la rata de cadre a pânzei în timpul desenării",
+        "E": "Când este activată, fiecare mișcare a mouse-ului în timp ce desenezi cu butonul apăsat reîmprospătează imediat pânza. Traseele mouse-ului sunt eșantionate mai des, dar sarcina procesorului și a GPU-ului crește vizibil. Când este dezactivată, pânza se reîmprospătează la rata de cadre a pânzei."
+      },
+      "Dashboard":
+      {
+        "Title": "Performanța dispozitivului",
+        "Expand": "Detalii",
+        "Collapse": "Restrânge",
+        "LoadLabel": "Sarcină medie",
+        "RenderFpsFormat": "Rată medie de randare aprox. {0} FPS",
+        "SecondaryFpsFormat": "Rată de calcul aprox. {0} FPS · Randare nelimitată aprox. {1} FPS",
+        "DisplayLimitFormat": "Ecranul actual limitează rata la {0} FPS",
+        "EmptyHint": "După câteva trăsături, aici veți vedea cât de ușor desenează acest dispozitiv pânza.",
+        "PreviousTag": "Înainte de modificare",
+        "PausedTag": "Înregistrare întreruptă",
+        "NoDimensionData": "Fără date",
+        "DimensionFpsFormat": "Aprox. {0} FPS",
+        "Level":
+        {
+          "Ample": "Confortabil",
+          "Moderate": "Moderat",
+          "Tight": "La limită",
+          "Overloaded": "Supraîncărcat"
+        },
+        "Conclusion":
+        {
+          "Ample": "Dispozitivul este foarte relaxat, cu rezervă mare la rata de cadre actuală.",
+          "Moderate": "Sarcina dispozitivului este moderată, iar rata de cadre actuală este stabilă.",
+          "Tight": "Sarcina dispozitivului este ridicată; în scene complexe se pot pierde ocazional cadre.",
+          "Overloaded": "Dispozitivul nu face față ratei de cadre actuale; scrierea poate sacada sau întârzia."
+        },
+        "Dimension":
+        {
+          "Writing": "Scriere",
+          "Highlighter": "Evidențiator",
+          "Eraser": "Radieră",
+          "Laser": "Indicator laser",
+          "Shape": "Forme",
+          "Pan": "Deplasare",
+          "Particles": "Particule"
+        },
+        "Recording":
+        {
+          "N": "Înregistrare date de performanță"
+        },
+        "Clear": "Șterge datele",
+        "ClearConfirm": "Confirmă"
       }
-    },
-    "Linkage":
-    {
-      "N": "Integrare",
-      "PPT": "Integrare PPT",
-      "CoreVersion": "Versiune nucleu {}"
     },
     "Experimental":
     {
@@ -1026,12 +1380,6 @@
       },
       "Draw3":
       {
-        "HardwareAcceleration":
-        {
-          "N": "Activare accelerare hardware pentru desen",
-          "E": "Folosește GPU-ul pentru desenarea pânzei; când este dezactivată, randarea se face software.",
-          "Note": "Încercați dezactivarea dacă desenarea este incorectă sau foarte lentă. Reporniți Inkeys pentru aplicare."
-        },
         "ZhaoxinCompatibility":
         {
           "N": "Activare mod de compatibilitate Zhaoxin",
@@ -1043,49 +1391,182 @@
         "Haptics":
         {
           "N": "Diagnosticare feedback haptic al creionului",
-          "E": "Înregistrează intrarea creionului, solicitările butoanelor și rezultatele trimise către dispozitivul haptic pentru diagnosticarea lipsei vibrațiilor."
+          "E": "Scrie în fișierul jurnal intrarea stiloului, solicitările butoanelor și rezultatele trimiterii către dispozitivul haptic, pentru a diagnostica lipsa vibrației."
         },
         "TouchArea":
         {
-          "N": "Diagnosticare intrare și radieră în consolă",
-          "E": "Afișează instantanee cu frecvență limitată despre EDID, rezoluție și DPI, suprafața de contact, coordonatele intrării, tipul dispozitivului și dimensiunea radierei."
+          "N": "Jurnal de diagnosticare intrare și radieră",
+          "E": "Scrie în fișierul jurnal instantanee limitate ale EDID, rezoluției și DPI ale ecranului, suprafeței de atingere, coordonatelor de intrare, tipului de dispozitiv și dimensiunii radierei."
         },
         "PptCOM":
         {
-          "N": "Ieșire PptCOM în consolă",
-          "E": "Afișează diagnosticarea PptCOM în consolă."
+          "N": "Jurnal PptCOM",
+          "E": "Scrie diagnosticarea PptCOM în fișierul jurnal."
         },
         "Draw3":
         {
-          "N": "Ieșire Draw3 în consolă",
-          "E": "Afișează în consolă informații despre dispozitivele și driverele Draw3."
+          "N": "Jurnal Draw3",
+          "E": "Scrie informațiile despre dispozitivul și driverul Draw3 în fișierul jurnal."
         },
         "Cursor":
         {
           "N": "Diagnosticare cursor",
-          "E": "Afișează în consolă sursa intrării cursorului și rezultatul randat efectiv."
+          "E": "Scrie atribuirea intrării cursorului și redarea acestuia în fișierul jurnal."
         },
         "CanvasPan":
         {
           "N": "Diagnosticarea deplasării și inerției tablei",
-          "E": "Înregistrează intrările de deplasare cu mouse-ul și prin atingere, viteza, inerția și motivele opririi pentru investigarea problemelor de mișcare."
+          "E": "Scrie în fișierul jurnal intrarea de deplasare cu mouse-ul și prin atingere, viteza, inerția și motivele opririi, pentru a investiga problemele de mișcare."
+        },
+        "ContactArea":
+        {
+          "N": "Raport privind suprafața de atingere",
+          "E": "Scrie în fișierul jurnal proprietățile de lățime și înălțime ale dispozitivului tactil și factorii de conversie, precum și dimensiunea brută și dimensiunea în pixeli convertită a fiecărei atingeri, pentru a verifica exactitatea suprafeței de atingere."
+        },
+        "InputTrace":
+        {
+          "N": "Puncte de intrare și reconectarea traseelor",
+          "E": "Scrie în fișierul jurnal punctele de apăsare, mișcare și ridicare ale fiecărui contact, precum și candidații, rezultatele și motivele de respingere ale reconectării traseelor întrerupte, pentru a investiga probleme precum trasee cu mai multe degete unite din greșeală."
+        },
+        "ShapeRecognition":
+        {
+          "N": "Jurnal de diagnosticare pentru recunoașterea formelor",
+          "E": "Scrie în fișierul jurnal traseele, indicatorii formelor candidate și deciziile recunoașterii formelor la fiecare ridicare a stiloului, pentru a ajusta pragurile corectării formelor."
         }
       }
     },
     "PlugIn":
     {
       "N": "Extensii",
+      "ThirdParty":
+      {
+        "N": "Extensii de la terți",
+        "RiskTitle": "Aflați riscurile înainte de a activa extensii de la terți",
+        "Risk": "Extensiile de la terți rulează în procesul Inkeys și au exact aceleași permisiuni ca Inkeys: vă pot citi și modifica fișierele și pot accesa rețeaua; când SuperTop este activat, primesc și privilegiile corespunzătoare. O eroare într-o extensie poate provoca căderea Inkeys. Activați numai extensii din surse de încredere.",
+        "Acknowledge": "Am înțeles riscurile, activează",
+        "EnableTitle": "Activare extensii de la terți",
+        "EnableDescription": "Când este dezactivat, nu se mai încarcă nicio extensie de la terți.",
+        "SkippedTitle": "La această pornire nu s-au încărcat extensii",
+        "SkippedSafeMode": "Inkeys a pornit în modul de siguranță și nu s-a încărcat nicio extensie. Extensiile se vor încărca din nou după o pornire normală.",
+        "SkippedCrash": "Ultima rulare s-a încheiat neașteptat și nu s-a putut stabili ce extensie a provocat problema, așa că de data aceasta nu s-a încărcat nicio extensie. Extensiile se vor încărca din nou la următoarea pornire normală.",
+        "FolderTitle": "Folderul extensiilor",
+        "FolderDescription": "Fiecare extensie are propriul subfolder, denumit după ID-ul extensiei. Puneți aici folderul extensiei și redeschideți această pagină pentru a o vedea.",
+        "Open": "Deschide",
+        "DotnetDownload": "Descărcați .NET 10",
+        "Scanning": "Se citește folderul extensiilor…",
+        "Empty": "Nu s-a găsit nicio extensie.",
+        "DeveloperTag": "Încărcată pentru dezvoltare",
+        "BuiltinSection": "Extensii integrate",
+        "ServiceTitle": "Serviciul extensiilor de la terți",
+        "Import": "Importă extensie",
+        "Disable": "Dezactivează extensiile de la terți",
+        "Introduction": "Extensiile de la terți adaugă funcții noi în Inkeys, de exemplu butoane în bara principală sau legătura cu alte programe pentru clasă. Sunt create de alți dezvoltatori; după ce o extensie este pusă în folderul extensiilor, o puteți vedea, activa și configura aici.",
+        "RestartTitle": "Se aplică după repornire",
+        "Restart": "Modificările extensiilor de la terți se aplică după repornirea Inkeys.",
+        "RestartNow": "Repornește acum",
+        "State":
+        {
+          "Disabled": "Dezactivată",
+          "PendingRestart": "Activată, se va încărca după repornire",
+          "Loaded": "Încărcată",
+          "LoadedUpdatable": "Încărcată (actualizare disponibilă)",
+          "Blocked": "Nu poate fi încărcată",
+          "AutoDisabled": "Dezactivată automat",
+          "RuntimeFailed": "Încărcare eșuată",
+          "Quarantined": "Oprită din cauza unei erori la rulare",
+          "NotInstalled": "Neinstalată"
+        },
+        "Reason":
+        {
+          "ManifestUnreadable": "plugin.json lipsește sau nu poate fi citit",
+          "ManifestInvalid": "Conținutul plugin.json nu este valid",
+          "IdMismatch": "ID-ul din plugin.json nu corespunde numelui folderului",
+          "HostTooOld": "Necesită o versiune mai nouă de Inkeys",
+          "ArchitectureUnsupported": "Nu este compatibilă cu arhitectura programului",
+          "EntryMissing": "Fișierul de program al extensiei nu a fost găsit",
+          "AbiIncompatible": "Versiunea SDK folosită de extensie nu este compatibilă cu această versiune Inkeys",
+          "ManagedUnsupported": "Această extensie necesită Windows 10 sau o versiune ulterioară",
+          "DependencyMissing": "O extensie de care depinde nu este instalată, nu este activată sau nu poate fi încărcată",
+          "DependencyTooOld": "Versiunea unei extensii de care depinde este prea veche",
+          "DependencyCycle": "Există o dependență circulară între extensii",
+          "BuiltinConflict": "Are același ID ca o extensie integrată",
+          "UpdateIncomplete": "Actualizarea a eșuat la jumătate și versiunea anterioară nu a putut fi restaurată",
+          "LoadFailed": "Sistemul nu a putut încărca fișierul de program al extensiei",
+          "CreateFailed": "Inițializarea extensiei a eșuat",
+          "StartupFailed": "Pornirea extensiei a eșuat",
+          "StartupTimedOut": "Pornirea extensiei a durat prea mult",
+          "RuntimeMissing": "Această extensie necesită mediul de rulare .NET 10. Instalați versiunea potrivită arhitecturii Inkeys, apoi reporniți Inkeys",
+          "RuntimeFailed": "Mediul de rulare .NET 10 nu a putut porni",
+          "BootstrapFailed": "Componenta de pornire pentru extensii .NET inclusă în Inkeys nu a putut fi extrasă sau pornită",
+          "RuntimeTimedOut": "Pornirea mediului de rulare .NET 10 a depășit timpul de așteptare",
+          "CrashedInCallback": "Această extensie era în execuție când ultima rulare s-a încheiat neașteptat",
+          "CrashAttributed": "Ultima cădere a fost provocată de această extensie",
+          "FaultIsolated": "A apărut o eroare în această extensie în timpul rulării"
+        },
+        "Detail":
+        {
+          "EnableTitle": "Activează această extensie",
+          "EnableDescription": "La reactivarea unei extensii dezactivate automat, înregistrarea dezactivării este ștearsă.",
+          "SettingsTab": "Setările extensiei",
+          "PropertiesTab": "Proprietățile extensiei",
+          "UpdateSkippedTitle": "Ultima actualizare nu a fost aplicată",
+          "UpdateSkipped": "O actualizare din dosarul extensiei nu a fost aplicată. Se folosește în continuare versiunea anterioară.",
+          "Status": "Stare",
+          "Id": "ID extensie",
+          "Version": "Versiune",
+          "Author": "Autor",
+          "Website": "Site web",
+          "Sdk": "Versiune SDK",
+          "MinHost": "Versiune minimă Inkeys",
+          "Capabilities": "Capabilități solicitate",
+          "Folder": "Locație",
+          "PackageTitle": "Instalarea extensiei",
+          "PackageNotInstalled": "Inkeys include o copie instalabilă a acestei extensii. Instalați-o pentru a o putea activa.",
+          "PackageInstalled": "Dezinstalarea șterge fișierele de program ale extensiei; puteți alege dacă păstrați datele de utilizator. Actualizarea sau revenirea la o versiune anterioară înlocuiește versiunea locală cu cea inclusă în Inkeys și păstrează datele de utilizator.",
+          "Install": "Instalează",
+          "Uninstall": "Dezinstalează",
+          "Upgrade": "Actualizează",
+          "Downgrade": "Revino",
+          "Working": "Se procesează…",
+          "BundledTitle": "Extensie de la terți inclusă",
+          "BundledVersion": "Versiune inclusă",
+          "LocalVersion": "Versiune locală",
+          "BundledNote": "Rulează versiunea locală. Extensia se poate actualiza singură la o versiune mai nouă decât cea inclusă, așa că Inkeys nu suprascrie niciodată automat versiunea locală.",
+          "PendingUpdateTitle": "Actualizarea va intra în vigoare la următoarea pornire",
+          "PendingUpdate": "Folderul extensiei conține o actualizare în așteptare. Va intra în vigoare după repornirea Inkeys.",
+          "PendingUninstallTitle": "Va fi dezinstalată la următoarea pornire",
+          "PendingUninstall": "Extensia rulează și fișierele ei sunt în uz. Vor fi șterse după repornirea Inkeys.",
+          "OperationFailed": "Operațiunea nu s-a finalizat. Detaliile au fost scrise în jurnal.",
+          "UninstallDialogTitle": "Dezinstalare extensie",
+          "UninstallDialogBody": "Păstrați datele de utilizator ale „{}”?"
+        },
+        "Settings":
+        {
+          "Empty": "Această extensie nu are setări.",
+          "BuiltinConflict": "Acest dosar are același ID ca o extensie integrată. Modificați setările în extensia integrată.",
+          "InvalidTitle": "Setările acestei extensii nu pot fi afișate",
+          "Invalid": "Fișierul de declarare a setărilor extensiei conține erori, așa că setările nu pot fi afișate deocamdată. Celelalte funcții ale extensiei nu sunt afectate. Contactați autorul extensiei.",
+          "NotInstalled": "Instalați această extensie pentru a-i modifica setările."
+        }
+      },
       "PPTHelper":
       {
         "N": "Asistent de prezentări PPT 3 Lite",
-        "E": "Oferă comenzi pentru prezentare și creion în timpul expunerii. Fiecare diapozitiv are o pânză proprie, astfel încât adnotările rămân pe pagina lor. Nu afectează funcțiile existente sau dispozitivele externe.",
+        "E": "Oferă legătură și interacțiune pentru prezentările PowerPoint și WPS în desfășurare. Funcționează chiar și cu mediul COM deteriorat, fără a instala programe de completare în PowerPoint sau WPS.",
         "VersionError": "Versiune necunoscută (eroare extensie)",
         "Solve": "Soluție",
         "Sync": "Sincronizare ajustări",
         "Reset": "Resetare",
-        "Tip": "Pentru detectarea procesului de prezentare, rulați Inkeys și PowerPoint/WPS cu același nivel de privilegii. Dacă apar probleme, consultați soluția.",
+        "TipTitle": "Permisiuni",
+        "Tip": "Inkeys și PowerPoint/WPS trebuie să ruleze cu același nivel de privilegii pentru a funcționa împreună. Dacă unul rulează ca administrator și celălalt nu, prezentarea nu poate fi detectată. Dacă apar probleme, consultați soluția.",
+        "WarnTitle": "Avertisment privind permisiunile",
         "Warn": "PowerPoint/WPS este configurat să ruleze întotdeauna ca administrator. Pentru a detecta procesul de prezentare și a activa integrarea PPT, Inkeys trebuie să ruleze tot ca administrator. Dacă nu doriți acest comportament pentru programul de prezentări, consultați soluția.",
         "Error": "Extensia nu s-a putut încărca. Este posibil să lipsească .NET Framework 4.x sau să existe o problemă cu mediul COM.\nDetalii:",
+        "UseSection": "Utilizarea extensiei",
+        "EnableTitle": "Activare extensie",
+        "EnableDescription": "Când este dezactivat, prezentările PowerPoint și WPS nu mai sunt detectate.",
+        "PresentationSceneDescription": "Setați afișarea, poziția și scalarea comenzilor de pagină și a barei principale în timpul unei prezentări.",
+        "Details": "Detalii",
         "BasicLogic":
         {
           "N": "Logică de bază",
@@ -1216,9 +1697,23 @@
         }
       }
     },
+    "Related":
+    {
+      "Layout": "Personalizați aspectul barei principale",
+      "SuperTop": "SuperTop",
+      "Device": "Dispozitiv de scriere",
+      "Performance": "Performanță la desenare",
+      "Position": "Poziția barei principale",
+      "Collapse": "Restrângerea automată a barei principale",
+      "Cache": "Memoria cache a pânzei",
+      "Animation": "Viteza animațiilor",
+      "Section": "Setări asociate",
+      "EditBar": "Editați bara principală",
+      "EditHelp": "Glisați butoanele de pe bara principală pentru a le reordona. Dacă un buton poate fi șters, glisați-l în zona de ștergere și eliberați-l acolo."
+    },
     "Component":
     {
-      "N": "Componente",
+      "N": "Componente și presetări",
       "SoftwareSection": "Aplicații",
       "SystemSection": "Sistem",
       "KeyboardSection": "Simulare tastatură",
@@ -1231,20 +1726,61 @@
       "LockScreenTitle": "Blocare ecran",
       "EscapeTitle": "Apăsare Esc",
       "AltF4Title": "Apăsare Alt+F4",
-      "IslandCaller2Title": "IslandCaller IpcLite: alege un nume",
-      "SecRandom1Title": "SecRandom 1: alegere rapidă",
-      "SecRandom2Title": "SecRandom 2: alegere rapidă",
-      "SecRandom2CompatTitle": "SecRandom 2: alegere rapidă (compatibil)",
       "NamePickerTitle": "NamePicker: nume aleatoriu",
       "ClassIslandSettingsTitle": "Setări ClassIsland",
       "ClassIslandProfileTitle": "Editor de profiluri ClassIsland",
       "ClassIslandSwapTitle": "Schimbare rapidă a orei ClassIsland",
-      "IslandCallerRequirement": "Necesită extensia IslandCaller în execuție în ClassIsland cu IpcLite activat.",
-      "SecRandomUrlRequirement": "Necesită înregistrarea protocolului URL SecRandom.",
-      "SecRandomIpcRequirement": "Necesită înregistrarea protocolului IPC SecRandom.",
       "NamePickerRequirement": "Necesită înregistrarea protocolului URL NamePicker.",
       "ClassIslandProtocolNote": "Înregistrați protocolul de navigare URL din setările ClassIsland.",
-      "ClassIslandSwapNote": "Componenta nu are efect dacă în ClassIsland nu este încărcat un orar."
+      "ClassIslandSwapNote": "Componenta nu are efect dacă în ClassIsland nu este încărcat un orar.",
+      "ShortcutTitle": "Dimensiunea și aranjarea barei principale",
+      "ShortcutDescription": "Comutați bara principală între dimensiunea mare și cea mică și stabiliți ordinea butoanelor.",
+      "ResetTitle": "Restabilire aspect implicit",
+      "ResetDescription": "Butoanele barei principale revin la ordinea inițială; componentele și separatoarele adăugate vor fi eliminate.",
+      "ResetButton": "Resetare",
+      "ResetConfirm": "Confirmare resetare",
+      "AddSection": "Adăugare componente",
+      "TabAll": "Toate",
+      "TabDesktop": "Control desktop",
+      "BuiltinSection": "Componente integrate",
+      "PluginSection": "Extensii",
+      "UnknownHint": "Componentă necunoscută: {}",
+      "AddTooltip": "Adăugare în bara principală",
+      "RemoveTooltip": "Eliminarea tuturor din bara principală",
+      "DividerTitle": "Separator",
+      "DividerShort": "Grupează butoanele barei",
+      "DividerDescription": "Adaugă un separator în bara principală pentru a grupa butoanele. Poate fi plasat în zonele A1, B1 și A2, iar mai multe pot sta unul lângă altul.",
+      "ExplorerShort": "Deschide Explorer de fișiere",
+      "ExplorerDescription": "La clic, deschide Explorer de fișiere din Windows.",
+      "TaskManagerShort": "Deschide Managerul de activități",
+      "TaskManagerDescription": "La clic, deschide Managerul de activități din Windows pentru a vedea sau a închide programele care rulează.",
+      "ControlPanelShort": "Deschide Panoul de control",
+      "ControlPanelDescription": "La clic, deschide Panoul de control din Windows.",
+      "ShowDesktopShort": "Minimizează toate ferestrele",
+      "ShowDesktopDescription": "La clic, afișează desktopul și minimizează toate ferestrele.",
+      "LockScreenShort": "Blochează computerul",
+      "LockScreenDescription": "La clic, blochează imediat computerul și revine la ecranul de blocare.",
+      "EscapeShort": "Simulează apăsarea Esc",
+      "EscapeDescription": "La clic, trimite tasta Esc ferestrei curente; util pentru ieșirea din ecranul complet sau închiderea dialogurilor.",
+      "AltF4Short": "Simulează apăsarea Alt+F4",
+      "AltF4Description": "La clic, trimite Alt+F4 ferestrei curente; util pentru închiderea acesteia.",
+      "NamePickerShort": "Nume aleatoriu",
+      "NamePickerDescription": "Apelează NamePicker prin protocolul URL pentru a alege un nume aleatoriu.",
+      "ClassIslandSettingsShort": "Deschide setările aplicației",
+      "ClassIslandSettingsDescription": "Deschide setările aplicației ClassIsland prin protocolul URL.",
+      "ClassIslandProfileShort": "Deschide editorul de profiluri",
+      "ClassIslandProfileDescription": "Deschide editorul de profiluri ClassIsland prin protocolul URL.",
+      "ClassIslandSwapShort": "Deschide schimbarea rapidă a orei",
+      "ClassIslandSwapDescription": "Deschide schimbarea rapidă a orei din ClassIsland prin protocolul URL.",
+      "DragInsert": "Plasați aici",
+      "DragStore": "Mutați în Mai multe",
+      "DragDelete": "Eliberați pentru a șterge",
+      "DragCancelAdd": "Eliberați pentru a anula adăugarea",
+      "TrashLabel": "Trageți aici pentru a șterge",
+      "DragNotAllowed": "Acest buton poate fi mutat doar în zona sa",
+      "DragFixed": "Separatoarele fixe nu pot fi mutate",
+      "DragNotHere": "Nu se poate plasa aici",
+      "DragSwap": "Schimbă aici"
     },
     "StatusIndicator":
     {
@@ -1339,6 +1875,18 @@
         "N": "Depanare canvas",
         "E": "Afișează sub canvas rata de cadre, încărcarea hardware și informații despre punctele de intrare și adaugă un buton de depanare vizuală în bara principală."
       },
+      "PerformancePreview":
+      {
+        "N": "Previzualizare tablou de bord performanță",
+        "E": "Previzualizează cu date virtuale stările tabloului de bord din partea de sus a paginii Performanță. Se schimbă doar afișarea; înregistrarea și statisticile reale nu sunt afectate. Revine la Implicit după repornire.",
+        "Off": "Implicit",
+        "Empty": "Fără date",
+        "Ample": "Confortabil",
+        "Moderate": "Moderat",
+        "Tight": "La limită",
+        "Overloaded": "Supraîncărcat",
+        "Previous": "Înainte de modificare"
+      },
       "DelayWaiting":
       {
         "N": "Întârzie operațiile în așteptare",
@@ -1352,8 +1900,28 @@
         "Add": "Adaugă o stare aleatorie",
         "Remove": "Elimină o stare"
       },
-      "ConsoleSection": "Ieșire în consolă",
+      "CrashTest":
+      {
+        "Section": "Test de restabilire după eroare",
+        "N": "Provoacă o defecțiune",
+        "E": "Tratat conform modului actual de gestionare a erorilor; pentru testarea repornirii automate și a restabilirii cernelii. „Simulează blocarea interfeței” nu se declanșează cu un depanator atașat.",
+        "WildPointer": "Eroare prin pointer invalid",
+        "Draw3Fatal": "Simulează eroare fatală de desenare",
+        "UiHang": "Simulează blocarea interfeței",
+        "ConfirmWildPointer": "Accesează imediat un pointer invalid și blochează aplicația, care este apoi tratată conform modului actual. Continuați?",
+        "ConfirmDraw3Fatal": "Face ca firul de desenare să arunce o eroare fatală și să se oprească; aplicația este tratată conform modului actual. Continuați?",
+        "ConfirmUiHang": "Blochează firul interfeței timp de 20 de secunde; după circa 15 secunde se aplică modul actual. Continuați?"
+      },
+      "WindowSnapshot":
+      {
+        "N": "Instantaneu al ferestrelor",
+        "Record": "Înregistrează instantaneul ferestrelor",
+        "Pending": "Înregistrare în 5 secunde"
+      },
+      "ConsoleSection": "Jurnal de depanare",
       "CanvasInformation": "Informații despre inițializarea pânzei",
+      "PresentationFallback": "Metodă de prezentare de rezervă pentru pânza de pe desktop",
+      "InputFallback": "Metodă de intrare de rezervă",
       "DisplayInformation": "Monitoare și EDID"
     },
     "Update":

@@ -1,0 +1,4 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"核对原生桌面模块职责、无窗口限制与工程边界。"}
+{"file":".trellis/spec/native-desktop/settings-navigation.md","reason":"复用唯一导航表、目的地归一化和已有页内跳转。"}
+{"file":".trellis/spec/native-desktop/setting-motion.md","reason":"遵循页面过渡、开屏命中屏障和条件块布局。"}
+{"file":".trellis/tasks/12-18-settings-search/research/settings-search.md","reason":"核对语言资源、标题栏、ImFluent 与插件接入的实际代码及长规范所在章节。"}

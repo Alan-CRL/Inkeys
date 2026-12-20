@@ -88,9 +88,8 @@ namespace
 
 	[[nodiscard]] std::vector<HWND> BuildCurrentFilterList()
 	{
-		static constexpr std::array<WindowRole, 10> filterRoles = {
+		static constexpr std::array filterRoles = {
 			WindowRole::MagnifierHost,
-			WindowRole::Freeze,
 			WindowRole::DrawpadPresentation,
 			WindowRole::Drawpad,
 			WindowRole::PptBottomLeft,
@@ -100,6 +99,7 @@ namespace
 			WindowRole::Bar,
 			WindowRole::Setting,
 		};
+		static_assert(filterRoles.size() == 9);
 
 		const auto& service = Inkeys::Window::GetService();
 		std::array<HWND, filterRoles.size()> candidates{};
@@ -227,8 +227,8 @@ namespace
 	{
 		if (continuousFailure && *continuousFailure == stage) return;
 		continuousFailure = stage;
-		if (IDTLogger) IDTLogger->error(
-			"[放大API线程][MagnifierThread] 定格更新失败 stage={} request={} host=0x{:X} child=0x{:X}",
+		Inkeys::Log::Error(Inkeys::Log::Module::Magnifier,
+			"定格更新失败 stage={} request={} host=0x{:X} child=0x{:X}",
 			StageName(stage), request.revision,
 			reinterpret_cast<std::uintptr_t>(operations.Host()),
 			reinterpret_cast<std::uintptr_t>(operations.Child()));
@@ -237,8 +237,8 @@ namespace
 	void LogRecovery(Request request, std::optional<Stage>& continuousFailure)
 	{
 		if (!continuousFailure) return;
-		if (IDTLogger) IDTLogger->info(
-			"[放大API线程][MagnifierThread] 定格更新已恢复并提交 request={}",
+		Inkeys::Log::Info(Inkeys::Log::Module::Magnifier,
+			"定格更新已恢复并提交 request={}",
 			request.revision);
 		continuousFailure.reset();
 	}
@@ -254,24 +254,32 @@ bool PrepareMagnifierWindow()
 	// Window Service 启动回退会销毁并重建整组窗口，新生命周期不能继承旧 stop。
 	magnifierCoordinator.Reset();
 	magnificationCreateReady = false;
-	HMODULE hMagDll = LoadLibrary(TEXT("Magnification.dll"));
+	// Magnification.dll 为延迟导入（WinPE/Wine 可能没有）：只从 System32 加载，并在进程生命周期内保留该模块，
+	// 使随后的延迟加载按模块名命中这份系统 DLL，而不是按搜索顺序加载程序目录中的同名文件。
+	static const HMODULE hMagDll = []() noexcept -> HMODULE
+	{
+		wchar_t path[MAX_PATH]{};
+		const UINT length = GetSystemDirectoryW(path, MAX_PATH);
+		if (length == 0 || length >= MAX_PATH) return nullptr;
+		if (wcscat_s(path, L"\\Magnification.dll") != 0) return nullptr;
+		return LoadLibraryW(path);
+	}();
 	if (hMagDll == NULL)
 	{
-		IDTLogger->warn("[放大API线程][MagnifierThread] 本机缺少 Magnification.dll，定格等相关功能将被禁用。");
+		Inkeys::Log::Warn(Inkeys::Log::Module::Magnifier, "本机缺少 Magnification.dll，定格等相关功能将被禁用。");
 		return false;
 	}
-	FreeLibrary(hMagDll);
 
 	HMODULE hNtdll = ::GetModuleHandleW(L"ntdll.dll");
 	if (hNtdll && GetProcAddress(hNtdll, "wine_get_version") != nullptr)
 	{
-		IDTLogger->warn("[放大API线程][MagnifierThread] 本机为 Wine 环境，不支持 Magnification.dll 相关功能，定格等相关功能将被禁用。");
+		Inkeys::Log::Warn(Inkeys::Log::Module::Magnifier, "本机为 Wine 环境，不支持 Magnification.dll 相关功能，定格等相关功能将被禁用。");
 		return false;
 	}
 
 	if (!MagInitialize())
 	{
-		IDTLogger->error("[放大API线程][MagnifierThread] 初始化 MagInitialize 失败");
+		Inkeys::Log::Error(Inkeys::Log::Module::Magnifier, "初始化 MagInitialize 失败");
 		return false;
 	}
 	return true;
@@ -280,8 +288,8 @@ bool PrepareMagnifierWindow()
 void MagnifierHostCreated(HWND hwnd)
 {
 	magnifierWindow = hwnd;
-	if (!SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA) && IDTLogger)
-		IDTLogger->error("[放大API线程][SetupMagnifier] 初始化 Host 透明度失败");
+	if (!SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA))
+		Inkeys::Log::Error(Inkeys::Log::Module::Magnifier, "初始化 Host 透明度失败");
 }
 
 void MagnifierChildCreated(HWND hwnd)
@@ -293,7 +301,7 @@ void MagnifierChildCreated(HWND hwnd)
 	matrix.v[2][2] = 1.0f;
 	if (!MagSetWindowTransform(hwnd, &matrix))
 	{
-		IDTLogger->error("[放大API线程][SetupMagnifier] 设置放大倍数矩阵失败");
+		Inkeys::Log::Error(Inkeys::Log::Module::Magnifier, "设置放大倍数矩阵失败");
 		return;
 	}
 
@@ -306,11 +314,11 @@ void MagnifierChildCreated(HWND hwnd)
 	} };
 	if (!MagSetColorEffect(hwnd, &effect))
 	{
-		IDTLogger->error("[放大API线程][SetupMagnifier] 设置颜色矩阵失败");
+		Inkeys::Log::Error(Inkeys::Log::Module::Magnifier, "设置颜色矩阵失败");
 		return;
 	}
 	magnificationCreateReady = true;
-	IDTLogger->info("[放大API线程][SetupMagnifier] Magnifier 资源准备完成");
+	Inkeys::Log::Info(Inkeys::Log::Module::Magnifier, "Magnifier 资源准备完成");
 }
 
 void StopMagnifierCoordinator() noexcept
@@ -322,6 +330,7 @@ void ShutdownMagnifierWindow()
 {
 	StopMagnifierCoordinator();
 	magnificationCreateReady = false;
+	Inkeys::UI::Freeze::SetSupported(false);
 	magnifierChild = nullptr;
 	magnifierWindow = nullptr;
 	MagUninitialize();
@@ -329,7 +338,7 @@ void ShutdownMagnifierWindow()
 
 void MagnifierThread()
 {
-	IDTLogger->info("[放大API线程][MagnifierThread] 定格请求协调器启动");
+	Inkeys::Log::Info(Inkeys::Log::Module::Magnifier, "定格请求协调器启动");
 	Inkeys::UI::Freeze::SetStateObserver(&PublishFreezeState);
 	std::optional<Stage> continuousFailure;
 
@@ -352,8 +361,8 @@ void MagnifierThread()
 			if (magnifierCoordinator.CommitApplied(request))
 			{
 				LogRecovery(request, continuousFailure);
-				if (IDTLogger) IDTLogger->info(
-					"[放大API线程][MagnifierThread] 定格更新与显示已提交 request={}",
+				Inkeys::Log::Info(Inkeys::Log::Module::Magnifier,
+					"定格更新与显示已提交 request={}",
 					request.revision);
 				continue;
 			}
@@ -377,5 +386,5 @@ void MagnifierThread()
 	Inkeys::UI::Freeze::SetStateObserver(nullptr);
 	Win32MagnifierOperations operations(CurrentTargets());
 	(void)operations.Conceal();
-	IDTLogger->info("[放大API线程][MagnifierThread] 定格请求协调器停止");
+	Inkeys::Log::Info(Inkeys::Log::Module::Magnifier, "定格请求协调器停止");
 }

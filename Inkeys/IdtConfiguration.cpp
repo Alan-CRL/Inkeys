@@ -1,4 +1,4 @@
-import Inkeys.Conv.Text;
+﻿import Inkeys.Conv.Text;
 
 import Inkeys.Other.Config;
 
@@ -271,7 +271,7 @@ bool WritePptComSettingJson(const string& jsonContent)
 		std::scoped_lock lock(pptSettingsMutex);
 		pptSettingsJournal.Complete(prepared, succeeded);
 	}
-	if (!succeeded) OutputDebugStringW(L"[Ppt] settings commit failed; frozen request retained for retry\n");
+	if (!succeeded) Inkeys::Log::Warn(Inkeys::Log::Module::Config, "PPT settings commit failed; frozen request retained for retry");
 	return succeeded;
 }
 
@@ -656,7 +656,8 @@ int RunPenWidthPreferencesProductionTest() noexcept
         require(ResetStartup());
         InitializePenWidthPreferences(context);
         requireMedium();
-        require(std::abs(GetPenWidthMetrics(GetStateModeSnapshot()).idealCanvasWidthPx - 16.0 / 3.0) < 1e-9);
+        // 1440p/275% 中档 1.939 DIP 量化为 1.9 DIP，再乘缩放得到画布宽度。
+        require(std::abs(GetPenWidthMetrics(GetStateModeSnapshot()).idealCanvasWidthPx - 1.9 * 2.75) < 1e-9);
         require(SetPenWidth(17.0, false));
         InitializePenWidthPreferences(context);
         require(GetStateModeSnapshot().Pen.Brush1.widthSelection.source == Source::ExplicitDip

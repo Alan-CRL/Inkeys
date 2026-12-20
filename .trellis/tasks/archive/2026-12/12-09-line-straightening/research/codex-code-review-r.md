@@ -1,0 +1,11 @@
+**结论：第 3 轮暂不建议通过。** 发现 3 项 P1、1 项 P2，涉及重试跨过激光操作、续接产生伪速度谷、折角漏判和失败后误重试。
+
+1. **P1｜重试可跨过激光笔画落地，改变撤回顺序。** 事实：激光落下按普通画布接触登记，终结另记操作序号。只有事务路径检查该序号。推断：普通提案被激光输入挡住后，若激光已抬起且没有后续普通笔，重试仍可走 `applyShapeCorrection`，把纠正项排在激光之后。激光仍可撤回时，第一次撤回会先撤纠正。修复：普通与事务落地共用激光区间检查。 [Draw3.DrawingController.cpp:28185](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:28185) · [终结:36016](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:36016) · [路径分流:33815](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33815) · [事务检查:33485](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33485) · [撤回:31665](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:31665)
+
+2. **P1｜续接边界可制造显著速度谷。** 事实：中值滤波按 `segment` 取样，后续均值滤波和 `SignificantPeaks` 扫描整条序列。推断：前段收笔减速、后段重新起速，可被认成同一次运动的峰谷，进而触发较低的折角门槛。修复：均值与峰谷检测也按连续段执行，谷的两侧峰必须同段。 [LineRecognition.cpp:589](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:589) · [峰谷:618](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:618) · [折角:730](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:730)
+
+3. **P1｜最大角会遮住达到速度谷门槛的折角。** 事实：代码只保留全笔最大角，再查该处有没有谷。推断：桌面笔的 17° 无谷折角会选中 20° 门槛，同时漏掉另一处有谷、已超过 12° 门槛的 15° 折角。修复：逐个折角候选按各自邻近的谷与修正证据判定。 [LineRecognition.cpp:36](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:36) · [折角:720](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/CV/LineRecognition.cpp:720)
+
+4. **P2｜普通落地的栅格失败可被误当作提交复查失败。** 事实：`applyShapeCorrection` 在栅格写入失败并回滚后也返回 `false`，调用方用返回时的队列状态决定重试。推断：若输入恰在写入或回滚期间到达，下一帧会再尝试写入，可能重复栅格恢复工作。修复：显式返回提交复查受阻的结果，仅对此结果重试。 [Draw3.DrawingController.cpp:30950](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:30950) · [重试:33884](D:/Project/Inkeys/Repo/Inkeys-draw/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33884)
+
+每次重试均重新进入服务校验，新提案会清零计数，提交复查最多重试 5 次。以上为当前工作树的只读审查，未构建、运行程序或测试，未修改文件。

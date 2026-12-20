@@ -1,0 +1,29 @@
+; W7e haptic trace baseline (E2b W7: control committed / withdrawn under a static pen)
+#setup
+s- B1 SetEnabled 1
+#1 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 hover 100,100
+s1 hover hit 100,100 -> canvas
+  sections=1 b6=1 leave0=1 click0=1
+#3 control committed under pen
+s1 hover hit 100,100 -> control
+s1 hover control cursor=7 reason=hit
+s1 B24 Stop
+  sections=1 b6=1 leave0=1 click0=1
+#4 wake
+  sections=1 b6=1 leave0=1 click0=1
+#5 control withdrawn
+s1 hover hit 100,100 -> canvas
+s1 hover canvas cursor=7 reason=hit
+s1 B25 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#6 wake
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

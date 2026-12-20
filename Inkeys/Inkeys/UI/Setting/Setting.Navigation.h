@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "../../../IdtI18nKeys.g.h"
 #include <array>
@@ -15,16 +15,17 @@ namespace Inkeys::UI::Setting::Design
 		Home = 0, Language = 1, Build = 2, Configuration = 3, General = 4,
 		Draw = 5, Plugins = 8, Components = 9,
 		HotKeys = 10, Version = 11, Support = 12, Debug = 13, Experimental = 14, Feedback = 15, Performance = 16, Linkage = 17,
-		Window = 18, Keys = 19, LogsConfig = 20,
+		Window = 18, Keys = 19, LogsConfig = 20, Appearance = 21, Storage = 22,
 	};
 
 	// 所有带子页的页面共用一个枚举，数值全局唯一，因此 section 本身即可判定所属页面。
 	enum class Section : int
 	{
 		None = 0,
-		Basic, Appearance, StatusIndicator, DesktopShortcuts,	// 通用
-		DrawEffects, DrawInteraction,							// 绘制
-		WindowLayout, WindowBehavior, WindowDisplay,			// 窗口与显示器
+		Basic, StatusIndicator, DesktopShortcuts,				// 通用
+		AppearanceStyle, AppearanceTheme, AppearanceAnimation,	// 外观
+		DrawEffects, DrawInteraction, DrawSave,					// 绘制
+		WindowBehavior, WindowDesktopScene, WindowPresentationScene, WindowDisplay,	// 窗口与显示器
 		LogsLog, LogsConfiguration,								// 日志与配置
 	};
 
@@ -45,40 +46,55 @@ namespace Inkeys::UI::Setting::Design
 	inline constexpr size_t NavigationMaxChildren = 4;
 
 	inline constexpr std::array GeneralChildren{
-		NavigationChild{ Section::Basic, I18nKey.SettingsUI.Design.GeneralBasic, "\ue713" },
-		NavigationChild{ Section::Appearance, I18nKey.SettingsUI.Design.GeneralAppearance, "\ue790" },
-		NavigationChild{ Section::StatusIndicator, I18nKey.SettingsUI.StatusIndicator.N, "\uea8f" },
-		NavigationChild{ Section::DesktopShortcuts, I18nKey.SettingsUI.DesktopShortcut.N, "\ue71b" },
+		NavigationChild{ Section::Basic, I18nKey.SettingsUI.Design.GeneralBasic, "\uf6a9" },
+		NavigationChild{ Section::StatusIndicator, I18nKey.SettingsUI.StatusIndicator.N, "\uf114" },
+		NavigationChild{ Section::DesktopShortcuts, I18nKey.SettingsUI.DesktopShortcut.N, "\uf4e4" },
+	};
+	inline constexpr std::array AppearanceChildren{
+		NavigationChild{ Section::AppearanceStyle, I18nKey.SettingsUI.Design.StyleSection, "\uf592" },
+		NavigationChild{ Section::AppearanceTheme, I18nKey.SettingsUI.Design.ThemeSection, "\uf2f5" },
+		NavigationChild{ Section::AppearanceAnimation, I18nKey.SettingsUI.Design.AnimationSection, "\uf605" },
 	};
 	inline constexpr std::array DrawChildren{
-		NavigationChild{ Section::DrawEffects, I18nKey.SettingsUI.Design.DrawEffects, "\ue790" },
-		NavigationChild{ Section::DrawInteraction, I18nKey.SettingsUI.Design.DrawInteraction, "\ue7c9" },
+		NavigationChild{ Section::DrawEffects, I18nKey.SettingsUI.Design.DrawEffects, "\uf2f5" },
+		NavigationChild{ Section::DrawInteraction, I18nKey.SettingsUI.Design.DrawInteraction, "\uec8d" },
+		NavigationChild{ Section::DrawSave, I18nKey.SettingsUI.Design.DrawSave, "\uf67f" },
 	};
 	inline constexpr std::array WindowChildren{
-		NavigationChild{ Section::WindowLayout, I18nKey.SettingsUI.Design.WindowLayout, "\ue737" },
-		NavigationChild{ Section::WindowBehavior, I18nKey.SettingsUI.Design.WindowBehavior, "\uf259" },
-		NavigationChild{ Section::WindowDisplay, I18nKey.SettingsUI.Design.WindowDisplay, "\ue7f8" },
+		NavigationChild{ Section::WindowBehavior, I18nKey.SettingsUI.Design.WindowBehavior, "\uee7d" },
+		NavigationChild{ Section::WindowDesktopScene, I18nKey.SettingsUI.Design.WindowDesktopScene, "\uf8bc" },
+		NavigationChild{ Section::WindowPresentationScene, I18nKey.SettingsUI.Design.WindowPresentationScene, "\uedff" },
+		NavigationChild{ Section::WindowDisplay, I18nKey.SettingsUI.Design.WindowDisplay, "\uf4c3" },
 	};
 	inline constexpr std::array LogsConfigChildren{
-		NavigationChild{ Section::LogsLog, I18nKey.SettingsUI.Design.LogsLog, "\ue756" },
-		NavigationChild{ Section::LogsConfiguration, I18nKey.SettingsUI.Design.LogsConfiguration, "\ue81e" },
+		NavigationChild{ Section::LogsLog, I18nKey.SettingsUI.Design.LogsLog, "\uee6f" },
+		NavigationChild{ Section::LogsConfiguration, I18nKey.SettingsUI.Design.LogsConfiguration, "\uf4cb" },
 	};
-	static_assert(GeneralChildren.size() <= NavigationMaxChildren && DrawChildren.size() <= NavigationMaxChildren
-		&& WindowChildren.size() <= NavigationMaxChildren && LogsConfigChildren.size() <= NavigationMaxChildren);
+	static_assert(GeneralChildren.size() <= NavigationMaxChildren && AppearanceChildren.size() <= NavigationMaxChildren
+		&& DrawChildren.size() <= NavigationMaxChildren && WindowChildren.size() <= NavigationMaxChildren && LogsConfigChildren.size() <= NavigationMaxChildren);
+
+	// 搜索与导航共用原始标题键和字形。标题栏及底部的独立页面不属于中段分组。
+	inline constexpr std::array NavigationTopEntries{
+		NavigationEntry{ PageId::Home, I18nKey.SettingsUI.Home.N, "\uf480", {} },
+		NavigationEntry{ PageId::Language, I18nKey.SettingsUI.Language.N, "\uf833", {} },
+	};
+	inline constexpr NavigationEntry NavigationSupport{ PageId::Support, I18nKey.SettingsUI.Sponsor.N, "\uf537", {} };
+	inline constexpr NavigationEntry NavigationFeedback{ PageId::Feedback, I18nKey.SettingsUI.Feedback.N, "\uf5d2", {} };
+	inline constexpr NavigationEntry NavigationDebug{ PageId::Debug, I18nKey.SettingsUI.DebugSoftware.N, "\ue206", {} };
 
 	// 侧栏中部顺序即用户看到的顺序；新增页面或子页只改这里。
 	inline constexpr std::array NavigationMiddleEntries{
-		NavigationEntry{ PageId::General, I18nKey.SettingsUI.Regular.N, "\ue713", GeneralChildren },
-		NavigationEntry{ PageId::Draw, I18nKey.SettingsUI.Draw.N, "\uee56", DrawChildren },
-		NavigationEntry{ PageId::Window, I18nKey.SettingsUI.Design.NavWindowDisplay, "\ue7f4", WindowChildren },
-		NavigationEntry{ PageId::Keys, I18nKey.SettingsUI.Design.NavKeysShortcuts, "\ue765", {} },
-		NavigationEntry{ PageId::LogsConfig, I18nKey.SettingsUI.Design.NavLogsConfig, "\ue81c", LogsConfigChildren },
-		NavigationEntry{ PageId::Performance, I18nKey.SettingsUI.Performance.N, "\uec4a", {} },
-		NavigationEntry{ PageId::Linkage, I18nKey.SettingsUI.Linkage.N, "\ue71b", {} },
-		NavigationEntry{ PageId::Components, I18nKey.SettingsUI.Component.N, "\ue70b", {} },
-		NavigationEntry{ PageId::Plugins, I18nKey.SettingsUI.PlugIn.N, "\ue74c", {} },
-		NavigationEntry{ PageId::Experimental, I18nKey.SettingsUI.Design.Experimental, "\ue9d9", {} },
-		NavigationEntry{ PageId::Version, I18nKey.SettingsUI.Version.N, "\ue946", {} },
+		NavigationEntry{ PageId::General, I18nKey.SettingsUI.Regular.N, "\uf6a9", GeneralChildren },
+		NavigationEntry{ PageId::Appearance, I18nKey.SettingsUI.Design.AppearanceSection, "\uf2f5", AppearanceChildren },
+		NavigationEntry{ PageId::Draw, I18nKey.SettingsUI.Draw.N, "\uf6dc", DrawChildren },
+		NavigationEntry{ PageId::Window, I18nKey.SettingsUI.Design.NavWindowDisplay, "\uf359", WindowChildren },
+		NavigationEntry{ PageId::Keys, I18nKey.SettingsUI.Design.NavKeysShortcuts, "\uf4b8", {} },
+		NavigationEntry{ PageId::LogsConfig, I18nKey.SettingsUI.Design.NavLogsConfig, "\uf47e", LogsConfigChildren },
+		NavigationEntry{ PageId::Performance, I18nKey.SettingsUI.Performance.N, "\ued9b", {} },
+		NavigationEntry{ PageId::Components, I18nKey.SettingsUI.Component.N, "\uf56b", {} },
+		NavigationEntry{ PageId::Plugins, I18nKey.SettingsUI.PlugIn.N, "\uf133", {} },
+		NavigationEntry{ PageId::Experimental, I18nKey.SettingsUI.Design.Experimental, "\ue9e0", {} },
+		NavigationEntry{ PageId::Version, I18nKey.SettingsUI.Version.N, "\uf4a3", {} },
 	};
 	inline constexpr size_t NavigationMiddleItemCount = NavigationMiddleEntries.size();
 
@@ -89,6 +105,17 @@ namespace Inkeys::UI::Setting::Design
 		return count;
 	}
 	inline constexpr size_t NavigationGroupCount = CountNavigationGroups();
+
+	// 固定入口与分组的可见顺序独立，详情路由仍由各页维护。
+	template<class Visit>
+	constexpr void ForEachNavigationPage(Visit visit)
+	{
+		for (const auto& entry : NavigationTopEntries) visit(entry);
+		for (const auto& entry : NavigationMiddleEntries) visit(entry);
+		visit(NavigationSupport);
+		visit(NavigationFeedback);
+		visit(NavigationDebug);
+	}
 
 	// 页面在中部列表中的下标；不在中部（主页、语言等）返回 -1。
 	[[nodiscard]] constexpr int NavigationEntryIndex(PageId page) noexcept
@@ -163,6 +190,12 @@ namespace Inkeys::UI::Setting::Design
 			destination = { PageId::LogsConfig, Section::LogsConfiguration };
 		else if (destination.page == PageId::HotKeys)
 			destination = { PageId::Keys, Section::None };
+		// 存储页已隐藏，画布缓存并入绘制·保存。
+		else if (destination.page == PageId::Storage)
+			destination = { PageId::Draw, Section::DrawSave };
+		// 联动页已撤销，PPT 放映设置并入窗口与显示器·放映场景。
+		else if (destination.page == PageId::Linkage)
+			destination = { PageId::Window, Section::WindowPresentationScene };
 		if (NavigationChildIndex(destination.page, destination.section) < 0)
 			destination.section = DefaultSection(destination.page);
 		return destination;

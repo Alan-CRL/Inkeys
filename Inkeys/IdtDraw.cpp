@@ -12,7 +12,6 @@ penetrateStruct penetrate; //窗口穿透
 testStruct test; //调测
 
 plug_in_RandomRollCallStruct plug_in_RandomRollCall;
-FreezeFrameStruct FreezeFrame;
 
 // 将标准的 sRGB 值转换为线性 RGB 值
 double sRGBToLinear(double s) {

@@ -1,0 +1,15 @@
+{
+  "$schema": "../SDK/schema/settings.schema.json",
+  "version": 1,
+  "items": [
+    {
+      "id": "count",
+      "type": "integer",
+      "title": { "zh-CN": "点名人数", "en-US": "Number of students" },
+      "description": { "zh-CN": "每次点名抽取的学生人数，1 到 10。", "en-US": "How many students to pick each time, 1 to 10." },
+      "min": 1,
+      "max": 10,
+      "default": 1
+    }
+  ]
+}

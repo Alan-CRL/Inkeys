@@ -1,0 +1,28 @@
+{
+  "id": "investigate-rts-contact-area",
+  "name": "investigate-rts-contact-area",
+  "title": "调查并修正 RTS 与 WM_POINTER 的触摸面积获取",
+  "description": "分别调查 RTS 与 WM_POINTER 的接触宽高和面积获取，定位各自的偏差并验证修复。HID 与 WPF 用于辅助诊断。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2026-11-26",
+  "completedAt": "2026-11-30",
+  "branch": "codex/investigate-rts-contact-area",
+  "base_branch": "refactoring/draw",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "11-26-rts-contact-probe-v3"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

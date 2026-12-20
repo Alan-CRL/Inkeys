@@ -1,10 +1,11 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.MouseInput.h"
 #include "../Inkeys/Inkeys/Drawing/Draw3/Draw3.SpeedEraser.h"
 #include <chrono>
+#include <deque>
 #include <condition_variable>
 #include <initializer_list>
 #include <iostream>
@@ -12,6 +13,7 @@
 #include <thread>
 
 import Inkeys.Drawing.Draw3.contact_input;
+import Inkeys.Drawing.Draw3.canvas_command;
 
 namespace
 {
@@ -48,6 +50,33 @@ namespace
 		ContactSnapshot snapshot;
 		Expect(handle && input.TryReadSnapshot(handle, snapshot) && snapshot.phase == phase,
 			name, failures);
+	}
+
+	void TestExternalRetargetPreservesCommands(int& failures)
+	{
+		std::deque<CanvasCommand> commands;
+		auto queue = [&](CanvasCommandType type) { commands.emplace_back().type = type; };
+		bool stopComplete = false;
+		std::mutex commandMutex;
+		bool pendingCompletion = true;
+		const auto beginRun = [] { return true; };
+		const auto clearCompletion = [&] { pendingCompletion = false; };
+		const auto retireOld = [&] { return stopComplete; };
+		queue(CanvasCommandType::Undo);
+		Expect(Detail::PrepareExternalAttachment(false, false, commandMutex, commands, beginRun, retireOld, clearCompletion) &&
+			commands.empty() && !pendingCompletion,
+			"first attach clears previous Host commands", failures);
+		pendingCompletion = true;
+		queue(CanvasCommandType::Clear);
+		queue(CanvasCommandType::NextPage);
+		Expect(!Detail::PrepareExternalAttachment(false, true, commandMutex, commands, beginRun, retireOld, clearCompletion) && commands.size() == 2,
+			"second ordinary attach is rejected before queue reset", failures);
+		Expect(!Detail::PrepareExternalAttachment(true, true, commandMutex, commands, beginRun, retireOld, clearCompletion) && commands.size() == 2,
+			"retarget refuses an unproven stop", failures);
+		stopComplete = true;
+		Expect(Detail::PrepareExternalAttachment(true, true, commandMutex, commands, beginRun, retireOld, clearCompletion) &&
+			pendingCompletion && commands.size() == 2 && commands.front().type == CanvasCommandType::Clear &&
+			commands.back().type == CanvasCommandType::NextPage, "retarget preserves pending command order", failures);
 	}
 
 	void TestLifecycleAndHandover(int& failures)
@@ -254,18 +283,23 @@ namespace
 		Expect(pan.record->DeviceType() == InputDeviceType::MouseLeft, "pan contact is MouseLeft", failures);
 		mouse.Move(input, Mouse::Left, 14, 26, 2, Detail::MouseSelectionIsolates(true, true));
 		ExpectPhase(input, pan, ContactPhase::Move, "Move mode keeps publishing Move", failures);
+		mode.SetSelection(false);
+		mouse.Move(input, Mouse::Left, 15, 27, 3, mode.Isolates());
+		ExpectPhase(input, pan, ContactPhase::Move, "switching to drawing keeps the existing whiteboard mouse stream", failures);
 		// 工作区离开白板（Selection 不变、平移模式关闭）：活动流收为 Cancelled，并隔离该键。
-		mouse.Move(input, Mouse::Left, 15, 27, 3, Detail::MouseSelectionIsolates(true, false));
-		ExpectPhase(input, pan, ContactPhase::Cancelled, "leaving Move mode cancels the stream", failures);
+		mode.SetSelection(true);
+		mode.SetWhiteboard(false);
+		mouse.Move(input, Mouse::Left, 16, 28, 4, mode.Isolates());
+		ExpectPhase(input, pan, ContactPhase::Cancelled, "switching to desktop Selection cancels the stream", failures);
 		input.Recycle(pan);
-		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 4, Detail::MouseSelectionIsolates(true, false)),
+		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 5, mode.Isolates()),
 			"desktop Selection refuses the same held key", failures);
-		mouse.Up(input, Mouse::Left, 1, 2, 5);
+		mouse.Up(input, Mouse::Left, 1, 2, 6);
 		// 右键在移动模式也只是普通兜底接触（控制器负责丢弃），隔离只取决于模式位。
-		Expect(mouse.Down(input, Mouse::Right, 3, 4, 6, Detail::MouseSelectionIsolates(true, true)),
+		Expect(mouse.Down(input, Mouse::Right, 3, 4, 7, Detail::MouseSelectionIsolates(true, true)),
 			"Move mode still forwards right button for controller-side discard", failures);
 		const auto right = Take(input, failures);
-		if (right) { mouse.Up(input, Mouse::Right, 3, 4, 7); input.Recycle(right); }
+		if (right) { mouse.Up(input, Mouse::Right, 3, 4, 8); input.Recycle(right); }
 		Expect(input.DiagnosticsSnapshot().occupiedSlots == 0, "pan mode streams fully recycled", failures);
 	}
 
@@ -318,6 +352,61 @@ namespace
 			Expect(!mouse.Active() && counts.downPublished == 3 && counts.terminalPublished == 3
 				&& counts.occupiedSlots == 0, "rapid Move drags each terminate exactly once", failures);
 		}
+	}
+
+	// 公式 E（11-26 调查定稿）：数值与调查 demo TouchContactProbe v3.4 自检一致，输入取自实机日志的描述符与样本。
+	void TestContactAreaFormulaE(int& failures)
+	{
+		using SpeedEraser::ContactLengthMetrics;
+		using SpeedEraser::ResolveContactLengthTransform;
+		const auto closeTo = [](double value, double expected) { return std::abs(value - expected) < 0.01; };
+		const auto pixels = [](const SpeedEraser::ContactLengthTransform& t, double raw)
+			{ return t.status == SpeedEraser::ContactAreaUnits::CanvasPixels ? raw * t.spanToCanvas : -1.0; };
+		constexpr uint32_t cm = 2;
+		// Surface Pro 11，200%：宽高与位置轴同量程，E 与 WM_POINTER 吻合（包 1693×1674）；HID = raw × Cx，高也乘 Cx。
+		auto w = ResolveContactLengthTransform({ cm, 1000.29218f, 0, 27388, true }, { cm, 1000.f, 0, 27388, true },
+			0.07559055f, 0.7188451f, 0.7188451f);
+		auto h = ResolveContactLengthTransform({ cm, 1000.43835f, 0, 18258, true }, { cm, 999.99994f, 0, 18258, true },
+			0.07559055f, 0.7188451f, 0.7188189f);
+		Expect(closeTo(pixels(w, 1693), 127.975) && closeTo(pixels(h, 1674), 126.543), "formula E on Surface Pro 11", failures);
+		// 红外大屏，300%：宽高上限 18950×10660 对应整屏（包 1270×2059）；旧式会大约 2.25 倍。
+		w = ResolveContactLengthTransform({ cm, 377.1958f, 0, 32767, true }, { cm, 100.f, 0, 18950, true },
+			0.11338583f, 0.9675294f, 0.9675294f);
+		h = ResolveContactLengthTransform({ cm, 657.57574f, 0, 32767, true }, { cm, 100.f, 0, 10660, true },
+			0.11338583f, 0.9675294f, 1.7200525f);
+		Expect(closeTo(pixels(w, 1270), 248.995) && closeTo(pixels(h, 2059), 403.661), "formula E on infrared panel", failures);
+		// 满量程 HID 18950 按最近整数编码为包原值 19586，还原约 18950.03，仍在声明范围内；再多一个原值计数才越界。
+		Expect(SpeedEraser::ConvertContactArea(19586, 100, w, h).units == SpeedEraser::ContactAreaUnits::CanvasPixels &&
+			SpeedEraser::ConvertContactArea(19587, 100, w, h).units == SpeedEraser::ContactAreaUnits::OutsideMetrics,
+			"integer packet endpoint of the declared HID range is accepted", failures);
+		// 设备 9：逻辑上限同位置轴、声明物理范围不同，E 不受声明影响（包宽 3285）。
+		w = ResolveContactLengthTransform({ cm, 377.1958f, 0, 32767, true }, { cm, 657.57574f, 0, 32767, true },
+			0.07559055f, 0.64501965f, 0.64501965f);
+		Expect(closeTo(pixels(w, 3285), 248.315), "formula E ignores declared physical range", failures);
+		// 设备 11：宽高 usage 没有单位与分辨率，E 只用逻辑上限仍有定义。
+		w = ResolveContactLengthTransform({ cm, 1612.5492f, 0, 32767, true }, { 0, 0.f, 0, 32767, true },
+			0.047244094f, 0.8062746f, 0.8062746f);
+		Expect(closeTo(pixels(w, 12), 0.567), "formula E without size units", failures);
+		Expect(ResolveContactLengthTransform({ cm, 1000.f, 0, 25000, true }, {}, 0.25f, 1, 1).status ==
+			SpeedEraser::ContactAreaUnits::Missing &&
+			ResolveContactLengthTransform({ cm, 1000.f, 0, 25000, true }, { cm, 100.f, 0, 0, true }, 0.25f, 1, 1).status ==
+			SpeedEraser::ContactAreaUnits::InvalidSpanRange &&
+			ResolveContactLengthTransform({ cm, 1000.f, 0, 25000, true }, { cm, 100.f, 0, 100, true }, 0.25f, 0, 1).status ==
+			SpeedEraser::ContactAreaUnits::InvalidDigitizerScale, "formula E rejects missing or invalid metadata", failures);
+
+		// WM_POINTER：HID 原值按 E；红外屏 HID 1464×2033（日志 18）与 RTS 同为约 296.7×411.9 px。
+		const auto ir = PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(18950, 10660, 3840, 2160, false), 1464, 2033);
+		Expect(ir.units == SpeedEraser::ContactAreaUnits::CanvasPixels && closeTo(ir.widthPx, 296.663) &&
+			closeTo(ir.heightPx, 411.940) && ir.rawWidth == 1464 && ir.rawHeight == 2033, "pointer formula E on infrared panel", failures);
+		// Surface 横屏 E 等于 rcContactRaw（HID 1217×1203 → 约 128×127 px）；竖屏显示 1920×2880，HID 宽落在屏幕竖直方向。
+		const auto landscape = PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(27388, 18258, 2880, 1920, false), 1217, 1203);
+		const auto portrait = PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(27388, 18258, 1920, 2880, true), 1217, 1203);
+		Expect(closeTo(landscape.widthPx, 127.974) && closeTo(landscape.heightPx, 126.507) &&
+			closeTo(portrait.widthPx, 126.507) && closeTo(portrait.heightPx, 127.974), "pointer formula E portrait pairing", failures);
+		Expect(PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(0, 18258, 2880, 1920, false), 1217, 1203).units ==
+			SpeedEraser::ContactAreaUnits::Missing &&
+			PointerInput::ContactAreaE(PointerInput::ResolveContactAreaScale(27388, 18258, 2880, 1920, false), 0, 1203).units ==
+			SpeedEraser::ContactAreaUnits::Missing, "pointer formula E falls back without span or size", failures);
 	}
 
 	void TestCanvasPanCancellationAndWorkspaceReset(int& failures)
@@ -402,19 +491,62 @@ namespace
 		mouse.Up(input, Mouse::Left, 10, 20, 6);
 		input.Recycle(next);
 	}
+
+	// A2：准入拒收但仍按住的键使光标保持接触态（按画布帧率跟随、不出墨）；选择隔离不算接触。
+	void TestAdmissionRejectedCursorHeld(int& failures)
+	{
+		ContactInputCoordinator input;
+		input.EnableDiagnostics(true);
+		Mouse mouse;
+		mouse.Start();
+		input.SetAdmissionBlocked(true);
+		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 1, false) && !mouse.Active() && mouse.CursorHeld(),
+			"admission-rejected held button keeps the cursor in contact", failures);
+		mouse.Move(input, Mouse::Left, 3, 4, 2, false);
+		Expect(mouse.CursorHeld() && input.DiagnosticsSnapshot().downPublished == 0,
+			"held rejected button moves without producing ink", failures);
+		mouse.Up(input, Mouse::Left, 3, 4, 3);
+		Expect(!mouse.CursorHeld(), "Up ends the rejected cursor contact", failures);
+		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 4, false) && mouse.CursorHeld(), "second rejected Down", failures);
+		mouse.Move(input, 0, 3, 4, 5, false);
+		Expect(!mouse.CursorHeld(), "missing button state ends the rejected cursor contact", failures);
+		mouse.Up(input, Mouse::Left, 3, 4, 6);
+		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 7, false) && mouse.CursorHeld(), "third rejected Down", failures);
+		mouse.CaptureLost(input, 8);
+		Expect(!mouse.CursorHeld(), "capture loss ends the rejected cursor contact", failures);
+		mouse.Up(input, Mouse::Left, 1, 2, 9);
+		input.SetAdmissionBlocked(false);
+		Expect(!mouse.Down(input, Mouse::Left, 1, 2, 10, true) && !mouse.CursorHeld(),
+			"selection isolation is not a cursor contact", failures);
+		mouse.Up(input, Mouse::Left, 1, 2, 11);
+		// 绘制中途遇到页边界：取消笔迹，但按住的键仍保持光标接触态。
+		Expect(mouse.Down(input, Mouse::Left, 1, 2, 12, false) && mouse.CursorHeld(), "admitted Down", failures);
+		const auto stroke = Take(input, failures);
+		input.SetAdmissionBlocked(true);
+		mouse.Move(input, Mouse::Left, 5, 6, 13, false);
+		ExpectPhase(input, stroke, ContactPhase::Cancelled, "boundary cancels the stroke", failures);
+		Expect(!mouse.Active() && mouse.CursorHeld(), "boundary-cancelled held button keeps the cursor contact", failures);
+		input.Recycle(stroke);
+		mouse.Up(input, Mouse::Left, 5, 6, 14);
+		Expect(!mouse.CursorHeld(), "Up after boundary cancel ends the cursor contact", failures);
+		input.SetAdmissionBlocked(false);
+	}
 }
 
 int RunDraw3MouseInputTests()
 {
 	int failures = 0;
 	TestLifecycleAndHandover(failures);
+	TestExternalRetargetPreservesCommands(failures);
 	TestAdmissionAndCancel(failures);
+	TestAdmissionRejectedCursorHeld(failures);
 	TestCaptureLossResynchronization(failures);
 	TestStopOwnerInterleaving(failures);
 	TestCanvasPanModeIsolation(failures);
 	TestCanvasPanWorkspaceRestart(failures);
 	TestCanvasPanImmediateDownAndRapidRestart(failures);
 	TestCanvasPanCancellationAndWorkspaceReset(failures);
-	if (!failures) std::cout << "PASS Draw3 mouse input lifecycle, stop interleaving and canvas pan mode\n";
+	TestContactAreaFormulaE(failures);
+	if (!failures) std::cout << "PASS Draw3 mouse input lifecycle, stop interleaving, canvas pan mode and contact area formula E\n";
 	return failures;
 }

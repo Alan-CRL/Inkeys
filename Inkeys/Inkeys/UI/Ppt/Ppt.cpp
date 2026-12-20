@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include <windows.h>
 #include "Ppt.Recovery.h"
@@ -53,11 +53,11 @@ namespace Inkeys::UI::Ppt
 		PositionState positions;
 		std::uint64_t publicationRevision = 0;
 		PagePresentationState pageState;
+		bool continuousNavigation = false;
 		StablePageNumbers stablePageNumbers;
 		Inkeys::UI::PageControl::PptNavigationWaitingState navigationWaiting;
 		PptRecovery::State pageRecovery;
 		TopmostRefreshState topmostRefresh;
-		bool topmostRefreshFailureLogged = false;
 
 		namespace WaitTrace=Inkeys::Business::PptWaitTrace;
 		// 调用方持有原stateMutex；只拷贝已有纯值，不增加业务锁或窗口读取。
@@ -73,28 +73,6 @@ namespace Inkeys::UI::Ppt
 			value.flags=WaitTrace::Initialized|(positions.active?WaitTrace::PositionActive:0)
 				|(navigationWaiting.current.waiting?WaitTrace::Waiting:0)|(topmostRefresh.presentationVisible?WaitTrace::Visible:0);
 			return value;
-		}
-
-		void LogTopmostRefreshState(bool recovered) noexcept
-		{
-			auto& service = Inkeys::Window::GetService();
-			const HWND root = service.OverlayRoot();
-			RECT bounds{};
-			if (root) (void)GetWindowRect(root, &bounds);
-			const HWND owner = root ? GetWindow(root, GW_OWNER) : nullptr;
-			const LONG_PTR exStyle = root
-				? GetWindowLongPtrW(root, GWL_EXSTYLE) : 0;
-			wchar_t message[512]{};
-			swprintf_s(message,
-				L"[Ppt] topmost refresh %s: hwnd=0x%llX owner=0x%llX "
-				L"visible=%d topmost=%d bounds=(%ld,%ld,%ld,%ld)\n",
-				recovered ? L"recovered" : L"failed",
-				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(root)),
-				static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(owner)),
-				root && IsWindowVisible(root) ? 1 : 0,
-				(exStyle & WS_EX_TOPMOST) != 0 ? 1 : 0,
-				bounds.left, bounds.top, bounds.right, bounds.bottom);
-			OutputDebugStringW(message);
 		}
 
 		[[nodiscard]] LayoutConfiguration SnapshotLegacyConfiguration()
@@ -146,26 +124,33 @@ namespace Inkeys::UI::Ppt
 				state.presentationVisible = topmostRefresh.presentationVisible;
 				state.longPressEnabled =
 					Inkeys::config.PlugIn.PPTHelper.Tentative.EnablePageButtonLongPress;
+				state.longPressMouse = Inkeys::config.PlugIn.PPTHelper.Tentative.PageButtonLongPressMouse;
+				state.longPressTouch = Inkeys::config.PlugIn.PPTHelper.Tentative.PageButtonLongPressTouch;
+				state.longPressPen = Inkeys::config.PlugIn.PPTHelper.Tentative.PageButtonLongPressPen;
 				state.idleFadeSeconds = Inkeys::config.PlugIn.PPTHelper.IdleFadeSeconds;
 				state.idleFadeBottomPair = Inkeys::config.PlugIn.PPTHelper.IdleFadeBottomPair;
 				state.idleFadeMiddlePair = Inkeys::config.PlugIn.PPTHelper.IdleFadeMiddlePair;
 				state.idleFadeMainBar = Inkeys::config.PlugIn.PPTHelper.IdleFadeMainBar;
 				state.currentPage = pageState.currentPage;
 				state.totalPage = pageState.totalPage;
+				state.endScreen = pageState.endScreen;
 				state.layout = ToPageLayout(positions.configuration);
 				state.targetRevision = pageState.targetRevision;
 				state.pageAckEpoch = pageState.pageAckEpoch;
 				state.navigationWaiting = navigationWaiting.current;
 				state.recovery = pageRecovery.session == positions.session ? pageRecovery : PptRecovery::State{};
 				// 与旧页码和过滤后的同场recovery取同一快照；命令返回不能代替真实页面准备完成。
-				state.pagePreparing = state.presentationActive && state.presentationVisible && state.layout.session != 0
+				state.pagePreparing = !continuousNavigation && state.presentationActive && state.presentationVisible && state.layout.session != 0
 					&& (pageState.mode == PageStateMode::Pending || state.recovery.kind == PptRecovery::Kind::Recovering)
 					&& (state.recovery.kind == PptRecovery::Kind::None || state.recovery.kind == PptRecovery::Kind::Recovering);
-				// 保留控制/ACK页码；恢复或Pending仅覆写数字文本，恢复清除先到也不能泄露未来目标页。
-				state.numericPageOverride = state.presentationActive
-					&& (pageState.mode == PageStateMode::Pending || state.recovery.kind == PptRecovery::Kind::Recovering);
-				if(state.numericPageOverride&&stablePageNumbers.session==positions.session){
-					state.displayedCurrentPage=stablePageNumbers.currentPage;state.displayedTotalPage=stablePageNumbers.totalPage;
+				// 缓存只供数字文本使用，控制页、结束标志和 ACK 始终取本轮发布值。
+				if (const auto digits = pageState.NumericPageOverride(stablePageNumbers, positions.session,
+					continuousNavigation, state.recovery.kind == PptRecovery::Kind::Recovering);
+					state.presentationActive && digits)
+				{
+					state.numericPageOverride = true;
+					state.displayedCurrentPage = digits->currentPage;
+					state.displayedTotalPage = digits->totalPage;
 				}
 				state.publicationRevision = ++publicationRevision;
 				auto waitFields=WaitingFields();
@@ -247,7 +232,6 @@ namespace Inkeys::UI::Ppt
 			navigationWaiting = {};
 			pageRecovery = {};
 			topmostRefresh = {};
-			topmostRefreshFailureLogged = false;
 		}
 		if (!Inkeys::UI::PageControl::Acquire())
 		{
@@ -265,10 +249,11 @@ namespace Inkeys::UI::Ppt
 			std::move(callbackSnapshot.previousPage),
 			std::move(callbackSnapshot.nextPage),
 			std::move(callbackSnapshot.viewShow),
-			std::move(callbackSnapshot.endShow),
 			CommitPageLayout,
 			PagePresented,
 			RetryCanvas,
+			std::move(callbackSnapshot.repeatPage),
+			std::move(callbackSnapshot.endContinuousPress),
 		});
 		PublishSnapshot();
 		return true;
@@ -289,8 +274,8 @@ namespace Inkeys::UI::Ppt
 			std::scoped_lock lock(stateMutex);
 			navigationWaiting = {};
 			stablePageNumbers = {};
+			continuousNavigation = false;
 			topmostRefresh = {};
-			topmostRefreshFailureLogged = false;
 		}
 		PublishSnapshot();
 		Inkeys::UI::PageControl::SetPptCallbacks({});
@@ -313,43 +298,27 @@ namespace Inkeys::UI::Ppt
 			// 进入放映只抬升 owner 树根；失败后由后续 500ms 状态发布重试。
 			requestTopmostRefresh = BeginTopmostRefreshPublication(
 				topmostRefresh, visible);
-			if (!visible) topmostRefreshFailureLogged = false;
 		}
 		PublishSnapshot();
 		DispatchSettings(RetryPptComSettingJson());
 		if (!requestTopmostRefresh) return;
 
-		const bool refreshed =
-			Inkeys::Window::GetService().RequestTopmostRefresh();
-		bool logFailure = false;
-		bool logRecovery = false;
-		{
-			std::scoped_lock lock(stateMutex);
-			CompleteTopmostRefresh(topmostRefresh, refreshed);
-			if (refreshed)
-			{
-				logRecovery = topmostRefreshFailureLogged;
-				topmostRefreshFailureLogged = false;
-			}
-			else if (topmostRefresh.pending && !topmostRefreshFailureLogged)
-			{
-				topmostRefreshFailureLogged = true;
-				logFailure = true;
-			}
-		}
-		if (logFailure) LogTopmostRefreshState(false);
-		else if (logRecovery) LogTopmostRefreshState(true);
+		const bool refreshed = Inkeys::Window::GetService().RequestTopmostRefresh(
+			Inkeys::Window::RootRaiseTrigger::PptEnter);
+		std::scoped_lock lock(stateMutex);
+		CompleteTopmostRefresh(topmostRefresh, refreshed);
 	}
 
 	void PublishPageState(int current, int total, std::uint64_t target,
-		PageStateMode mode) noexcept
+		PageStateMode mode, bool continuous, bool endScreen) noexcept
 	{
 		if (!initialized.load(std::memory_order_acquire)) return;
 		{
 			std::scoped_lock lock(stateMutex);
-			pageState.Publish(current, total, target, mode);
+			continuousNavigation = continuous;
+			pageState.Publish(current, total, target, mode, endScreen);
 			// 只有真实页面发布的InkReady/BasicControl更新缓存；Snapshot/recovery通知不反向授予可信数字。
-			if(positions.active)stablePageNumbers.Observe(positions.session,current,total,mode);
+			if (positions.active) stablePageNumbers.Observe(positions.session, current, total, mode, endScreen);
 		}
 		PublishSnapshot();
 	}
@@ -445,13 +414,13 @@ namespace Inkeys::UI::Ppt
 				if (positions.configuration.rememberPosition) save = CapturePositionSave();
 				(void)positions.EndSession(session);
 				topmostRefresh = {};
-				topmostRefreshFailureLogged = false;
 				changed = true;
 			}
 			if (changed)
 			{
 				pageState = {};
 				stablePageNumbers = {};
+				continuousNavigation = false;
 				WaitTrace::Capture(WaitTrace::Stage::Session,WaitingFields(),WaitTrace::Result::Reset);
 				navigationWaiting.Clear();
 				if (positions.active) navigationWaiting.BeginSession(positions.session);

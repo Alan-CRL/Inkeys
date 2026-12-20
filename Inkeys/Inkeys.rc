@@ -90,8 +90,6 @@ PLUGINFLAG2             PNG                     "src\\PluginFlag2.png"
 
 
 
-SIGN4                   PNG                     "src\\sign3.png"
-
 PROFILE_PICTURE         PNG                     "src\\setting\\Profile_Picture.png"
 
 HOME_FEEDBACK           PNG                     "src\\setting\\Home_Feedback.png"
@@ -118,6 +116,8 @@ PLUGINFLAG4             PNG                     "src\\PluginFlag4.png"
 // remains consistent on all systems.
 IDI_ICON1               ICON                    "src\\icon.ico"
 IDI_ICON2               ICON                    "src\\whiteboard.ico"
+IDC_WHITEBOARD_HAND_OPEN CURSOR                  "src\\cursor\\handOpen.cur"
+IDC_WHITEBOARD_HAND_GRAB CURSOR                  "src\\cursor\\handGrab.cur"
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -127,15 +127,9 @@ IDI_ICON2               ICON                    "src\\whiteboard.ico"
 
 IDR_TTF1                TTF                     "src\\ttf\\HarmonyOS_Sans_SC_Regular.ttf"
 
-IDR_TTF2                TTF                     "src\\ttf\\Segoe Fluent Icons.ttf"
+IDR_TTF2                TTF                     "src\\ttf\\FluentSystemIcons-Regular.ttf"
 
 IDR_TTF3                TTF                     "src\\ttf\\HarmonyOS_Sans_TC_Regular.ttf"
-
-IDR_TTF4                TTF                     "src\\ttf\\icomoon.ttf"
-
-IDR_TTF5                TTF                     "src\\ttf\\HarmonyOS_Sans_Condensed_Bold.ttf"
-
-IDR_TTF6                TTF                     "src\\ttf\\HarmonyOS_Sans_Condensed_Regular.ttf"
 
 IDR_TTF7                TTF                     "src\\ttf\\HarmonyOS_SansSC_Bold.ttf"
 
@@ -215,6 +209,9 @@ END
 //
 // JSON
 //
+
+IDR_SETTING_SEARCH_ALIASES JSON                 "src\\setting\\SearchAliases.jsonc"
+IDR_SETTING_SEARCH_SYNONYMS JSON                "src\\setting\\SearchSynonyms.jsonc"
 
 IDR_ZH_CN               JSON                    "src\\i18n\\zh-CN.jsonc"
 
@@ -485,14 +482,6 @@ COMPESCAPE              UI                      "src\\UI\\compEscape.svg"
 
 COMPALTF4               UI                      "src\\UI\\compAltF4.svg"
 
-COMPROLLCALLSINGLE      UI                      "src\\UI\\compRollCallSingle.svg"
-
-COMPROLLCALLQUICK       UI                      "src\\UI\\compRollCallQuick.svg"
-
-COMPROLLCALLQUICK2      UI                      "src\\UI\\compRollCallQuick2.svg"
-
-COMPROLLCALLQUICKCOMPAT UI                      "src\\UI\\compRollCallQuickCompat.svg"
-
 COMPNAMEPICKER          UI                      "src\\UI\\compNamePicker.svg"
 
 COMPCLASSSETTINGS       UI                      "src\\UI\\compClassSettings.svg"
@@ -500,6 +489,61 @@ COMPCLASSSETTINGS       UI                      "src\\UI\\compClassSettings.svg"
 COMPCLASSPROFILE        UI                      "src\\UI\\compClassProfile.svg"
 
 COMPCLASSSWAP           UI                      "src\\UI\\compClassSwap.svg"
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// RCDATA
+//
+// 内置第三方插件的安装版（外部仓库编译打包后放在 src\plugin\builtin\<插件 ID>\），用户在插件页点“安装”时才释放。
+// 资源名与 Inkeys\Plugin\Plugin.Builtin.cpp 的内置第三方插件表一致。原生 DLL 只嵌入本架构的一份：
+// 平台宏 INKEYS_RC_PLATFORM_<平台> 由 Inkeys.vcxproj 的 ResourceCompile 设置。
+//
+
+BUNDLED_ISLANDCALLER_MANIFEST RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\plugin.json"
+
+BUNDLED_ISLANDCALLER_SETTINGS RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\settings.json"
+
+BUNDLED_ISLANDCALLER_ICON_CALL RCDATA                 "src\\plugin\\builtin\\hickorytrail.islandcaller\\icons\\call.svg"
+
+BUNDLED_ISLANDCALLER_ICON     RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\icon.png"
+
+#if defined(INKEYS_RC_PLATFORM_Win32)
+BUNDLED_ISLANDCALLER_DLL      RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\bin\\x86\\IslandCaller.dll"
+#elif defined(INKEYS_RC_PLATFORM_x64)
+BUNDLED_ISLANDCALLER_DLL      RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\bin\\x64\\IslandCaller.dll"
+#elif defined(INKEYS_RC_PLATFORM_ARM64)
+BUNDLED_ISLANDCALLER_DLL      RCDATA                  "src\\plugin\\builtin\\hickorytrail.islandcaller\\bin\\arm64\\IslandCaller.dll"
+#else
+#error "INKEYS_RC_PLATFORM_<Platform> is not defined (see Inkeys.vcxproj ResourceCompile)"
+#endif
+
+// SecRandom 闪抽是托管插件：程序集是 AnyCPU，三种架构共用同一份。
+BUNDLED_SECRANDOM_MANIFEST    RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\plugin.json"
+
+BUNDLED_SECRANDOM_SETTINGS    RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\settings.json"
+
+BUNDLED_SECRANDOM_ICON_QUICK_DRAW RCDATA              "src\\plugin\\builtin\\sectl.secrandom\\icons\\quick-draw.svg"
+
+BUNDLED_SECRANDOM_ICON        RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\icon.png"
+
+BUNDLED_SECRANDOM_ASSEMBLY    RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\bin\\dotnet\\SecRandom.InkeysPlugin.dll"
+
+BUNDLED_SECRANDOM_DEPS        RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\bin\\dotnet\\SecRandom.InkeysPlugin.deps.json"
+
+BUNDLED_SECRANDOM_RUNTIMECONFIG RCDATA                "src\\plugin\\builtin\\sectl.secrandom\\bin\\dotnet\\SecRandom.InkeysPlugin.runtimeconfig.json"
+
+BUNDLED_SECRANDOM_SDK         RCDATA                  "src\\plugin\\builtin\\sectl.secrandom\\bin\\dotnet\\Inkeys.Plugin.dll"
+
+BUNDLED_SECRANDOM_INTEGRATION_ABSTRACTIONS RCDATA     "src\\plugin\\builtin\\sectl.secrandom\\bin\\dotnet\\SecRandom.Integration.Abstractions.dll"
+
+BUNDLED_SECRANDOM_INTEGRATION_CLIENT RCDATA           "src\\plugin\\builtin\\sectl.secrandom\\bin\\dotnet\\SecRandom.Integration.Client.dll"
+
+// 托管插件的引导程序集与它的 runtimeconfig.json：由 Inkeys.vcxproj 的 BuildPluginBootstrap 目标在资源编译之前生成，
+// 资源名与 Inkeys\Plugin\Plugin.Managed.cpp 一致。
+PLUGIN_BOOTSTRAP_ASSEMBLY     RCDATA                  "PluginBootstrap\\bin\\Inkeys.PluginBootstrap.dll"
+
+PLUGIN_BOOTSTRAP_CONFIG       RCDATA                  "PluginBootstrap\\bin\\Inkeys.PluginBootstrap.runtimeconfig.json"
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -518,9 +562,10 @@ IDR_DRAW3_INK_PIXEL_SHADER SHADER                "Inkeys\\Drawing\\Draw3\\Assets
 
 IDR_DRAW3_INK_VERTEX_SHADER SHADER               "Inkeys\\Drawing\\Draw3\\Assets\\inkVertexShader.cso"
 
-IDR_DRAW3_LASER_UPDATE_CS SHADER                 "Inkeys\\Drawing\\Draw3\\Assets\\laserParticleUpdateCS.cso"
+IDR_DRAW3_LASER_PARTICLE_VS SHADER               "Inkeys\\Drawing\\Draw3\\Assets\\laserParticleVS.cso"
+IDR_DRAW3_LASER_PARTICLE_SPAWN_CS SHADER               "Inkeys\\Drawing\\Draw3\\Assets\\laserParticleSpawnCS.cso"
 
-IDR_DRAW3_LASER_EMIT_CS SHADER                   "Inkeys\\Drawing\\Draw3\\Assets\\laserParticleEmitCS.cso"
+IDR_DRAW3_LASER_PARTICLE_PS SHADER               "Inkeys\\Drawing\\Draw3\\Assets\\laserParticlePS.cso"
 
 IDR_DRAW3_SHAPE_PIXEL_SHADER SHADER              "Inkeys\\Drawing\\Draw3\\Assets\\shapePixelShader.cso"
 

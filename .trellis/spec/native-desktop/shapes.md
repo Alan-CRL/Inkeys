@@ -18,12 +18,19 @@
 - 每材质MAX/MIN覆盖并集后有序叠加Add+Retain*Below，不对不同颜色直接MAX。临时材质层和对象聚合层在设备/尺寸变化时释放重建；同步失败前不改调用方目标。
 - renderer按id/revision/displayScale缓存派生RenderData，最多128项。几何或样式变化必须增加revision；临时绑定退出时解除。NO_OVERWRITE能力不足逐批DISCARD且偏移归零。
 
-## UInk与冷历史
-- 【当前私有版本，2026-11-15 更正】inkeysShape 只解 v7（`kInkeysShapeVersion=7`）。本文各轮中 v1–v6 的写入、读取、兼容与旧对象规范化条款（含 v2 旧箭头、v3/v4 aux、v5 旧立体规范化、`NormalizeLegacyPolygonSolid`、旧 partCount 公式）已随 e8eb2f1b 删除；退役版本与未知版本同样返回 UnsupportedVersion、按标准几何降级、不恢复构造。仍须保留的兼容只有三项：已发布 20261109a 的无元数据四形导入（`ImportLegacyShape`、DPI 档位圆角识别）、旧直线/矩形工具仍在使用的 `LegacyKind`、未知版本标准几何降级。白板冷历史的 v1/v2/v3 是独立格式，不受此更正影响。
-- 继续UInk10标准Shape(type5)，线/折线/矩形/圆/椭圆/多边形优先标准表示，旋转使用弧度；非正交变换可标准多边形降级。
-- extra.inkeysShape version1保存精确身份、revision、kind、mode、geometry、transform、style及parts。复合首部件持完整根，后续只允许严格六字段version/id/revision/reference/partIndex/partCount；wire contentId连续、共同undoId，恢复为单逻辑项。
-- 支持版损坏、重复ID、引用不一致、缺部件拒绝恢复；未知版本恢复标准几何并返回诊断。旧无元数据文件首次导入生成UUID，后续保存稳定。
-- 桌面/PPT/白板快照均复制Shape；白板历史写v2读v1/v2，隐藏redo、Clear fallback/continuation保留精确身份。只在候选完整验证后安装。
+## UInk 1.1 图形对象层
+
+2026-11-26 起（C1.4+C1.5）图形按 UInk 1.1 写读，格式总合同见 [uink-storage.md](uink-storage.md)。私有 `extra.inkeysShape`（v1–v7）与白板历史 JSON 已删除，读取时不再识别；本文后续各轮中“写 inkeysShape vN”的条款只保留其字段语义（aux、约束、立体参数等），载体改为下面的官方 `object`。
+
+- **可显示层**：继续写标准 Shape 部件（type 5），线/折线/矩形/圆/椭圆/多边形优先标准表示，旋转用弧度；箭头为 Line + Polyline、闭合虚线 8 段、立体按可见性拆段（与规范 PRESET-9/14/21–23 一致，不改算法）；描边补写 `lineCap = 0`，`lineJoin` 缺省 Round 不写。任意 Shape 读取器可直接画出外观。
+- **可编辑层**：首部件的官方 `object` 承载 `id`、`revision`、`transform`、`aux`、`partCount`、`preset`、展平的 `construction` 与 `style`；后续部件只写 `{ref, partIndex}`；全部部件 `contentId` 连续、共同 `undoId`，恢复为单个逻辑项。
+  - `preset`：21 个官方名（`line`、`arrow`、`rectangle`、`rounded-rectangle`、`circle`、`ellipse`、`triangle`、`parallelogram`、`rhombus`、`trapezoid`、`regular-polygon`、`polyline`、`polygon`、`arc`、`sector`、`cuboid`、`cube`、`cylinder`、`cone`、`prism`、`pyramid`）与 4 个 `legacy-*`（`solid-line`、`dashed-line`、`outline-rectangle`、`filled-rectangle`）。
+  - `construction` 展平为 `start`、`end`、`vertices`、`mode`、`sides`、`cornerRadius`、`constraint`、`constraintVertex`、`sweep`、`height`、`baseSize`、`radius`、`baseRotation`、`mirrored`、`offset`、`right`（点写 `{x, y}`），各预设的必填键按规范附录。
+  - `style`：`stroke`、`fill`、`strokeColor`/`fillColor`（只写 `fallback`）、`strokeOpacity`、`fillOpacity`、`width`（局部单位，部件描边宽 = `width × √|det T|`）、`linePattern`、`dashOffset`。根里的派生 `geometry`/`parts`/`kind` 不写。
+- **读取**：`preset` 认识、`construction` 有效、重建部件数与 `partCount` 一致 → 重建为可编辑图形（不再逐值比对几何）；外来预设对象以重建结果显示（有意偏离 SHAPE-15）。对象层完整但无 `preset`、预设不认识、构造无效或部件数不符 → 读成 `Kind::Compound`，部件原样保留、整体一个撤回项，写 warning。对象层不完整（部件缺失、顺序不连续、`ref` 找不到、`id` 重复）→ 相关部件作为独立普通图形显示，写 warning，不拒绝整页。`shape.object` 内部重复键只丢对象层、保留可绘制部件。
+- `legacy-*` 旧矩形：文件圆角与当前缩放下 `min(4×显示比例, 半短边)` 一致时恢复为旧矩形，否则读成 `Kind::Compound` 按文件部件精确显示，不按当前 DPI 重算。
+- 导出时单个图形超出冷读几何预算（每页 2^26 工作量）：只跳过该项，页标记降级并保留驻留副本，写 Warn；不让整页失败。保存侧冷读预检发现会被足迹预算跳过的项时，文件照常写入，回执同样标记降级、页不驱逐。
+- 桌面/PPT/白板快照均复制 Shape 对象（含身份与构造），冷读页丢弃图形修改前版本；热页保留完整运行时编辑历史直到真正驱逐。
 
 ## 验证边界
 内部--draw3-shape-core-test验证共享核心及生产文档/白板历史；--draw3-shape-renderer-test使用正式renderer、嵌入资源及离屏纹理，不创建HWND。共享测试--shape-core-only、--uink-file-only覆盖模型、协议与文件事务。完整构建和真机验证状态见本轮任务validation.md，Win11离屏测试不替代Win7/Win10实机。
@@ -36,7 +43,7 @@
 - 箭头是一个Compound，杆按所选线型，头为实线Polyline。头部segment携带GpuPrimitive.flags bit16(kPrimitiveForceSolid)，同色覆盖在同一批次求并集，不能拆成source-over造成半透明接缝加深。64字节GPU布局和旧shader协议不变。
 - Bridge::Tool/DrawingTool仅追加Shape，完整发布ToolSpec/ShapeStyle；DIP只在Down转一次。活动contact捕获不可变完整快照与稳定ID，预测仅替换预览端点，raw Up重新生成最终对象，一次Create进入一个逻辑历史项。新退化图形或Cancel不留项。
 - 仅shape-family→shape-family允许后续Down采用当前工具，已有接触不变；普通Pen/Eraser原批次锁政策保持。不得让旧primitive枚举与新模板描述跨代组合。
-- 带construction的inkeysShape写v2，原对象仍可v1，读v1/v2（已退役：现仅解 v7，见“当前私有版本”更正）。复合reference版本必须匹配根。UInk维持10与标准几何降级，白板嵌套元数据复用同codec；变换应用于对象transform，不能只移动派生geometry而遗漏construction。
+- 构造随对象持久化（2026-11-26 起为 UInk 1.1 `object.construction`，见“UInk 1.1 图形对象层”）；复合后续部件以 `{ref, partIndex}` 引用根。变换应用于对象transform，不能只移动派生geometry而遗漏construction。
 - 回归必须覆盖生产Coordinator/modeler/raw-Up/history/cold-redo、全部预设与样式、活动RenderData对比最终带viewport变换重放、标准文件恢复和旧四图形像素基线。仅CPU的工厂测试不能替代生产接线验证。
 - 产品接线必须包括`Draw3.Product::PublishProductState`绘制属性白名单的shapeTool/shapeStyle，不能只加Bridge字段和Host消费。通用PS覆盖率使用`SV_Position.xy + shapeOrigin`像素中心，禁止以投影插值坐标代替；全画布与tile需保持逐字节一致。
 
@@ -45,8 +52,10 @@
 
 - 仅刚完成的Shape自动进入编辑，不搜索/重选旧对象，普通墨迹不进入。多接触全部结束后采用最后真实Up的完成对象；空白下一笔直接沿画布创建。原`selectionMode`仍是电脑交互模式，不得改成对象选择开关。
 - 绘制线程唯一持有`ConstructionSession`/`EditSession`与文档，UI通过`Draw3.ShapeInteraction.h`取不可变快照、发带身份意图。会话、对象/页面、工作区、文档、显示代次均须校验。手势Down身份被冻结；Preview更换revision后仍用同一身份Commit；独立属性/Back/Complete必须匹配当前代次。取消屏障在活动接触期间也须生效，不能等最后Up提交后才处理。
-- SelectionOverlay由Window Service及已有RenderPipeline/Bar worker管理，处于Drawpad之上、Bar之下，与PPT同层；没有独立窗口线程或RTS。按成功呈现的Frame命中，零alpha热区的44DIP触达须有原生输入支撑。控制点为共享 `DrawBarSliderThumb` 的 WinUI3 Thumb（外径20DIP，内芯12/14/10，中心类点8/10/6），旋转钮外径28DIP、距 frameRect 顶边24DIP、1.5DIP连接线；外框为 frameRect 上的2DIP、r6 圆角框；立体外框角缩放点画成沿圆角的L形角标（4/5DIP）；平面图形仅矩形/圆角矩形（四角有真实顶点）补同款装饰角标，椭圆、圆、多边形等不支持四角拖动的只画外框（第八轮）。热区至少44DIP且不可见（alpha≤1）；优先旋转，其次专属点与外框角标取最近者（相等取专属点），最后对象本体。视觉细节以 `11-05-shape-ux-edit-visual/design.md` 为准。
+- 画布宿主的 ShapeEditorLayer 在绘制线程承载 ShapeEditorSurface，命中使用最近成功提交的编辑布局。控制点为共享 `DrawSliderThumb` 的 WinUI3 Thumb（外径20DIP，内芯12/14/10，中心类点8/10/6），旋转钮外径28DIP、距 frameRect 顶边24DIP、1.5DIP连接线；外框为 frameRect 上的2DIP、r6 圆角框；立体外框角缩放点画成沿圆角的L形角标（4/5DIP）；平面图形仅矩形/圆角矩形（四角有真实顶点）补同款装饰角标，椭圆、圆、多边形等不支持四角拖动的只画外框（第八轮）。热区至少44DIP且不可见（alpha≤1）；优先旋转，其次专属点与外框角标取最近者（相等取专属点），最后对象本体。视觉细节以 `11-05-shape-ux-edit-visual/design.md` 为准。
 - 浮条复用标准按钮/独立SingleRow属性list及既有调色内容，只改当前对象；进入主栏工具配置结束编辑。三档宽度来自已有策略；不引入细调滑块/数字框/复制删除翻转组合。小工作区采用受限可滚动扩展区，保持按钮尺寸。主栏自身图形目录、属性list、底部5DIP留白不变。
+- 【2026-12-14】形状只有一种颜色：`BuildShapePropertyCandidate` 的 SetStyle 以修改前可见的一面（有线框取线框，否则取填充）为准，把线框/填充的颜色与透明度写成同值，切换线框/填充不会露出旧值或默认黑；手绘识别/纠正生成的形状同样写两色同值；导入的第三方 UInk 保持原数据。每次 SetStyle 以 `[Draw3.ShapeEdit] action=set_style` 写日志（前后开关、两色、两透明度），不走控制台。浮条颜色块只改当前形状（两色一起），不写笔色。
+- 【2026-12-14】主栏形状属性面板底部属性行最左（面板左下角）是颜色块（`GeometryColorButton`，后接一条分隔线），显示统一笔色 `Pen.Brush1.color`（软笔、硬笔与形状共用，按桌面/浅色/深色白板分槽）。点开为相对颜色入口按钮水平居中、可跨出属性面板并在工作区边缘贴边的 250×75 调色层（11 个预设 + 自定义，排布同浮条，从颜色按钮回弹展开，盖在网格之上、层外按下只收起最上一层）。两处调色层第一行右侧的关闭按钮只收起调色层，画布编辑器的调色层和取色器就近展开，贴边时可覆盖下层；预设经 `ApplyBarPenColorIfRevision` 写笔色，不改已画形状或浮条正在编辑的形状；“自定义”打开主栏共用的 UI3 取色器，来源标记 `drawAttributeBar.colorPickerForGeometry` 决定可用条件（形状模式 + 形状面板）、锚点（形状面板“自定义”色块，收起后沿用最后位置）与展开方向（随形状面板）。控件追加在分段页签之后（`GeometrySegmentEnd` 起），凡按“分段页签”判断的范围须写成 `[GeometrySegmentBegin, GeometrySegmentEnd)`。组件页预览（`editorPreview`）隐藏整条属性行，颜色块不出现。白板栏是交互/渲染两个对象，调色层开合经 `BarExternalSnapshot::geometryPaletteOpen` 镜像；形状面板以任何方式收起都连带复位调色层（白板在 worker 发布快照时一并关闭形状来源的取色器）。
 - 多笔创建首笔冻结工具/样式/ID/显示上下文，真实Up确认参数，预测只重建当前未确认步骤。中间态不入InkCanvas/历史/L2持久层。固定两步最后Up自动提交；折线至少2点、多边形至少3个有效简单多边形顶点后Complete闭合，首点不重复保存。Cancel/Fatal未完成步骤不能物化成圆或矩形降级对象。
 - 主栏提示是Bar场景的独立状态，复用原居中提示位置/外观/动画，包含必要Complete/Back/Forward/Cancel；不得覆盖原bottomDockIndicator状态或新增HWND。全局Undo/Redo在构造中执行Back/Forward，结束后恢复文档Undo/Redo。
 - 旧Cube解码后可能仍持有非正方形raw对角；句柄、深度锚点与编辑均使用从start沿原方向取max(|dx|,|dy|)的正方形角点，零位移不得改变可见几何。Cuboid/Cube深度手势在EditSession::Begin锁定后角；Candidate的editDepthAnchor仅供句柄视图，跨x/y零点不换角，Commit清除，不入codec或journal。
@@ -54,12 +63,16 @@
 - 控制点模型（11-05 edit-interaction）：`BuildEditHandles(shape, options, &frameRect)` 由 `shape_interaction.inl` 的预设表驱动（布局、是否旋转钮、外框是否有角点、等比与否），取消8点框与边中点。`frameRect` 为本地坐标中含描边包围盒外扩8 DIP（按 displayScale 和对象轴向缩放换算），UI 只绘制、不自算。只有立体图形的外框四角有缩放点（id 10/12/14/16）；旋转钮（id 1）仅矩形、椭圆、三角形、平行四边形、菱形、梯形、折线、多边形和立体图形。id 约定：0 本体移动，100 中心（整体移动），101 半径，102/103 轴或角，104 深度，105 高度，106/107 椭圆焦点 F1/F2（仅对象带 Foci 辅助位时出现），1000+ 端点/顶点/角点。无效拖动在预览中钳制到最近有效状态，`EditSession::Commit` 对仍无效的释放返回空，不写历史和 journal。圆弧/扇形角度编辑按轨迹累计（`EditSession` 保存累计角，UI 意图携带 `angleDelta`，跨 latest-wins 合并保留）；外接框模式的圆首次拖半径点时转为 CenterRadius。立方体/长方体深度手势在开始时锁定后角；旧非方形 Cube 按可见正方形角点规范化。
 - 新增10模板依次追加枚举，21工具启用。Angle/Parallel/Perpendicular、坐标工具与函数15项仍禁用。圆弧扫角由真实轨迹连续展开，预测不得累积转角；空间图形只描边，可见边所选线型、隐藏边虚线，同材质段求覆盖并集。P4仍有后置条目，不能整阶段提前完成。
 
+## 停留纠正转成的活动形状（2026-12-10，12-10-dwell-correction）
+- 普通画笔/硬笔笔画可在笔按着时被停留纠正换成 generic 活动形状（`runtime.tool` 仍是画笔）：直线走 `PresetKind::Line` 的预设构造与预测端点；其它形状保存在 `RuntimeShapeState::{dwellEdit, dwellMap, dwellBase, dwellFixed}`，以 `EditSession` 拖抓住的控制点（预测只作用于副本、提交取 `Commit()`），或定住不动。
+- 提交与形状工具同一路径（`FinalizeRuntimeShape` → `CreationTransaction` → `AppendShape`），入库后照常设置 `pendingObject` 进入编辑；入库类型是 Shape，不进抬笔识别。
+
 ## 编辑历史、修订与持久化补充
 
 - `InkCanvas::ReplaceStroke/ReplaceShape`在同索引替换，稳定对象ID、层序不变。页面统一operation journal/cursor管理Append与Replace，替换项保存语义before/after，不另建Shape专用撤销栈。普通笔追加不因编辑机制增加全页扫描。
 - Preview在排除原项的相同层位重放候选；提交需候选GPU有序恢复成功，再安装CPU/journal。失败恢复原画面并保留权威恢复请求，不发布候选UI真值。旧、新及上次预览tile共同失效，淘汰创建hot preimage及不适用的composition缓存。
 - revision使用页持有的不可复用运行期分配器，覆盖预览、Undo/Redo重物化及新分支；不能直接把语义快照旧revision交缓存。页面/文档权威安装必须清Shape renderer cache，关闭旧会话并推进身份；异步PPT/冷页恢复也不能绕过。
-- UInk外层保持10；新增typed construction写`inkeysShape v3`并兼容v1/v2（已退役：现仅解 v7，见“当前私有版本”更正），Compound根/引用wire版本严格一致，标准几何承担可显示降级。白板历史v3保存journal/cursor/floor、隐藏redo、最近Clear前完整区间与后继continuation，兼容旧v1/v2。Clear前历史快照截断递归；恢复前候选全分支校验，损坏不改原状态。冷页items须一一引用不同strokes；未被引用的strokes是「画布已追加、历史追加失败」的孤儿，读取时丢弃并压紧索引，不得整页失败；items多于strokes、越界、重复引用仍拒绝。
+- 持久化以 UInk 1.1 标准部件 + 官方 `object` 承载（见“UInk 1.1 图形对象层”），标准几何承担可显示降级。白板历史 JSON（journal/cursor/floor、隐藏 redo、continuation）已随 C1.4 删除：热页的完整编辑历史只在内存中保留到驱逐，冷读页按 `undoId` 分组重建撤回，不恢复编辑 journal 与图形修改前版本。
 - 编辑、编辑Undo/Redo即使hasContent不变也发mutation/内容修订，触发既有保存请求；PPT有编辑历史的warm页不能仅用visible导出替代CPU历史。桌面/PPT跨进程只恢复既有文件撤销边界，不额外恢复编辑框或完整编辑栈。
 - 验证必须覆盖生产Controller的raw/predicted/Cancel/Fatal/多接触与同层编辑路径、真实UI3离屏及GPU，而非仅纯工厂。无HWND测试不能替代Win7/Win10/实体笔触屏与真实DWM层叠人工验收。
 
@@ -69,10 +82,21 @@
 - Host每条scene-stamped动作都会前导/恢复场景；重复SetWorkspace/SetPresentationTarget/SetPage是声明，不能无条件结束会话或增加documentGeneration。绑定PPT→isolated即使workspace相同也是真实切换。活动接触取消屏障与正常命令共用同一真实场景判断。
 - Redo Clear不能仅看`LastRedoItem()`：还有待重做的Replace时必须先重做编辑，operation cursor到尾才允许Clear continuation。冷历史actual strokes的Shape ID必须唯一，RenderItem到strokeIndex必须一一覆盖；operation before/after中重复同一ID则是合法语义快照。
 - Commit/Cancel/Close等终结意图被QueueFull拒绝时不能静默丢失。UI在既有surface tick中只在pending期间续接重试，按场景/session/种类有界合并，跨页面/会话清理旧意图。Close可在同session对象的后续generation执行；Begin/属性/Back/Complete仍严格验证当前状态。
-- 标准按钮应先加载SVG并启用，再Configure公共布局；否则icon槽可保持0宽高。StandardOneOne默认没有文字槽，3–14边数需明确启用正常字体/尺寸的文字槽。控件使用BarButtonPressScale/PressCurve/ReleaseCurve，不能另写局部按压比例。
+- 标准按钮应先加载SVG并启用，再Configure公共布局；否则icon槽可保持0宽高。StandardOneOne默认没有文字槽，3–14边数需明确启用正常字体/尺寸的文字槽。控件使用ButtonPressScale/PressCurve/ReleaseCurve，不能另写局部按压比例。
 - Shape颜色为0xRRGGBB，UI调色组件/ContentSolidBrush使用COLORREF，跨适配层显式转换。ContentSolidBrush返回共享缓存画刷：取下一种颜色前须完成上一种绘制，不能保存两个同源指针后才Fill/Stroke。选中沿用已有colorSelect徽标而非修改共享资源。
-- 离屏fixture必须像生产一样每次呈现前Ensure当前bounds的device resources，并核ULW receipt与target像素尺寸；打开扩展区后沿用旧target会把颜色/文字裁掉。成功alpha/几何命中不证明SVG或文字可见，须检查实际内容像素并有空白/选中底块负例。固定颜色SVG的抗锯齿测试采用资源自身的真实背景，不能拿父按钮底色套混色公式。
+- 离屏fixture必须像生产一样每次呈现前Ensure当前bounds的device resources，并核块像素尺寸与读回范围（编辑器只有 Draw3 图层块一条呈现路径，fixture 用 `LayerTestShapeEditor` 走 `PlanFrame`→`DrawLayerTile`→`NotifyLayerDrawEnded`）；打开扩展区后沿用旧target会把颜色/文字裁掉。成功alpha/几何命中不证明SVG或文字可见，须检查实际内容像素并有空白/选中底块负例。固定颜色SVG的抗锯齿测试采用资源自身的真实背景，不能拿父按钮底色套混色公式。
 - 构造提示沿原pill水平锚点，按实际panelHeight定位；第八轮起与居中底栏提示同深度嵌入主栏：提示底边压入主栏可见上边 `BarBottomDockIndicatorHeightDip/2`（15DIP），上方空间不足翻到下方时顶边同样向上压入。提示在主栏窗口 `barDeviceContext` 中绘制、指针先于主栏处理，覆盖区由提示独占。小空间动作正常尺寸换行，参数扩展区可滚动。
+
+## 编辑器帧管线与局部重画（2026-12-08，12-06-surface-e-shape-editor）
+
+- 编辑器（桌面与白板）只走 Draw3 `ShapeEditor` 图层块，直接用 UI3 封装（[ui3-layers §7](ui3-layers.md)）：`Advance` 只报推进事实并 `Classify`；`ShapeEditorLayer::Update` 在 `Advance` 后调用 `ShapeEditorSurface::PlanFrame(块屏幕范围, 块坐标变化)` 开计划，块 `partial = !full`、损伤为计划范围换成块局部坐标。不得再写 `presentPending` 之类的自写出帧判定或“任何变化整块”。
+- 像素按光栅确认：计划打开且确有光栅时，`NotifyLayerDrawEnded` 成功 → `CompleteAttempt(成功)+Accept`，失败 → `Reject`；无像素计划在 `PlanFrame` 内立即受理，命中几何变化时只推进块命中版本（提交不光栅）。`SyncCommitted`→`CommitPresented` 只提交命中、面板、取色器与导航几何。设备代次变化在开计划前交给管线；画布原点或块范围变化本帧整块。调试红/绿框由 Draw3 自绘（`ownsDebugOverlay=true`，传真实调试开关）。
+- 成员登记表（屏幕像素）覆盖面板、按钮（含色块、粗细胶囊等自绘内容的输入）、分隔线、取色器、手柄、外框、连接线、胶囊与等腰提示；`Draw` 只写 D2D 缓存，对视觉对象的写入（色块 surface、旋转/移动柄图标）都在准备阶段完成，否则纯度检查失败、采样滞后一帧。
+- 光照：订阅共享光照，走 UI3 `AdvanceSubscribedSurfaceLighting`，损伤 = 可见面板 ∩ 光照影响圆（旧 ∪ 新）；点光不经过编辑器时 0 光栅，经过面板只重画受影响区，不再“经过外框带就整块”。
+- 拖动手柄、旋转、面板开合等改变块范围的帧仍整块（Draw3 块规则）；悬停、按压、样式切换与点光是局部。
+- 手动合成也消费编辑块的 UI3 局部损伤：`LayerTable::AddChangedBounds` 把该块的本次损伤与 Draw3 未上屏的 `carry` 合并，裁到块范围，再换成目标客户区坐标交给 `ManualDamage`。备用纹理为追赶修订而补画的历史范围只用于光栅。
+- 只有已提交与候选块的位置、可见性、容量及调试外观允许局部更新时才使用该范围。整块 carry、拒收后的树重建、块移动或调试外观参与提交时，按旧、新块显示范围合成。拒收后的输出补画仍包含 `manualRetryBounds`。无像素的命中变更沿用块提交回执。
+- 测试专用的非图层（ULW 形式）路径已删除：没有 `canvasLayer` 开关、输入覆盖层和 1/255 弹层屏障；golden（`RenderShapeEditorGoldenScene`）同样经图层路径整块光栅后读回。`--ui3-shape-editor-test` 含“局部光栅累积 = 整块重画”逐像素用例与点光计数断言。
 
 ## 编辑焦点层与预览合并（2026-11-05，11-05-shape-ux-edit-performance）
 
@@ -86,7 +110,7 @@
   - 可信 L2 快照在焦点层期间不刷新，落定后立即刷新。
   - 「L2 尚未包含的对象」只由绘制线程持有（页面 GUID + 索引），必须是 Z 序后缀，当前最多一个。不能放进会被撤回快照复制的 `CanvasPageRuntimeState`。
   - 回退开关 `ShapeFocusLayerEnabled()`：L1 绘制或落定失败时，记录日志并按文档重放受影响的 tile。
-- 编辑浮层：控制点和外框由 UI worker 用共享核心在本地即时计算（跟手），绘制线程回传的快照只用于校正。允许画布上的图形比控制点晚 1–2 帧。拖动期间窗口只增不减（按 256 DIP 扩大），内容不变时不 Present。重写 `Bar.ShapeEditor.cpp` 时必须保留这三点。
+- 编辑层在绘制线程推进控制点、外框与工具条。可见包络裁到画布客户区后只用一块纹理（容量按 `Dynamic` 策略），每次更新只绘制一遍场景、只结束一次 UI3 帧；布局、原点和内容均稳定时复用上次纹理。画布层模式下大图形的透明内部也在纹理范围内，按内容精确分块留作以后。
 - 验证：`--draw3-shape-focus-hidden-test`（真实 Host、注入笔输入、整个会话零 tile 重放）；`--draw3-shape-renderer-test` 覆盖首帧和落定结果与旧路径逐字节一致，以及 4K/2000 笔基准。
 
 ## 辅助显示与 v4（edit-interaction Part B）
@@ -105,10 +129,10 @@
 - 圆支持Center且默认开；椭圆支持Foci且默认开；正多边形/圆弧/扇形支持Center且默认关；矩形/圆角矩形/平行四边形/菱形/梯形支持Diagonals且默认关。工厂屏蔽不支持的位。工具用 `auxiliaryChoices` 区分未选过与显式关闭，选择按位记忆；对象读取不应用工具默认值。
 - 辅助几何只派生给渲染/导出，`BuildGeometry.parts` 仍只含本体，bounds包含辅助范围。点为填充Circle，半径=max(画布描边宽度,2画布像素)（下限与显示比例无关，预览、重放、导出几何确定一致），焦点位置共用 `CanonicalEllipse`；对角线沿用Dashed的4w/6w。纯填充时不派生辅助几何，但保留 auxiliary 位；切回描边恢复。辅助批次可与相邻同色同透明度的本体批次求覆盖并集，不能跨其他材质。开启矩形辅助时必须绕过旧图元路径。
 - F1/F2只读取对象Foci位，不再使用临时BuildOptions开关。对象属性经 `BuildShapePropertyCandidate` 的SetStyle路径进入原Replace journal，工具默认值不受对象编辑影响。
-- `inkeysShape` 非零aux写v4，根增加顶层无符号字段 `aux`（0..7），construction仍可选；零aux严格沿用原v1（无construction）/v3编码，不增加字段。读v1/v2/v3时aux恒为0（已退役：现仅解 v7，见“当前私有版本”更正）。白板嵌套元数据共用此codec，外层冷历史版本不变。
+- `inkeysShape` 非零aux写v4，根增加顶层无符号字段 `aux`（0..7），construction仍可选；零aux严格沿用原v1（无construction）/v3编码，不增加字段。读v1/v2/v3时aux恒为0（已退役：现仅解 v7，见“当前私有版本”更正）。2026-11-26 起 `aux` 改由 UInk 1.1 `object.aux` 承载，私有 codec 已删除。
 - 历史BuildTiles必须同时消费本体与BuildAuxiliaryGeometry：虚线可按实线保守枚举，点按填充bounds枚举，覆盖undo与composition两种tile；不能把辅助部件加回本体HitTest。渲染dirty和焦点落定使用已含辅助范围的GeometryResult.bounds；回归以大空心矩形内部tile、跨tile圆心点及撤销/重做/冷重放逐字节像素对比验证。
 - 旧四部件Cone（含0<|height|<=ry）仍按旧根的parts计数读取；标准导出先从construction生成规范对象，元数据和标准部件均取该对象，禁止用旧四部件根搭配新两部件几何。回归覆盖±ry及其内部高度的真实文件保存/重载与可见几何相等。
-- UInk10按“本体部件 + BuildAuxiliaryGeometry部件”顺序写出，共同undoId、连续contentId、根/严格六字段reference版本一致。读支持版本时使用同一派生器校验总partCount，校验id/revision/index/count/version后只恢复根对象。未知版本逐标准部件恢复；无metadata的第三方标准部件也各自恢复，允许相邻共同undoId，不猜测辅助关系。
+- 按“本体部件 + BuildAuxiliaryGeometry部件”顺序写出，共同undoId、连续contentId；2026-11-26 起为 UInk 1.1，首部件 `object` 带 `partCount`，后续部件 `{ref, partIndex}`。读取时用同一派生器重建并校验部件数后只恢复根对象（不再逐值比对几何，见“UInk 1.1 图形对象层”）。未知版本逐标准部件恢复；无metadata的第三方标准部件也各自恢复，允许相邻共同undoId，不猜测辅助关系。
 
 ### 4. Validation & Error Matrix
 
@@ -130,7 +154,7 @@ Wrong：`loaded.style.auxiliary = DefaultAuxiliary(preset)`。Correct：旧metad
 
 ### 1. Scope / Trigger
 
-修改 SelectionOverlay 的按压归属、Move 合并或编辑器子控件绘制时适用。
+修改画布编辑层的按压归属、Move 合并或编辑器子控件绘制时适用。
 
 ### 2. Signatures
 
@@ -207,7 +231,7 @@ Correct：读`constructionContactActive`禁用全部动作；可见性取多笔�
 - 底面投影采用未投影正多边形的局部 y 比例；Axis 位于外接椭圆前端，半径为 hypot(end.x-start.x,2×(end.y-start.y))，不能使用首顶点的纵分量，否则水平首顶点失效。改投影不改变外接圆，首顶点编辑反解投影坐标。
 - 棱柱/棱锥一条边只有全部相邻面背向观察方向才用隐藏虚线；共面阈值内按可见。高度符号、大小、底面投影均进入朝向计算；不改变圆柱/圆锥约定。
 - 弧/扇形首步圆周强制临时 Dashed，最终样式保留。累计角跨另一端时交换起止表示并保留原绕向；跨回可逆，Commit 消费同一累计角，零扫角/超整圆不提交。
-- 非 Free 约束、13/14 边或 Prism/Pyramid 写 inkeysShape v5：tool 增 constraint，Solid 参数增 baseProjection，根仍含 aux。旧 v1–v4 默认 Free/.5；旧 v3/v4 棱柱/棱锥先按旧算法核验 parts 再规范化（已退役：现仅解 v7，见“当前私有版本”更正）。未知版本仍标准几何降级；持久化枚举不重排。
+- 非 Free 约束、13/14 边或 Prism/Pyramid 写 inkeysShape v5：tool 增 constraint，Solid 参数增 baseProjection，根仍含 aux。旧 v1–v4 默认 Free/.5；旧 v3/v4 棱柱/棱锥先按旧算法核验 parts 再规范化（已退役：现仅解 v7，见“当前私有版本”更正）。未知版本仍标准几何降级；持久化枚举不重排。2026-11-26 起 `constraint`/`baseProjection` 等改由 1.1 `object.construction` 承载。
 
 ### 4. Validation & Error Matrix
 | 条件 | 结果 |
@@ -265,7 +289,7 @@ Wrong：以屏幕深度向量冒充立方体真实边长；每个圆底细分段
 `SolidConstruction { height, baseSize, baseRotation, mirrored, offset }`；`ConstructionSession::BeginPointEditAt(size_t, Vec2)`；`ShapeUiActionKind::ConstructionBeginPointEdit/ConstructionPreviewPointEdit/ConstructionCommitPointEdit/ConstructionCancelPointEdit`。
 
 ### Contracts
-- v7为唯一支持的inkeysShape私有版本；solid参数数组依次height、baseSize、baseRotation、mirrored、offset。构造map四字段tool/start/end/parameters，不再写legacyArrow。未知/退役版本返回UnsupportedVersion，走标准几何，不恢复构造。
+- （历史，2026-11-26 已删除）v7曾为唯一支持的inkeysShape私有版本；solid参数数组依次height、baseSize、baseRotation、mirrored、offset。现由 UInk 1.1 `object.construction` 的 `height`、`baseSize`、`baseRotation`、`mirrored`、`offset` 等展平键承载，私有字段读取时不再识别。
 - 投影先模型Z旋转，再应用x'=x±y/(2√2)、y'=-y/(2√2)+height，height负值向上。mirrored选择横向符号；不保留俯仰和屏幕二维旋转。
 - 方体首笔按外接矩形宽高分解对应短对角线：宽=|dx|+|dy|、深=2√2|dy|；镜像取dx*dy<0，四象限交换端点保持同一几何。Cube投影拟合模型正方形、高度绝对值=边长。
 - 底面柄在逆投影空间同时径向等比缩放与Z旋转，长方体保持比例；圆底仅改半径。模型offset随旋转一起投影，正形锁定offset=0。
@@ -359,9 +383,10 @@ Wrong：`style.width=screenWidth`，每指各自 Begin/Commit，或直接把 pre
 形状控件入场、几何面板触摸、预测拖动及镜像后 UI 停靠变更适用。
 
 ### 2. Signatures
-`ShapeEditorSurface::Contact/Hit/PreservePointerTrajectory`、`SelectionOverlay::NativeContactRouting`、`BarUISetClass::PreparePresentedButtonHits`、`SubmitSurfaceInput`。
+`ShapeEditorSurface::Contact/Hit/PreservePointerTrajectory`、`TargetInputRouter::RouteDown`、`BarUISetClass::PreparePresentedButtonHits`、`SubmitSurfaceInput`。
 
 ### 3. Contracts
+- ShapeEditorLayer::SyncCommitted 在层提交成功后调用 CommitPresented 并发布导航命中。候选被拒时继续用上次的命中版本和屏幕原点。
 - 控制点已成功呈现且编辑层可见即可接纳首个 Down；浮条按钮的动画稳定门单独保留，不能把几何控件一起禁用。
 - 新几何面板须以同次呈现帧加入 TouchRegions，不能读取已退役旧控件；可见退场面板 Blocked，成功提交前不发布新命中（第十一轮已替代：主栏触摸与鼠标同准入，不再有 TouchRegions/ProbeTouchScreen）。
 - 绝对位置控件可按同窗口、生命周期、捕获、来源、触点和呈现身份合并相邻 Move；Down/Up/Cancel 不合并。Angle/Rotate 的累计角及多指中心接触保留有序轨迹，预测不等于保留全部昂贵几何重建。
@@ -380,7 +405,7 @@ Wrong：`style.width=screenWidth`，每指各自 Begin/Commit，或直接把 pre
 Good：同一成功呈现帧验证原生准入和业务候选。Base：稳定鼠标点击/角度绕圈继续可用。Bad：只调用 Pointer，或只检测动作枚举便宣称实际控件和触摸正确。
 
 ### 6. Tests Required
-入场期间真实 Contact；所有可操作 Scale/Vertex 控件的候选变化；真实队列绝对位置合并与绕圈保留；几何离屏各语言/DPI/停靠同帧 Touch Probe；镜像和重新选中。真实设备延迟另行验收，队列数量断言不等同实测时延。
+`--draw3-layers-test` 覆盖编辑块像素先于命中发布、空白未命中、失败后旧版可用及隐藏后撤销命中。入场期间真实 Contact；所有可操作 Scale/Vertex 控件的候选变化；真实队列绝对位置合并与绕圈保留；几何离屏各语言/DPI/停靠同帧 Touch Probe；镜像和重新选中。真实设备延迟另行验收，队列数量断言不等同实测时延。
 
 ### 7. Wrong vs Correct
 Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=true。Correct：控件可见性决定几何准入，按手势所需轨迹保留样本；绝对位置合并并保留可靠终态。
@@ -391,14 +416,16 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 修改主栏/面板按钮角标、几何面板长按固定、固定状态或编辑结束恢复入口工具时适用。框外拖动起笔（R3 原方案）已撤销，不在本合同内。
 
 ### 2. Signatures
-- `BarButtonBadgeClass`（`BarButtonClass::badge` 可选，发布给渲染线程前挂载）；`InitializeBarButtonBadge`、`ResolveBarButtonBadgeGeometry`、`ResolveBarButtonBadgeBounds`；`BarButtonAnimationPart::Badge`。
+- `ButtonBadgeClass`（`BarButtonClass::badge` 可选，发布给渲染线程前挂载）；`InitializeButtonBadge`、`ResolveButtonBadgeGeometry`、`ResolveButtonBadgeBounds`；`ButtonAnimationPart::Badge`。
 - `StateModeClass::Shape.pinnedPreset`；`IsAlwaysPinnedShapePreset`、`IsShapeToolPinned(snapshot)`、`ToggleShapeToolPinIfRevision(preset, revision)`。
 - `BarGeometryAttributePanel::ConsumeHoldWake(owner, now)`；共享 `ButtonFrameRing::Draw`（`Bar.ButtonFrameRing.h`）。
 
 ### 3. Contracts
-- 角标位于按钮外框右上内收 4DIP、直径 10DIP；`below` 0→1 在右上与右下之间插值（主栏 `primaryBar`，拖动中锁存）。显隐为 `progress`（默认操作时长一半，进场 EaseOutBack、离场 EaseInBack），以角标中心缩放并旋转（进场 -45°→0，离场 0→+45°）；旋转为独立 `angle` 动画值，仅自完全隐藏进场时直接设 -45°，中途反向从当前角度连续过渡；关闭动画直接终态。颜色/透明度跟随按钮图标；包络按旋转外接圆并入按钮 cull 与主栏 dirty。
+- 角标直径 10DIP；2×1 及以上按钮位于外框右上内收 4DIP，1×1 按钮中心落在外框右上角点（可略微越出按钮，2026-11-20 小尺寸实机反馈修正 1），中间尺寸按最大边长线性过渡；`below` 0→1 在右上与右下之间插值（主栏 `primaryBar`，拖动中锁存）。显隐为 `progress`（默认操作时长一半，进场 EaseOutBack、离场 EaseInBack），以角标中心缩放并旋转（进场 -45°→0，离场 0→+45°）；旋转为独立 `angle` 动画值，仅自完全隐藏进场时直接设 -45°，中途反向从当前角度连续过渡；关闭动画直接终态。颜色/透明度跟随按钮图标；包络按旋转外接圆并入按钮 cull 与主栏 dirty。
 - 固定只属于当前选择，仅会话内：直线/箭头恒固定且不记手动位；长按其它类别选中并固定，已手动固定的同一类别再长按取消；换到其他图形即清除，同图形参数与临时切笔保留。主栏几何按钮在已选图形工具且固定时显示角标，固定位并入 styleKey。
 - 长按：可选择类别 Down 记录起点；交互 owner 在 0.2s（第十轮由 0.5s 缩短）请求一次渲染，之后 render 按帧时间推进进度 `(t-.2)/.8`（由 HoldRingDelay/HoldCommitDelay 常量推导）；1.0s 由 owner 以 Down 时 revision 调用 `ToggleShapeToolPinIfRevision`。0.2s 前移出按钮/超过 5DIP 移动只中止长按（未离开按钮仍可短按）；进度环出现后任何中止都作废本次按下；取消/捕获丢失中止；进度环出现后未满抬起不选中不固定；Up 先于到期唤醒且已满 1.0s 时在 Up 内提交一次；完成后的 Up 不触发短按。提交被拒（revision 过期、面板/分类已变）时环不定格满格，按退出时间淡出；仓库无主动拒绝触觉，成功与被拒均不发长按触觉。
+- 列表重排只取消受影响的按压和待提交长按。当前页网格顺序变化影响该网格。页签列表变化影响页签，若同时改变当前网格的页面或顺序，也影响网格。页签按页面身份切换，单独调整页签位置时当前网格保持原顺序。关闭等固定控件、滚动捕获和其他指针状态保留，无变化的提交不取消手势。
+- 成功呈现时，将构建命中表所用的列表代次与几何一起发布。Down 从命中帧锁存对应列表代次。Up 与长按固定仅在锁存代次、当前已呈现代次和已提交代次一致时执行。最终校验与动作均在呈现和布局提交的锁内完成。
 - 进度环与页码加载环共用 `ButtonFrameRing`：边框内侧圆角路径、圆头、无轨道、IconPrimary；进度模式从顶边中点顺时针 0→整圈，不旋转，淡入淡出沿用 `PageLoadingStyle`。页码模式逐像素保持抽取前结果。环绘制失败只在本次长按内停止重试，新长按开始时（render 线程）清除失败标记并重置路径缓存。
 - `RestoreToolAfterShapeEditing`：当前图形已固定时不恢复入口工具且保留 `shapeReturnMode`（epoch/workspace 守卫不变）；取消固定后的下一次结束编辑恢复入口工具，下次进入几何会覆盖该记录。不新增 Draw3 ToolSpec/ProductVisualStyle 字段。
 
@@ -410,6 +437,8 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 | 满 1.0s | 选中+固定/取消固定，Up 不短按 |
 | 直线/箭头长按 | 选中，保持固定，无手动位 |
 | 过期 revision | 拒绝，不改工具；进度环停在当前进度并淡出 |
+| 按住时提交目标所在列表的重排 | 取消该控件的按压和长按，不选中、不固定 |
+| 列表已提交，仍在使用提交前的已呈现命中 | 对受影响控件的 Up 和长按均拒绝，直到新顺序成功呈现后重新按下 |
 
 ### 5. Tests Required
 `--shape-tool-state-test` 覆盖固定语义与编辑结束保持/恢复；`--ui3-geometry-attribute-test` 覆盖面板角标、长按中止/完成/取消/阈值、Up 不短按、进度环实际像素方向、页码环抽取逐像素一致、主栏角标进出场/倒转/包络/动画关闭与 render loop 发布倒转侧。真实触摸长按与主栏视觉须实机验收。
@@ -423,17 +452,17 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 `draw3::shapes::RotateShape(before, radians, revision, options)`；`ShapeUiActionKind::Rotate45Clockwise/Rotate90Clockwise`；编辑器按钮 `Rotate45/Rotate90`（图标 `barShapeRotate45/90`，文案 `UI/Bar/GeometryAttributes/Rotate45Label/Rotate90Label`）；`ShapeEditorSurface::TickToolbarIdle(now)`；`BarConstructionPrompt::Pointer(..., bool* accepted)`。
 
 ### 3. Contracts
-- 构造输入覆盖：SelectionOverlay 是按像素 alpha 收触摸的 ULW，原生覆盖必须与 `Hit()` 一致。构造期只覆盖顶点圆（22×scale），不得填包围盒；否则 `WM_TOUCH` 被收下又因未命中丢弃，画布收不到加点（鼠标靠 `HTTRANSPARENT` 穿透不受影响）。
+- 构造输入由目标路由查询已提交的编辑布局。顶点热区内由编辑器收下，构造包围盒内的空白继续交给画布加点。
 - 触摸身份释放：画布 Touch Down 在建笔前已 `touchContacts.TryRegister(CanvasTouchKey)`；图形建笔被拒（构造会话占用、`InitializeRuntimeShape` 失败）必须走 `RejectShapeStrokeInitialization`：先保存 key、Discard 后 Release。漏释放会让循环复用的 ContactId 被判为重复接触，只跟踪手势不建笔，表现为多指被拒后单指加点偶发无响应（真机日志确认）。
 - 构造连点时序：构造步骤的帧末确认（`finishShapeContact`）晚于入口批处理；快速连点时 Up₁ 与 Down₂ 可同批出队，Down₂ 时 `contactActive` 仍为真。`beginShapeContact` 必须先用 `FindPendingConstructionContact` 找到同会话已 ended 未确认的接触并按真实顺序确认，再接受新接触；`constructionFinished` 保证帧末不重复确认。手指仍按着的接触照旧单接触拒收。
 - 构造提示触摸：提示按钮必须进入 `PreparePresentedButtonHits()` 的同帧候选触摸表（Rigid）：可用按钮 Accept，禁用按钮与可见面板 Blocked，随成功呈现事务发布（第十一轮已替代：主栏触摸与鼠标同准入，不再有 TouchRegions/ProbeTouchScreen）。`Pointer()` 区分 consumed 与 accepted，只有意图提交成功才调用 `AcceptBarButtonFeedback()`。
 - 离散旋转：pivot 与旋转把手相同（变换后局部路径框中心）；外层组合，y 向下正角为顺时针；保留 construction 并重建，走属性候选与单次 Replace 历史。立体（`preset >= Cuboid`）核心拒绝、UI 不显示；圆不显示。按钮顺序：翻转H、翻转V、旋转45、旋转90、完成。
-- 样式栏冻结：样式栏任一按钮 Down、`Activate()`、子层/取色 Move/Up、点外关闭子层都冻结在最近成功呈现的锚点，期限 now+3s，每次操作续期；按钮或取色手势进行中不过期，Up 后再满 3s。到期只发一次唤醒（SelectionOverlay Tick 合并 deadline），从冻结点用既有 .4s EaseOutCubic 残差动画移向最新目标（同一停靠分支也动画）。直接操作图形本体/控制点立即解冻并动画回跟随；Finish、关闭编辑器、会话/对象/文档/显示/工作区/页面变化立即清除。冻结只接受与当前已配置场景同身份的呈现帧，旧帧迟到的操作不得把旧锚点冻结到新图形。冻结期间尺寸/显隐动画照常，仅锁左上锚点，并做屏内钳制。
+- 样式栏冻结：样式栏任一按钮 Down、`Activate()`、子层/取色 Move/Up、点外关闭子层都冻结在最近成功呈现的锚点，期限 now+3s，每次操作续期；按钮或取色手势进行中不过期，Up 后再满 3s。到期只发一次唤醒（ShapeEditorLayer::TickInput 合并预测与工具条期限），从冻结点用既有 .4s EaseOutCubic 残差动画移向最新目标（同一停靠分支也动画）。直接操作图形本体/控制点立即解冻并动画回跟随；Finish、关闭编辑器、会话/对象/文档/显示/工作区/页面变化立即清除。冻结只接受与当前已配置场景同身份的呈现帧，旧帧迟到的操作不得把旧锚点冻结到新图形。冻结期间尺寸/显隐动画照常，仅锁左上锚点，并做屏内钳制。
 
 ### 4. Validation & Error Matrix
 | 条件 | 结果 |
 | --- | --- |
-| 触摸点在构造包围盒内、顶点外 | alpha=0，落到画布加点 |
+| 触摸点在构造包围盒内、顶点外 | 编辑提供者未命中，交给画布加点 |
 | 触摸点在顶点圆内 | 编辑器收下，移点 |
 | Up₁/Down₂ 同批出队 | 先确认上一步再加新点，不拒收 |
 | 构造期第二指被拒后同 ContactId 复用 | key 已释放，单指照常加点 |
@@ -455,7 +484,7 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 `ProbeBarTouch`（不再调用 `ProbeTouchScreen`）；`RejectRegisteredStrokeInitialization`（原 `RejectShapeStrokeInitialization`）；`draw3::shapes::EditHandleId::{Body,Rotate,ScaleBase,Center,Radius,Axis1,Axis2,Height,Focus1,Focus2,VertexBase,SolidBase}`；`BarConstructionPrompt::Submit`；`BarGeometryAttributePanel::ResetHoldLocked`。
 
 ### 3. Contracts
-- 主栏触摸与鼠标同准入：系统已按分层窗口像素投递，`ProbeBarTouch` 只判窗口可见可用、已有呈现帧、无关闭信号/消息框；命中、禁用按钮与退场面板都由 worker 的鼠标逻辑处理。新增面板不得重新引入手写触摸名单。SelectionOverlay 的原生触摸路径暂不改（后续并入画布窗口）。
+- 主栏触摸与鼠标同准入：系统已按分层窗口像素投递，`ProbeBarTouch` 只判窗口可见可用、已有呈现帧、无关闭信号/消息框；命中、禁用按钮与退场面板都由 worker 的鼠标逻辑处理。新增面板不得重新引入手写触摸名单。画布编辑层的触摸由目标路由处理。
 - 取笔成功前后的所有建笔失败（取笔失败、modeler Reset/Update 失败、图形初始化或构造会话拒收）都必须释放已登记的 Touch key；取笔后的失败统一走同一回收（metrics 失效、交还速度橡皮、归还 runtime）。
 - `ConfirmRuntimeConstructionContact` 自身幂等并置位 `constructionFinished`；调用方不再手动置位。
 - 控制点 ID 数值不变，生产代码使用 `EditHandleId` 常量；测试断言可继续用字面值。
@@ -484,3 +513,29 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 `--ui3-geometry-attribute-test`：提示按钮触摸经主栏路由，启用按钮各一次意图、禁用按钮无意图。`--draw3-control-fence-test`、`--draw3-shape-core-test`、`--ui3-shape-editor-test`、`--ui3-input-worker-test` 等原回归全部保持。真实触摸点击主栏各面板须实机验收。
 `--draw3-shape-core-test` 增补真实 Touch 构造资格、晋升保护和 Up 解锁，以及对象编辑/仅焦点层的 Down 锁存、空闲 Shape 与普通 Pen/Eraser 资格；空闲 Polyline/Cuboid 首触建立构造后分别在 Down/Move 晋升，断言 owner 钩子在模型准备后、shape.Reset 前取消，失败/缺钩子不取消，清会话/占用/预览/完成状态且无图形历史；既有构造/编辑态即使提供可用候选和取消钩子也拒绝，取消旧会话不移除新会话。fixture 共用生产晋升与失焦 CPU 取消 helper，实际 Run 的 L0 清除和 UI 快照发布仅静态核对，需主代理构建/回归与真机确认；`--ui3-shape-editor-test` 增补按钮按下后插入一次呈现（按下本身未必请求新帧，属防御性修复）、旧代次 Up 一次激活、重复 Up 与跨场景取消。ConstructionComplete 会话号目前仅静态核对（现有 runtime fixture 不执行该按钮 dispatcher）；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
 - 本轮移除 Bar 本地/形状编辑键盘路由与白板菜单 Esc；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
+
+## 图形属性面板排序
+
+- `UI.Bar.Panels.Geometry.Pages` 决定 Regular、Solid、CoordinateFunction 的页签顺序。点击按 `ShapeToolbarCategory` 请求目标页；打开时仍定位到当前工具所属页。
+- 同组的 `Regular`、`Solid`、`CoordinateFunction` 只允许页内排序。配置默认项与运行时图形目录共用 `Bar.ShapeCategoryCatalog.inc` 的行；`CanPlaceOnMainBar(PanelListId)` 返回 false，形状条目不能放进主栏。
+
+## 图形属性面板共享视觉
+
+- `ResolveGeometryRows`、`PositionGeometryPanel` 和 `ResolveGeometryAttributeLayout` 根据 `GeometryAttributeVisualInput` 计算行尺寸、面板位置、网格、页签和参数/样式槽。实栏与设置预览分别持有 `GeometryAttributeVisuals`，共用 `AdvanceVisuals`、`PrepareVisuals`、`DrawVisuals`，各自传入工具、布局、测字和视觉反馈。预览仅缓存目标网格与行尺寸，按页、尺寸、工具、内容和字体代次失效，再用当帧锚点和工作区定位。
+- 实栏适配器负责读取已提交布局与真实工具快照、窗口工作区、关闭、呈现回执、脏区、长按固定、业务派发和交互线程轮播唤醒。设置预览持有自己的沙盒页签、工具、参数及图标。动画开启且 Regular 页落定时，未选中正多边形的轮播使用预览帧时钟每 1.8 s 换图标，不请求实栏交互线程。
+- 设置预览按已确认的圆角底板、按钮命中快照和裁剪判定点击、悬停与拖放。小尺寸用共享 500 ms 悬停提示显示命中的类别标签。未来类别占位项可以排序，普通点击与悬停均无类别命中。排序及快照提交见 [设置组件页](settings-component-editor.md)。
+- `--ui3-host-offscreen-test` 覆盖透明角、占位项、预览轮播隔离和小尺寸标签，像素对比使用两档各自的锚点槽并断言实栏和预览的面板区域有内容。实栏保留形状属性、脏区、golden 与 trace 门禁。
+
+## 界面尺寸模式（小尺寸）
+
+- 小尺寸（`SizeMode=1`）：形状步骤栏与主栏分离，间距同附属面板（5 DIP）；形状类别为 1×1 网格，最多 12 列，类别不显示文字。详见 rendering-and-ui.md「UI3 界面尺寸模式」。
+
+### 线形纠正产生的直线（2026-12-10，12-10-dashed-line-correction）
+
+- 虚线纠正输出 `PresetKind::Line` + `LinePattern::Dashed`（`dashOffset = 0`），与形状工具画的虚线同类。2026-12-11 起按手绘的平均密度画：`ShapeStyle::dashLength/dashGap` 是中心线上的实段与间隔（线宽单位，两者都为 0 表示预设 4、6；合法值为同为 0 或同为正的有限数），由 `CV::FitDashPattern` 按线长取整节数、同比例伸缩，首节从起点开始、末节结束在终点；相邻拼接改变线长时 `RebuildLineReplacement` 按原密度重新拟合。
+- 自定义节长的消费方：`DashDistance`、`ClosedDashCoordinate`（锚点为半个实段，预设仍 2w）、shape 着色器（`ShapeBuffer.shapeDash`，常量缓冲 80 字节）、标准导出 `ShapeDashArray`（Dashed → `[a·w, b·w]`）。辅助对角线强制预设；形状编辑切换线型时清零，改线宽不清零（节长随线宽等比缩放）。
+- 线形纠正的线宽取原稿点宽中位数，但不低于笔的设定宽度（`RecognitionStroke::nominalWidth`，即笔宽估计器的 `baseDiameter`）；延伸沿用落地线宽。形状纠正仍取中位数。
+- 多笔直线、延伸与相邻拼接都输出 `PresetKind::Line`；拼接只改两端（`RebuildLineReplacement` 保留对象身份与样式）。
+- 相邻拼接读前一条直线用 `ReadLineShapeEndpoints`：`Kind::Line`、`parts` 为空（箭头带 parts，不算）、有构造信息时构造预设必须是 Line；端点 = `ApplyTransform(transform, geometry.start/end)`。
+- 箭头纠正（2026-12-11，12-11-arrow-correction）输出 `PresetKind::Arrow`，由 `RebuildArrowReplacement` 以杆的直线图形为底在画布空间重建：两端取变换后的位置，线宽乘 √|det T|，变换为单位矩阵；颜色、线型、自定义虚线与偏移照抄；箭尖在起点时把 `dashOffset` 镜像为 2c − L − 原偏移（mod 周期，c 为首个实段/点的中心：Dashed 半个实段、Dotted 0、DashDot 2w），各处可见性不变。头部尺寸跟随手绘：`ShapeStyle::arrowHeadLength/arrowHeadWidth`（头长与总宽，线宽单位，两者都为 0 表示 PRESET-9 预设 3、3；合法值为同为 0 或同为正的有限数），`ArrowHeadUnits` 统一取值，随线宽等比缩放；辅助部件清零。形状工具从不设置这两个值，形状编辑只改样式，保留它们。箭头不参与相邻拼接、延伸或再加头部。
+- `InkCanvas::ReplaceStroke`（同一图形换新修订：编辑提交、操作登记的撤回/重做重放、编辑预览）保留原笔画的 `RenderOnlyWhenLatest`：标志属于历史位置而不是图形内容。箭头纠正后形状杆是条件原稿，撤回箭头后它可见、可编辑，替换不得只清文档侧标志。
