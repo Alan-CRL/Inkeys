@@ -3,7 +3,7 @@
 #include <windows.h>
 #include <malloc.h>
 
-#include "InkeysPluginSDK/include/inkeys/plugin/abi.h"
+#include "abi.h"
 
 #include <algorithm>
 #include <atomic>

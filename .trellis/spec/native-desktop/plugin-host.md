@@ -12,7 +12,7 @@
 
 | 模块 / 文件 | 职责 | 依赖宿主全局状态 |
 | --- | --- | --- |
-| SDK `include/inkeys/plugin/abi.h` | 宿主与插件之间唯一的二进制约定。宿主经 `Inkeys/additional/InkeysPluginSDK/` 引用（现为本机目录联接，远程仓库建好后换成子模块） | — |
+| 主仓库 `Inkeys/Inkeys/Plugin/abi.h`、SDK `include/inkeys/plugin/abi.h` | 宿主与插件之间唯一的二进制约定。两仓暂时各保留一份，按 3.1 同步维护 | — |
 | `Inkeys.Plugin.Manifest` | `ParseManifest`、`ParseVersion`、`IsValidPluginId`、`IsSafeRelativePath`、`CheckAbi`、`ResolveLoadOrder` | 否 |
 | `Inkeys.Plugin.Catalog` | `ScanPlugins`、`InspectPluginDirectory`、`PlanLoad`、`ApplyStagedUpdate`、`MarkIncompleteUpdates`、`CheckContainedPath`、`ReadPeArchitecture` | 否 |
 | `Inkeys.Plugin.Guard` | `EvaluateGuard`、`ApplyAutoDisable`、`ClearDisableRecord`、`Encode/DecodeDisableRecord` | 否 |
@@ -30,6 +30,8 @@
 
 ### 3.1 二进制接口
 
+- **头文件同步（3.1.0 起）**：宿主从 `Plugin/` 引用 `#include "abi.h"`，从 `Plugin/Builtin/` 引用 `#include "../abi.h"`。预编译插件由 RC 嵌入，宿主编译仍需 ABI 声明。不要依赖本机 `Inkeys/additional/InkeysPluginSDK/` 目录联接，否则干净检出会报 C1083。
+- 任一仓库修改 `abi.h` 时，同步更新另一仓库，核对两份文件内容一致，并确认主仓库无需检出插件 SDK 即可构建。首次同步自 `InkeysPlugin/InkeysPlugin-SDK@f3b7ec9e733a4078b429962b0e59eabea7b05ca7`。待 SDK 成熟后再评估用 Git 子模块等方式统一来源。
 - 接口都派生自 `IUnknown`，`__stdcall`，返回 `HRESULT`；字符串 UTF-16；需要返回字符串时用 `IInkeysString`。
 - **已发布的接口不得修改**（方法顺序、签名、IID 都不能动）。新能力以新的服务名或新的服务版本加入；插件经 `IInkeysHost::QueryService(名称, 版本, IID)` 取服务，取不到即该能力不存在。
 - 接口版本在 `abi.h` 的 `INKEYS_PLUGIN_ABI_*`。兼容判断（`CheckAbi`）：主版本必须相等；插件次版本不得高于宿主；修订号不参与。**主版本为 0 期间次版本也必须完全相等**——改动 `abi.h` 的任何已有内容都要提升次版本（只改注释、不改声明不算）。
