@@ -2,7 +2,7 @@
 
 #include <windows.h>
 
-#include "InkeysPluginSDK/include/inkeys/plugin/abi.h"
+#include "abi.h"
 #include "Builtin/BuiltinEntries.h"
 
 #include <filesystem>
