@@ -61,6 +61,7 @@ JSON schema version 1 恰含 `schemaVersion/provider/status/fullName/presentatio
 - application、active presentation 和 slide-show window 由 service owner 长期持有，reader/类型标量包装只借用，reader 不释放。`View`、`View.Slide`、`Slides` 及每个 `Slides.Item(i)` 是本次获取的 temporary；必须在 `finally` 按子到父每次恰好 `ReleaseComObject` 一次，不得 `foreach`、链式 COM 属性或 temporary `FinalReleaseComObject`。
 - 禁止通过 `xx.yy.zz` 跨过中间 COM 对象；必须分别取得具名 `a = xx.yy`、`b = a.zz`，并在 `finally` 中先释放 b 再释放 a。不能因访问最终为标量就省略中间对象的显式释放。
 - 每次ROT/COM对象返回都是独立acquisition，即使同identity也须单次释放或明确转移；managed赋值/as/cast只是alias。去重列表不得再次释放已释放/转移的同一笔取得；转移到root后清空临时槽。Next/Previous/Exit的View及总览Navigation也必须具名/finally释放，不能保留链式temporary。
+- 无回调复测（2026-12-20）：仅进程环境变量 `INKEYS_PPT_FORCE_POLLING=1` 时，`PptCOMServer.BindEvents()` 在解绑与退役重试后跳过连接点查找和订阅，普通 Info 日志写入 `[PptCOM] events=0 polling=1 reason=forced`。未设置或其他值走原自动订阅，真实订阅失败仍按 HRESULT 记录。保留 ROT、文稿、窗口、dynamic 读页及原轮询节奏。不能据此推断已模拟类型库、接口或注册表损坏。DispatchFixtureTests.TestForcedPolling 以支持事件的真实 COM 夹具验证零获取、零 Advise、可读属性、恢复自动绑定及重绑时正常 Unadvise。
 - 事件例外使用内部raw IDispatch sink和显式IConnectionPoint/cookie，不让通用CLR事件包装将入站VARIANT物化为RCW。Invoke只派发DISPID/纯值hint，长期root由owner自行取得；Find/Advise失败自动轮询。成功的CP取得只转移一次，Unadvise成功或明确服务器断连后才Release该取得。
 - 失败解绑的CP/cookie/sink停用并转入静态retirement registry，由当前或后续service owner锁外重试；native重建server不能丢掉这笔所有权。首次解绑失败后，最终停止再作最多3轮显式重试，仍失败返回-1并记录未完成/保留可重试lease，不能伪称已释放；外部COM已阻塞的调用不能用本地超时撤销。
 - 文稿 `FullName/Name` 不能随稳定拓扑永久缓存：相同 COM identity 可被另存或首次保存；fast 复用前必须由 owner dynamic 重新确认身份。跨放映 session 首次重新完整验证，身份 busy/失败不能把旧路径发布为可信新身份；不以单独增加 binding revision 绕过正常事件绑定生命周期。
@@ -209,8 +210,8 @@ native 调用处可见 `_com_error` 处理。`【合理推断】` 新调用应�
 - native 对新版放映状态有界16ms采样、未放映100ms；旧 DLL 兼容页状态50ms。managed owner 已可被事件唤醒，500ms仍用于慢维护，不能把它写成固定端到端延迟。
 - Draw3 ready 必须匹配文稿、binding/target/session revision、SlideID/index，且在成功 Present 后发布；有效页不能提前显示。UI成功提交同一目标再开放新输入。
 - 新接口以明确 EndScreen 表达结束页。本次 -1/有效总数与 State=5 共享结束页合同，应用名称和标题不参与准入，兼容取页失败的范围见 native-session-ui3.md。隐藏控件或覆盖白板都不是结束会话。
-- 仅主栏 EndShow 点击使用 Inkeys MessageBox 确认；PageControl 图标/滚轮/长按直接退出，原生 Esc/Office 退出不拦截。
-- （2026-12-15）结束页是可绘制页，托管 Next 不再拦截从结束页离开：结束页预检、`polling` 字段与 `check` 语义均已删除，PowerPoint 按自身规则在结束页前进即退出放映。上一条确认与 PageControl 结束页按钮映射为“结束放映”不变。
+- 仅主栏 EndShow 点击使用 Inkeys MessageBox 确认；PageControl 结束图标与滚轮前进只调用 NextSlideShow(false)，禁止结束键长按连发。宿主未退出时不追加 Exit。
+- （2026-12-15）结束页是可绘制页，托管 Next 不再拦截从结束页离开：结束页预检、`polling` 字段与 `check` 语义均已删除，兼容宿主按自身规则处理前进，实际退出由后续场次观察确认。上一条确认与 PageControl 结束页按钮映射为“结束放映”不变。
 - `PptImg` 是遗留 DibSurface 缓存；生产墨迹归 Draw3 稳定文稿/SlideID slot 及 UInk 保存事务所有。
 
 ## 接口或构建产物变更清单
@@ -372,3 +373,10 @@ finally { ExitOwnerView(); }
 2026-11-14用户实机已确认：旧PowerPoint清理中的Unadvise或CP Release可同步等待数十秒，旧进程尚在时重启Inkeys却能立即联动新文稿。当前先回退候选行为，仅保留FullCleanup三行GC与诊断；同步服务链仍存在该阻塞，不能标为已修复。证据和用户决策见 `.trellis/tasks/archive/2026-11/11-14-pptcom-release-regression/research/rollback-to-gc-and-diagnostics.md`。
 
 用户确定后续采用多线程动态绑定，使旧绑定清理与新绑定建立可并行推进，当前尚未实施。届时必须覆盖：旧清理被闸门阻塞时新绑定仍可Active、旧回调/命令/页码不得污染新session、每笔COM取得只有一个清理所有者、失败lease不丢失及线程/待清理任务有界；不能仅以最终计数配平代替进度验收。
+
+## 单击翻页和结束状态重读（2026-12-20）
+
+- 新增独立 IID 1395C58E-82E0-4F4F-9906-C47D0E71EB1A，IPptCOMSessionNavigation.NavigateIfSession(long showSessionRevision, long bindingRevision, bool next) 返回 int。旧接口顺序不变，随附 DLL 和 TLB 同步。按钮和滚轮传入按压所属场次，只有旧服务返回 E_NOINTERFACE 时沿用旧入口。
+- 同场同绑定复用直连路径，调用成功返回 1，失效返回 0，调用异常返回 -1，后两者均不重放。错误示例为业务检查 A 后在托管层无条件重新捕获 B。正确做法是先验证 A 的场次和绑定，在 rootGate 内再次验证后借用窗口。
+- 每次连续 Next 执行前读取 State 和当前页确认仍是正页。Done、无 Slide 或无法确认页码均停止本次长按。该检查独立于 2013 和翻页后更新显示数字的采样节奏，不限制手动点击或连续回退。
+- 同场同代次确认结束后，描述符独立重读暂忙仍保留 EndScreen，无可信拓扑时不开放墨迹。若已读到矛盾的正页则重新观察。回归覆盖换场前后单击、无事件长按跨页、快读和全量的忙碌与冲突。

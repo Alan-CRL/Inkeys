@@ -43,8 +43,6 @@ wstring GetPptComVersion();
 // -------------------------
 // Ppt 主项
 
-void NextPptSlides();
-void PreviousPptSlides();
 void EndPptShow();
 void FocusPptShow();
 // 初始化前无窗口生产探针，焦点/COM sink 仅在本次探针中替换。

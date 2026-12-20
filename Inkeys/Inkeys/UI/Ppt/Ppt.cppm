@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 
 export module Inkeys.UI.Ppt;
@@ -163,9 +164,15 @@ export namespace Inkeys::UI::Ppt
 	{
 		std::uint64_t session = 0;
 		int currentPage = -1, totalPage = -1;
-		constexpr void Observe(std::uint64_t nextSession,int current,int total,PageStateMode mode) noexcept
+		constexpr void Observe(std::uint64_t nextSession, int current, int total,
+			PageStateMode mode, bool endScreen = false) noexcept
 		{
-			if(session!=nextSession){*this={};session=nextSession;}
+			// 已显示无总数的结束页后，回退途中的未知帧不能再借用结束前的数字。
+			if (session != nextSession || (endScreen && total <= 0))
+			{
+				*this = {};
+				session = nextSession;
+			}
 			if(!session||mode==PageStateMode::Pending||total<=0
 				|| (current!=-1&&(current<=0||current>total)))return;
 			currentPage=current;totalPage=total;
@@ -179,9 +186,10 @@ export namespace Inkeys::UI::Ppt
 		std::uint64_t targetRevision = 0;
 		PageStateMode mode = PageStateMode::Pending;
 		std::uint64_t pageAckEpoch = 0;
+		bool endScreen = false;
 
 		constexpr void Publish(int current, int total, std::uint64_t target,
-			PageStateMode nextMode) noexcept
+			PageStateMode nextMode, bool atEnd = false) noexcept
 		{
 			if (currentPage != current || totalPage != total || targetRevision != target
 				|| mode != nextMode) ++pageAckEpoch;
@@ -189,6 +197,24 @@ export namespace Inkeys::UI::Ppt
 			totalPage = total;
 			targetRevision = target;
 			mode = nextMode;
+			endScreen = atEnd;
+		}
+
+		[[nodiscard]] constexpr std::optional<PageStatePublication> NumericPageOverride(
+			const StablePageNumbers& stable, std::uint64_t session, bool continuous, bool recovering) const noexcept
+		{
+			const bool sameSession = session != 0 && session == stable.session;
+			// 长按只填补同场短暂未知的数字。-1/N 和无总数的 State=5 都按本轮结束页显示。
+			if (continuous)
+			{
+				if (mode != PageStateMode::BasicControl || currentPage != -1 || totalPage != -1
+					|| endScreen || !sameSession || stable.totalPage <= 0) return std::nullopt;
+			}
+			else if (mode != PageStateMode::Pending && !recovering) return std::nullopt;
+
+			// 普通等待仍须遮住尚未就绪的目标页，首次准备时显示占位符。
+			if (!sameSession) return PageStatePublication{};
+			return PageStatePublication{ stable.currentPage, stable.totalPage };
 		}
 
 		[[nodiscard]] constexpr bool CanAcknowledge(int current, int total,
@@ -556,10 +582,9 @@ export namespace Inkeys::UI::Ppt
 
 	struct BusinessCallbacks
 	{
-		std::function<void()> previousPage;
-		std::function<void()> nextPage;
+		std::function<void(const Business::PptSessionToken&, std::uint64_t)> previousPage;
+		std::function<void(const Business::PptSessionToken&, std::uint64_t)> nextPage;
 		std::function<void()> viewShow;
-		std::function<void()> endShow;
 		std::function<void(std::string)> persistSettings;
 		std::function<void(std::uint64_t, std::uint64_t, int, int)> pagePresented;
 		std::function<void(PptRecovery::State)> retryCanvas;
@@ -576,7 +601,8 @@ export namespace Inkeys::UI::Ppt
 	void PublishSession(std::uint64_t session, bool active, HWND showWindow) noexcept;
 	void PublishPageState(int currentPage, int totalPage,
 		std::uint64_t targetRevision = 0,
-		PageStateMode mode = PageStateMode::InkReady, bool continuousNavigation = false) noexcept;
+		PageStateMode mode = PageStateMode::InkReady, bool continuousNavigation = false,
+		bool endScreen = false) noexcept;
 	void PublishNavigationWaiting(std::uint64_t session, std::uint64_t epoch, bool next) noexcept;
 	void CompleteNavigationWaiting(std::uint64_t session, std::uint64_t epoch) noexcept;
 	void ClearNavigationWaiting(std::uint64_t session = 0) noexcept;

@@ -251,6 +251,229 @@ namespace PptCOM.Tests
                 }
         }
 
+        private static void TestShowControlEvidence()
+        {
+            using (var h = new ServerHarness())
+            {
+                var first = h.State.Capture();
+                IPptCOMSessionNavigation navigation = h.Server;
+                var second = h.State.Begin(first.Binding);
+                Check(navigation.NavigateIfSession(first.Session, first.Binding, true) == 0 &&
+                    navigation.NavigateIfSession(second.Session, first.Binding + 1, false) == 0 &&
+                    h.Accessor.Invoked.Count == 0, "old click cannot capture a replacement show or binding");
+                Check(navigation.NavigateIfSession(second.Session, second.Binding, true) == 1 &&
+                    navigation.NavigateIfSession(second.Session, second.Binding, false) == 1 &&
+                    string.Join("|", h.Accessor.Invoked.ToArray()) == "view.Next|view.Previous",
+                    "session navigation sends each direction once");
+            }
+            foreach (string stage in new[] { "window.HWND", "application.Name", "application.Caption",
+                "presentation.FullName", "presentation.Name", "slides.Count", "view.State", "view.Slide" })
+                using (var h = new ServerHarness())
+                {
+                    long session = h.State.Capture().Session;
+                    h.Observe();
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    var view = (FakeNode)h.Graph.Window.Properties["View"];
+                    bool done = stage != "view.State" && stage != "view.Slide";
+                    if (done) view.Properties["State"] = 5;
+                    h.Accessor.Operations.Clear();
+                    h.Accessor.FailureStage = stage;
+                    h.Accessor.Failure = new COMException(stage, unchecked((int)0x8001010A));
+                    Check(h.Observe() && h.State.Matches(session), stage + " busy keeps confirmed show active");
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    var state = Json(h.Server.GetSlideShowState(0));
+                    var descriptor = (Dictionary<string, object>)state["descriptor"];
+                    Check((string)state["lifecycle"] == "Active" &&
+                        (string)state["pageStatus"] == (done ? "EndScreen" : "Unknown") &&
+                        (string)descriptor["status"] == "TransientBusy" &&
+                        ((System.Collections.ArrayList)descriptor["slideIds"]).Count == 0 &&
+                        (DateTime)h.Get("presentationDescriptorRetryUtc") != DateTime.MaxValue,
+                        stage + " retains controls and retry without cached ink");
+                    if (done) Check(h.Current == -1 && !h.Accessor.Operations.Contains("view.Slide") &&
+                        h.Total == (stage == "slides.Count" ? -1 : 3) &&
+                        Convert.ToInt32(descriptor["totalPage"]) == (stage == "slides.Count" ? 0 : 3),
+                        stage + " done skips Slide and never fabricates a count");
+                    if (stage == "window.HWND")
+                        Check(h.Server.GetPptHwnd() == IntPtr.Zero && Convert.ToInt64(descriptor["slideShowHwnd"]) == 0,
+                            "busy window cannot inherit a trusted anchor");
+                    h.Server.NextSlideShow(false);
+                    h.Server.PreviousSlideShow();
+                    var mailbox = (SlideShowOwnerMailbox)h.Get("slideShowOwner");
+                    mailbox.Start();
+                    int result;
+                    try { result = h.Server.EndSlideShowIfSession(session); }
+                    finally { mailbox.Stop(); }
+                    Check(result == 1 && string.Join("|", h.Accessor.Invoked.ToArray()) == "view.Next|view.Previous|view.Exit",
+                        stage + " allows both directions and confirmed exit once");
+                    h.Accessor.FailureStage = null;
+                    h.Observe();
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    Check(h.State.Matches(session) && DescriptorStatus(h) == "StableSlideIds",
+                        stage + " recovers on same show");
+                }
+
+            using (var h = new ServerHarness())
+            {
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                long session = h.State.Capture().Session;
+                var view = (FakeNode)h.Graph.Window.Properties["View"];
+                view.Properties.Remove("State");
+                h.Accessor.FailureStage = "view.Slide";
+                h.Accessor.Failure = new COMException("no slide", unchecked((int)0x80004005));
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check((string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "EndScreen" && h.Total == 3,
+                    "optional State permits ordinary no-slide evidence");
+                h.Accessor.FailureStage = "view.State";
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check(h.State.Matches(session) && (string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "Unknown",
+                    "failed State does not reuse an earlier end screen");
+                h.Accessor.FailureStage = "window.HWND";
+                h.Accessor.Failure = new COMException("disconnected", unchecked((int)0x80010108));
+                Check(!h.Observe() && !h.State.Matches(session) && h.Server.EndSlideShowIfSession(session) == 0 &&
+                    h.Accessor.Invoked.Count == 0, "disconnection while reading HWND retires the show");
+            }
+
+            using (var h = new ServerHarness())
+            {
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                var old = h.State.Capture();
+                h.Accessor.FailureStage = "window.HWND";
+                h.Accessor.Failure = new COMException("busy", unchecked((int)0x8001010A));
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check(h.State.Matches(old.Session) && h.Server.GetPptHwnd() == IntPtr.Zero &&
+                    DescriptorStatus(h) == "TransientBusy", "normal page loses only window capability on busy");
+                var replacement = new FakeNode("replacement");
+                foreach (var pair in h.Graph.Window.Properties) replacement.Properties[pair.Key] = pair.Value;
+                h.Graph.Presentation.Properties["SlideShowWindow"] = replacement;
+                h.Accessor.FailureStage = "replacement.HWND";
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                var request = new SlideShowExitRequest(old, SlideShowOwnerOperation.ExitShow, false);
+                Check(h.State.Capture().Session > old.Session && h.Server.GetPptHwnd() == IntPtr.Zero &&
+                    h.Server.EndSlideShowIfSession(old.Session) == 0 &&
+                    (int)h.Call("ExecuteOwnerCommand", request) == 0 && h.Accessor.Invoked.Count == 0,
+                    "new COM window with busy HWND rejects old confirmation and queued exit");
+                h.Accessor.FailureStage = "view.State";
+                h.Accessor.Failure = new COMException("disconnected", unchecked((int)0x80010108));
+                h.Call("RefreshPresentationDescriptorIfNeeded", true);
+                Check(h.State.Capture().Lifecycle == "Inactive" && DescriptorStatus(h) == "Unavailable" &&
+                    h.Current == -1 && h.Total == -1, "disconnect during descriptor scan retires both publications");
+            }
+
+            foreach (int page in new[] { 7, 5 })
+                using (var h = new ServerHarness())
+                {
+                    for (int i = 4; i <= 7; ++i)
+                    {
+                        var item = new FakeNode("item" + i);
+                        item.Properties["SlideIndex"] = i;
+                        item.Properties["SlideID"] = 101 * i;
+                        Slides(h).Items.Add(item);
+                    }
+                    Slides(h).Properties["Count"] = 7;
+                    CurrentSlide(h).Properties["SlideIndex"] = page;
+                    CurrentSlide(h).Properties["SlideID"] = 101 * page;
+                    h.Observe();
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    Check(h.Current == page && h.Total == 7 && DescriptorStatus(h) == "StableSlideIds", "real start " + page);
+                    h.Accessor.FailureStage = "view.Slide";
+                    h.Accessor.Failure = new COMException("no slide", unchecked((int)0x80004005));
+                    h.Observe();
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    Check(h.Current == -1 && h.Total == 7 && DescriptorStatus(h) == "StableSlideIds" &&
+                        (string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "EndScreen", "end from " + page);
+                    h.Accessor.Failure = new COMException("RPC", unchecked((int)0x800706BE));
+                    h.Observe();
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    Check(h.State.Capture().Lifecycle == "Active" &&
+                        (string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "Unknown" &&
+                        DescriptorStatus(h) == "Unavailable", "RPC cannot reuse previous -1/7");
+                }
+
+            using (var h = new ServerHarness())
+            {
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                var view = (FakeNode)h.Graph.Window.Properties["View"];
+                view.Properties["State"] = 5;
+                h.Observe();
+                h.Set("showObservationPending", 0);
+                h.Accessor.BeforeAccess = delegate(string stage)
+                {
+                    if (stage == "application.Name") view.Properties["State"] = 1;
+                };
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check((string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "Unknown" &&
+                    DescriptorStatus(h) == "Unavailable" && (int)h.Get("showObservationPending") == 1,
+                    "end screen changed during full scan re-observes instead of publishing mixed evidence");
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check(h.Current == 2 && DescriptorStatus(h) == "StableSlideIds", "conflicting scan recovers on fresh observation");
+            }
+        }
+
+        private static void TestBusyAfterEndObservation()
+        {
+            foreach (string end in new[] { "done", "minus-one", "no-slide", "done-no-total" })
+                foreach (bool fast in new[] { false, true })
+                using (var h = new ServerHarness())
+                {
+                    if (fast)
+                    {
+                        h.Observe();
+                        h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    }
+                    var view = (FakeNode)h.Graph.Window.Properties["View"];
+                    if (end == "minus-one") CurrentSlide(h).Properties["SlideIndex"] = -1;
+                    else if (end == "no-slide")
+                    {
+                        h.Accessor.FailureStage = "view.Slide";
+                        h.Accessor.Failure = new COMException("no slide", unchecked((int)0x80004005));
+                    }
+                    else view.Properties["State"] = 5;
+                    if (end == "done-no-total") Slides(h).Properties["Count"] = 0;
+                    Check(h.Observe() && h.Current == -1, "observe end before busy " + end);
+                    h.Accessor.FailureStage = fast ? "view.State" : "window.View";
+                    h.Accessor.Failure = new COMException("busy", unchecked((int)0x8001010A));
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    var state = Json(h.Server.GetSlideShowState(0));
+                    var descriptor = (Dictionary<string, object>)state["descriptor"];
+                    Check((string)state["lifecycle"] == "Active" && (string)state["pageStatus"] == "EndScreen" &&
+                        (string)descriptor["status"] == "TransientBusy" && descriptor["currentSlideId"] == null &&
+                        Convert.ToInt32(descriptor["currentPage"]) == 0 &&
+                        Convert.ToInt32(descriptor["totalPage"]) == (end == "done-no-total" ? 0 : 3) &&
+                        ((System.Collections.ArrayList)descriptor["slideIds"]).Count == 0 &&
+                        (DateTime)h.Get("presentationDescriptorRetryUtc") != DateTime.MaxValue,
+                        "same observation survives busy without ink " + end + " fast=" + fast);
+                    h.State.PageChanged();
+                    h.Call("RefreshPresentationDescriptorIfNeeded", true);
+                    Check((string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "Unknown",
+                        "busy after a generation change cannot inherit end " + end);
+                }
+
+            using (var h = new ServerHarness())
+            {
+                h.Observe();
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                var view = (FakeNode)h.Graph.Window.Properties["View"];
+                view.Properties["State"] = 5;
+                h.Observe();
+                view.Properties["State"] = 1;
+                h.Accessor.FailureStage = "current.SlideID";
+                h.Accessor.Failure = new COMException("busy", unchecked((int)0x8001010A));
+                h.Set("showObservationPending", 0);
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check((string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "Unknown" &&
+                    DescriptorStatus(h) == "Unavailable" && (int)h.Get("showObservationPending") == 1,
+                    "fresh real index before a busy SlideID overrides earlier end evidence");
+            }
+        }
+
         private static void TestBusyRetryAndMetadata()
         {
             using (var h = new ServerHarness())
@@ -520,15 +743,57 @@ namespace PptCOM.Tests
                 }
         }
 
+        private static void TestContinuousEndBoundary()
+        {
+            foreach (string end in new[] { "done", "missing-state", "no-slide", "minus-one" })
+                using (var h = new ServerHarness())
+                {
+                    // 从非末张直接进入结束页，模拟隐藏尾页且宿主此后不再发 2013。
+                    var view = (FakeNode)h.Graph.Window.Properties["View"];
+                    if (end == "missing-state") view.Properties.Remove("State");
+                    h.Call("DispatchBoundEvent", 1L, 2013);
+                    Check(BeginPress(h, 29) == 1, "end boundary admits hold " + end);
+                    h.Accessor.BeforeAccess = stage =>
+                    {
+                        if (stage != "view.Next") return;
+                        if (end == "done") view.Properties["State"] = 5;
+                        else if (end == "minus-one") CurrentSlide(h).Properties["SlideIndex"] = -1;
+                        else
+                        {
+                            h.Accessor.FailureStage = "view.Slide";
+                            h.Accessor.Failure = new COMException("no slide", unchecked((int)0x80004005));
+                        }
+                    };
+                    Check(NavigatePress(h, 29) == 1 && h.Observe() && Admission(h) == "Active",
+                        "owner yields View after crossing from a real page " + end);
+                    h.Accessor.Operations.Clear();
+                    Check(NavigatePress(h, 29) == 0 && NavigatePress(h, 29, true) == 0 &&
+                        Admission(h) == "Idle" && h.Outstanding("view") == 0 && h.Outstanding("current") == 0 &&
+                        (end != "done" || !h.Accessor.Operations.Contains("view.Slide")) &&
+                        string.Join("|", h.Accessor.Invoked.ToArray()) == "view.Next",
+                        "one hold cannot advance beyond end without an event " + end);
+                    h.Accessor.BeforeAccess = null;
+                    h.Server.NextSlideShow(false);
+                    var stamp = h.State.Capture();
+                    Check(BeginPress(h, 30) == 1 &&
+                        h.Server.NavigateContinuous(stamp.Session, stamp.Binding, 30, false, false) == 1 &&
+                        string.Join("|", h.Accessor.Invoked.ToArray()) == "view.Next|view.Next|view.Previous",
+                        "explicit Next and held Previous still reach the host " + end);
+                    h.Server.EndContinuousNavigation(30);
+                }
+        }
+
         private static void TestContinuousPageHandoff()
         {
             using (var h = new ServerHarness())
             {
                 h.Graph.Window.Properties.Remove("HWND");
+                // 连续前进每步预检 SlideIndex，只有按原节奏采样才读取 SlideID。
+                Func<int> samples = () => h.Accessor.Operations.FindAll(stage => stage == "current.SlideID").Count;
                 Check(BeginPress(h, 30) == 1, "page fixture admitted press");
-                Check(NavigatePress(h, 30) == 1 && h.AcquiredCount("current") == 0,
+                Check(NavigatePress(h, 30) == 1 && samples() == 0,
                     "no-event binding honors readPage=false");
-                Check(NavigatePress(h, 30, true) == 1 && h.AcquiredCount("current") == 1 &&
+                Check(NavigatePress(h, 30, true) == 1 && samples() == 1 &&
                     h.Accessor.ReleaseOrder[h.Accessor.ReleaseOrder.Count - 2] == "current" &&
                     h.Accessor.ReleaseOrder[h.Accessor.ReleaseOrder.Count - 1] == "view",
                     "no-event binding honors readPage=true and releases Slide before View");
@@ -539,21 +804,21 @@ namespace PptCOM.Tests
                 {
                     if (stage == "view.Next") h.Call("DispatchBoundEvent", 1L, 2013);
                 };
-                Check(NavigatePress(h, 30) == 1 && h.AcquiredCount("current") == 2,
+                Check(NavigatePress(h, 30) == 1 && samples() == 2,
                     "a 2013 inside Next triggers a read despite readPage=false");
                 h.Accessor.BeforeAccess = null;
-                Check(h.Observe() && h.Current == 2 && h.Total == 3 && h.AcquiredCount("current") == 2,
+                Check(h.Observe() && h.Current == 2 && h.Total == 3 && samples() == 2,
                     "owner publishes page-only handoff without entering View even without HWND");
                 h.Call("DispatchBoundEvent", 1L, 2013);
-                Check(NavigatePress(h, 30) == 1 && h.AcquiredCount("current") == 3,
+                Check(NavigatePress(h, 30) == 1 && samples() == 3,
                     "a 2013 arriving after Next returned triggers a read on the next navigation");
-                Check(NavigatePress(h, 30, true) == 1 && h.AcquiredCount("current") == 3,
+                Check(NavigatePress(h, 30, true) == 1 && samples() == 3,
                     "trusted event binding ignores readPage=true when no 2013 arrives");
                 h.State.Observe(2, true, 100);
                 h.Set("presentationBindingRevision", 2L);
                 h.Call("DispatchBoundEvent", 1L, 2013);
                 Check(BeginPress(h, 31) == 1 && NavigatePress(h, 31, true) == 1 &&
-                    h.AcquiredCount("current") == 4,
+                    samples() == 4,
                     "binding changes clear event trust and a late 2013 cannot restore it");
             }
         }
@@ -2260,6 +2525,8 @@ namespace PptCOM.Tests
             TestEndScreenWithoutProviderGate("兼容放映", "演示文稿");
             TestEndScreenWithoutProviderGate("", "");
             TestEndScreenExclusions();
+            TestShowControlEvidence();
+            TestBusyAfterEndObservation();
             TestBusyRetryAndMetadata();
             TestFastAndPeriodicMaintenance();
             TestFreshPresentationIdentity();
@@ -2271,6 +2538,7 @@ namespace PptCOM.Tests
             TestCleanupWaitsForNavigationBorrow();
             TestContinuousBeginBarrier();
             TestContinuousDrain();
+            TestContinuousEndBoundary();
             TestContinuousPageHandoff();
             TestContinuousServiceStop();
             TestContinuousSettledPress();

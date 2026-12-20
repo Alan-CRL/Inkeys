@@ -348,6 +348,7 @@ int RunPptSessionTests()
 	const auto stableEnd = ParsePptSessionSnapshot(envelope(L"Active", L"EndScreen", endTopology));
 	check(stableEnd.snapshot && Inkeys::Drawing::Draw3::ResolveEndScreenTarget(stableEnd.snapshot->descriptor)
 		&& ResolvePptControlPage(*stableEnd.snapshot, -1, 3).known
+		&& !ResolvePptControlPage(*stableEnd.snapshot, -2, 3).known
 		&& !ResolvePptControlPage(*stableEnd.snapshot, 3, 3).known
 		&& !ResolvePptControlPage(*stableEnd.snapshot, -1, 4).known,
 		"stable end topology still requires matching raw end state and total before writable admission");
@@ -401,6 +402,15 @@ int RunPptSessionTests()
 		"explicit end state can publish basic controls without fabricating topology");
 	// Done/Count 是本次证据；缺拓扑和 HWND 时也只发布基础结束控制，不生成墨迹目标。
 	const std::wstring scalarEnd = LR"({"schemaVersion":1,"provider":"Wps","status":"Unavailable","fullName":"C:\\Lessons\\Deck.pptx","presentationName":"Deck.pptx","applicationProcessId":0,"slideShowHwnd":0,"currentPage":0,"totalPage":3,"currentSlideId":null,"slideIds":[],"bindingRevision":9})";
+	// State=5 已经确认结束，但缺总数时只允许场次控制，不能制造页码和可写目标。
+	auto noCount = scalarEnd;
+	noCount.replace(noCount.find(L"\"totalPage\":3"), std::wstring(L"\"totalPage\":3").size(), L"\"totalPage\":0");
+	const auto doneWithoutCount = ParsePptSessionSnapshot(envelope(L"Active", L"EndScreen", noCount));
+	check(doneWithoutCount.snapshot && CanStartPptControlSession(*doneWithoutCount.snapshot)
+		&& doneWithoutCount.snapshot->pageStatus == PptPageStatus::EndScreen
+		&& !ResolvePptControlPage(*doneWithoutCount.snapshot, -1, -1).known
+		&& !Inkeys::Drawing::Draw3::ResolveEndScreenTarget(doneWithoutCount.snapshot->descriptor),
+		"Done without Count authorizes the show but no numeric or writable page");
 	const auto parsedBasicEnd = ParsePptSessionSnapshot(envelope(L"Active", L"EndScreen", scalarEnd));
 	check(parsedBasicEnd.snapshot
 		&& ResolvePptControlPage(*parsedBasicEnd.snapshot, -1, 3).known

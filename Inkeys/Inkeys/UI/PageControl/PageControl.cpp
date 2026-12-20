@@ -494,6 +494,7 @@ namespace Inkeys::UI::PageControl
 			PptRecovery::State pptRecovery;
 			bool nativePending = false;
 			std::uint64_t nativePublicationRevision = 0;
+			bool endScreen = false;
 		};
 		std::atomic_uint64_t publishedRevision = 1;
 		std::array<std::atomic_bool, 4> nativeInputBarrier{};
@@ -520,22 +521,22 @@ namespace Inkeys::UI::PageControl
 		// 同会话换页的例行恢复在呈现后清除，按压身份只保留真实故障。
 		[[nodiscard]] constexpr PptRecovery::State PressRecoveryIdentity(const PptRecovery::State& value) noexcept
 		{
-			return value.kind == PptRecovery::Kind::None || value.kind == PptRecovery::Kind::Recovering
+			return value.kind == PptRecovery::Kind::None || (value.kind == PptRecovery::Kind::Recovering && value.ordinaryPreparation)
 				? PptRecovery::State{} : value;
 		}
 		void CommitInputPresentationLocked(std::size_t index,WorkspaceMode mode,
-			const PageControlSurfaceBudget& budget,bool visible,bool locked,std::uint64_t pptSession,std::uint64_t pptLayoutEpoch=0,PptRecovery::State pptRecovery={},std::uint64_t nativePublicationRevision=0)
+			const PageControlSurfaceBudget& budget,bool visible,bool locked,std::uint64_t pptSession,std::uint64_t pptLayoutEpoch=0,PptRecovery::State pptRecovery={},std::uint64_t nativePublicationRevision=0,bool endScreen=false)
 		{
 			const auto& previous=inputPresentations[index];
 			const bool sameScope=previous.mode==mode
 				&&(mode!=WorkspaceMode::PptCompact||(previous.pptSession==pptSession&&previous.pptLayoutEpoch==pptLayoutEpoch));
 			// 新 Down 按原始恢复状态退休，已接纳的按压可以跨同会话的例行恢复。
-			const bool sameSemantic=sameScope&&(mode!=WorkspaceMode::PptCompact||previous.pptRecovery==pptRecovery);
+			const bool sameSemantic=sameScope&&(mode!=WorkspaceMode::PptCompact||(previous.pptRecovery==pptRecovery&&previous.endScreen==endScreen));
 			const bool samePress=sameScope&&(mode!=WorkspaceMode::PptCompact
 				||PressRecoveryIdentity(previous.pptRecovery)==PressRecoveryIdentity(pptRecovery));
 			const auto semanticRevision=sameSemantic&&previous.semanticRevision?previous.semanticRevision:++inputSemanticRevision;
 			const auto pressRevision=samePress&&previous.pressRevision?previous.pressRevision:++inputPressRevision;
-			inputPresentations[index]={mode,budget,visible,locked,pptSession,semanticRevision,pressRevision,pptLayoutEpoch,pptRecovery,false,nativePublicationRevision};
+			inputPresentations[index]={mode,budget,visible,locked,pptSession,semanticRevision,pressRevision,pptLayoutEpoch,pptRecovery,false,nativePublicationRevision,endScreen};
 		}
 		InputPresentation InputSnapshot(std::size_t index)
 		{std::scoped_lock lock(inputSnapshotMutex);auto input=inputPresentations[index];
@@ -905,6 +906,8 @@ namespace Inkeys::UI::PageControl
 			std::uint64_t session = 0, epoch = 0;
 			int page = 0;
 			std::uint64_t pressId = 0;
+			Business::PptSessionToken showToken;
+			std::uint64_t workspaceEpoch = 0;
 			bool Pending() const noexcept { return deadline.time_since_epoch().count() != 0; }
 			bool Matches(const PptState& ppt, const WhiteboardState& board) const noexcept
 			{
@@ -1013,19 +1016,25 @@ namespace Inkeys::UI::PageControl
 		}
 
 		void InvokeDirection(std::size_t surfaceIndex,bool next,WorkspaceMode expectedMode=WorkspaceMode::Hidden,
-			bool allowDebugDelay=true, std::uint64_t pressId=0)
+			bool allowDebugDelay=true, std::uint64_t pressId=0, const DebugNavigationDelay* delayed=nullptr)
 		{
 			if (surfaceIndex >= surfaces.size()) return;
 			{ std::scoped_lock lock(snapshotMutex);
 			  if (debugNavigationDelay.Matches(publishedPpt,{})) return; }
-			std::function<void()> callback;
+			decltype(PptCallbacks::nextPage) callback;
 			decltype(PptCallbacks::repeatPage) repeatCallback;
 			auto& state = surfaces[surfaceIndex];
 			if (pressId && state.continuousPress.id != pressId) return;
 			const auto ppt = Snapshot();
 			const auto liveMode=ResolvePptWindowMode(SurfaceFor(surfaceIndex),ppt);
 			if (liveMode != WorkspaceMode::PptCompact || (expectedMode != WorkspaceMode::Hidden && expectedMode != liveMode)) return;
-			const auto action = ResolvePptDirectionAction(next, ppt.currentPage, ppt.totalPage);
+			// 同步提升窗口或调试延迟期间可能换场，不能把旧按压重新归给当前放映。
+			const auto session = delayed ? delayed->session : state.pressedPptSession;
+			const auto& token = delayed ? delayed->showToken : state.pressedShowToken;
+			const auto workspace = delayed ? delayed->workspaceEpoch : state.pressedWorkspaceEpoch;
+			if ((session && session != ppt.layout.session) || (workspace && workspace != PptNavigationWorkspaceEpoch())
+				|| (token.active && (token.localSession != ppt.layout.session || !Business::IsCurrentPptInputSession(token)))) return;
+			const auto action = ResolvePptDirectionAction(next, ppt);
 			if (pressId && !IsPptDirectionActionRepeatable(action))
 			{
 				RetireContinuousPress(state, pressId);
@@ -1034,22 +1043,8 @@ namespace Inkeys::UI::PageControl
 			{
 				std::scoped_lock lock(callbackMutex);
 				if (ppt.presentationVisible && pressId) repeatCallback = pptCallbacks.repeatPage;
-				else if (ppt.presentationVisible)
-				{
-					// 结束页的首次按下沿用显式退出，重复始终只派发方向。
-					switch (action)
-					{
-					case PptDirectionAction::PreviousPage:
-						callback = pptCallbacks.previousPage;
-						break;
-					case PptDirectionAction::NextPage:
-						callback = pptCallbacks.nextPage;
-						break;
-					case PptDirectionAction::EndShow:
-						callback = pptCallbacks.endShow;
-						break;
-					}
-				}
+				// 结束图标只限制连发，单击仍由宿主按 Next 决定是否结束放映。
+				else if (ppt.presentationVisible) callback = next ? pptCallbacks.nextPage : pptCallbacks.previousPage;
 			}
 			UiDiag::Log(SurfaceName(surfaceIndex),nullptr,"action",(callback||repeatCallback)?"direction_callback_dispatched":"no_direction_callback",0,nullptr,"next=%d mode=%u ppt_visible=%d page=%d total=%d",next,static_cast<unsigned>(liveMode),ppt.presentationVisible,ppt.currentPage,ppt.totalPage);
 			if (!callback && !repeatCallback) return;
@@ -1060,7 +1055,7 @@ namespace Inkeys::UI::PageControl
 				{ std::scoped_lock lock(snapshotMutex);
 				  debugNavigationDelay = {std::chrono::steady_clock::now()+std::chrono::seconds(10),
 					surfaceIndex,next,false,ppt.layout.session,
-					ppt.layout.epoch,ppt.currentPage,pressId};
+					ppt.layout.epoch,ppt.currentPage,pressId,token,workspace};
 				  publishedRevision.fetch_add(1,std::memory_order_release); }
 				RequestAll(); Inkeys::UI::UI3::WakeInteractionWorker();
 				return;
@@ -1074,7 +1069,7 @@ namespace Inkeys::UI::PageControl
 				if (state.continuousPress.Dispatch(pressId, action))
 					repeatCallback(next, pressId, state.pressedShowToken, state.pressedWorkspaceEpoch);
 			}
-			else callback();
+			else callback(token, workspace);
 		}
 
 		void InvokePptPreview(PptRecovery::State pressedRecovery = {})
@@ -1109,6 +1104,12 @@ namespace Inkeys::UI::PageControl
 			const auto kind=ppt.recovery.kind;
 			if(content.whiteboard){
 				if(content.switching){content.loadState=BarPageLoadState::Loading;content.statusSecondary=IW(labels.Wait);}
+			}else if(kind==PptRecovery::Kind::Recovering&&ppt.recovery.ordinaryPreparation){
+				// 例行准备期间页码仍不可点，长按连续翻页时沿用上游的等待提示开关。
+				content.interactive[1]=false;
+				if(content.navigationWaitingPrevious||content.navigationWaitingNext){
+					content.loadState=BarPageLoadState::Loading;content.statusSecondary=IW(labels.Wait);
+				}
 			}else if(kind==PptRecovery::Kind::Recovering){
 				// 自动重试中：页码不变、全部锁定，右槽显示“恢复中”。
 				content.loadState=BarPageLoadState::Loading;content.statusSecondary=IW(labels.Recovering);
@@ -1153,7 +1154,7 @@ namespace Inkeys::UI::PageControl
 			// 工作区交接期间宿主也会置 switching；它只锁输入，不能把淡入/淡出中的页码换成“加载中”再换回。
 			const bool pageSwitching=whiteboard.switching&&!::WhiteboardSwitching();
 			content.switching=pageSwitching;
-			content.nextIsAdd=whiteboard.nextIsAdd;content.nextIsEndShow=IsPptEndPage(ppt.currentPage,ppt.totalPage);
+			content.nextIsAdd=whiteboard.nextIsAdd;content.nextIsEndShow=!content.whiteboard&&IsPptEndPage(ppt);
 			// 已观测的页面Pending独立于命令outstanding，通用准备不猜测上/下页方向。
 			const bool pagePreparing=IsPptPagePreparing(ppt);
 			content.navigationWaitingPrevious=!content.whiteboard&&(pagePreparing||IsPptNavigationWaiting(ppt,false));
@@ -2575,7 +2576,7 @@ namespace Inkeys::UI::PageControl
 			}
 			CommitInputPresentationLocked(index, pending.mode, pending.budget,
 				pending.targetVisible, pending.inputLocked, pending.snapshot.ppt.layout.session,
-				pending.snapshot.ppt.layout.epoch, pending.snapshot.ppt.recovery, pending.snapshot.revision);
+				pending.snapshot.ppt.layout.epoch, pending.snapshot.ppt.recovery, pending.snapshot.revision, IsPptEndPage(pending.snapshot.ppt));
 			nativeInputBarrier[index].store(false, std::memory_order_release);
 			inputCommitLock.unlock();
 			{
@@ -3017,7 +3018,7 @@ namespace Inkeys::UI::PageControl
             RequestAll();
             // 退休观察状态后重新走原准入检查；旧页、旧场次和隐藏控件不得迟到翻页。
             if(dispatch&&initialized.load(std::memory_order_acquire)
-                && lifecycle==inputLifecycle.load(std::memory_order_acquire))InvokeDirection(index,pending.next,input.mode,false,pending.pressId);
+                && lifecycle==inputLifecycle.load(std::memory_order_acquire))InvokeDirection(index,pending.next,input.mode,false,pending.pressId,&pending);
             return std::chrono::steady_clock::time_point::max();
         }
         std::chrono::steady_clock::time_point PageControlInputTick(std::chrono::steady_clock::time_point now,void* context)
@@ -3215,9 +3216,11 @@ namespace Inkeys::UI::PageControl
 					{
 						state.continuousPress.id = ++nextPptPressId;
 						invokeNext = result.pressed == NextWidget;
-						const bool repeatable = IsPptDirectionActionRepeatable(
-							ResolvePptDirectionAction(
-								invokeNext, ppt.currentPage, ppt.totalPage));
+						state.pressedShowToken = Business::CapturePptInputSession();
+						state.pressedWorkspaceEpoch = PptNavigationWorkspaceEpoch();
+						// 回退后旧结束图标可能仍在屏幕上，按它也只能前进一步。
+						const bool repeatable = !(invokeNext && committed.endScreen)
+							&& IsPptDirectionActionRepeatable(ResolvePptDirectionAction(invokeNext, ppt));
 						const auto pressPolicy = ResolvePptDirectionPressPolicy(
 							committed.mode, IsPptLongPressEnabledFor(ppt, event.pen, event.touch), repeatable);
 						invokeDirectionOnDown = pressPolicy.invokeOnPointerDown;
@@ -3227,8 +3230,6 @@ namespace Inkeys::UI::PageControl
 							pressPolicy.trackLongPress, state.pointerActive, true))
 						{
 							state.pressedNext = invokeNext;
-							state.pressedShowToken = Business::CapturePptInputSession();
-							state.pressedWorkspaceEpoch = PptInputWorkspaceEpoch();
 							state.pressStarted = InputSampleTime(event);
 							state.repeatTiming = QueryPptKeyboardRepeatTiming();
 							RequestSurface(index);
@@ -3425,7 +3426,7 @@ namespace Inkeys::UI::PageControl
 			if(ShouldTriggerPptLongPressRepeat(true,now-state.pressStarted,repeated,repeated?now-state.lastRepeat:std::chrono::steady_clock::duration::zero(),state.repeatTiming)){
 				const bool next = state.pressedNext;
 				const auto pressId = state.continuousPress.id;
-				if (!IsPptDirectionActionRepeatable(ResolvePptDirectionAction(next, ppt.currentPage, ppt.totalPage)))
+				if (!IsPptDirectionActionRepeatable(ResolvePptDirectionAction(next, ppt)))
 				{
 					RetireContinuousPress(state, pressId);
 					return std::chrono::steady_clock::time_point::max();
@@ -4418,6 +4419,23 @@ namespace Inkeys::UI::PageControl
 		using Scene=HostedScene;
 		int failures=0;
 		const auto Check=[&](bool valid,const char* why){if(!valid){++failures;std::fprintf(stderr,"[PageControlUI3] FAIL %s\n",why);}};
+		// 从 Draw3 的真实状态组合投影，避免只手填 pagePreparing 而漏掉恢复门禁。
+		const auto projectPreparation=[](const PptState& frame,bool retrying=false){
+			using namespace Inkeys::Drawing::Draw3;
+			Bridge::ProductState desired;
+			desired.workspace=Bridge::Workspace::Presentation;
+			auto target=std::make_shared<Bridge::PresentationTarget>();
+			target->sessionRevision=frame.layout.session;target->targetRevision=9;
+			target->totalPages=frame.totalPage;
+			target->pageKind=IsPptEndPage(frame)?Bridge::PresentationPageKind::EndScreen:Bridge::PresentationPageKind::Slide;
+			if(frame.currentPage>0)target->pageIndex=frame.currentPage;
+			desired.presentationTarget=target;
+			auto recovery=ProjectCanvasRecovery(nullptr,desired,false);
+			recovery.revision=1;
+			recovery.status=retrying?CanvasRecoveryStatus::Retrying:CanvasRecoveryStatus::Recovering;
+			recovery.reason=retrying?CanvasRecoveryReason::CurrentLoadIoError:CanvasRecoveryReason::None;
+			return PptRecovery::Project(recovery,desired,frame.layout.session,false,false);
+		};
 		// 场景级用例与生产 PresentPageFrame 同序走表面帧管线（分类 → 开帧 → 解析 → 提交成功后受理），只省去 ULW 提交。
 		struct PagePlan{std::uint64_t revision=0;RECT present{};};
 		const auto openPagePlan=[](Scene& scene){
@@ -4456,7 +4474,7 @@ namespace Inkeys::UI::PageControl
 			const auto savedCallbacks=pptCallbacks;const auto savedRevision=publishedRevision.load();
 			const bool savedInitialized=initialized.exchange(true);
 			const bool savedOption=Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations;
-			unsigned calls=0;pptCallbacks.nextPage=[&]{++calls;};
+			unsigned calls=0;pptCallbacks.nextPage=[&](const auto&, std::uint64_t){++calls;};
 			publishedPpt={};publishedPpt.presentationVisible=publishedPpt.presentationActive=true;
 			publishedPpt.currentPage=2;publishedPpt.totalPage=5;publishedPpt.layout.session=881;
 			debugNavigationDelay={};
@@ -4479,6 +4497,9 @@ namespace Inkeys::UI::PageControl
 			InvokeDirection(0,true,WorkspaceMode::PptCompact);++publishedPpt.layout.session;
 			(void)DebugNavigationTick(debugNavigationDelay.deadline,0);
 			Check(calls==2&&!debugNavigationDelay.Pending(),"new PPT session cancels deferred click");
+			InvokeDirection(0,true,WorkspaceMode::PptCompact);++debugNavigationDelay.workspaceEpoch;
+			(void)DebugNavigationTick(debugNavigationDelay.deadline,0);
+			Check(calls==2&&!debugNavigationDelay.Pending(),"a retired workspace rejects a delayed click");
 			InvokeDirection(0,true,WorkspaceMode::PptCompact);++publishedPpt.currentPage;
 			(void)DebugNavigationTick(debugNavigationDelay.deadline,0);
 			Check(calls==2&&!debugNavigationDelay.Pending(),"external page change cancels deferred click");
@@ -4525,10 +4546,19 @@ namespace Inkeys::UI::PageControl
 			const auto generic=BuildPageContent(0,WorkspaceMode::PptCompact,preparing,page);
 			const auto genericBoard=BuildPageContent(0,WorkspaceMode::WhiteboardExpanded,preparing,page);
 			auto pendingEnd=preparing;pendingEnd.currentPage=-1;
+			pendingEnd.recovery=projectPreparation(pendingEnd);
 			const auto waitingEnd=BuildPageContent(0,WorkspaceMode::PptCompact,pendingEnd,page);
 			Check(generic.interactive[0]&&generic.interactive[2]&&waitingEnd.interactive[0]
-				&&waitingEnd.nextIsEndShow&&ResolvePptDirectionAction(false,-1,preparing.totalPage)==PptDirectionAction::PreviousPage,
-				"waiting for ink keeps slide directions and end-screen back available");
+				&&waitingEnd.nextIsEndShow&&waitingEnd.interactive[2]&&!waitingEnd.interactive[1]
+				&&waitingEnd.statusSecondary==IW(I18nKey.UI.Bar.CanvasRecovery.Wait)
+				&&pendingEnd.recovery.revision&&pendingEnd.recovery.kind==PptRecovery::Kind::Recovering
+				&&ResolvePptDirectionAction(false,pendingEnd)==PptDirectionAction::PreviousPage,
+				"routine Draw3 preparation keeps both end-screen directions live and the center locked");
+			auto retrying=pendingEnd;retrying.recovery=projectPreparation(retrying,true);
+			const auto retryContent=BuildPageContent(0,WorkspaceMode::PptCompact,retrying,page);
+			Check(!retryContent.interactive[0]&&!retryContent.interactive[1]&&!retryContent.interactive[2]
+				&&retryContent.statusSecondary==IW(I18nKey.UI.Bar.CanvasRecovery.Recovering),
+				"automatic recovery keeps its locked presentation");
 			Check(generic.navigationWaitingNext&&generic.navigationWaitingPrevious
 				&&generic.currentPage==waiting.currentPage&&generic.totalPage==waiting.totalPage
 				&&!genericBoard.navigationWaitingNext&&!genericBoard.navigationWaitingPrevious,
@@ -5054,14 +5084,21 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
                 Scene maxScene;maxScene.ConfigurePagination(maximum);maxScene.SetBounds({0,0,width,height},scale);maxScene.SetOpacity(1,0);
                 const auto maxBegin=later+4s;
                 const auto maxPlain=drawScene(maxScene,maxBegin);frame.pagePreparing=true;
+                frame.recovery=projectPreparation(frame);
                 maxScene.ConfigurePagination(BuildPageContent(index,WorkspaceMode::PptCompact,frame,{}));(void)drawScene(maxScene,maxBegin);
                 Check(drawScene(maxScene,maxBegin+499ms)==maxPlain,"disabled animation never bypasses the loading threshold");
                 const auto maxRing=drawScene(maxScene,maxBegin+500ms);
-                auto maxFailedFrame=frame;maxFailedFrame.pagePreparing=false;maxFailedFrame.recovery.kind=PptRecovery::Kind::Failed;maxFailedFrame.recovery.retryAvailable=false;
+                auto maxFailedFrame=frame;maxFailedFrame.pagePreparing=false;maxFailedFrame.recovery={};maxFailedFrame.recovery.kind=PptRecovery::Kind::Failed;
                 Scene maxDim;maxDim.ConfigurePagination(BuildPageContent(index,WorkspaceMode::PptCompact,maxFailedFrame,{}));maxDim.SetBounds({0,0,width,height},scale);maxDim.SetOpacity(1,0);
                 (void)drawScene(maxDim,maxBegin);const auto maxDimOnly=drawScene(maxDim,maxBegin+500ms);
-                Check(maxRing!=maxPlain&&region(maxRing,page,true)==region(maxDimOnly,page,true)&&region(maxRing,page)!=region(maxDimOnly,page)
-                    &&!maxScene.LoadingIndicatorAnimationActive(),"static themed ring fits maximum numeric slots, stays inside the page button and idles");
+                Check(region(maxRing,page,true)==region(maxPlain,page,true)&&region(maxRing,page)!=region(maxPlain,page)
+                    &&region(maxRing,page)!=region(maxDimOnly,page)&&!maxScene.LoadingIndicatorAnimationActive(),
+                    "static waiting changes only page pixels at 500ms and differs from both ready and failure");
+                for(const auto id:{PreviousWidget,NextWidget}){
+                    const auto arrow=geometry.buttons[id-1].localPixels;
+                    Check(region(maxRing,arrow)==region(maxPlain,arrow)&&region(maxRing,arrow)!=region(maxDimOnly,arrow),
+                        "static waiting keeps both arrows enabled while a terminal failure dims them");
+                }
                 if(scale==2.0F){
                     const auto pixels=region(maxRing,page);
                     const auto containsColor=[&](COLORREF color){for(std::size_t i=0;i+3<pixels.size();i+=4)
@@ -5653,7 +5690,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			const auto oldRevision=publishedRevision.load(std::memory_order_acquire);
 			std::array<PptDragCommitTracker,2> oldDragTrackers;{std::scoped_lock lock(dragCommitMutex);oldDragTrackers=dragCommitTrackers;}
 			unsigned pptNext=0,whiteboardNext=0;
-			pptCallbacks.nextPage=[&]{++pptNext;};
+			pptCallbacks.nextPage=[&](const auto&, std::uint64_t){++pptNext;};
 			pptCallbacks.repeatPage=[&](bool next, std::uint64_t, const Business::PptSessionToken&, std::uint64_t) {
 				if (next) ++pptNext;
 			};
@@ -5707,7 +5744,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 					std::scoped_lock lock(inputSnapshotMutex);
 					CommitInputPresentationLocked(0,savedPresentation.mode,savedPresentation.budget,
 						savedPresentation.visible,savedPresentation.locked,publishedPpt.layout.session,
-						publishedPpt.layout.epoch,publishedPpt.recovery,savedPresentation.nativePublicationRevision);
+						publishedPpt.layout.epoch,publishedPpt.recovery,savedPresentation.nativePublicationRevision,IsPptEndPage(publishedPpt));
 				};
 				// 复用离屏场景的配置与提交入口，所有事件从对应的已提交命中帧采样。
 				const auto commitScene=[&](auto time){
@@ -5740,7 +5777,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				Check(pressedPptNext==savedPptNext+1&&state.pointerActive&&pressStarted.time_since_epoch().count()!=0,
 					"normal sampled Down starts the long press and invokes Next");
 				pointerClients[0].pressRevision=savedPresentation.pressRevision;
-				const PptRecovery::State recovering{PptRecovery::Kind::Recovering,publishedPpt.layout.session,publishedPpt.targetRevision,1};
+				const PptRecovery::State recovering{PptRecovery::Kind::Recovering,publishedPpt.layout.session,publishedPpt.targetRevision,1,false,true};
 				publishedPpt.recovery=recovering;
 				// 未提交新帧时，旧按压仍有效，新 Down 仍受原始恢复状态约束。
 				Check(NativePointerCurrent(0),"PPT press survives live recovery before the frame commits");
@@ -5757,12 +5794,12 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				Check(NativePointerCurrent(0),"PPT press survives the committed page recovery frame");
 				const auto inside=sampleAt(nextPoint);
 				const auto outside=sampleAt(previousPoint);
-				Check(inside.valid&&!inside.hit&&inside.revision!=normalHit.revision
+				Check(inside.valid&&inside.hit==NextWidget&&inside.revision!=normalHit.revision
 					&&state.scene.CommittedButtonContains(NextWidget,inside.logical),
-					"recovery frame disables Next but retains its committed geometry");
-				Check(outside.valid&&!outside.hit&&!state.scene.CommittedButtonContains(NextWidget,outside.logical)
+					"ordinary preparation keeps Next clickable with its committed geometry");
+				Check(outside.valid&&outside.hit==PreviousWidget&&!state.scene.CommittedButtonContains(NextWidget,outside.logical)
 					&&state.scene.CommittedButtonContains(PreviousWidget,outside.logical),
-					"recovery frame samples a disabled Previous point outside Next geometry");
+					"ordinary preparation keeps Previous clickable outside Next geometry");
 				auto move=queuedDown;
 				move.message=WM_MOUSEMOVE;move.hitButtonId=inside.hit;move.touch=true;
 				move.logicalPoint=inside.logical;move.logicalPointValid=inside.valid;move.presentedRevision=inside.revision;
@@ -5772,7 +5809,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				Check(NativePointerCurrent(0),"PPT press remains current after page recovery clears");
 				PageControlInputEvent(move,context);
 				Check(state.pointerActive&&state.pressStarted==pressStarted,
-					"queued empty-hit Move inside Next keeps the long press after live recovery clears");
+					"queued Move inside Next keeps the long press after live recovery clears");
 				(void)PageControlLongPressTick(nextRepeat,context);
 				Check(pptNext==pressedPptNext+1,"PPT repeat continues after consuming the recovery frame Move");
 				publishedPpt.recovery=recovering;
@@ -5870,12 +5907,52 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 					"fresh Next Down establishes an active press after recovery");
 				const auto faultRepeat=state.pressStarted+state.repeatTiming.initialDelay;
 				const auto beforeFault=pptNext;
-				publishedPpt.recovery=recovering;publishedPpt.recovery.kind=PptRecovery::Kind::Failed;
+				publishedPpt.recovery=recovering;publishedPpt.recovery.ordinaryPreparation=false;
 				(void)PageControlLongPressTick(faultRepeat,context);
 				Check(pptNext==beforeFault&&state.pressStarted.time_since_epoch().count()==0,
-					"live PPT fault stops the next repeat before native pointer cancellation");
+					"actual recovery retry stops the next repeat before native pointer cancellation");
 				publishedPpt.recovery=savedRecovery;
 				PageControlInputEvent(cancel,context);
+
+				// 使用已提交场景采样按下和抬起，核验准备中、就绪后及缺总数的结束图标。
+				const auto beforeEnd=publishedPpt;
+				const auto savedPrevious=pptCallbacks.previousPage;
+				unsigned previousCalls=0;
+				pptCallbacks.previousPage=[&](const auto&, std::uint64_t){++previousCalls;};
+				const auto clickDirection=[&](bool next){
+					const auto point=next?nextPoint:previousPoint;
+					const auto hit=sampleAt(point);
+					Check(hit.valid&&hit.hit==(next?NextWidget:PreviousWidget),"committed end-screen arrow is clickable");
+					auto click=queuedDown;
+					click.semanticRevision=InputSnapshot(0).semanticRevision;click.presentedRevision=hit.revision;
+					click.hitButtonId=hit.hit;click.logicalPoint=hit.logical;click.logicalPointValid=hit.valid;click.screenPoint=point;
+					const auto forward=pptNext,back=previousCalls;
+					PageControlInputEvent(click,context);
+					if(next){
+						Check(state.pressStarted.time_since_epoch().count()==0,"end-screen icon starts no repeat timer");
+						(void)PageControlLongPressTick(std::chrono::steady_clock::now()+5s,context);
+					}
+					click.message=WM_LBUTTONUP;PageControlInputEvent(click,context);
+					Check(pptNext==forward+(next?1:0)&&previousCalls==back+(next?0:1),
+						"end-screen click dispatches exactly one matching direction");
+				};
+				publishedPpt.currentPage=-1;publishedPpt.totalPage=7;publishedPpt.pagePreparing=true;
+				publishedPpt.recovery=projectPreparation(publishedPpt);
+				for(const auto stamp:{origin+5s,origin+5500ms,origin+6s,origin+7s}){
+					if(stamp==origin+6s){publishedPpt.pagePreparing=false;publishedPpt.recovery={};}
+					if(stamp==origin+7s){publishedPpt.totalPage=-1;publishedPpt.endScreen=true;}
+					commitScene(stamp);commitInput();
+					Check(InputSnapshot(0).endScreen&&BuildPageContent(0,WorkspaceMode::PptCompact,publishedPpt,{}).nextIsEndShow,
+						"committed end-screen frame keeps the end icon with or without a total");
+					clickDirection(false);clickDirection(true);
+				}
+				const auto oldEndRevision=InputSnapshot(0).semanticRevision;
+				publishedPpt=beforeEnd;
+				clickDirection(true); // 已回退，上一帧仍显示结束图标。
+				commitScene(origin+8s);commitInput();
+				Check(InputSnapshot(0).semanticRevision!=oldEndRevision,
+					"a queued end-icon Down cannot start a new repeatable press on a normal frame");
+				pptCallbacks.previousPage=savedPrevious;
 				{
 					std::scoped_lock lock(inputSnapshotMutex);
 					inputPresentations[0]=savedPresentation;
@@ -5937,7 +6014,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				// 这里核对激活时刻与作用域外通知；同接触重复发布由 ClickMailbox submitted 去重（draw3_haptic_tests 覆盖）。
 				unsigned outerNotifications=0,previous=0,previews=0;
 				Inkeys::UI::UI3::ActivationFeedbackScope outer({&outerNotifications,+[](void* count) noexcept{++*static_cast<unsigned*>(count);}});
-				pptCallbacks.previousPage=[&]{++previous;};pptCallbacks.viewShow=[&]{++previews;};
+				pptCallbacks.previousPage=[&](const auto&, std::uint64_t){++previous;};pptCallbacks.viewShow=[&]{++previews;};
 				std::uint64_t repeatedPress = 0, endedPress = 0;
 				pptCallbacks.repeatPage = [&](bool next, std::uint64_t pressId,
 					const Business::PptSessionToken&, std::uint64_t) {
@@ -6274,6 +6351,13 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				const auto savedWheelGeneration=wheelInputGeneration.load();
 				const auto savedAccumulator=localWheelAccumulator;const auto savedWheelSession=localWheelSession;localWheelSession=0;
 				Business::PptSessionToken producer;producer.localSession=baseline.layout.session;producer.active=true;
+				publishedPpt.currentPage=publishedPpt.totalPage=-1;
+				Check(CanAcceptPptWheel(producer),"unknown page still accepts a current-session wheel");
+				publishedPpt.endScreen=true;
+				Check(CanAcceptPptWheel(producer),"end screen accepts wheel input without a page count");
+				publishedPpt.whiteboardCovered=true;
+				Check(!CanAcceptPptWheel(producer),"whiteboard cover still blocks end-screen wheel input");
+				publishedPpt.whiteboardCovered=false;
 				unsigned captures=0;EnqueueLocalWheel(120,[&]{++captures;return producer;});
 				{std::scoped_lock lock(localWheelMutex);Check(localWheelCount==1
 					&&localWheels[localWheelRead].session.localSession==producer.localSession
@@ -7472,7 +7556,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 	{
 		if (!initialized.load(std::memory_order_acquire) || !session.active) return false;
 		const auto ppt = Snapshot();
-		return ppt.presentationVisible && !ppt.whiteboardCovered && ppt.totalPage > 0
+		return ppt.presentationVisible && !ppt.whiteboardCovered && session.localSession != 0
 			&& ppt.layout.session == session.localSession
 			&& !::WhiteboardSwitching();
 	}
@@ -7501,7 +7585,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 		const int steps = globalWheelAccumulator.Consume(routeGeneration, delta);
 		// 完整刻度立即尝试既有业务门禁；被节流拒绝的不排队等待以后补翻。
 		for (int remaining = std::abs(steps); remaining > 0; --remaining)
-			Business::QueuePptInputDirection(session, steps < 0, ppt.currentPage, ppt.totalPage);
+			Business::QueuePptInputDirection(session, steps < 0);
 	}
 
 	void DrainLocalWheel() noexcept
@@ -7533,8 +7617,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				|| ppt.whiteboardCovered || ::WhiteboardSwitching()) continue;
 			const int steps = localWheelAccumulator.Consume(request.generation, request.delta);
 			for (int remaining = std::abs(steps); remaining > 0; --remaining)
-				Business::QueuePptInputDirection(request.session,
-					steps < 0, ppt.currentPage, ppt.totalPage);
+				Business::QueuePptInputDirection(request.session, steps < 0);
 		}
 	}
 

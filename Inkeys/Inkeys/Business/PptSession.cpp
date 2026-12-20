@@ -26,7 +26,7 @@ namespace Inkeys::Business
 		if (pageEvidence && rawPage > 0 && rawPage <= rawTotal
 			&& descriptor.currentPage == static_cast<std::uint32_t>(rawPage))
 			return { rawPage, rawTotal, true };
-		if (state.pageStatus == PptPageStatus::EndScreen && rawPage < 0
+		if (state.pageStatus == PptPageStatus::EndScreen && rawPage == -1
 			&& descriptor.currentPage == 0 && !descriptor.currentSlideId)
 			return { -1, rawTotal, true };
 		return {};
