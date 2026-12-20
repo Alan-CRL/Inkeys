@@ -166,6 +166,91 @@ namespace PptCOM.Tests
             }
         }
 
+        private static void TestEndScreenWithoutProviderGate(string name, string caption)
+        {
+            using (var h = new ServerHarness())
+            {
+                h.Graph.Application.Properties["Name"] = name;
+                h.Graph.Application.Properties["Caption"] = caption;
+                Check(h.Observe() && h.Current == 2 && h.Total == 3, "PowerPoint starts on a non-final slide");
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                long session = h.State.Capture().Session;
+                Check((string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "Valid" &&
+                    DescriptorStatus(h) == "StableSlideIds", "ordinary slide primes the fast descriptor path");
+
+                // 不发 Next 或换页事件，仅跑一轮正常观察与刷新，避免强制刷新掩盖漏发的请求。
+                h.Accessor.Operations.Clear();
+                h.Accessor.FailureStage = "view.Slide";
+                h.Accessor.Failure = new COMException("no slide", unchecked((int)0x80004005));
+                Check(h.Observe() && h.Current == -1 && h.Total == 3 && h.State.Matches(session),
+                    "View.Slide E_FAIL publishes -1/N immediately and retains the active session");
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                var state = Json(h.Server.GetSlideShowState(0));
+                var descriptor = (Dictionary<string, object>)state["descriptor"];
+                var ids = (System.Collections.ArrayList)descriptor["slideIds"];
+                Check((string)state["lifecycle"] == "Active" && (string)state["pageStatus"] == "EndScreen" &&
+                    (string)descriptor["status"] == "StableSlideIds" && Convert.ToInt32(descriptor["currentPage"]) == 0 &&
+                    descriptor["currentSlideId"] == null && Convert.ToInt32(descriptor["totalPage"]) == 3 &&
+                    ItemReadCount(h) == 3 && ids.Count == 3 && Convert.ToInt32(ids[0]) == 101 &&
+                    Convert.ToInt32(ids[1]) == 202 && Convert.ToInt32(ids[2]) == 303,
+                    "same pass publishes an independent end screen with the entire ordered topology");
+
+                // 持续取不到 Slide 时，再次维护也不能因应用名称或标题退回 Unknown。
+                Check(h.Observe() && h.Current == -1 && h.State.Matches(session),
+                    "repeated end-screen observation keeps control for " + name);
+                h.Accessor.Operations.Clear();
+                h.Server.PreviousSlideShow();
+                Check(string.Join("|", h.Accessor.Invoked.ToArray()) == "view.Previous" &&
+                    !h.Accessor.Operations.Contains("view.Slide") && h.Outstanding("view") == 0,
+                    "Previous reaches the show once while View.Slide still fails");
+                h.Accessor.FailureStage = null;
+                CurrentSlide(h).Properties["SlideIndex"] = 1;
+                CurrentSlide(h).Properties["SlideID"] = 101;
+                Check(h.Observe() && h.Current == 1 && h.Total == 3 && h.State.Matches(session),
+                    "Previous follows the actual PowerPoint destination");
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                state = Json(h.Server.GetSlideShowState(0));
+                descriptor = (Dictionary<string, object>)state["descriptor"];
+                Check((string)state["pageStatus"] == "Valid" && Convert.ToInt32(descriptor["currentPage"]) == 1 &&
+                    Convert.ToInt32(descriptor["currentSlideId"]) == 101, "real slide identity replaces the end screen");
+
+                CurrentSlide(h).Properties["SlideIndex"] = -1;
+                Check(h.Observe() && h.Current == -1 && h.Total == 3 && h.State.Matches(session),
+                    "explicit SlideIndex -1 is an end screen even with State=1");
+                h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                Check((string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "EndScreen" &&
+                    DescriptorStatus(h) == "StableSlideIds", "explicit -1 restores the end screen in one pass");
+                h.Windows.Properties["Count"] = 0;
+                Check(h.Observe() && h.Current == -1 && h.Total == -1 && !h.State.Matches(session) &&
+                    (string)Json(h.Server.GetSlideShowState(0))["lifecycle"] == "Inactive",
+                    "confirmed close retires the end screen and clears both raw slots");
+            }
+        }
+
+        private static void TestEndScreenExclusions()
+        {
+            foreach (string scenario in new[] { "busy", "disconnected", "paused", "black", "white", "index", "no-total" })
+                using (var h = new ServerHarness())
+                {
+                    h.Graph.Application.Properties["Name"] = h.Graph.Application.Properties["Caption"] = "Microsoft PowerPoint";
+                    Check(h.Observe() && h.Current == 2, "start on a real slide before " + scenario);
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    ((FakeNode)h.Graph.Window.Properties["View"]).Properties["State"] =
+                        scenario == "paused" ? 2 : scenario == "black" ? 3 : scenario == "white" ? 4 : 1;
+                    if (scenario == "no-total") Slides(h).Properties["Count"] = 0;
+                    h.Accessor.FailureStage = scenario == "index" ? "current.SlideIndex" : "view.Slide";
+                    h.Accessor.Failure = new COMException(scenario, unchecked((int)(scenario == "busy" ? 0x8001010A :
+                        scenario == "disconnected" ? 0x80010108 : 0x80004005)));
+                    bool bound = h.Observe();
+                    h.Call("RefreshPresentationDescriptorIfNeeded", false);
+                    Check(scenario == "disconnected"
+                        ? !bound && h.State.Capture().Lifecycle == "Inactive" && h.Current == -1 && h.Total == -1
+                        : bound && h.Current == 2 && h.Total == 3 &&
+                            (string)Json(h.Server.GetSlideShowState(0))["pageStatus"] == "Unknown",
+                        scenario + " must not synthesize an end screen");
+                }
+        }
+
         private static void TestBusyRetryAndMetadata()
         {
             using (var h = new ServerHarness())
@@ -931,7 +1016,7 @@ namespace PptCOM.Tests
         private static void TestWindowEvidence()
         {
             var show = new SlideShowWindowEvidence { Handle = new IntPtr(100), ProcessId = 10,
-                ClassName = "screenClass", Title = "Deck.pptx - PowerPoint" };
+                ClassName = "screenClass", Title = "Deck.pptx - Compatible Show" };
             var edit = new SlideShowWindowEvidence { Handle = new IntPtr(101), ProcessId = 10,
                 ClassName = "PPTFrameClass", Title = show.Title };
             Check(SlideShowWindowEvidence.Select(new[] { edit }, 10, "Deck.pptx") == IntPtr.Zero,
@@ -2169,6 +2254,12 @@ namespace PptCOM.Tests
             TestRotScanOwnership();
             TestMaintainBindingDiscovery();
             TestOwnerPollingAndOwnership();
+            TestEndScreenWithoutProviderGate("Microsoft PowerPoint", "PowerPoint");
+            TestEndScreenWithoutProviderGate("Microsoft PowerPoint", "WPS");
+            TestEndScreenWithoutProviderGate("WPP", "WPS");
+            TestEndScreenWithoutProviderGate("兼容放映", "演示文稿");
+            TestEndScreenWithoutProviderGate("", "");
+            TestEndScreenExclusions();
             TestBusyRetryAndMetadata();
             TestFastAndPeriodicMaintenance();
             TestFreshPresentationIdentity();

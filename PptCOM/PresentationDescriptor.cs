@@ -377,11 +377,12 @@ namespace PptCOM
             try
             {
                 view = accessor.GetProperty(slideShowWindow, "View");
+                int? state = null;
                 if (inspectState)
                 {
                     try
                     {
-                        int state = GetInt32(view, "State");
+                        state = GetInt32(view, "State");
                         result.EndScreen = state == 5; // ppSlideShowDone；黑屏/白屏仍是本页，不算结束。
                         result.StateUnknown = state < 1 || state > 5;
                     }
@@ -393,8 +394,22 @@ namespace PptCOM
                 }
                 if (!result.EndScreen)
                 {
-                    currentSlide = accessor.GetProperty(view, "Slide");
+                    try { currentSlide = accessor.GetProperty(view, "Slide"); }
+                    catch (COMException error)
+                    {
+                        if (!inspectState || !PptCOMServer.IsUnavailableShowSlide(error, state)) throw;
+                        result.EndScreen = true;
+                        descriptor.currentPage = 0;
+                        return result;
+                    }
                     descriptor.currentPage = GetInt32(currentSlide, "SlideIndex");
+                    // 原始页 -1 在描述符里用 0 表示，结束页没有当前 SlideID，仍须全量校验真实页。
+                    if (inspectState && descriptor.currentPage == -1)
+                    {
+                        result.EndScreen = true;
+                        descriptor.currentPage = 0;
+                        return result;
+                    }
                     try
                     {
                         result.CurrentSlideId = GetInt32(currentSlide, "SlideID");

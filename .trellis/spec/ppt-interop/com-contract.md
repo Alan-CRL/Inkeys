@@ -208,7 +208,7 @@ native 调用处可见 `_com_error` 处理。`【合理推断】` 新调用应�
 - 旧 `IPptCOMServer` 的 14 个方法及 v1 descriptor 均保留；新 `IPptCOMSessionState` 使用独立 IID，不在旧接口中改顺序。
 - native 对新版放映状态有界16ms采样、未放映100ms；旧 DLL 兼容页状态50ms。managed owner 已可被事件唤醒，500ms仍用于慢维护，不能把它写成固定端到端延迟。
 - Draw3 ready 必须匹配文稿、binding/target/session revision、SlideID/index，且在成功 Present 后发布；有效页不能提前显示。UI成功提交同一目标再开放新输入。
-- 新接口以明确 EndScreen 表达结束页，读取失败为 Unknown；旧 DLL 的 -1/有效总数歧义仅留在兼容路径。隐藏控件或覆盖白板都不是结束会话。
+- 新接口以明确 EndScreen 表达结束页。本次 -1/有效总数与 State=5 共享结束页合同，应用名称和标题不参与准入，兼容取页失败的范围见 native-session-ui3.md。隐藏控件或覆盖白板都不是结束会话。
 - 仅主栏 EndShow 点击使用 Inkeys MessageBox 确认；PageControl 图标/滚轮/长按直接退出，原生 Esc/Office 退出不拦截。
 - （2026-12-15）结束页是可绘制页，托管 Next 不再拦截从结束页离开：结束页预检、`polling` 字段与 `check` 语义均已删除，PowerPoint 按自身规则在结束页前进即退出放映。上一条确认与 PageControl 结束页按钮映射为“结束放映”不变。
 - `PptImg` 是遗留 DibSurface 缓存；生产墨迹归 Draw3 稳定文稿/SlideID slot 及 UInk 保存事务所有。

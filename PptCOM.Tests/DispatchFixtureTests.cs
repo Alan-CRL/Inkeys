@@ -404,6 +404,25 @@ namespace PptCOM.Tests
             }
         }
 
+        private static void TestRunningEndScreen(NativeApi api)
+        {
+            using (Scope scope = new Scope(api, Profile.NoTypeInfo, "running end screen"))
+            {
+                var tracked = new TrackedAccessor(scope);
+                scope.Fault(Node.View, Member.Slide, unchecked((int)0x80004005), 1);
+                string status;
+                var end = Read(scope, tracked, out status);
+                Check(status == "EndScreen" && end.currentPage == 0 && !end.currentSlideId.HasValue &&
+                    end.status == "StableSlideIds" && end.slideIds.Length == 3,
+                    "running PowerPoint without type info exposes a separate end screen on Slide E_FAIL");
+                var restored = Read(scope, tracked, out status);
+                Check(status == "Valid" && restored.currentPage == 2 && restored.currentSlideId == 202,
+                    "next valid observation replaces the end screen");
+                tracked.CheckBalanced("running end screen");
+                scope.CheckTemporaryBaseline("running end screen");
+            }
+        }
+
         private static void TestFaults(NativeApi api)
         {
             FaultCase[] stages = {
@@ -882,7 +901,8 @@ namespace PptCOM.Tests
                 Case("production graph", delegate { TestProductionGraph(api); });
                 Case("same identity", delegate { TestSameIdentityAcquisitions(api); });
                 Case("commands", delegate { TestCommandsAndOptionalProperties(api); });
-                TestFaults(api);
+                Case("running end screen", delegate { TestRunningEndScreen(api); });
+            TestFaults(api);
                 Case("NoTypeInfo", delegate { TestTypeInfoBoundary(api, Profile.NoTypeInfo); });
                 Case("TypeInfoFailure", delegate { TestTypeInfoBoundary(api, Profile.TypeInfoFailure); });
                 Case("busy command", delegate { TestBusyCommandNotRepeated(api); });

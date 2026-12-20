@@ -1174,7 +1174,8 @@ namespace
 			else if (request.repeat) DispatchPptRepeat(request, false);
 			else PreviousPptSlides();
 		}
-		else if (command == PptUiBusinessCommand::Next && PptInfoState.CurrentPage > 0)
+		else if (command == PptUiBusinessCommand::Next && (PptInfoState.CurrentPage > 0 ||
+			(!request.repeat && PptInfoState.TotalPage > 0 && PptInfoState.CurrentPage == -1)))
 		{
 			if (pptFocusTestHooks) ++pptFocusTestHooks->next;
 			else if (request.repeat) DispatchPptRepeat(request, true);
@@ -1320,6 +1321,16 @@ int RunPptFocusProductionTest() noexcept
 				session.showWindow), true, true, session);
 		check(fake.activations == 5 && pptUiBusinessCommands.empty(),
 			"known-window-recovery-and-repeat-publication-do-not-refocus-background-show");
+		// 读页失败后仍可回退。重复点击不积压，结束页前的待定单击仍可送达。
+		PptInfoState = { -1, 3 };
+		QueuePptUiBusinessCommand(PptUiBusinessCommand::Previous);
+		QueuePptUiBusinessCommand(PptUiBusinessCommand::Previous);
+		check(pptUiBusinessCommands.size() == 1, "waiting-previous-no-duplicate");
+		(void)DispatchPptFocusBusinessAction(pop());
+		QueuePptUiBusinessCommand(PptUiBusinessCommand::Next);
+		(void)DispatchPptFocusBusinessAction(pop());
+		check(fake.previous == 2 && fake.next == 4, "waiting-both-directions-reach-show");
+		PptInfoState = { 2, 3 };
 		const int previousBefore=fake.previous,nextBefore=fake.next,focusBefore=fake.activations;
 		const auto initialWorkspace=PptInputWorkspaceEpoch();
 		fake.state.foreground=external;
@@ -1715,7 +1726,8 @@ void PptInfo()
 			return GetEnvironmentVariableW(L"INKEYS_PPT_TIMING", value, ARRAYSIZE(value)) > 0
 				&& value[0] == L'1';
 		}();
-		if (tracePptGate && (descriptorChanged || rawChanged))
+		// 复测时仅打开 PptCOM 日志也能核对原始页码、场次控制与画布准入。
+		if ((tracePptGate || Inkeys::config.Experimental.Inkeys3.ConsoleOutput.PptCOM) && (descriptorChanged || rawChanged))
 		{
 			// 仅记录数值身份门，不把演示文稿路径或标题写入诊断。
 			DWORD showOwner = 0;
@@ -1906,9 +1918,9 @@ void PptInfo()
 		else if (currentService && publishedSession == session.localSession
 			&& (!cachedState || MatchesPptShowSession(session, serviceGeneration, *cachedState)))
 		{
-			// 同场 busy 保留已显示数字，但显式 Pending 阻断旧回执和新写入。
-			page = publishedPage;
-			total = publishedTotal;
+			// Pending 的显示数字由 UI 单独保留。动作只认本轮页码，不能借旧结束页触发退出。
+			page = controlPage.known ? controlPage.currentPage : -1;
+			total = controlPage.known ? controlPage.totalPage : -1;
 		}
 		else { page = -1; total = -1; }
 		const auto recoveryRuntime = D3::ProductRuntimeSnapshot();

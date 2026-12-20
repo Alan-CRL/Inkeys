@@ -4524,6 +4524,11 @@ namespace Inkeys::UI::PageControl
 			auto preparing=show;preparing.pagePreparing=true;preparing.navigationWaiting={};
 			const auto generic=BuildPageContent(0,WorkspaceMode::PptCompact,preparing,page);
 			const auto genericBoard=BuildPageContent(0,WorkspaceMode::WhiteboardExpanded,preparing,page);
+			auto pendingEnd=preparing;pendingEnd.currentPage=-1;
+			const auto waitingEnd=BuildPageContent(0,WorkspaceMode::PptCompact,pendingEnd,page);
+			Check(generic.interactive[0]&&generic.interactive[2]&&waitingEnd.interactive[0]
+				&&waitingEnd.nextIsEndShow&&ResolvePptDirectionAction(false,-1,preparing.totalPage)==PptDirectionAction::PreviousPage,
+				"waiting for ink keeps slide directions and end-screen back available");
 			Check(generic.navigationWaitingNext&&generic.navigationWaitingPrevious
 				&&generic.currentPage==waiting.currentPage&&generic.totalPage==waiting.totalPage
 				&&!genericBoard.navigationWaitingNext&&!genericBoard.navigationWaitingPrevious,
@@ -4999,6 +5004,16 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
                 };
                 Check(region(ring,page,true)==region(dimOnly,page,true),"ring and Wait stay inside the page button; everything else matches the dim-only reference");
                 Check(region(ring,page)!=region(dimOnly,page)&&region(ring,page)!=region(plain,page),"the page button itself carries the ring");
+                // 页面待定时两个方向都能尝试，等待环不能令箭头看起来已被禁用。
+                auto pendingFrame=frame;pendingFrame.navigationWaiting={};pendingFrame.pagePreparing=true;
+                Scene pendingScene;pendingScene.ConfigurePagination(BuildPageContent(index,WorkspaceMode::PptCompact,pendingFrame,{}));
+                pendingScene.SetBounds({0,0,width,height},scale);pendingScene.SetOpacity(1,0);(void)drawScene(pendingScene,begin);
+                PageTestPixels pendingPixels;
+                for(int step=1;step<=40;++step)pendingPixels=drawScene(pendingScene,begin+500ms+step*20ms);
+                for(const auto id:{PreviousWidget,NextWidget}){
+                    const auto arrow=geometry.buttons[id-1].localPixels;
+                    Check(region(pendingPixels,arrow)==region(plain,arrow),"pending PPT arrows keep their enabled appearance");
+                }
                 for(const auto id:{PreviousWidget,NextWidget})Check(region(ring,geometry.buttons[id-1].localPixels)!=region(plain,geometry.buttons[id-1].localPixels)
                     &&region(ring,geometry.buttons[id-1].localPixels)==region(dimOnly,geometry.buttons[id-1].localPixels),"direction arrows dim like every other locked control but never get a ring");
                 const auto rotated=drawScene(partialScene,settled+200ms);Check(rotated!=ring,"rotation changes actual foreground arc pixels");

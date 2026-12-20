@@ -406,10 +406,13 @@ namespace Inkeys::UI::Bar
 			for(const bool visible:{false,true})for(std::size_t i=1;i<paginationMembers.size();++i)
 				if(paginationMembers[i]->IsVisible()==visible)paginationDrawOrder[count++]=static_cast<BarSurfaceButtonId>(i+1);
 		}
-		// 500ms门控到点后，哪些按钮视觉上变浅：加载/终态失败时整窗口；可重试失败时只有不可点的上/下一页。
+		// 仅等待 PPT 页面准备时保留可用箭头的正常外观，等待提示仍显示在页码槽。
 		bool LoadingDimmed(BarSurfaceButtonId id) const noexcept
 		{
 			if(!indicator.reached||content.loadState==BarPageLoadState::None)return false;
+			if(content.loadState==BarPageLoadState::Loading&&!content.whiteboard
+				&&content.navigationWaitingPrevious&&content.navigationWaitingNext
+				&&(id==2||id==4)&&content.interactive[id-2])return false;
 			if(content.loadState==BarPageLoadState::RetryableFailed)return id>=2&&id<=4&&!content.interactive[id-2];
 			return true;
 		}

@@ -1515,6 +1515,14 @@ namespace PptCOM
             return false;
         }
 
+        // 仅 View.Slide 本身取不到时沿用 -1/N。忙碌、断连和成员缺失不能证明已经到达结束页。
+        internal static bool IsUnavailableShowSlide(COMException error, int? state)
+        {
+            uint code;
+            return (!state.HasValue || state == 1) && !IsMissingComMember(error) &&
+                !IsDisconnectedComObject(error) && !TryGetBusyComErrorCode(error, out code);
+        }
+
         private static bool IsDisconnectedComObject(Exception error)
         {
             while (error != null)
@@ -1640,7 +1648,7 @@ namespace PptCOM
                 int total;
                 using (PptPerfTrace.Begin("observe-total")) total = GetTotalSlideIndex(activePresentation);
                 int current = -1;
-                bool endScreen = false;
+                int? viewState = null;
                 long catchUpPressId;
                 if (!TryEnterOwnerView(out catchUpPressId))
                 {
@@ -1656,18 +1664,19 @@ namespace PptCOM
                     try
                     {
                         using (PptPerfTrace.Begin("observe-view-state"))
-                            endScreen = Convert.ToInt32(ReadScalar(view, "State"), CultureInfo.InvariantCulture) == 5;
+                            viewState = Convert.ToInt32(ReadScalar(view, "State"), CultureInfo.InvariantCulture);
                     }
                     catch (Exception error) { if (!IsMissingComMember(error)) throw; }
-                    if (!endScreen)
-                        using (PptPerfTrace.Begin("observe-current")) current = GetCurrentSlideIndexFromView(view);
+                    if (viewState != 5)
+                        using (PptPerfTrace.Begin("observe-current")) current = GetCurrentSlideIndexFromView(view, viewState);
                 }
                 finally
                 {
                     try { using (PptPerfTrace.Begin("observe-view-release")) SafeRelease(view); }
                     finally { ExitOwnerView(); }
                 }
-                if (total <= 0 || total > 10000 || (!endScreen && (current <= 0 || current > total)))
+                // 放映窗口仍有效时，-1/N 就是结束页。应用名和标题可能已本地化，不能用来否决本轮页码。
+                if (total <= 0 || total > 10000 || current == 0 || current < -1 || current > total)
                 { ObserveUnknown(stamp); return true; }
                 long hwnd;
                 using (PptPerfTrace.Begin("observe-hwnd"))
@@ -2027,8 +2036,9 @@ namespace PptCOM
             {
                 // HWND 是已验证的受限标量例外；Application.HWND 只给出进程锚，绝不直接当放映句柄。
                 var typedApplication = application as Microsoft.Office.Interop.PowerPoint.Application;
-                if (typedApplication == null) return 0;
-                IntPtr applicationWindow = new IntPtr(typedApplication.HWND);
+                // 兼容仅提供晚绑定 HWND 的应用。应用窗口只用于确定进程，仍须核实放映窗口和文稿。
+                IntPtr applicationWindow = typedApplication != null ? new IntPtr(typedApplication.HWND) :
+                    GetPptHwndFromSlideShowWindow(application);
                 if (!IsWindow(applicationWindow)) return 0;
                 uint processId;
                 GetWindowThreadProcessId(applicationWindow, out processId);
@@ -2036,8 +2046,7 @@ namespace PptCOM
                 showPresentation = presentationAccessor.GetProperty(window, "Presentation");
                 if (!AreComObjectsEqual(showPresentation, presentation)) return 0;
                 string fullName = Convert.ToString(ReadScalar(presentation, "FullName"), CultureInfo.InvariantCulture);
-                string appName = Convert.ToString(ReadScalar(application, "Name"), CultureInfo.InvariantCulture);
-                return GetPptHwndWin32(fullName, appName, processId).ToInt64();
+                return GetPptHwndWin32(fullName, processId).ToInt64();
             }
             catch (Exception error)
             {
@@ -2048,15 +2057,13 @@ namespace PptCOM
             finally { SafeRelease(showPresentation); }
         }
 
-        private IntPtr GetPptHwndWin32(string presFullName, string appName, uint processId)
+        private IntPtr GetPptHwndWin32(string presFullName, uint processId)
         {
             try
             {
                 string fileName = Path.GetFileName(presFullName);
-                if (processId == 0 || string.IsNullOrWhiteSpace(fileName) ||
-                    string.IsNullOrEmpty(appName) ||
-                    appName.IndexOf("PowerPoint", StringComparison.OrdinalIgnoreCase) < 0) return IntPtr.Zero;
-                // screenClass 是 PowerPoint 放映窗口；未知 WPP 窗口类没有证据时保留基础模式。
+                if (processId == 0 || string.IsNullOrWhiteSpace(fileName)) return IntPtr.Zero;
+                // 不按应用名称筛选。只接受进程、文稿与放映窗口类都能对应的唯一候选。
                 List<SlideShowWindowEvidence> candidates = new List<SlideShowWindowEvidence>();
                 EnumWindows((hwnd, parameter) =>
                 {
@@ -2088,13 +2095,21 @@ namespace PptCOM
             catch { return IntPtr.Zero; }
         }
 
-        private int GetCurrentSlideIndexFromView(object view)
+        private int GetCurrentSlideIndexFromView(object view, int? viewState)
         {
             object slide = null;
             try
             {
-                using (PptPerfTrace.Begin("read-current-slide-get"))
-                    slide = presentationAccessor.GetProperty(view, "Slide");
+                try
+                {
+                    using (PptPerfTrace.Begin("read-current-slide-get"))
+                        slide = presentationAccessor.GetProperty(view, "Slide");
+                }
+                catch (COMException error)
+                {
+                    if (!IsUnavailableShowSlide(error, viewState)) throw;
+                    return -1;
+                }
                 using (PptPerfTrace.Begin("read-current-slide-index"))
                     return Convert.ToInt32(ReadScalar(slide, "SlideIndex"), CultureInfo.InvariantCulture);
             }
