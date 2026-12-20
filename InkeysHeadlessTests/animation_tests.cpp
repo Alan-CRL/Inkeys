@@ -1808,6 +1808,7 @@ int main(int argc, char** argv)
 	bool pluginOnly = false;
 	bool settingFontPagesOnly = false;
 	bool settingEraserOnly = false;
+	bool statusIndicatorOnly = false;
 	bool palmEraserOnly = false;
 	bool canvasDebugOnly = false;
 	bool draw3DirtyRegionOnly = false;
@@ -1839,6 +1840,7 @@ int main(int argc, char** argv)
 		pluginOnly |= argument == "--plugin-only";
 		settingFontPagesOnly |= argument == "--setting-font-pages-only";
 		settingEraserOnly |= argument == "--setting-eraser-only";
+		statusIndicatorOnly |= argument == "--status-indicator-only";
 		palmEraserOnly |= argument == "--palm-eraser-only";
 		canvasDebugOnly |= argument == "--canvas-debug-only";
 		draw3DirtyRegionOnly |= argument == "--draw3-dirty-region-only";
@@ -1897,6 +1899,7 @@ int main(int argc, char** argv)
 		std::cout << "[StartupPreviewOnly] failures=" << failures << '\n';
 		return failures == 0 ? 0 : 1;
 	}
+	if (statusIndicatorOnly) return RunStatusIndicatorTests() == 0 ? 0 : 1;
 	if (palmEraserOnly) return RunPalmEraserTests() == 0 ? 0 : 1;
 	if (canvasDebugOnly) return RunCanvasDebugTests() == 0 ? 0 : 1;
 	if (draw3DirtyRegionOnly) return RunDraw3DirtyRegionTests() == 0 ? 0 : 1;

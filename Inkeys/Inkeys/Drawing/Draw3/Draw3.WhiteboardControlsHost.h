@@ -2,6 +2,7 @@
 
 #include "Draw3.PresentationLayers.h"
 #include <d2d1_1.h>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -18,7 +19,7 @@ namespace Inkeys::Drawing::Draw3
 		bool due = false, candidateChanged = false;
 
 		void Prepare(double nowMs) noexcept;
-		void Apply(Layers::LayerTile& bar, bool layoutChanged = false) noexcept;
+		void Apply(Layers::LayerTile& bar, bool layoutChanged = false, bool scaleChanged = false) noexcept;
 		void Accept(const Layers::LayerTile& bar, double nowMs) noexcept;
 	};
 
@@ -45,7 +46,8 @@ namespace Inkeys::Drawing::Draw3
 		std::optional<double> CapacityDeadline() const noexcept;
 		void Prepare(Layers::PresentationLayer&, SIZE client, double dpiScale, int currentPage, int totalPage,
 			bool switching, std::uint32_t rgb, int pattern, bool unsaved, std::uint64_t generation, double nowMs, POINT clientOrigin = {});
-		bool BeginBatch(Layers::PresentationLayer&, WhiteboardControlsTestProbe* probe = nullptr);
+		bool BeginBatch(Layers::PresentationLayer&, WhiteboardControlsTestProbe* probe = nullptr,
+			std::chrono::steady_clock::time_point frameTime = std::chrono::steady_clock::now());
 		void CopyAppearanceForTest(WhiteboardControlsTestProbe&) const;
 		HRESULT Paint(std::size_t index, ID2D1DeviceContext*, std::uint64_t generation);
 		void DrawEnded(std::size_t index, HRESULT result);

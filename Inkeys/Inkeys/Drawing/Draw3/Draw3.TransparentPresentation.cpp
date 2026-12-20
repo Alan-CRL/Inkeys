@@ -1588,22 +1588,37 @@ namespace Inkeys::Drawing::Draw3
 			return enabled;
 		}
 
+		struct DCompRasterTrace
+		{
+			std::uint64_t device = 0, surface = 0, prior = 0, spare = 0, bytes = 0;
+			const char* use = nullptr;
+			bool retry = false;
+			double createMs = 0.0;
+		};
+
 		void ReportBarRaster(const LayerTile& tile, const RasterPlan& plan, const SurfaceContent* source,
-			const char* path, bool created, RECT request, double start, HRESULT hr) noexcept
+			const char* path, bool created, RECT request, double start, HRESULT hr, const DCompRasterTrace& trace = {}) noexcept
 		{
 			const auto& b = tile.bounds;
-			const char* reason = !plan.full ? "partial" : created ? "new" : !source ? "inPlace" :
+			const char* reason = !plan.full ? "partial" : created ? "new" : trace.retry ? "retry" :
+				!source ? (trace.device ? trace.use : "inPlace") :
 				!source->revision ? "invalid" : !EqualRect(&source->bounds, &b) ? "bounds" :
 				!tile.partial ? "fullDamage" : source->debug != tile.debug.showCapacity ? "debug" : "history";
 			const double elapsed = QpcMilliseconds() - start;
-			DiagnosticOutput::Line(DiagnosticOutput::OutInfo)
-				<< "[WhiteboardBarRaster] path=" << path << " raster=" << plan.revision << " hit=" << tile.mainBarHitVersion
+			DiagnosticOutput::Line line(DiagnosticOutput::OutInfo);
+			line << "[WhiteboardBarRaster] path=" << path << " raster=" << plan.revision << " hit=" << tile.mainBarHitVersion
 				<< " created=" << created << " reason=" << reason << " full=" << plan.full
 				<< " bounds=" << b.left << ',' << b.top << ',' << b.right << ',' << b.bottom
 				<< " capacity=" << tile.capacity.cx << 'x' << tile.capacity.cy
 				<< " requested=" << request.right-request.left << 'x' << request.bottom-request.top
 				<< " damage=" << tile.damage.right-tile.damage.left << 'x' << tile.damage.bottom-tile.damage.top
-				<< " cpuMs=" << elapsed << " hr=" << hr << std::endl;
+				<< " cpuMs=" << elapsed << " hr=" << hr;
+			if (trace.device)
+				line << " device=" << trace.device << " surface=" << trace.surface << " use=" << trace.use
+					<< " prior=" << trace.prior << " spare=" << trace.spare << " retry=" << trace.retry
+					<< " sourceRaster=" << (source ? source->revision : 0) << " createMs=" << trace.createMs
+					<< " barBytes=" << trace.bytes;
+			line << std::endl;
 		}
 
 		// 局部块有未受理的光栅（取消或拒收）：UI 侧可能已按光栅确认损伤，屏上仍是旧内容，
@@ -1842,6 +1857,30 @@ namespace Inkeys::Drawing::Draw3
 			SIZE retiredCapacity{}, spareCapacity{};
 			// 三个 surface 各自已绘到的内容修订，随所有权一起移动。
 			SurfaceContent content, retiredContent, spareContent;
+			// 物理编号只在同一 DComp 设备内解释，不能用可能复用的 COM 地址或每次不同的图集更新对象。
+			std::uint64_t surfaceId = 0, retiredId = 0, spareId = 0;
+			bool keepForRetry = false;
+
+			bool HasSpare(SIZE size) const noexcept
+			{
+				return spare && spareCapacity.cx == size.cx && spareCapacity.cy == size.cy;
+			}
+
+			void SwapSpare(DCompLayerTile& owner) noexcept
+			{
+				surface.Swap(owner.spare);
+				std::swap(capacity, owner.spareCapacity);
+				std::swap(content, owner.spareContent);
+				std::swap(surfaceId, owner.spareId);
+			}
+
+			void SwapRetired() noexcept
+			{
+				surface.Swap(retired);
+				std::swap(capacity, retiredCapacity);
+				std::swap(content, retiredContent);
+				std::swap(surfaceId, retiredId);
+			}
 		};
 		struct PreparedLayer
 		{
@@ -1860,6 +1899,7 @@ namespace Inkeys::Drawing::Draw3
 		struct LayerTestProbe
 		{
 			unsigned failCommits = 0;
+			bool failAfterCommit = false;
 			std::uint64_t commitsBeforeHandoffFlush = 0, presentsAtCommit = 0;
 			std::shared_future<void> holdRetirement;
 			std::vector<LayerKind> detached;
@@ -1875,7 +1915,7 @@ namespace Inkeys::Drawing::Draw3
 			std::vector<LayerKind> tileAttachments;
 			std::vector<LayerKind> offsets;
 			std::function<HRESULT(LayerKind, size_t, IDXGISurface*, POINT, SIZE, bool)> inspect;
-			std::function<HRESULT(IDXGISurface*, POINT, RECT)> inspectUpdate;
+			std::function<HRESULT(std::uint64_t, IDXGISurface*, POINT, RECT)> inspectUpdate;
 			bool forceAlignedScratch = false; // 偶数图集偏移也走对齐临时纹理，验证复用与像素一致。
 		};
 
@@ -1890,9 +1930,58 @@ namespace Inkeys::Drawing::Draw3
 			Microsoft::WRL::ComPtr<IDCompositionVisual> canvas;
 			std::array<DCompLayer, Layers::order.size()> upper;
 			std::uint64_t commitCount = 0;
+			std::uint64_t deviceGeneration = 0, surfaceSequence = 0;
+			std::uint64_t tracedBar = 0; // 仅记录已受理身份，失败时 visual 挂接的候选不能充当旧画面。
 			bool updating = false, retiring = false;
 			DWORD ownerThread = 0;
 			LayerTestProbe* probe = nullptr;
+
+			// 两个入口共用创建计数和编号，追踪关闭时不采样时钟。bytes 只计本块同时持有的 BGRA 表面。
+			HRESULT CreateTileSurface(DCompLayerTile& gpu, SIZE size, Layers::LayerDiagnostics& diagnostics,
+				DCompRasterTrace& trace) noexcept
+			{
+				const double start = trace.device ? QpcMilliseconds() : 0.0;
+				const HRESULT hr = compositionDevice->CreateSurface(size.cx, size.cy, DXGI_FORMAT_B8G8R8A8_UNORM,
+					DXGI_ALPHA_MODE_PREMULTIPLIED, gpu.surface.ReleaseAndGetAddressOf());
+				if (trace.device) trace.createMs = QpcMilliseconds() - start;
+				gpu.surfaceId = SUCCEEDED(hr) ? ++surfaceSequence : 0;
+				if (FAILED(hr))
+				{
+					if (trace.device)
+						DiagnosticOutput::Line(DiagnosticOutput::OutInfo)
+							<< "[WhiteboardBarSurface] event=createFailed device=" << deviceGeneration << " use=" << trace.use
+							<< " capacity=" << size.cx << 'x' << size.cy << " retry=" << trace.retry
+							<< " accepted=" << tracedBar << " createMs=" << trace.createMs << " hr=" << hr << std::endl;
+					return hr;
+				}
+				gpu.capacity = size;
+				gpu.content = {};
+				if (diagnostics.enabled) ++diagnostics.surfacesCreated;
+				return hr;
+			}
+
+			DCompRasterTrace BarTrace(const DCompLayerTile* slot, SIZE size, bool prepared, bool retry, bool reuse) const noexcept
+			{
+				const bool same = slot && slot->surface && slot->capacity.cx == size.cx && slot->capacity.cy == size.cy;
+				const auto bytes = [](SIZE s) { return std::uint64_t(s.cx) * s.cy * 4; };
+				const char* use = reuse ? "spare" : retry ? "rebuild" : !slot || !slot->surface ? "cold" :
+					!same ? "resize" : prepared ? "rotation" : "inPlace";
+				auto payload = bytes(size);
+				if (slot && slot->surface && (prepared || !same || retry)) payload += bytes(slot->capacity);
+				if (!prepared && !reuse && slot && slot->spare) payload += bytes(slot->spareCapacity);
+				return {deviceGeneration, 0, tracedBar, slot && slot->spare ? slot->spareId : 0, payload, use, retry};
+			}
+
+			void ReportBarSurface(const char* event, std::uint64_t candidate, std::uint64_t raster,
+				std::uint64_t revision, bool submitted, HRESULT hr = S_OK) const noexcept
+			{
+				const auto& tiles = upper[size_t(LayerKind::Controls)].tiles;
+				DiagnosticOutput::Line(DiagnosticOutput::OutInfo)
+					<< "[WhiteboardBarSurface] event=" << event << " device=" << deviceGeneration
+					<< " surface=" << candidate << " raster=" << raster << " submitted=" << submitted
+					<< " accepted=" << tracedBar << " revision=" << revision << " hr=" << hr
+					<< " spare=" << (!tiles.empty() && tiles.front().spare ? tiles.front().spareId : 0) << std::endl;
+			}
 
 			std::uint64_t LayerBytes() const noexcept
 			{
@@ -1917,6 +2006,7 @@ namespace Inkeys::Drawing::Draw3
 							tile.spare = std::move(tile.retired);
 							tile.spareCapacity = tile.retiredCapacity;
 							tile.spareContent = tile.retiredContent;
+							tile.spareId = tile.retiredId;
 						}
 						else if (tile.spare && (tile.spareCapacity.cx != tile.capacity.cx || tile.spareCapacity.cy != tile.capacity.cy))
 							tile.spare.Reset(); // 容量变化后旧备用不再可用，蓝框收小时不保留大纹理。
@@ -2032,7 +2122,7 @@ namespace Inkeys::Drawing::Draw3
 					if (SUCCEEDED(hr) && !partial && probe && probe->inspect)
 						hr = probe->inspect(kind, index, surface.Get(), offset, request, first);
 					if (SUCCEEDED(hr) && probe && probe->inspectUpdate && kind == LayerKind::Controls && index == 0)
-						hr = probe->inspectUpdate(surface.Get(), offset, region);
+						hr = probe->inspectUpdate(gpu.surfaceId, surface.Get(), offset, region);
 				}
 				catch (...) { hr = E_FAIL; }
 				surface.Reset();
@@ -2054,7 +2144,18 @@ namespace Inkeys::Drawing::Draw3
 			{
 				HRESULT hr = rootVisual->RemoveAllVisuals();
 				if (FAILED(hr)) return hr;
-				upper = {};
+				// 未发出 Commit 的主栏候选可以沿用。只带回表面，visual 仍按整树失败合同重新建立。
+				auto& controls = upper[size_t(LayerKind::Controls)].tiles;
+				if (populated && !controls.empty() && controls.front().keepForRetry)
+				{
+					controls.resize(1);
+					controls.front().visual.Reset();
+					controls.front().keepForRetry = false;
+					auto retained = std::move(controls);
+					upper = {};
+					controls = std::move(retained);
+				}
+				else upper = {};
 				canvas.Reset();
 				if (!populated)
 				{
@@ -2107,7 +2208,7 @@ namespace Inkeys::Drawing::Draw3
 					const RECT bounds = tile.bounds;
 					const SIZE extent{bounds.right - bounds.left, bounds.bottom - bounds.top};
 					auto& gpu = group.tiles[i];
-					const bool first = !gpu.surface || tile.capacity.cx != gpu.capacity.cx || tile.capacity.cy != gpu.capacity.cy;
+					const bool first = full || !gpu.surface || tile.capacity.cx != gpu.capacity.cx || tile.capacity.cy != gpu.capacity.cy;
 					const bool sizeChanged = full || i >= old.size() || tile.debug.showCapacity != old[i].debug.showCapacity ||
 						extent.cx != old[i].bounds.right - old[i].bounds.left || extent.cy != old[i].bounds.bottom - old[i].bounds.top;
 					HRESULT hr = S_OK;
@@ -2115,31 +2216,31 @@ namespace Inkeys::Drawing::Draw3
 					const bool prepainted = i < prepared.dcomp.size() && prepared.dcomp[i].surface;
 					const bool traceBar = !prepainted && TraceBarRaster(kind, i, tile);
 					const double start = traceBar ? QpcMilliseconds() : 0;
+					const bool reuse = first && !prepainted && kind == LayerKind::Controls && !i &&
+						tile.capacityPolicy == Layers::CapacityPolicy::Viewport && gpu.HasSpare(tile.capacity);
+					auto trace = traceBar ? BarTrace(&gpu, tile.capacity, false, table.NeedsRebuild(), reuse) : DCompRasterTrace{};
 					if (SUCCEEDED(hr) && prepainted)
 					{
 						// SetContent 先于 Commit：受理前旧 surface 仍在屏上，只暂存，受理后才转为备用。
 						if (gpu.surface && gpu.surface.Get() != prepared.dcomp[i].surface.Get())
-						{
-							gpu.retired = std::move(gpu.surface);
-							gpu.retiredCapacity = gpu.capacity;
-							gpu.retiredContent = gpu.content;
-						}
+							gpu.SwapRetired();
 						gpu.surface = prepared.dcomp[i].surface;
 						gpu.capacity = prepared.dcomp[i].capacity;
 						gpu.content = prepared.dcomp[i].content;
+						gpu.surfaceId = prepared.dcomp[i].surfaceId;
 						hr = gpu.visual->SetContent(gpu.surface.Get());
 					}
 					else if (SUCCEEDED(hr) && first)
 					{
-						hr = compositionDevice->CreateSurface(tile.capacity.cx, tile.capacity.cy, DXGI_FORMAT_B8G8R8A8_UNORM,
-							DXGI_ALPHA_MODE_PREMULTIPLIED, gpu.surface.ReleaseAndGetAddressOf());
-						if (SUCCEEDED(hr))
+						// 取消预绘后可能直接提交同规格候选。只复用独立备用，按首次挂接的规则整张清画。
+						if (reuse)
 						{
-							if (table.diagnostics.enabled) ++table.diagnostics.surfacesCreated;
-							gpu.capacity = tile.capacity;
-							gpu.content = {};
-							hr = gpu.visual->SetContent(gpu.surface.Get());
+							gpu.SwapRetired();
+							gpu.SwapSpare(gpu);
+							if (table.diagnostics.enabled) ++table.diagnostics.surfacesReused;
 						}
+						else hr = CreateTileSurface(gpu, tile.capacity, table.diagnostics, trace);
+						if (SUCCEEDED(hr)) hr = gpu.visual->SetContent(gpu.surface.Get());
 					}
 					if (SUCCEEDED(hr) && !prepainted && (first || sizeChanged || Layers::TileNeedsRaster(tile, old[i]) ||
 						RasterCarryPending(histories, i, tile) ||
@@ -2153,7 +2254,8 @@ namespace Inkeys::Drawing::Draw3
 							if (traceBar)
 							{
 								const auto size = first || tile.debug.showCapacity ? gpu.capacity : extent;
-								ReportBarRaster(tile, plan, nullptr, "dcomp", first, {0,0,size.cx,size.cy}, start, result);
+								trace.surface = gpu.surfaceId;
+								ReportBarRaster(tile, plan, nullptr, "dcomp", first && !reuse, {0,0,size.cx,size.cy}, start, result, trace);
 							}
 							return result;
 						});
@@ -2206,6 +2308,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				retiring = false;
 				upper = {};
+				tracedBar = 0;
 				ReleaseAlignedScratch();
 				canvas.Reset();
 				rootVisual.Reset();
@@ -2235,6 +2338,8 @@ namespace Inkeys::Drawing::Draw3
 				HRESULT hr = createDevice(dxgiDevice, __uuidof(IDCompositionDevice),
 					reinterpret_cast<void**>(compositionDevice.ReleaseAndGetAddressOf()));
 				if (FAILED(hr) || !compositionDevice) return FAILED(hr) ? hr : E_UNEXPECTED;
+				static std::atomic<std::uint64_t> nextGeneration{};
+				deviceGeneration = nextGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
 				return S_OK;
 			}
 
@@ -3355,6 +3460,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			DiagnosticOutput::Line() << "[Draw3Diag][layers] created=" << d.created << " grown=" << d.grown
 				<< " released=" << d.released << " cleanCreated=" << d.cleanCreated << " cleanReleased=" << d.cleanReleased
+				<< " surfacesCreated=" << d.surfacesCreated << " surfacesReused=" << d.surfacesReused << " scratchCreated=" << d.scratchCreated
 				<< " present1=" << d.presents << " commit=" << d.commits << " sleepFrames=" << d.sleepFrames
 				<< " upperMaxDelayMs=" << d.maxDelayMs << " activityWakes=" << d.activityWakes << " controlWakes[general,command,layer]="
 				<< d.controlWakes[0] << ',' << d.controlWakes[1] << ',' << d.controlWakes[2] << " tileCostMs[<=1,<=2,<=4,<=8,>8]="
@@ -3621,14 +3727,18 @@ namespace Inkeys::Drawing::Draw3
 		// 未提交的候选从未上屏，取消（顺延、撤销）时还回备用槽，下一轮可继续复用。
 		auto& prepared = impl_->prepared[i];
 		if (kind == LayerKind::Controls) impl_->sceneTarget.upperLayers.whiteboardPacing.pending = {};
-		auto& tiles = impl_->directCompositionPresenter.upper[i].tiles;
-		for (size_t j = 0; j < prepared.dcomp.size() && j < tiles.size(); ++j)
-			if (prepared.dcomp[j].surface && !tiles[j].spare)
-			{
-				tiles[j].spare = std::move(prepared.dcomp[j].surface);
-				tiles[j].spareCapacity = prepared.dcomp[j].capacity;
-				tiles[j].spareContent = prepared.dcomp[j].content;
-			}
+		auto& tree = impl_->directCompositionPresenter;
+		auto& tiles = tree.upper[i].tiles;
+		const auto& table = impl_->sceneTarget.upperLayers;
+		for (size_t j = 0; j < prepared.dcomp.size(); ++j)
+		{
+			auto& candidate = prepared.dcomp[j];
+			if (!candidate.surface) continue;
+			const auto id = candidate.surfaceId, raster = candidate.content.revision;
+			if (j < tiles.size() && !tiles[j].spare) candidate.SwapSpare(tiles[j]);
+			if (table.layers[i] && j < table.layers[i]->tiles.size() && TraceBarRaster(kind, j, table.layers[i]->tiles[j]))
+				tree.ReportBarSurface(candidate.surface ? "cancelDrop" : "cancelSpare", id, raster, table.Committed(kind).revision, false);
+		}
 		for (size_t j = 0; j < prepared.manual.size(); ++j)
 			if (auto* spare = impl_->ManualSpare(i, j); spare && prepared.manual[j].texture && !spare->texture)
 				*spare = std::move(prepared.manual[j]);
@@ -3801,34 +3911,34 @@ namespace Inkeys::Drawing::Draw3
 					const bool traceBar = TraceBarRaster(kind, j, tile);
 					const double start = traceBar ? QpcMilliseconds() : 0;
 					auto& gpu = next.dcomp[j];
-					gpu.capacity = tile.capacity;
 					auto* screen = j < tree.upper[i].tiles.size() ? &tree.upper[i].tiles[j] : nullptr;
-					const bool reuse = screen && screen->spare &&
-						screen->spareCapacity.cx == tile.capacity.cx && screen->spareCapacity.cy == tile.capacity.cy;
+					const bool reuse = screen && screen->HasSpare(tile.capacity);
+					auto detail = traceBar ? tree.BarTrace(screen, tile.capacity, true, rebuild, reuse) : DCompRasterTrace{};
 					SurfaceContent source{};
 					if (reuse)
 					{
-						gpu.surface = std::move(screen->spare);
-						source = std::exchange(screen->spareContent, {});
+						gpu.SwapSpare(*screen);
+						source = gpu.content;
+						if (table.diagnostics.enabled) ++table.diagnostics.surfacesReused;
 					}
 					else
 					{
 						if (screen) screen->spare.Reset();
-						const HRESULT created = tree.compositionDevice->CreateSurface(tile.capacity.cx, tile.capacity.cy,
-							DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, gpu.surface.GetAddressOf());
+						const HRESULT created = tree.CreateTileSurface(gpu, tile.capacity, table.diagnostics, detail);
 						if (FAILED(created)) return created;
 					}
-					if (table.diagnostics.enabled) ++(reuse ? table.diagnostics.surfacesReused : table.diagnostics.surfacesCreated);
 					const SIZE extent{tile.bounds.right - tile.bounds.left, tile.bounds.bottom - tile.bounds.top};
-					// 复用时按纹理已绘修订与损伤历史只重画请求区；新建或历史不完整时整块。
-					const auto plan = PlanTileRaster(p.RasterHistory(i, j), tile, reuse ? &source : nullptr);
-					const HRESULT result = tree.UpdateTile(gpu, !reuse, extent, tile, plan, kind, j,
+					// 拒收后还回的候选只复用存储，整块重画。普通轮换仍按各自的光栅历史合并损伤。
+					const bool first = !reuse || (rebuild && screen->keepForRetry);
+					const auto plan = PlanTileRaster(p.RasterHistory(i, j), tile, first ? nullptr : &source);
+					const HRESULT result = tree.UpdateTile(gpu, first, extent, tile, plan, kind, j,
 						*p.renderer, *p.graphics, p.Painter(kind), p.cursorTilePainter, table.diagnostics);
 					if (traceBar)
 					{
-						const auto size = !reuse || tile.debug.showCapacity ? gpu.capacity : extent;
+						const auto size = first || tile.debug.showCapacity ? gpu.capacity : extent;
+						detail.surface = gpu.surfaceId;
 						ReportBarRaster(tile, plan, reuse ? &source : nullptr, "dcompPrepared", !reuse,
-							plan.full ? RECT{0,0,size.cx,size.cy} : plan.request, start, result);
+							plan.full ? RECT{0,0,size.cx,size.cy} : plan.request, start, result, detail);
 					}
 					return result;
 				}, trace ? &tileRasterMs : nullptr);
@@ -3906,7 +4016,14 @@ namespace Inkeys::Drawing::Draw3
 		assert(dcomp.ownerThread == GetCurrentThreadId());
 		const bool hidden = impl_->requestedOutputTarget == TransparentOutputTarget::SelectionUlw;
 		HRESULT hr = ResolveTileCapacities(table, impl_->MaxLayerExtent());
-		bool canvasRejected = false;
+		constexpr auto controls = size_t(LayerKind::Controls);
+		const auto& slot = table.layers[controls];
+		auto& tiles = dcomp.upper[controls].tiles;
+		const auto& prepared = impl_->prepared[controls].dcomp;
+		const bool bar = slot && !slot->tiles.empty() && slot->tiles.front().capacityPolicy == Layers::CapacityPolicy::Viewport;
+		const bool trace = bar && TraceBarRaster(LayerKind::Controls, 0, slot->tiles.front());
+		const auto revision = table.Committed(LayerKind::Controls).revision;
+		bool canvasRejected = false, submitted = false;
 		const auto result = table.Submit([&](const auto& changed, bool rebuild)
 		{
 			if (FAILED(hr)) return false;
@@ -3945,8 +4062,14 @@ namespace Inkeys::Drawing::Draw3
 				else
 				{
 					if (table.diagnostics.enabled) ++table.diagnostics.commits;
+					submitted = true;
 					hr = dcomp.compositionDevice->Commit();
-					if (dcomp.probe && SUCCEEDED(hr)) dcomp.probe->presentsAtCommit = table.diagnostics.presents;
+					if (dcomp.probe && SUCCEEDED(hr))
+					{
+						dcomp.probe->presentsAtCommit = table.diagnostics.presents;
+						// 真实调用后模拟回执失败。合成器可能已经接管候选，不能走调用前拒收的回收路径。
+						if (std::exchange(dcomp.probe->failAfterCommit, false)) hr = E_FAIL;
+					}
 				}
 			};
 			if (presentCanvas)
@@ -3958,13 +4081,41 @@ namespace Inkeys::Drawing::Draw3
 			else commit();
 			return attempted && SUCCEEDED(hr);
 		}, hidden);
-		// 所有权只在受理后交换：换下的屏上 surface 转为备用；未受理时它仍在屏上，放弃暂存。
+		const auto acceptedRevision = table.Committed(LayerKind::Controls).revision;
+		// 受理才准把旧画面转入备用。真正调用过 Commit 的失败仍按整树重建处理。
 		if (result == SubmitResult::Accepted)
 		{
 			dcomp.AcceptRetired();
 			impl_->SettleRasterCarry(true);
 		}
-		else dcomp.DropRetired();
+		else
+		{
+			// 只有明确未发出 Commit、且已换挂独立预绘表面，才可还原旧画面并回收候选。
+			if (result == SubmitResult::Retry && !submitted && !IsGraphicsDeviceLostError(hr) && bar && !prepared.empty() && prepared.front().surface &&
+				!tiles.empty() && tiles.front().surface.Get() == prepared.front().surface.Get() && !tiles.front().spare)
+			{
+				auto& gpu = tiles.front();
+				gpu.SwapSpare(gpu);
+				gpu.SwapRetired();
+				gpu.keepForRetry = true;
+			}
+			dcomp.DropRetired();
+		}
+		if (trace || dcomp.tracedBar)
+		{
+			const auto* candidate = !prepared.empty() && prepared.front().surface ? &prepared.front() :
+				!tiles.empty() && tiles.front().surface ? &tiles.front() : nullptr;
+			if (revision != acceptedRevision)
+			{
+				const auto old = dcomp.tracedBar;
+				dcomp.tracedBar = trace && !tiles.empty() ? tiles.front().surfaceId : 0;
+				dcomp.ReportBarSurface(dcomp.tracedBar ? "accept" : "release", dcomp.tracedBar ? dcomp.tracedBar : old,
+					dcomp.tracedBar ? tiles.front().content.revision : 0, acceptedRevision, submitted, hr);
+			}
+			else if (result == SubmitResult::Retry || result == SubmitResult::Recover)
+				dcomp.ReportBarSurface("reject", candidate ? candidate->surfaceId : 0, candidate ? candidate->content.revision : 0,
+					revision, submitted, hr);
+		}
 		if (canvasRejected) return SubmitResult::Retry;
 		impl_->ObserveLayerFailure("DirectComposition layer submission", result, hr);
 		if (result == SubmitResult::Recover || IsGraphicsDeviceLostError(hr))
@@ -6485,14 +6636,25 @@ namespace Inkeys::Drawing::Draw3
 						{
 							presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
 							if (!presenter.HasPreparedLayerWork(LayerKind::Controls)) return false;
+							if (dcomp)
+							{
+								const auto& pending = state.prepared[index].dcomp;
+								const auto& screen = tree.upper[index].tiles.front();
+								if (pending.empty() || !pending.front().surface || !pending.front().surfaceId ||
+									pending.front().surface.Get() == screen.surface.Get() || pending.front().surfaceId == screen.surfaceId)
+									return false;
+							}
 						}
 						if (presenter.SubmitLayers() != SubmitResult::Accepted) return false;
 						retention.Accept(bar, now);
 						return true;
 					};
 					const auto large = [&] { return bar.capacity.cx == 640 && bar.capacity.cy == 512; };
+					const auto cold = stats.surfacesCreated;
 					if (!paint(0, false, 32) || bar.capacity.cx != 64 || bar.capacity.cy != 32 || retention.deadline)
 						return fail("whiteboard compact toolbar allocation");
+					if (dcomp && (!tree.deviceGeneration || stats.surfacesCreated != cold + 1 || tree.LayerBytes() != 64*32*4))
+						return fail("whiteboard cold compact surface");
 					const auto created = stats.surfacesCreated;
 					const auto growths = stats.grown;
 					for (int cycle = 0; cycle < 10; ++cycle)
@@ -6538,15 +6700,27 @@ namespace Inkeys::Drawing::Draw3
 					presenter.PrepareLayerWork(QpcMilliseconds() + 1000.0, 0.0, false);
 					if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || rasters != before+1 ||
 						bar.capacity.cx != 64 || bar.capacity.cy != 32) return fail("whiteboard no-damage maintenance raster");
+					const auto trimCreated = stats.surfacesCreated;
+					const auto oldBar = dcomp ? tree.upper[index].tiles.front().surfaceId : 0;
+					const auto trimId = dcomp && !state.prepared[index].dcomp.empty() ? state.prepared[index].dcomp.front().surfaceId : 0;
 					probe.failCommits = 1;
 					if (presenter.SubmitLayers() != SubmitResult::Retry || controls.committedRevision != revision ||
 						layers.Committed(LayerKind::Controls).tiles.front().capacity.cy != 512 ||
 						retention.deadline != expiry || retention.accepted.cy != 512)
 						return fail("whiteboard rejected trim preserves accepted capacity");
+					if (dcomp)
+					{
+						const auto& gpu = tree.upper[index].tiles.front();
+						if (!trimId || trimId == oldBar || gpu.surfaceId != oldBar || !gpu.spare || gpu.spareId != trimId ||
+							gpu.spare.Get() == gpu.surface.Get() || gpu.retired || !layers.NeedsRebuild())
+							return fail("whiteboard rejected trim separates accepted and unsubmitted surfaces");
+					}
 					retention.Apply(bar);
 					if (presenter.SubmitLayers() != SubmitResult::Accepted || controls.committedRevision <= revision ||
 						bar.capacity.cx != 64 || bar.capacity.cy != 32 || bar.mainBarHitVersion != 7)
 						return fail("whiteboard capacity retry");
+					if (dcomp && (tree.upper[index].tiles.front().surfaceId != trimId || stats.surfacesCreated != trimCreated ||
+						tree.LayerBytes() != 64*32*4)) return fail("whiteboard direct retry reuses rejected trim and releases old surface");
 					retention.Accept(bar, expiry);
 					retention.Prepare(expiry+1);
 					if (retention.deadline || retention.due || presenter.SubmitLayers() != SubmitResult::Unchanged ||
@@ -6554,8 +6728,55 @@ namespace Inkeys::Drawing::Draw3
 							!state.manualSpares[index].empty() && state.manualSpares[index].front().texture))
 						return fail("whiteboard 5001ms idle and retired texture release");
 					// 在正常回收路径读回像素，确认无业务计划时也执行整块回调，释放旧大资源后不多交一帧。
+					const auto openCreated = stats.surfacesCreated;
+					const auto started = QpcMilliseconds();
 					if (!paint(expiry+2, true, 32, true) || !paint(expiry+3, false, 32, true) ||
 						retention.deadline != expiry+5003 || !large()) return fail("whiteboard second retention period");
+					if (dcomp)
+					{
+						const auto screen = [&]() -> const DCompLayerTile& { return tree.upper[index].tiles.front(); };
+						const auto first = screen().spareId, second = screen().surfaceId;
+						const auto warm = stats.surfacesCreated, reused = stats.surfacesReused;
+						const auto peak = tree.LayerBytes();
+						const double openMs = QpcMilliseconds() - started;
+						if (!first || !second || first == second || !screen().spare || screen().surface.Get() == screen().spare.Get() ||
+							warm != openCreated+2 || peak != 2*640*512*4)
+							return fail("whiteboard prepaint reserves exactly one separate surface per side");
+						const auto warmRasters = rasters;
+						bar.damage = {2,2,10,10}; // 每次都实际光栅，不能靠空损伤早退满足创建上限。
+						const double warmStart = QpcMilliseconds();
+						for (int k = 0; k < 6; ++k)
+							if (!paint(expiry+4+k, false, 32, true) || screen().surfaceId != (k%2 ? second : first) ||
+								screen().spareId != (k%2 ? first : second) || screen().retired || tree.LayerBytes() != peak)
+								return fail("whiteboard alternates the same two physical surfaces");
+						const double warmMs = QpcMilliseconds() - warmStart;
+						bar.redraw = true;
+						const auto accepted = controls.committedRevision;
+						presenter.PrepareLayerWork(QpcMilliseconds()+1000.0, 0.0, false);
+						probe.failCommits = 1;
+						if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || presenter.SubmitLayers() != SubmitResult::Retry ||
+							controls.committedRevision != accepted || screen().surfaceId != second || screen().spareId != first ||
+							!paint(expiry+10, false, 32, true) || controls.committedRevision <= accepted ||
+							screen().surfaceId != first || screen().spareId != second || !paint(expiry+11, false, 32, true) ||
+							rasters != warmRasters+9 || stats.surfacesCreated != warm || stats.surfacesReused != reused+9 || tree.LayerBytes() != peak)
+							return fail("whiteboard rejected prepaint retries without a third allocation or loss of the front");
+						const auto committedBefore = controls.committedRevision;
+						const auto calls = stats.commits;
+						bar.redraw = true;
+						presenter.PrepareLayerWork(QpcMilliseconds()+1000.0, 0.0, false);
+						probe.failAfterCommit = true;
+						if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || presenter.SubmitLayers() != SubmitResult::Retry ||
+							probe.failAfterCommit || stats.commits != calls+1 || controls.committedRevision != committedBefore ||
+							!layers.NeedsRebuild() || screen().keepForRetry || screen().spare || screen().retired)
+							return fail("post-Commit failure keeps both uncertain surfaces out of the spare pool");
+						if (!paint(expiry+12, false, 32, true) || layers.NeedsRebuild() || controls.committedRevision <= committedBefore ||
+							screen().surfaceId == first || screen().surfaceId == second || screen().spare ||
+							stats.surfacesCreated != warm+1 || tree.LayerBytes() != 640*512*4)
+							return fail("post-Commit retry rebuilds the visual tree on a fresh surface");
+						bar.damage = {};
+						std::fprintf(stderr, "[Draw3Layers] whiteboard DComp openCreated=2 openMs=%.3f warmFrames=6 warmMs=%.3f "
+							"warmCreated=0 retryCreated=0 postCommitRebuilt=1 peakBarBytes=%llu\n", openMs, warmMs, static_cast<unsigned long long>(peak));
+					}
 					const auto trims = stats.surfacesCreated;
 					const auto drawn = rasters;
 					bool inspectedBar = false;
@@ -6605,8 +6826,12 @@ namespace Inkeys::Drawing::Draw3
 						return S_OK;
 					});
 					std::vector<std::uint32_t> observed(64*32, 0xffff0000u);
+					// 按物理表面分别拼读回区。所有补丁若共用一张图，N−1 的清除会掩盖 N−2 的残影。
+					const auto compactId = dcomp ? tree.upper[index].tiles.front().surfaceId : 0;
+					std::uint64_t otherId = 0, updatedId = 0;
+					std::vector<std::uint32_t> compactPixels = observed, otherPixels(64*32, 0xdeadbeefu);
 					unsigned updates = 0;
-					probe.inspectUpdate = [&](IDXGISurface* surface, POINT offset, RECT region) {
+					probe.inspectUpdate = [&](std::uint64_t id, IDXGISurface* surface, POINT offset, RECT region) {
 						ComPtr<IDXGISurface2> drawable;
 						ComPtr<ID3D11Texture2D> texture;
 						UINT subresource = 0;
@@ -6616,8 +6841,14 @@ namespace Inkeys::Drawing::Draw3
 							FAILED(surface->QueryInterface(IID_PPV_ARGS(&drawable))) ||
 							FAILED(drawable->GetResource(IID_PPV_ARGS(&texture), &subresource)) ||
 							!readPixels(texture.Get(), subresource, {offset.x, offset.y, offset.x+w, offset.y+h}, patch)) return E_FAIL;
+						if (!otherId && id != compactId) otherId = id;
+						if (!id || (id != compactId && id != otherId)) return E_FAIL;
+						const RECT thirdDamage{1,1,32,16};
+						if (updates == 2 && !EqualRect(&region, &thirdDamage)) return E_FAIL;
+						updatedId = id;
+						auto& pixels = id == compactId ? compactPixels : otherPixels;
 						for (LONG y = 0; y < h; ++y)
-							std::copy_n(patch.data()+y*w,w,observed.data()+(region.top+y)*64+region.left);
+							std::copy_n(patch.data()+y*w,w,pixels.data()+(region.top+y)*64+region.left);
 						++updates;
 						return S_OK;
 					};
@@ -6627,17 +6858,25 @@ namespace Inkeys::Drawing::Draw3
 						marker = next;
 						bar.redraw = bar.partial = true;
 						const auto prior = updates;
+						const auto front = dcomp ? tree.upper[index].tiles.front().surfaceId : 0;
+						const auto version = controls.committedRevision;
 						presenter.PrepareLayerWork(QpcMilliseconds()+1000.0, 0.0, false);
 						if (!presenter.HasPreparedLayerWork(LayerKind::Controls)) return false;
+						if (dcomp && (updatedId == front || tree.upper[index].tiles.front().surfaceId != front)) return false;
 						if (cancel)
 						{
 							presenter.CancelPreparedLayerWork(LayerKind::Controls);
+							if (dcomp && (tree.upper[index].tiles.front().surfaceId != front ||
+								tree.upper[index].tiles.front().spareId != updatedId || controls.committedRevision != version)) return false;
 							return true;
 						}
 						if (presenter.SubmitLayers() != SubmitResult::Accepted) return false;
 						if (dcomp)
 						{
 							if (updates != prior+1) return false;
+							if (tree.upper[index].tiles.front().surfaceId != updatedId ||
+								tree.upper[index].tiles.front().spareId != front) return false;
+							observed = updatedId == compactId ? compactPixels : otherPixels;
 						}
 						else
 						{
@@ -6657,8 +6896,25 @@ namespace Inkeys::Drawing::Draw3
 					probe.inspectUpdate = {};
 					std::fprintf(stderr, "[Draw3Layers] whiteboard moving pixels %s accepted=5 cancelled=1 newAfterWarmup=0\n",
 						TransparentPresentModeName(mode));
+					if (dcomp)
+					{
+						// 换规格后取消预绘，同规格直接提交原先会绕过已经归还的备用槽再创建一次。
+						const auto front = tree.upper[index].tiles.front().surfaceId;
+						bar.capacityReserve = {640,512};
+						bar.capacityAnimating = bar.redraw = true;
+						presenter.PrepareLayerWork(QpcMilliseconds()+1000.0, 0.0, false);
+						if (!presenter.HasPreparedLayerWork(LayerKind::Controls) || state.prepared[index].dcomp.empty() ||
+							stats.surfacesCreated != warm+1) return fail("whiteboard resized candidate before cancellation");
+						const auto id = state.prepared[index].dcomp.front().surfaceId;
+						presenter.CancelPreparedLayerWork(LayerKind::Controls);
+						if (tree.upper[index].tiles.front().surfaceId != front || !id || id == front ||
+							presenter.SubmitLayers() != SubmitResult::Accepted || tree.upper[index].tiles.front().surfaceId != id ||
+							tree.LayerBytes() != 640*512*4 || stats.surfacesCreated != warm+1)
+							return fail("whiteboard direct apply reuses cancelled resize without retaining smaller surface");
+					}
 					controls.tiles.clear();
 					if (presenter.SubmitLayers() != SubmitResult::Accepted) return fail("release whiteboard capacity fixture");
+					if (dcomp && tree.LayerBytes()) return fail("whiteboard release drops both physical surfaces");
 				}
 				presenter.SetLayerPainter({});
 				tree.probe = nullptr;
@@ -7143,11 +7399,13 @@ namespace Inkeys::Drawing::Draw3
 			if (submit() != SubmitResult::Retry || submit() != SubmitResult::Recover || !presenter.RecoveryPending() ||
 				!presenter.RecoverFromRuntimeFailure() || submit() != SubmitResult::Unchanged) return fail("retire after consecutive failures");
 			const auto generation = graphics.d2dGeneration;
+			const auto oldDevice = tree.deviceGeneration;
 			const auto beforeLoss = firstUpdates;
 			presenter.MarkRuntimeFailure(DXGI_ERROR_DEVICE_REMOVED);
 			if (!presenter.RecoverFromRuntimeFailure() || graphics.d2dGeneration == generation ||
 				firstUpdates != beforeLoss + 3 || table.Committed(cursor.kind).tiles.front().bounds.left != tile.bounds.left)
 				return fail("device replacement and reconstruction");
+			if (!tree.deviceGeneration || tree.deviceGeneration == oldDevice) return fail("DComp surface IDs use a fresh device generation");
 			auto desired = std::move(table.layers);
 			table.layers = {};
 			if (submit() != SubmitResult::Accepted || tree.canvas || tree.LayerBytes() ||

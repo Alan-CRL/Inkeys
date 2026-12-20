@@ -1,4 +1,5 @@
 ﻿#include "Draw3.HiddenWindowTest.h"
+#include "Draw3.RecoverySession.h"
 #include "Draw3.WhiteboardPattern.h"
 #include "Draw3.Product.h"
 #include "Draw3.TouchpadNavigation.h"
@@ -3523,6 +3524,58 @@ namespace Inkeys::Drawing::Draw3
 		};
 	}
 
+	bool RunStorageTestChild(const wchar_t* directory, const wchar_t* argument, DWORD expected)
+	{
+		wchar_t executable[32768]{};
+		const auto length = GetModuleFileNameW(nullptr, executable, 32768);
+		if (!length || length == 32768) return false;
+		std::wstring command = L"\"" + std::wstring(executable) + L"\" " + argument;
+		STARTUPINFOW startup{ sizeof(STARTUPINFOW) };
+		PROCESS_INFORMATION process{};
+		if (!CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+			nullptr, directory, &startup, &process)) return false;
+		CloseHandle(process.hThread);
+		const auto wait = WaitForSingleObject(process.hProcess, 60000);
+		if (wait != WAIT_OBJECT_0 && TerminateProcess(process.hProcess, 11))
+			WaitForSingleObject(process.hProcess, INFINITE);
+		DWORD code = 0;
+		const bool ok = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code) && code == expected;
+		CloseHandle(process.hProcess);
+		if (!ok) std::fprintf(stderr, "[Draw3StorageChild] child wait=%lu exit=%lu expected=%lu\n", wait, code, expected);
+		return ok;
+	}
+
+	int RunWhiteboardReopenChildTest() noexcept
+	{
+		try
+		{
+			namespace fs = std::filesystem;
+			using namespace draw3::uink;
+			// 只重扫父测试已关闭的临时会话，独立进程没有原页面缓存和在途回执。
+			const auto root = fs::current_path();
+			if (!root.filename().wstring().starts_with(L"InkeysWhiteboardTest-") ||
+				!fs::equivalent(root.parent_path(), fs::temp_directory_path())) return 2;
+			const auto sessions = Recovery::ScanAbandonedSessions((root / L"append-session").wstring(), L"");
+			if (sessions.size() != 1 || !sessions.front().record.whiteboard || sessions.front().record.settledWhiteboard) return 3;
+			const auto& file = *sessions.front().record.whiteboard;
+			Recovery::FileIdentity identity;
+			if (!Recovery::QueryFileIdentity(file.path, identity) || identity != file.identity) return 4;
+			const auto read = ReadUInkStoreFile(file.path);
+			if (read.status != UInkReadStatus::Complete || !read.document || read.document->canvases.size() != 1) return 5;
+			const auto imported = ImportUInkV11Page(read.document->canvases.front());
+			constexpr float expected[]{110,120,125};
+			if (imported.status != Draw3UInkV11ImportStatus::Success || !imported.page ||
+				imported.page->strokes.size() != std::size(expected)) return 6;
+			for (size_t i = 0; i < std::size(expected); ++i)
+			{
+				const auto& points = imported.page->strokes[i].points;
+				if (points.size() != 2 || points.front().x != expected[i] || points.back().x != expected[i]+10) return 7;
+			}
+			return 0;
+		}
+		catch (...) { return 1; }
+	}
+
 	int RunDisabledRecoveryCrashTest() noexcept
 	{
 		try
@@ -3531,27 +3584,7 @@ namespace Inkeys::Drawing::Draw3
 			HiddenPersistenceRoot directory;
 			if (!directory.Create(L"Inkeys-DisabledRecovery-")) return 1;
 			const fs::path root(directory.path);
-			wchar_t executable[32768]{};
-			const auto length = GetModuleFileNameW(nullptr, executable, 32768);
-			if (!length || length == 32768) return 1;
-			const auto runChild = [&](const wchar_t* argument, DWORD expected)
-			{
-				std::wstring command = L"\"" + std::wstring(executable) + L"\" " + argument;
-				STARTUPINFOW startup{ sizeof(STARTUPINFOW) };
-				PROCESS_INFORMATION process{};
-				if (!CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-					nullptr, directory.path.c_str(), &startup, &process)) return false;
-				CloseHandle(process.hThread);
-				const auto wait = WaitForSingleObject(process.hProcess, 60000);
-				if (wait != WAIT_OBJECT_0 && TerminateProcess(process.hProcess, 11))
-					WaitForSingleObject(process.hProcess, INFINITE);
-				DWORD code = 0;
-				const bool ok = wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code) && code == expected;
-				CloseHandle(process.hProcess);
-				if (!ok) std::fprintf(stderr, "[Draw3RecoveryDisabled] child wait=%lu exit=%lu expected=%lu\n", wait, code, expected);
-				return ok;
-			};
-			if (!runChild(L"--draw3-disabled-recovery-crash-child-test", kDisabledRecoveryCrashTestExit)) return 1;
+			if (!RunStorageTestChild(directory.path.c_str(), L"--draw3-disabled-recovery-crash-child-test", kDisabledRecoveryCrashTestExit)) return 1;
 			const auto files = [](const fs::path& folder, const wchar_t* extension)
 			{
 				std::vector<fs::path> result;
@@ -3573,7 +3606,7 @@ namespace Inkeys::Drawing::Draw3
 			const auto oldSessionTime = fs::last_write_time(records.front());
 			if (oldInk.empty() || oldSession.empty()) return 1;
 
-			if (!runChild(L"--draw3-disabled-recovery-restart-child-test", 0)) return 1;
+			if (!RunStorageTestChild(directory.path.c_str(), L"--draw3-disabled-recovery-restart-child-test", 0)) return 1;
 			// 检查强退残留仍逐字节一致、旧会话未被清理或重写，并且新进程成功发布了另一个文件。
 			if (files(root / L"desktop-live", L".uink").size() != 2 ||
 				bytes(journals.front()) != oldInk || bytes(records.front()) != oldSession ||

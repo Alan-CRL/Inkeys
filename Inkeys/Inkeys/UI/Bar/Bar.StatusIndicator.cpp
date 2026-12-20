@@ -323,6 +323,11 @@ RECT BarStatusIndicatorPanel::OverflowBounds() const
 	return BoundsPixels(layout_.overflowBounds,zoom_,GlowOutsetDip()*zoom_);
 }
 RECT BarStatusIndicatorPanel::MotionBounds() const noexcept { return motionBounds_; }
+RECT BarStatusIndicatorPanel::CompactHandoffBounds() const noexcept
+{
+	if(!input_.compact||!model_.Front())return {};
+	return BoundsPixels(ResolveStatusIndicatorMotionBounds(model_,input_,false,true),zoom_,GlowOutsetDip()*zoom_);
+}
 RECT BarStatusIndicatorPanel::CapacityBounds() const
 {
 	if(IsRectEmpty(&motionBounds_))return {};

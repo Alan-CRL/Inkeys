@@ -2565,6 +2565,17 @@ namespace Inkeys::UI::Bar
 			routine = (owner.*Access::SeekEntry())(down); routine.Start();
 			if (routine.Done() || !repeatRelease(trial, pass ? "FarCenterDown" : "FarFloatDown", pointer)) return false;
 			const POINT from = pointer;
+			if (!pass)
+			{
+				// 同一次按住跨越左右两侧并立即反向，再接回原来的远距离松手轨迹。
+				const LONG span = settled.monitorBounds.right - settled.monitorBounds.left;
+				for (const LONG x : { settled.monitorBounds.left + span / 5, settled.monitorBounds.right - span / 5,
+					settled.monitorBounds.left + span / 5 })
+				{
+					pointer = { x, from.y - static_cast<LONG>(std::lround(80.0 * settled.zoom)) };
+					if (!enqueue(WM_MOUSEMOVE) || routine.Done() || !repeatRelease(trial, "FarReverse", pointer)) return false;
+				}
+			}
 			// 浮动段同时横向偏离中线，回拖时斜向进入居中吸附区（横向位移远大于居中阈值）。
 			POINT to = { static_cast<LONG>(std::lround(from.x - 100.0 * settled.zoom)),
 				static_cast<LONG>(std::lround(from.y - 360.0 * settled.zoom)) };

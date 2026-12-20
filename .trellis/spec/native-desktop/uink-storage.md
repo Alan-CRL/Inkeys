@@ -242,6 +242,7 @@ if (permit) ReleasePage(page);
 - **Append 等价性**：整页导出按未撤回（active）历史顺序重编 contentId（=序号）与 undoId（每个条目一组），被纠正隐藏的原稿带 `renderOnlyWhenLatest` 一并导出（INK-15 / SAVE-4）。worker 只在 `confirmed[page].revision == baseRevision`、未降级时续接：单笔导出 → 编号平移到目录 `nextContentId` / `lastUndoId + 1` → 页不是最后一个 Canvas 先 `RelocatePage` → `AppendContent`；页未写过且基准为 0 时 `AppendPage`/`Create`。成功只推进确认修订，不动 Clear 前缀身份。失配、跳过图形或单笔冷读预检失败返回 `AppendBaseMismatch`，绘制线程在在途写入结束后补整页。
 - **冷读预算累计**：`ConfirmedPage::coldUsage` 由整页写入的整页冷读给出（接管时同样计算），续接把单笔用量累加上去；累加后超出任一页预算（足迹访问、页瓦片、几何）或用量未知时返回 `AppendBaseMismatch`，交给整页写入判定降级。
 - **绘制线程**：抬笔与图形构造成功后只做单笔快照与入队（`submitStrokeAppend`）；页还没有盘上版本且无在途写入时改为整页写入。撤回、重做、图形编辑、主题等导致失配的页在无接触的空闲时机补一次整页（每个修订只试一次）。入库清掉了末尾条件组（`StoredStrokeCpuCommit::solidifiedConditionalGroup`，撤回纠正后原稿显露又追加新项）时不续接：盘上原稿仍带标记，只追加新项会让读回时原稿被它隐藏；由空闲整页写入落盘。不在输入路径上 `Drain`。
+- **白板续写**：`SubmitWhiteboardStrokeAppend` 要求没有失败、降级或待补写标志，并且笔前修订已确认或有同修订的在途基准。在途基准可以是当前边界的 Full、Clear 或同页同代的最近一次获准 Append。基准断层、单笔捕获失败或拒收时调用 `SaveWhiteboardPage`，无在途则立即提交，仍在途则合并到最后一份回执后处理。旧代回执只结算自身计数，仍须检查当前代补写。同代回执逆序时，较旧的 Full / Clear 仍要确认整页或清页前缀的身份，页面确认修订取最大值。已被较新修订覆盖的 Append 不再触发补写。退出屏障已处理但白板保存失败时保留会话原有恢复状态。
 - **合并**：Full 的合并扫描遇到 Append / Rotate / Clear 即停。
 - **写前登记**：整页写入（已有文件时）、搬页、多块图形追加前登记 `{fileId, start}`（记录只有 `start`，查不到 FileId 视为登记失败），写成功后清除；登记成功到确认清除之间 `RecoveryPendingSettled()` 为 false，清除失败 worker 空闲重试一次；建文件发布前登记候选路径（无身份）、建好与整理替换后登记文件身份；接管逐页走同一协议。登记失败拒绝这次写入；清除失败后之后每次写入（含单块追加）先重新登记，覆盖残留旧起点。桌面存储根据当前恢复开关跳过文件登记和写前登记。已有待清登记仍可结算。恢复读取：文件身份与记录一致且有登记时截到登记起点，否则读全文件（单块残缺由解码器丢弃）。
 - **整理**：离开白板、结束一份放映、退出时仍在其中，排一次不受阈值限制的正序整理（物理整理，保留 pageIndex）；没有被替代字节但物理顺序与页号不一致时同样整理。
@@ -268,6 +269,7 @@ if (permit) ReleasePage(page);
 
 - `inkStrokeModelerTestTests.exe --uink-store-only`：续接、拒绝（非最后 Canvas、编号缺口、撤回组倒退、Clear 同组）、搬页、回截与封闭、前缀读取丢弃半页。
 - `--paged-ink-store-only`：`AppendStrokeContinuesPage`、`AdoptRecoveredPages`、`AppendRecoveryRegistrationFailures`。
+- `--draw3-whiteboard-storage-test` 验证连续追加、撤回再写跳过已知失配、快速重做只补最新修订、迟到回执最后结算时保留离页请求、拒收后仍脏，以及新进程重扫会话时只能读回已确认笔迹。
 - C1.4 隐藏自检（白板存储、PPT 保留页与 lane、桌面退出）不回归。
 - 实机：三场景 × 三档 × 三种触发（调试页按钮）；任务管理器结束进程后手动启动；回翻落笔；弹窗期间落笔。
 

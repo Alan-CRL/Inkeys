@@ -8676,6 +8676,25 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 					ValueRange(drawAttribute->w), {}, frameZoom, extent.outset));
 		}
 		else AddRoot(drawAttributeCenterX, drawAttributeCenterY, drawAttribute);
+		if (!desktop && state.barState.drawAttribute && state.drawAttributeTimeline.IsActive()
+			&& drawAttribute->w.activeCurve == UiCurveEnum::EaseOutBack)
+		{
+			// 白板的绘制块要保留到休眠。开到峰值时再次点笔，收起曲线会从当前姿态再向外回弹一次。
+			// 先在按钮局部坐标中按同一进度合成四边，再加父锚点，最后才转成物理像素。
+			const auto extent = VisualExtent(drawAttribute);
+			if (extent.visible)
+			{
+				const double w = drawAttribute->w.tar, h = drawAttribute->h.tar;
+				const double x = drawAttribute->x.tar, y = drawAttribute->y.tar;
+				const auto sweep = Inkeys::UI::UI3::UiPanelEnvelope(
+					{x - w/2, y - h/2, x + w/2, y + h/2}, 0, 0,
+					w * BarDrawAttributeCompactScale, h * BarDrawAttributeCompactScale,
+					{0, Inkeys::UI::UI3::UiPanelReversalPeak()});
+				UnionBarWindowRect(predictedEnvelope, ResolveBarWindowAnimatedRect(
+					AddRanges(drawButtonCenterX, {sweep.left, sweep.right}),
+					AddRanges(drawButtonCenterY, {sweep.top, sweep.bottom}), {}, {}, frameZoom, extent.outset));
+			}
+		}
 		const auto geometryButtonCenterX = AddRanges(
 			mainBarLeft, ValueRange(geometryButton->button.x));
 		const auto geometryButtonCenterY = AddRanges(
@@ -9538,6 +9557,15 @@ RECT BarRenderLoopCoordinator::ObserveBarVisuals(
 			dockTargetIndicatorKey, dockTargetIndicatorBounds);
 	}
 	return statusBounds;
+}
+
+// 本次交接弹簧已经计入预测。独立余量只覆盖稍后向两侧抓取的阈值，避免再按远端误差放大两边。
+static RECT ResolveBarDragStartViewport(RECT content, RECT predicted, RECT presented,
+	double zoom, double captureScale, LONG padding) noexcept
+{
+	return Inkeys::UI::Bar::ResolveBarFixedDragEnvelope(content, predicted, presented, zoom,
+		2.0 * BarBottomDockCenterThresholdDip * max(1.0, captureScale),
+		BarBottomDockVisualLimitDip + Inkeys::UI::Bar::BarBottomDockThresholdDip * captureScale, padding);
 }
 
 BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
@@ -10404,11 +10432,13 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		// 只有进入休眠的末帧才能按实际内容收窗，持续刷新期间保持已提交的窗口。
 		const bool settleViewport = ShouldSettleBarWindowViewport(
 			state.surface.debug.sleepLatch.IsPending(), frame.bottomDockDragActive);
+		const bool queuedCompact = state.sizeMode == BarSizeMode::Compact && owner_.statusIndicator.FrontKey();
 		const bool compactMotion = state.sizeMode == BarSizeMode::Compact && state.bottomDockCenteredRootApplied
-			&& !settleViewport && !fixedSurfaceGeometry && !frame.bottomDockDragActive
-			&& (!IsBarWindowRectEmpty(owner_.statusIndicator.MotionBounds())
-				// 退场首帧没有进入轨迹，但后续收窄仍会使居中根跨过半像素。
-				|| (state.compactIndicatorExtra > 0.0 && owner_.statusIndicator.Active()));
+			&& !fixedSurfaceGeometry && !frame.bottomDockDragActive
+			// 队首等待期间仍持有取整余量。自动淡出或换项首帧不可再给已取整的同一底板扩边。
+			&& ((state.committedCompactMotion && queuedCompact)
+				|| (!settleViewport && (!IsBarWindowRectEmpty(owner_.statusIndicator.MotionBounds())
+					|| (state.compactIndicatorExtra > 0.0 && owner_.statusIndicator.Active()))));
 		RECT candidateViewport{};
 		if (fixedReleaseGeometry)
 			candidateViewport = TranslateBarWindowRect(state.releasedWindowSurface.Viewport(), releasedLayoutOffset);
@@ -10422,13 +10452,9 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			const RECT successfulContentSeed = presented.displaySerial == state.observedDisplaySerial
 				&& abs(presented.zoom - frameZoom) <= 0.000001
 				? TranslateBarWindowRect(state.lastPresentedContentBounds, viewportTranslation) : RECT{};
-			candidateViewport = Inkeys::UI::Bar::ResolveBarFixedDragEnvelope(
-				currentContentBounds, predictedEnvelope,
-				// 只为成功可见内容加预留，旧透明 viewport 不能再次 padding，否则每次 Down 都会扩窗。
-				successfulContentSeed,
-				frameZoom, 2.0 * max(horizontalDockOutsetDip, BarBottomDockCenterThresholdDip * captureScale),
-				verticalDockOutsetDip + Inkeys::UI::Bar::BarBottomDockThresholdDip * captureScale,
-				viewportPadding);
+			// 只合并成功可见内容，上一帧的透明预留不能再次扩边。
+			candidateViewport = ResolveBarDragStartViewport(currentContentBounds, predictedEnvelope,
+				successfulContentSeed, frameZoom, captureScale, viewportPadding);
 		}
 		else if (maintenance && geometrySettled && state.viewportController.Initialized()
 			&& !viewportTranslation.x && !viewportTranslation.y
@@ -10451,8 +10477,24 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 					InflateRect(&predictedEnvelope, 1, 0);
 				}
 			}
+			RECT windowContent = currentContentBounds;
+			if (settleViewport && queuedCompact)
+			{
+				// 队首停留时仍有确定的到期交接。只保留本批已知文字和飞行范围，其他面板照常收紧。
+				RECT waiting = TransformBottomDockBounds(owner_.statusIndicator.CompactHandoffBounds(),
+					BottomDockBoundsTransform::Grip);
+				if (state.bottomDockCenteredRootApplied)
+				{
+					UnionBarWindowRect(waiting, currentContentBounds);
+					InflateRect(&waiting, 1, 0);
+				}
+				// Resolve 会统一添加 padding。先扣除成功窗口已有的边距，避免过半像素时收窗反而扩大。
+				RECT available = TranslateBarWindowRect(state.viewportController.Committed(), viewportTranslation);
+				InflateRect(&available, -viewportPadding, -viewportPadding);
+				UnionBarWindowRect(windowContent, IntersectBarWindowRect(waiting, available));
+			}
 			candidateViewport = state.viewportController.Resolve(
-				currentContentBounds, predictedEnvelope, layoutBounds,
+				windowContent, predictedEnvelope, layoutBounds,
 				viewportPadding, settleViewport, sizeTransition ? POINT{} : viewportTranslation).viewport;
 		}
 		const bool protectBottomEdge = !frame.bottomDockDragActive && !fixedReleaseGeometry && state.activeProtectBottomEdge
@@ -10460,6 +10502,20 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		candidateViewport = Inkeys::UI::Bar::ClipBarViewportForTaskbarEdge(
 			candidateViewport, state.monitorOrigin, state.bottomDockFrameTransitionTranslation,
 			state.activeMonitorBounds.bottom, protectBottomEdge);
+#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+		// 固定拖动只在首次准备及释放交接记录几何，保留旧窗口和实际内容以便核对重复预留。
+		if (present_ && ((frame.bottomDockDragActive && !fixedDragGeometry)
+			|| (fixedReleaseGeometry && owner_.BottomDockPresentedSnapshot().dragActive)))
+		{
+			const auto r = [](RECT b) { return std::format("({},{},{},{})", b.left, b.top, b.right, b.bottom); };
+			std::fprintf(stderr, "[UI3DragBounds] phase=%s anchor=%ld,%ld old=%s delta=%ld,%ld content=%s "
+				"predicted=%s viewport=%s springDip=%.2f,%.2f zoom=%.3f\n",
+				fixedReleaseGeometry ? "release" : "down", frameAnchor.x, frameAnchor.y,
+				r(state.viewportController.Committed()).c_str(), viewportTranslation.x, viewportTranslation.y,
+				r(currentContentBounds).c_str(), r(predictedEnvelope).c_str(), r(candidateViewport).c_str(),
+				horizontalDockOutsetDip, verticalDockOutsetDip, frameZoom);
+		}
+#endif
 		if (debugModeEnabled)
 		{
 			// 实机「居中吸附松手蓝框巨大」离屏无法复现：调试模式下窗口任一边越出可见内容（含吸附提示包络）
@@ -10751,11 +10807,20 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		RECT currentDebugFrameBounds = debugPresent.frameBounds;
 		RECT presentDirty = debugPresent.present;
 		businessDirty = debugPresent.business;
-		D2D1_RECT_F presentDirtyRect = D2D1::RectF(
-			static_cast<FLOAT>(presentDirty.left),
-			static_cast<FLOAT>(presentDirty.top),
-			static_cast<FLOAT>(presentDirty.right),
-			static_cast<FLOAT>(presentDirty.bottom));
+		RECT rasterDirty = presentDirty;
+		// 扇形和底板重叠时，截断底板光栅会使抗锯齿像素与全绘相差一级。只补绘相交的底板，ULW 仍提交原损伤。
+		if (state.sizeMode == BarSizeMode::Compact && owner_.statusIndicator.FanVisible() && mainBar)
+		{
+			const RECT body = TransformBottomDockBounds(RenderingAttribute::GetWeigetRect(*mainBar, frameZoom),
+				BottomDockBoundsTransform::Body);
+			if (!IsBarWindowRectEmpty(IntersectBarWindowRect(presentDirty, body)))
+				UnionBarWindowRect(rasterDirty, IntersectBarWindowRect(body, candidateViewport));
+		}
+		const D2D1_RECT_F presentDirtyRect = D2D1::RectF(
+			static_cast<FLOAT>(rasterDirty.left),
+			static_cast<FLOAT>(rasterDirty.top),
+			static_cast<FLOAT>(rasterDirty.right),
+			static_cast<FLOAT>(rasterDirty.bottom));
 		state.current = RECT(0, 0, 0, 0);
 		// 内容布局 ↔ 目标位图 ↔ 屏幕 的本帧映射：屏幕原点是显示器原点，目标原点是 backing 在布局像素中的原点。
 		// 主栏各图元的光效/阴影外扩已计入各自的可见边界，内容范围之外没有统一的外扩量，故填 0。
@@ -10968,17 +11033,22 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			(state.compactIndicatorExtraChanged || owner_.statusIndicator.Active() || owner_.statusIndicator.Changed()
 				|| state.compactIndicatorExtra > 0 || !IsBarWindowRectEmpty(statusBounds)))
 		{
+			const auto indicatorMotion = owner_.statusIndicator.MotionBounds();
 			const auto ms = [&](FrameStage stage) { return diagnostics ? diagnostics->stageMs[static_cast<size_t>(stage)] : -1.; };
 			Inkeys::Log::TryFormat(Inkeys::Log::Level::Info, Inkeys::Log::Module::Bar,
 				"[CompactIndicator] attempt={} committed={} extraDip={:.3f} widthChanged={} rootMoved={} fullReplacement={} "
 				"reason={} mappingFull={} viewportChanged={} settle={} dst={},{} source={},{} window={}x{} target={}x{} "
-				"dirty={}x{} partialRoot={} drawMs={:.3f} getDCMs={:.3f} ulwMs={:.3f}",
+				"dirty={}x{} partialRoot={} drawMs={:.3f} getDCMs={:.3f} ulwMs={:.3f} "
+				"overlay={} front={} selected={} count={} motion=({},{},{},{})",
 				state.presentAttemptFrameSerial, presentCompletion.IsCommitted(), state.compactIndicatorExtra,
 				state.compactIndicatorExtraChanged, state.bottomDockRootLayoutChanged, forceFullWindowReplacement,
 				state.visualFullReason, mappingFullWindowReplacement, viewportMappingChanged, settleViewport,
 				presentedDestination.x, presentedDestination.y, candidateSource.x, candidateSource.y, presentedSize.cx, presentedSize.cy,
 				targetBitmapSize.width, targetBitmapSize.height, presentDirty.right-presentDirty.left, presentDirty.bottom-presentDirty.top,
-				compactRootMove, ms(FrameStage::Draw), ms(FrameStage::GetDC), ms(FrameStage::ULW));
+				compactRootMove, ms(FrameStage::Draw), ms(FrameStage::GetDC), ms(FrameStage::ULW),
+				debugModeEnabled, owner_.statusIndicator.FrontKey(), owner_.statusIndicator.SelectedKey(),
+				owner_.statusIndicator.EntryCount(), indicatorMotion.left, indicatorMotion.top,
+				indicatorMotion.right, indicatorMotion.bottom);
 		}
 		state.presentationAlpha.CompleteAttempt(presentCompletion.IsCommitted());
 		if (state.finiteSvgProbe) state.finiteSvgProbe->CompleteAttempt(presentCompletion.IsCommitted());
@@ -12128,6 +12198,34 @@ namespace Inkeys::UI::Bar
 		const auto epoch = Pipeline::GetDeviceEpoch();
 		UIRendering renderer;
 		FrameTarget target{renderer};
+		// 2880×1920、200% 快速反向后的实际预测已经越屏，旧窗口宽 4449。保留越屏保护，避免再次放大弹簧。
+		const RECT sweep{-607,1592,2684,1922};
+		const RECT drag = ResolveBarDragStartViewport({912,1676,1551,1874}, sweep, {912,1676,1558,1874}, 2, 1, 2);
+		check(ContainsBarWindowRect(drag, sweep) && SameBarWindowRect(drag, {-769,1502,2846,2012}),
+			"field drag keeps offscreen prediction and independent capture margins");
+		// 从超过抓取阈值的真实交接偏移开始衰减，期间立即反向抓取。用实际弹簧逐帧核对，不截掉越屏区域。
+		for (double scale : {1.25, 1.5, 2.0})
+		for (double direction : {-1.0, 1.0})
+		{
+			BarBottomDockSpringState farEdge{direction * 144.25, 0}, vertical{-direction * 58.43, 0};
+			const RECT body{16, 124, 1472, 320};
+			const RECT prediction = ResolveBarBottomDockVisualEnvelope(body, scale,
+				abs(farEdge.positionDip), abs(vertical.positionDip));
+			const RECT held = ResolveBarDragStartViewport(body, prediction, {}, scale, 1, 2);
+			bool covered = true;
+			for (int i = 0; i < 90; ++i)
+			{
+				const double sign = i % 2 ? -1.0 : 1.0;
+				const POINT offset{
+					static_cast<LONG>(lround((farEdge.positionDip + sign * BarBottomDockCenterThresholdDip) * scale)),
+					static_cast<LONG>(lround((vertical.positionDip - sign * BarBottomDockVisualLimitDip) * scale))};
+				covered &= ContainsBarWindowRect(held, TranslateBarWindowRect(body, offset));
+				(void)AdvanceBarBottomDockSpring(farEdge, 0, 1.0/60, true, true);
+				(void)AdvanceBarBottomDockSpring(vertical, 0, 1.0/60, true, true);
+			}
+			check(covered && farEdge.positionDip == 0 && vertical.positionDip == 0,
+				"held viewport covers large handoff springs through reversal and settlement");
+		}
 		const SIZE large{1024, 1024}, compact{128, 96};
 		check(SUCCEEDED(target.Ensure(epoch, large.cx, large.cy)), "real WARP backing is allocated");
 		auto* largeBitmap = target.TargetBitmap();

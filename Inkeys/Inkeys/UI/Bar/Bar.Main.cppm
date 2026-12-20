@@ -168,8 +168,14 @@ public:
 	RECT OverflowBounds() const;
 	RECT CapacityBounds() const;
 	RECT MotionBounds() const noexcept;
+	RECT CompactHandoffBounds() const noexcept;
+	bool FanVisible() const noexcept { return model_.FanOpen() || model_.FanProgress() > 0; }
 	// 小尺寸：最近一次布局要求主按钮变宽的量（DIP），渲染线程在下一帧按此绘制加宽主按钮。
 	double CompactExtraWidth() const noexcept { return layout_.compactExtraWidth; }
+	// 渲染线程追踪只记录身份，不写入提示文字。
+	std::uint64_t FrontKey() const noexcept { return model_.FrontKey(); }
+	std::uint64_t SelectedKey() const noexcept { return model_.Selected(); }
+	std::size_t EntryCount() const noexcept { return model_.Count(); }
 	// 主按钮手势判定为点击时调用：小尺寸状态文字展示中则排队收起并返回 true。
 	bool ConsumeCompactMainClick(BarUISetClass& owner);
 	bool HitTestPresented(POINT gripPoint) const;

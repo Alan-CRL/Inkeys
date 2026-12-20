@@ -55,6 +55,8 @@
 
 module Inkeys.UI.Bar;
 import Inkeys.UI.Bar.SurfaceLayout;
+import Inkeys.UI.UI3.SurfaceCapacity;
+import Inkeys.Display;
 import :Main;
 import :Layout;
 import Inkeys.Drawing.Draw3.graphics_initialization;
@@ -4540,6 +4542,209 @@ namespace Inkeys::UI::Bar
 				"bar=" + std::to_string(redraws[0]) + " left=" + std::to_string(redraws[1]) + " right=" + std::to_string(redraws[2]));
 		}
 
+		// 用正式的托管批次与层表提交重放白板反向。只给动画传采样时刻，容量回收仍取宿主发布的期限。
+		void CheckWhiteboardDrawReverse(Report& report)
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			using Clock = std::chrono::steady_clock;
+			struct Restore
+			{
+				double speed = UiAnimationSpeedRate, zoom = config.UI.Bar.Zoom2.load();
+				int base = config.UI.Bar.UseTaskbarHeightAsScaleBase.load(), size = DesktopBarInstance().barStyle.requestedSizeMode.load();
+				bool debug = BarUiDebugModeEnabled;
+				~Restore()
+				{
+					UiAnimationSpeedRate = speed;
+					config.UI.Bar.Zoom2 = zoom;
+					config.UI.Bar.UseTaskbarHeightAsScaleBase = base;
+					SetSizeMode(size);
+					BarUiDebugModeEnabled = debug;
+				}
+			} restore;
+			UiAnimationSpeedRate = 1;
+			config.UI.Bar.Zoom2 = 1;
+			config.UI.Bar.UseTaskbarHeightAsScaleBase = static_cast<int>(Inkeys::Display::UiScaleBaseMode::Dpi);
+			SetSizeMode(static_cast<int>(BarSizeMode::Large));
+			BarUiDebugModeEnabled = false;
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			auto worker = CreateOffscreenInteractionWorker();
+			if (!worker) { report.Check(false, "bar.hosted.reverse.worker"); return; }
+			const auto await = [](const auto& ready) {
+				const auto end = Clock::now() + std::chrono::seconds(5);
+				while (!ready())
+				{
+					if (Clock::now() >= end) return false;
+					std::this_thread::yield();
+				}
+				return true;
+			};
+			const auto same = [](SIZE a, SIZE b) { return a.cx == b.cx && a.cy == b.cy; };
+			// 400 ms 开启动画的 Back 峰值约在 260 ms。另用奇数宽度覆盖左翻页限位和半像素居中。
+			struct Sample { SIZE client; double dpi; int reverseMs; bool clamped = false; };
+			constexpr Sample samples[]{
+				{{2880,1920},2,354}, {{2880,1920},2,244}, {{2880,1920},2,260}, {{2880,1920},2,276},
+				{{1681,800},1.5,354,true}, {{1921,1080},1.25,354}};
+			for (const auto& [client, dpi, reverseMs, clamped] : samples)
+			{
+				const auto name = std::format("bar.hosted.reverse.{}.{}", std::lround(dpi * 100), reverseMs);
+				WhiteboardControlsHost host([] {});
+				Layers::LayerTable table;
+				auto& layer = table.Ensure(Layers::LayerKind::Controls);
+				const auto& displayed = table.Committed(Layers::LayerKind::Controls);
+				const auto start = Clock::now();
+				FrameTarget target(FrameTargetKind::PlainBitmap), left(FrameTargetKind::PlainBitmap), right(FrameTargetKind::PlainBitmap);
+				const auto panel = [&](bool open) {
+					host.RequestDrawPanel(open);
+					return await([&] { return bool(host.PublishedPanelMask() & BarPanelMask(BarPanelId::DrawAttribute)) == open; });
+				};
+				const auto prepare = [&](SIZE size, double scale, double now) {
+					host.Prepare(layer,size,scale,2,4,false,0xffffff,0,false,1,now,{37,-15});
+				};
+				int accepted = 0, growths = 0, rejected = 0, retries = 0;
+				const auto submit = [&](int ms, bool reject = false) {
+					const auto hits = host.AcceptedHitVersion(), prior = displayed.revision;
+					if (!host.BeginBatch(layer,nullptr,start + std::chrono::milliseconds(ms)) || layer.tiles.empty()) return false;
+					auto& bar = layer.tiles.front();
+					// 离屏层表没有 presenter，使用生产 Viewport 策略解析本批下限和预约。
+					const SIZE required{(std::max)(bar.bounds.right-bar.bounds.left,bar.capacityFloor.cx),
+						(std::max)(bar.bounds.bottom-bar.bounds.top,bar.capacityFloor.cy)};
+					bar.capacity = ResolveSurfaceCapacity({bar.capacity,required,bar.capacityReserve,
+						static_cast<SurfaceCapacityPolicy>(bar.capacityPolicy),layer.sleep.sleeping || bar.debug.finalFrame,bar.capacityAnimating});
+					const bool grew = !displayed.tiles.empty() && (bar.capacity.cx > displayed.tiles.front().capacity.cx
+						|| bar.capacity.cy > displayed.tiles.front().capacity.cy);
+					bool barPainted = false;
+					const bool retry = table.NeedsRebuild();
+					const auto result = table.Submit([&](const auto&, bool) {
+						for (size_t i = 0; i < layer.tiles.size(); ++i)
+						{
+							const auto& tile = layer.tiles[i];
+							if (!retry && i < displayed.tiles.size() && !Layers::TileNeedsRaster(tile,displayed.tiles[i]))
+							{
+								host.DrawEnded(i,S_FALSE);
+								continue;
+							}
+							auto& bitmap = i == 0 ? target : i == 1 ? left : right;
+							const SIZE size = i ? SIZE{tile.bounds.right-tile.bounds.left,tile.bounds.bottom-tile.bounds.top} : bar.capacity;
+							if (FAILED(bitmap.Ensure(epoch,size.cx,size.cy))) return false;
+							auto* dc = bitmap.DeviceContext();
+							dc->BeginDraw();
+							dc->Clear(D2D1::ColorF(0,0.f));
+							const HRESULT draw = host.Paint(i,dc,epoch.generation);
+							const HRESULT end = dc->EndDraw();
+							const HRESULT hr = FAILED(draw) ? draw : end;
+							host.DrawEnded(i,hr);
+							if (FAILED(hr)) return false;
+							if (!i) barPainted = true;
+						}
+						return true;
+					}, [reject] { return !reject; });
+					if (reject || result != Layers::SubmitResult::Accepted)
+					{
+						host.Discard(false);
+						++rejected;
+						return reject && barPainted && result == Layers::SubmitResult::Retry && displayed.revision == prior
+							&& host.AcceptedHitVersion() == hits && host.VisibleHitVersion(displayed) == hits;
+					}
+					host.Accept(layer);
+					++accepted;
+					retries += retry;
+					growths += grew;
+					return host.AcceptedHitVersion() > hits && host.VisibleHitVersion(displayed) == host.AcceptedHitVersion();
+				};
+				// 与最小化恢复相同，解冻首批必须落定；真实交互 worker 发布绘制属性开合。
+				if (!await([&] { return host.Freeze(); }) || !await([&] { return host.Resume(); }))
+				{ report.Check(false, name + ".resume"); return; }
+				prepare(client,dpi,0);
+				POINT anchor{};
+				if (!submit(0) || !host.TestBarPoint(0,anchor) || host.InstanceHit(anchor) != 1)
+				{ report.Check(false, name + ".baseline"); return; }
+				const auto closed = displayed.tiles.front();
+				const auto& body = closed.mainBarBody;
+				const auto centeredLeft = (client.cx - (body.right-body.left)) / 2;
+				report.Check(clamped ? (displayed.tiles.size() == 2 && body.left > centeredLeft)
+					: (displayed.tiles.size() == 3 && body.left == centeredLeft), name + ".pager-clamp");
+				if (!panel(true)) { report.Check(false, name + ".open"); return; }
+				prepare(client,dpi,1);
+				if (!submit(16)) { report.Check(false, name + ".first"); return; }
+				const auto first = displayed.tiles.front();
+				const ComPtr<ID2D1Bitmap1> firstBitmap(target.TargetBitmap());
+				const POINT blank{anchor.x, (first.bounds.top+closed.bounds.top)/2};
+				Frame pixels;
+				report.Check(first.capacityAnimating && first.bounds.top < blank.y && blank.y < closed.bounds.top
+					&& PtInRect(&first.bounds,blank) && host.InstanceHit(blank) == 0
+					&& ReadBitmap(target.DeviceContext(),target.TargetBitmap(),pixels)
+					&& pixels.bytes[((blank.y-first.bounds.top)*pixels.width + blank.x-first.bounds.left)*4+3] == 0,
+					name + ".transparent");
+				int moving = 0, shifted = 0, late = 0, replaced = 0;
+				const auto step = [&](int ms) {
+					prepare(client,dpi,layer.clock.active ? layer.clock.nextDue : 1+ms);
+					if (!submit(16+ms)) return false;
+					const auto& bar = displayed.tiles.front();
+					if (bar.capacityAnimating)
+					{
+						++moving;
+						shifted += !EqualRect(&first.bounds,&bar.bounds);
+					}
+					late += !same(bar.capacity,first.capacity);
+					replaced += target.TargetBitmap() != firstBitmap.Get();
+					return host.InstanceHit(anchor) == 1;
+				};
+				bool ok = true;
+				for (int ms = 16; ok && ms < reverseMs-1; ms += 16) ok = step(ms);
+				ok = ok && step(reverseMs-1);
+				POINT swatch{};
+				report.Check(ok && host.TestBarPoint(3,swatch) && PtInRect(&first.bounds,swatch)
+					&& host.InstanceHit(swatch) == 1, name + ".child-hit");
+				if (!ok || !panel(false) || !step(reverseMs)) { report.Check(false, name + ".close"); return; }
+				const auto reverse = displayed.tiles.front();
+				for (int ms = 16; ok && ms <= 640 && !displayed.tiles.front().debug.finalFrame; ms += 16)
+					ok = step(reverseMs+ms);
+				const auto& settled = displayed.tiles.front();
+				const auto stats = std::format("first=({},{}) {}x{} reserve={}x{} reverse=({},{}) {}x{} reserve={}x{} "
+					"moving={} shifted={} growths={} late={} bitmapChangedFrames={}",
+					first.bounds.left,first.bounds.top,first.capacity.cx,first.capacity.cy,first.capacityReserve.cx,first.capacityReserve.cy,
+					reverse.bounds.left,reverse.bounds.top,reverse.capacity.cx,reverse.capacity.cy,reverse.capacityReserve.cx,reverse.capacityReserve.cy,
+					moving,shifted,growths,late,replaced);
+				report.text << name << ' ' << stats << '\n';
+				report.Check(ok && reverse.capacityAnimating && moving > 2 && !shifted && growths == 1 && !late && !replaced,
+					name + ".stable",stats);
+				report.Check(settled.debug.finalFrame && !settled.capacityAnimating && EqualRect(&settled.bounds,&closed.bounds)
+					&& host.InstanceHit(swatch) == 0, name + ".settle");
+				if (dpi != 2 || reverseMs != 354) continue;
+
+				const auto due = host.CapacityDeadline();
+				if (!due) { report.Check(false, name + ".deadline"); continue; }
+				const SIZE retained = settled.capacity;
+				// 取消改尺寸、拒收改缩放，再回到原布局；候选不能清掉大纹理、已受理命中或原期限。
+				prepare({client.cx-41,client.cy},dpi,*due-2);
+				host.Discard();
+				report.Check(host.CapacityDeadline() == due, name + ".cancel-resize");
+				prepare(client,1.25,*due-1);
+				const bool changedScale = submit(1200,true) && !same(layer.tiles.front().capacity,retained)
+					&& host.InstanceHit(anchor) == 1;
+				prepare(client,dpi,*due-1);
+				const bool restored = changedScale && submit(1216) && same(displayed.tiles.front().capacity,retained)
+					&& EqualRect(&displayed.tiles.front().bounds,&closed.bounds) && host.CapacityDeadline() == due;
+				report.Check(restored,name + ".retry-scale");
+				if (!restored) continue;
+				prepare(client,dpi,*due);
+				// 层表拒收后直接重试，没有第二次 Prepare。
+				const bool trimmed = submit(1232,true) && same(layer.tiles.front().capacity,closed.capacity)
+					&& same(displayed.tiles.front().capacity,retained) && submit(1248)
+					&& same(displayed.tiles.front().capacity,closed.capacity) && !host.CapacityDeadline();
+				report.Check(trimmed && rejected == 2 && retries == 2,name + ".retry-trim");
+				// 真正受理的新缩放仍按实际绘制范围扩容，不能把旧容量用作上限。
+				prepare({3840,2160},2.5,*due+1);
+				POINT scaled{};
+				const bool scaledUp = trimmed && submit(1264) && host.TestBarPoint(0,scaled) && host.InstanceHit(scaled) == 1;
+				const auto& larger = displayed.tiles.front();
+				report.Check(scaledUp && larger.capacity.cx > closed.capacity.cx && larger.capacity.cy > closed.capacity.cy
+					&& larger.capacity.cx >= larger.bounds.right-larger.bounds.left
+					&& larger.capacity.cy >= larger.bounds.bottom-larger.bounds.top, name + ".new-scale");
+				report.text << name << " accepted=" << accepted << " rejected=" << rejected << " retries=" << retries << '\n';
+			}
+		}
+
 		// 走白板真实托管布局，检查打开首帧给出的局部纹理尺寸能否容纳后续回弹。
 		void CheckHostedDrawCapacity(Report& report)
 		{
@@ -4553,6 +4758,7 @@ namespace Inkeys::UI::Bar
 			} restore;
 			UiAnimationEnabled = true;
 			(void)ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
+			CheckWhiteboardDrawReverse(report);
 			if (!SetPenWidth(200, false)) { report.Check(false, "bar.hosted.draw.width"); return; }
 			const auto epoch = Pipeline::GetDeviceEpoch();
 			const auto interval = std::chrono::milliseconds(16);

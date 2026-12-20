@@ -2493,6 +2493,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		L"--draw3-whiteboard-storage-test", -1, TRUE) == CSTR_EQUAL)
 		return Inkeys::Drawing::Draw3::RunWhiteboardStorageProductionTest();
 	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
+		L"--draw3-whiteboard-reopen-child-test", -1, TRUE) == CSTR_EQUAL)
+		return Inkeys::Drawing::Draw3::RunWhiteboardReopenChildTest();
+	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
 		L"--draw3-parked-desktop-exit-test", -1, TRUE) == CSTR_EQUAL)
 		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunParkedDesktopExitAutoSaveTest(); });
 	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,

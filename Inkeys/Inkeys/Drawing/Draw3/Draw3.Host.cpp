@@ -4963,9 +4963,8 @@ namespace Inkeys::Drawing::Draw3
 			}
 			recoveryCondition.notify_all();
 			if (recoveryThread.joinable()) recoveryThread.join();
-			// 三个存储服务都已排空关闭（白板随绘制线程退出）：写 clean 后释放存活锁。
-			// 退出屏障未完成时不写 clean，下次启动按非正常结束处理。
-			recoverySession.Stop(exitAutoSavePrepared);
+			// 屏障已送达也可能保存失败。保留会话原有的各场景恢复状态，不把未确认的白板标为已结算。
+			recoverySession.Stop(exitAutoSavePrepared && whiteboardExitDurable.load(std::memory_order_acquire));
 			// 绘制线程已退出（Run 退出前已移交最后一段）：账本立即落盘并停止写盘线程。
 			devicePerformance.Stop();
 			EndDrawingActivity();

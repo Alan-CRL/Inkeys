@@ -159,6 +159,8 @@ namespace Inkeys::Drawing::Draw3
 	int RunEnvironmentRetargetTest() noexcept;
 	// 隔离的无窗口双进程自检：子进程只在父自检创建的临时目录工作。
 	inline constexpr unsigned long kDisabledRecoveryCrashTestExit = 77;
+	bool RunStorageTestChild(const wchar_t* directory, const wchar_t* argument, DWORD expected);
+	int RunWhiteboardReopenChildTest() noexcept;
 	int RunDisabledRecoveryCrashTest() noexcept;
 	int RunDisabledRecoveryCrashChildTest(bool crash) noexcept;
 	// 仅创建不可见 Window Service HWND，返回值可直接作为进程退出码。

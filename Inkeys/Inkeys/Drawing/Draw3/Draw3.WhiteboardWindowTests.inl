@@ -223,6 +223,8 @@
 			}
 		}
 
+		struct BoardSentinelOccluded {};
+
 		void ExerciseBoardFrames(GraphicsDeviceResources& gpu, TransparentPresentationController& session,
 			InkRenderer& renderer, int width, int height, bool composition, const std::filesystem::path* captureDirectory)
 		{
@@ -331,7 +333,15 @@
 					HRESULT visibility;
 					do
 					{
-						RequireBoardTest(GetTickCount64() - started < 15000, "sentinel remained occluded");
+						if (GetTickCount64() - started >= 15000)
+						{
+							const HWND hwnd = session.Target().primary;
+							std::fprintf(stderr, "[WhiteboardWindow] FAIL sentinel remained occluded route=%d size=%dx%d "
+								"revision=%llu committed=%llu visible=%d iconic=%d elapsedMs=%llu\n",
+								static_cast<int>(session.WhiteboardRouteResult()), width, height, revision, before,
+								IsWindowVisible(hwnd), IsIconic(hwnd), GetTickCount64() - started);
+							throw BoardSentinelOccluded{};
+						}
 						Sleep(1);
 						visibility = session.SwapChain()->Present(0, DXGI_PRESENT_TEST);
 					} while (visibility == DXGI_STATUS_OCCLUDED);
@@ -573,6 +583,7 @@
 			Inkeys::Window::Service windows;
 			RequireBoardTest(windows.Start({ board }), "start whiteboard window service");
 			bool capture = true;
+			unsigned occludedRoutes = 0;
 			for (const auto route : { Route::Composition, Route::HwndFlip, Route::Win7Sequential })
 			{
 				if ((route == Route::Composition && native != Route::Composition) ||
@@ -609,9 +620,13 @@
 				}
 				RequireBoardTest(windows.SetBounds(Role::Whiteboard, { 32, 32, 32 + width, 32 + height }) &&
 					windows.Show(Role::Whiteboard), "show whiteboard test target");
+				const char* name = composition ? "Composition" : route == Route::HwndFlip ? "HwndFlip" : "Win7Sequential";
+				std::fprintf(stderr, "[WhiteboardWindow] BEGIN route=%s\n", name);
+				InkRenderer renderer;
+				TransparentPresentationController session;
+				bool occluded = false;
+				try
 				{
-					InkRenderer renderer;
-					TransparentPresentationController session;
 					RequireBoardTest(session.Initialize(target(), gpu, renderer, width, height, {}, options) &&
 						session.WhiteboardRouteResult() == route, "initialize expected opaque session");
 					DXGI_SWAP_CHAIN_DESC1 desc{};
@@ -640,12 +655,21 @@
 							session.SwapChain() == previousChain && SameEnvironmentTarget(session.Target(), target()),
 							"runtime composition failure preserves session and requests a new window");
 					}
-					RequireBoardTest(session.ReleaseSession(true), "retire whiteboard session");
 				}
+				catch (const BoardSentinelOccluded&)
+				{
+					occluded = true;
+					++occludedRoutes;
+				}
+				// 遮挡仍使整套测试失败。先退完回调和交换链再销毁窗口，以免影响下一条路线。
+				RequireBoardTest(session.ReleaseSession(true) && !session.SwapChain() && !session.Target().primary,
+					"retire whiteboard session before destroying its window");
 				RequireBoardTest(windows.DestroyWhiteboardWindow() == Inkeys::Window::WhiteboardDestroyResult::Destroyed,
 					"retire whiteboard window");
+				std::fprintf(stderr, occluded ? "[WhiteboardWindow] RETIRED route=%s occluded=1\n" :
+					"[WhiteboardWindow] PASS route=%s coldPages=1 resized=1\n", name);
 			}
-			return 0;
+			return occludedRoutes ? 1 : 0;
 		}
 		catch (const std::exception& error)
 		{

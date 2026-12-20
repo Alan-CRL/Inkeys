@@ -509,6 +509,160 @@ int RunStatusIndicatorTests()
 			"Motion: compact entry drops its reservation after settling");
 	}
 
+	// 队首和后排的测量宽度不同。用首个透明帧的预测检查交接后的真实胶囊。
+	{
+		StatusIndicatorModel model;
+		model.Publish(Spec(1, Kind::Debug), 0); model.SetTextWidth(1, 18);
+		model.Publish(Spec(2, Kind::Debug), 0); model.SetTextWidth(2, 170);
+		model.Advance(0, 0, 1, true);
+		const auto input = FoldedInput();
+		const auto first = ResolveStatusIndicatorMotionBounds(model, input, false);
+		double now = 0;
+		Run(model, now, Hold + .3);
+		const auto layout = ResolveStatusIndicatorLayout(model, input);
+		const auto* next = FindLayout(layout, 2);
+		check(model.FrontKey() == 2 && next && next->shape == StatusIndicatorShape::Capsule
+			&& next->bounds.Width() >= CapsuleMaxWidth - 1 && StatusIndicatorRectContains(first, next->bounds),
+			"Motion: queued capsule keeps its measured handoff width");
+	}
+
+	// 按实栏时序在下一帧消费文字宽度，连续跨过两次到期，不把自动交接算成新输入。
+	for (const double sign : { -1.0, 1.0 })
+	for (const double below : { 0.0, 1.0 })
+	{
+		auto input = FoldedInput();
+		input.compact = true; input.compactBaseCenterX = input.mainCenterX;
+		input.mainHeight = input.compactBaseWidth; input.mainN = 10;
+		input.compactWidenSign = sign; input.below = below;
+		// 与主栏相同，baseBounds 来自未加宽的按钮。200% 现场未计窗口 padding 前高 123 px。
+		const double half = input.compactBaseWidth / 2 + 6;
+		input.baseBounds = { input.mainCenterX - half, input.mainCenterY - 30.75, input.mainCenterX + half, input.mainCenterY + 30.75 };
+		const auto widen = [&](double extra)
+		{
+			input.mainCenterX = input.compactBaseCenterX + sign * extra / 2;
+			input.mainWidth = input.compactBaseWidth + extra;
+		};
+		widen(0);
+		StatusIndicatorModel model;
+		model.Publish(Spec(1, Kind::Debug), 0); model.SetTextWidth(1, 52);
+		model.Advance(0, 0, 1, true);
+		const auto single = ResolveStatusIndicatorMotionBounds(model, input, false);
+		model.Publish(Spec(2, Kind::Debug), 0); model.SetTextWidth(2, 170);
+		model.Advance(0, 0, 1, true);
+		const auto first = ResolveStatusIndicatorMotionBounds(model, input, false);
+		bool covered = true, handoff = false, landing = false, waiting = false;
+		double now = 0;
+		for (int frame = 1; frame <= 450; ++frame)
+		{
+			now = frame * kFrame;
+			model.Advance(now, kFrame, 1, true);
+			const auto layout = ResolveStatusIndicatorLayout(model, input);
+			const auto motion = ResolveStatusIndicatorMotionBounds(model, input, false);
+			const auto verifyBounds = [&](const char* what, const StatusIndicatorRect& actual)
+			{
+				if (!covered || StatusIndicatorRectContains(first, actual)) return;
+				std::cerr << "[StatusIndicator] sign=" << sign << " below=" << below << " frame=" << frame
+					<< " first=" << first.left << ',' << first.top << ',' << first.right << ',' << first.bottom
+					<< ' ' << what << '=' << actual.left << ',' << actual.top << ',' << actual.right << ',' << actual.bottom << '\n';
+				covered = false;
+			};
+			verifyBounds("motion", motion);
+			verifyBounds("overflow", layout.overflowBounds);
+			if (model.FrontKey() == 1 && motion.Empty())
+			{
+				const auto next = ResolveStatusIndicatorMotionBounds(model, input, false, true);
+				waiting |= StatusIndicatorRectContains(next, first);
+			}
+			for (const auto& item : layout.entries)
+			{
+				if (item.shape == StatusIndicatorShape::Text) verifyBounds("text", item.bounds);
+				if (item.key == 1 && item.shape == StatusIndicatorShape::Tile && model.FrontKey() == 2) handoff = true;
+				if (item.key == 2 && item.shape == StatusIndicatorShape::Tile && item.bounds.Width() > CompactDockSize + .01)
+					landing = true;
+			}
+			widen(layout.compactExtraWidth);
+		}
+		check(single.Width() < first.Width() && Near(single.Height(), first.Height()) && single.Height() > input.mainHeight,
+			"Motion: compact persistent item anticipates the flight before another item is queued");
+		check(waiting, "Motion: idle short text keeps its known wider handoff without animating");
+		check(handoff && landing && covered && model.DockedCount() == 2 && !model.FrontKey(),
+			"Motion: compact first frame covers both measured widths, flights and landing bounces");
+		check(ResolveStatusIndicatorMotionBounds(model, input, false).Empty()
+			&& ResolveStatusIndicatorMotionBounds(model, input, false, true).Empty(),
+			"Motion: docked tiles release the compact reservation");
+
+		StatusIndicatorModel notification;
+		notification.Publish(Spec(3, Kind::Debug, Life::Notification), 0); notification.SetTextWidth(3, 52);
+		notification.Advance(0, 0, 1, true);
+		const auto text = ResolveStatusIndicatorMotionBounds(notification, input, false);
+		check(Near(text.Height(), input.mainHeight) && Near(text.Width(), input.compactBaseWidth + 66),
+			"Motion: notification reserves text without a persistent flight");
+
+		// 普通通知和持久项交换次序。仅持久项落位，后排长文仍要在首次预约内完成交接。
+		for (const bool noticeFirst : {false, true})
+		{
+			StatusIndicatorModel mixed;
+			for (unsigned i = 0; i < 2; ++i)
+			{
+				const bool notice = (i == 0) == noticeFirst;
+				mixed.Publish(Spec(i+1, Kind::Debug, notice ? Life::Notification : Life::Persistent), 0);
+				mixed.SetTextWidth(i+1, notice ? 170 : 18);
+			}
+			mixed.Advance(0, 0, 1, true);
+			const auto initial = ResolveStatusIndicatorMotionBounds(mixed, input, false);
+			bool contained = true, noticeAlone = false;
+			for (int frame = 1; frame <= 450; ++frame)
+			{
+				mixed.Advance(frame * kFrame, kFrame, 1, true);
+				const auto view = ResolveStatusIndicatorLayout(mixed, input);
+				const auto motion = ResolveStatusIndicatorMotionBounds(mixed, input, false);
+				if (contained && (!StatusIndicatorRectContains(initial, motion) || !StatusIndicatorRectContains(initial, view.overflowBounds)))
+				{
+					const auto& over = view.overflowBounds;
+					std::cerr << "[Mixed] sign=" << sign << " below=" << below << " noticeFirst=" << noticeFirst << " frame=" << frame
+						<< " initial=" << initial.left << ',' << initial.top << ',' << initial.right << ',' << initial.bottom
+						<< " motion=" << motion.left << ',' << motion.top << ',' << motion.right << ',' << motion.bottom
+						<< " overflow=" << over.left << ',' << over.top << ',' << over.right << ',' << over.bottom << '\n';
+					contained = false;
+				}
+				if (!noticeFirst && mixed.FrontKey() == 2 && mixed.DockedCount() == 1 && motion.Empty())
+					noticeAlone |= Near(ResolveStatusIndicatorMotionBounds(mixed, input, false, true).Height(), input.mainHeight);
+				widen(view.compactExtraWidth);
+			}
+			check(contained, "Motion: mixed queue covers text and flight through both handoffs");
+			check(noticeFirst || noticeAlone, "Motion: notification releases flight after persistent item lands");
+			check(mixed.DockedCount() == 1 && mixed.Count() == 1 && mixed.Find(noticeFirst ? 2 : 1),
+				"Motion: mixed queue lands only the persistent item");
+		}
+
+		auto shift = model;
+		shift.Retire(2, now); shift.Advance(now + kFrame, kFrame, 1, true);
+		check(shift.DockedCount() == 1 && shift.Find(1) && !shift.Find(1)->dock.Settled(0)
+			&& ResolveStatusIndicatorLayout(shift, input).overflowBounds.Empty()
+			&& ResolveStatusIndicatorMotionBounds(shift, input, false).Empty(),
+			"Motion: dock-only slot shift cannot grow the window for a glow");
+
+		// 删除正在展开的选中项。它不再占停靠槽，仍会在冻结的原弧上画完退出动画。
+		model.ClickDocked(2, now); model.Advance(now, 0, 1, false);
+		model.ClickDocked(2, now); model.Advance(now, 0, 1, false);
+		model.Retire(2, now); model.Advance(now, 0, 1, true);
+		const auto closing = ResolveStatusIndicatorMotionBounds(model, input, false);
+		bool retiring = model.FrozenFanCount() == 2 && model.DockedCount() == 1 && !model.Selected();
+		for (int frame = 0; frame < 60; ++frame)
+		{
+			const auto layout = ResolveStatusIndicatorLayout(model, input);
+			retiring &= StatusIndicatorRectContains(closing, layout.overflowBounds);
+			if (!frame)
+			{
+				const auto* selected = FindLayout(layout, 2);
+				retiring &= selected && selected->shape == StatusIndicatorShape::Capsule;
+			}
+			Run(model, now, now + kFrame);
+		}
+		check(retiring && !model.Find(2) && !model.FrozenFanCount() && ResolveStatusIndicatorMotionBounds(model, input, false).Empty(),
+			"Motion: retiring fan selection keeps the frozen capsule covered through close");
+	}
+
 	// 固定首帧容量，再与整段真实越界及窗口预约比较，避免每帧拿自己的预约自证。
 	for (const double below : { 0.0, 1.0 })
 	{

@@ -60,6 +60,7 @@
 #include "Draw3.CanvasPanDiagnostics.h"
 #include "Draw3.TouchpadNavigation.h"
 #include "Draw3.Recovery.h"
+#include "Draw3.RecoverySession.h"
 #include "Draw3.HapticRequest.h"
 #include "Draw3.HapticDiagnostics.h"
 #include "Draw3.DwellDetector.h"
@@ -769,6 +770,7 @@ namespace Inkeys::Drawing::Draw3
 		{
 			// Clear、重做 Clear、撤回 Clear 各退休一次旧边界，迟到回执不得接管新边界。
 			++state.boundaryGeneration;
+			state.fullQueuedRevision.reset(); // 旧 Full 仍计入在途数，但不再作为追加基准。
 			state.previousIntervalOnDisk.reset();
 			state.clearRevision = cleared ? std::optional{state.revision} : std::nullopt;
 			state.clearQueued = false;
@@ -780,14 +782,15 @@ namespace Inkeys::Drawing::Draw3
 		{
 			if (state.pendingWrites != 0) --state.pendingWrites;
 			const auto& identity = result.identity;
+			if (identity.loadGeneration != state.boundaryGeneration) return;
 			if (identity.kind == PagedInkRequestKind::Full && state.fullQueuedRevision == identity.revision)
 				state.fullQueuedRevision.reset();
-			if (identity.loadGeneration != state.boundaryGeneration) return;
 			if (identity.kind == PagedInkRequestKind::Append)
 			{
-				// 逐笔续接只推进确认修订，不动 Clear 边界身份；失配或失败时在途写入结束后补一次整页。
+				// 逐笔续接只推进确认修订，不动 Clear 边界身份。已被更新的确认覆盖时无需补写。
+				if (identity.revision <= state.confirmedRevision.value_or(0)) return;
 				if (result.result == PagedInkResult::Succeeded && result.confirmedRevision == identity.revision &&
-					identity.revision > state.confirmedRevision.value_or(0) && identity.revision <= state.revision)
+					identity.revision <= state.revision)
 				{
 					state.confirmedRevision = identity.revision;
 					if (identity.revision == state.revision) state.failed = false;
@@ -813,12 +816,17 @@ namespace Inkeys::Drawing::Draw3
 				if (result.result != PagedInkResult::Merged) state.failed = true;
 				return;
 			}
-			// 即使整页修订已过期，盘上前缀的身份也随最后一次成功拼接推进。
-			if (state.previousIntervalOnDisk && result.confirmedBoundary)
-				state.previousIntervalOnDisk = result.confirmedBoundary;
-			state.confirmedRevision = identity.revision;
-			if (identity.kind == PagedInkRequestKind::Full) state.confirmedFullRevision = identity.revision;
-			state.confirmedBoundary = result.confirmedBoundary;
+			// 追加可能先确认。迟到的 Full / Clear 仍须记录前缀和整页身份，但不能倒退已确认的笔迹。
+			if (identity.kind == PagedInkRequestKind::Full && identity.revision >= state.confirmedFullRevision.value_or(0))
+				state.confirmedFullRevision = identity.revision;
+			if (!state.confirmedBoundary || state.confirmedBoundary->generation != state.boundaryGeneration ||
+				state.confirmedBoundary->revision <= identity.revision)
+			{
+				if (state.previousIntervalOnDisk && result.confirmedBoundary)
+					state.previousIntervalOnDisk = result.confirmedBoundary;
+				state.confirmedBoundary = result.confirmedBoundary;
+			}
+			state.confirmedRevision = (std::max)(state.confirmedRevision.value_or(0), identity.revision);
 			// 恢复保存即使早于当前修订，也已确认同一边界的前缀有损。
 			if (result.prefixReadDegraded) state.degraded = true;
 			if (identity.revision != state.revision) return;
@@ -1899,6 +1907,47 @@ namespace Inkeys::Drawing::Draw3
 			}
 			state.unloadSaveRequested = false;
 			SubmitWhiteboardPageSave(store, page, runtime, state, theme, index, PagedInkRequestKind::Full, state.revision);
+		}
+
+		// 只记最近一次获准的白板追加。切页后若无法证明在途基准，沿用离页的整页保存请求。
+		void SubmitWhiteboardStrokeAppend(PagedInkStore& store, const InkPage& page,
+			const CanvasPageRuntimeState& runtime, WhiteboardPageState& state, WhiteboardTheme theme, size_t index,
+			uint64_t baseRevision, size_t strokeIndex, std::optional<PagedInkRequestIdentity>& lastAppend)
+		{
+			if (state.cold || !store.PersistenceEnabled()) return;
+			// 撤回、重做等操作也会推进修订。在途计数包含旧边界，不能用它推算已入队的末笔。
+			const bool queuedBase = state.pendingWrites &&
+				(state.fullQueuedRevision == baseRevision || (state.clearQueued && state.clearRevision == baseRevision) ||
+					(lastAppend && lastAppend->pageGuid.Bytes() == page.PageGuid().Bytes() &&
+						lastAppend->loadGeneration == state.boundaryGeneration && lastAppend->revision == baseRevision));
+			const bool canAppend = !state.failed && !state.degraded && !state.saveRequestedWhileWriting &&
+				(state.confirmedRevision == baseRevision || queuedBase);
+			if (canAppend && state.revision == baseRevision + 1)
+			{
+				try
+				{
+					auto snapshot = CaptureStrokeForAppend(page, strokeIndex, static_cast<uint32_t>(index));
+					if (snapshot)
+					{
+						snapshot->background = draw3::uink::Draw3UInkBackground{theme.backgroundRgb, static_cast<int32_t>(theme.pattern)};
+						const PagedInkRequestIdentity identity{snapshot->pageGuid, state.revision, kWhiteboardSlotGeneration,
+							state.boundaryGeneration, std::nullopt, PagedInkRequestKind::Append};
+						const auto admission = store.Save({identity, std::move(*snapshot), std::nullopt, baseRevision});
+						if (admission == PagedInkAdmission::Accepted)
+						{
+							++state.pendingWrites;
+							lastAppend = identity;
+							return;
+						}
+						DiagnosticOutput::Printf(DiagnosticOutput::ErrError,
+							"[Draw3.WhiteboardStore] page=%zu kind=Append reason=admission_%u base=%llu revision=%llu\n",
+							index + 1, static_cast<unsigned>(admission), baseRevision, state.revision);
+					}
+				}
+				catch (...) {}
+			}
+			// 无回执可等时立即补写；已有写入时只登记一次，最后一份回执到达后再截取最新整页。
+			SaveWhiteboardPage(&store, &page, &runtime, state, theme, index);
 		}
 
 		void CompleteWhiteboardPageSave(PagedInkStore& store, const InkPage& page,
@@ -20474,7 +20523,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 
-			enum class AppendCase { Leave, Exit, NewRevision, Clear };
+			enum class AppendCase { Leave, Exit, NewRevision, Clear, Production, OldLast, Reordered };
 			const auto testAppend = [&](AppendCase scenario, const wchar_t* folder)
 			{
 				using Kind = PagedInkRequestKind;
@@ -20488,12 +20537,20 @@ namespace Inkeys::Drawing::Draw3
 				const std::vector<WhiteboardTheme> themes(1, WhiteboardTheme{0x172A46u, WhiteboardPattern::Grid});
 				auto& runtime = runtimes[0];
 				auto& state = pages[0];
-				const auto writePen = [&](float x)
+				std::optional<PagedInkRequestIdentity> lastAppend;
+				const auto writePen = [&](float x, bool forceMismatch = false)
 				{
 					const auto base = state.revision;
 					append(page, runtime, pen(x));
 					++state.revision;
 					const auto* canvas = page.FindCanvas(kDefaultDeviceKey);
+					if (!forceMismatch)
+					{
+						SubmitWhiteboardStrokeAppend(store, page, runtime, state, themes[0], 0, base,
+							canvas->Strokes().size() - 1, lastAppend);
+						return;
+					}
+					// 保留第一阶段直接投递错误基准的夹具，独立验证 worker 拒绝后回执驱动的补写。
 					auto snapshot = CaptureStrokeForAppend(page, canvas->Strokes().size() - 1, 0);
 					require(snapshot.has_value(), "capture one live append stroke");
 					snapshot->background = Draw3UInkBackground{themes[0].backgroundRgb, static_cast<int32_t>(themes[0].pattern)};
@@ -20536,9 +20593,40 @@ namespace Inkeys::Drawing::Draw3
 						"cold append has one undo step per stroke");
 				};
 
-				append(page, runtime, pen(10));
-				++state.revision;
-				SaveWhiteboardPage(&store, &page, &runtime, state, themes[0], 0);
+				writePen(10);
+				if (scenario == AppendCase::Reordered)
+				{
+					// worker 按序写入，只在消费端延迟整页和清页回执，验证同一边界内的确认值不会倒退。
+					const auto first = take(store);
+					writePen(20);
+					complete(take(store), Kind::Append, 2);
+					complete(first, Kind::Full, 1);
+					require(!state.pendingWrites && state.confirmedRevision == 2 && state.confirmedFullRevision == 1
+						&& !state.Dirty() && !state.failed, "delayed Full must not rewind a later append");
+					writePen(30);
+					complete(take(store), Kind::Append, 3);
+					verifyInk(load(store, guid, 1, 3), {10, 20, 30});
+					auto prefix = CaptureCanvasTail(page, runtime, 0);
+					require(prefix && ApplyCanvasClearDocument(*document, 0, runtime, Bridge::Workspace::Whiteboard,
+						allocate, nullptr), "clear before delayed boundary receipt");
+					CommitWhiteboardClear(&store, &page, runtime, state, themes[0], 0, std::move(*prefix));
+					const auto cleared = take(store);
+					writePen(40);
+					complete(take(store), Kind::Append, 5);
+					complete(cleared, Kind::Clear, 4);
+					require(!state.pendingWrites && !state.clearRevision && !state.clearQueued && !state.Dirty()
+						&& state.confirmedRevision == 5 && cleared.confirmedBoundary && state.confirmedBoundary == cleared.confirmedBoundary,
+						"late Clear still records the prefix without rewinding later ink");
+					writePen(50);
+					const auto earlier = take(store);
+					writePen(60);
+					complete(take(store), Kind::Append, 7);
+					complete(earlier, Kind::Append, 6);
+					require(!state.pendingWrites && !state.saveRequestedWhileWriting && !state.Dirty() && !store.Take(),
+						"delayed append cannot trigger a redundant repair");
+					verifyInk(load(store, guid, 2, 7), {40, 50, 60});
+					return;
+				}
 				complete(take(store), Kind::Full, 1);
 				writePen(20);
 				writePen(30);
@@ -20550,10 +20638,138 @@ namespace Inkeys::Drawing::Draw3
 					"consecutive appends advance the page without confirming a new Full");
 				verifyInk(load(store, guid, 1, 3), {10, 20, 30});
 
-				// 撤回不插入空闲保存。下一笔基准为 r4，磁盘仍为 r3，确定触发真实的基准失配。
+				// 撤回不插入空闲保存。下一笔基准为 r4，磁盘仍为 r3。
 				require(undo(page, runtime), "undo the last confirmed append");
 				++state.revision;
-				writePen(40);
+				if (scenario == AppendCase::Production || scenario == AppendCase::OldLast)
+				{
+					writePen(40);
+					require(state.pendingWrites == 1 && state.fullQueuedRevision == 5 && state.confirmedRevision == 3,
+						"undo followed by a pen bypasses the known stale append base");
+					writePen(50);
+					require(undo(page, runtime) && redo(page, runtime), "undo and redo with Full and Append outstanding");
+					state.revision += 2;
+					writePen(60);
+					writePen(70);
+					require(state.pendingWrites == 2 && state.saveRequestedWhileWriting,
+						"an in-flight revision gap defers one latest save without another append");
+					complete(take(store), Kind::Full, 5);
+					complete(take(store), Kind::Append, 6);
+					require(state.pendingWrites == 1 && state.fullQueuedRevision == 10 && state.confirmedRevision == 6,
+						"the final receipt queues the latest page after rapid redo");
+					complete(take(store), Kind::Full, 10);
+
+					// 传入越界笔索引模拟单笔无法捕获，整页仍可从真实历史截取。
+					const auto missCapture = [&](float x)
+					{
+						append(page, runtime, pen(x));
+						++state.revision;
+						SubmitWhiteboardStrokeAppend(store, page, runtime, state, themes[0], 0, state.revision - 1,
+							page.FindCanvas(kDefaultDeviceKey)->Strokes().size(), lastAppend);
+					};
+					missCapture(80);
+					complete(take(store), Kind::Full, 11);
+					writePen(90);
+					missCapture(100);
+					require(state.pendingWrites == 1 && state.saveRequestedWhileWriting,
+						"capture failure behind an append waits for its receipt");
+					complete(take(store), Kind::Append, 12);
+					complete(take(store), Kind::Full, 13);
+					verifyInk(load(store, guid, 2, 13), {10, 20, 40, 50, 60, 70, 80, 90, 100});
+
+					auto before = CaptureCanvasTail(page, runtime, 0);
+					require(before && ApplyCanvasClearDocument(*document, 0, runtime, Bridge::Workspace::Whiteboard,
+						allocate, nullptr), "prepare a real Clear for in-flight continuation");
+					CommitWhiteboardClear(&store, &page, runtime, state, themes[0], 0, std::move(*before));
+					if (scenario == AppendCase::OldLast)
+					{
+						// 模拟先交付新边界的成功回执，旧回执最后结算时仍需处理离页请求。
+						complete(take(store), Kind::Clear, 14);
+						writePen(110);
+						const auto delayed = take(store);
+						auto prefix = CaptureCanvasTail(page, runtime, 0);
+						require(prefix && ApplyCanvasClearDocument(*document, 0, runtime, Bridge::Workspace::Whiteboard,
+							allocate, nullptr), "clear while an earlier append receipt is held");
+						CommitWhiteboardClear(&store, &page, runtime, state, themes[0], 0, std::move(*prefix));
+						complete(take(store), Kind::Clear, 16);
+						writePen(120);
+						complete(take(store), Kind::Append, 17);
+						SaveWhiteboardPage(&store, &page, &runtime, state, themes[0], 0, true);
+						require(state.pendingWrites == 1 && state.saveRequestedWhileWriting &&
+							state.confirmedRevision == 17, "only old generation remains before unload");
+						complete(delayed, Kind::Append, 15);
+						require(state.fullQueuedRevision == 17 && state.pendingWrites == 1 &&
+							state.confirmedRevision == 17, "old receipt triggers the latest unload without regression");
+						complete(take(store), Kind::Full, 17);
+						require(!state.pendingWrites && !state.Dirty() && !store.Take(), "settle unload exactly once");
+						verifyInk(load(store, guid, 3, 17), {120});
+						return;
+					}
+					writePen(110);
+					writePen(120);
+					complete(take(store), Kind::Clear, 14);
+					complete(take(store), Kind::Append, 15);
+					complete(take(store), Kind::Append, 16);
+					require(!state.pendingWrites && !state.Dirty() && !state.failed && !store.Take(),
+						"consecutive appends behind Clear need no repair");
+					verifyInk(load(store, guid, 3, 16), {110, 120});
+
+					// 同修订的离页 Full 失败时，原有确认修订仍保留，但不能继续用它续接。
+					{
+						ScopedStoreFaults fault({.failFlush = true});
+						SaveWhiteboardPage(&store, &page, &runtime, state, themes[0], 0, true);
+						const auto failed = take(store);
+						require(failed.result == PagedInkResult::Failed && failed.identity.kind == Kind::Full,
+							"inject a recoverable unload failure at the confirmed revision");
+						CompleteWhiteboardPageSave(store, page, runtime, state, themes[0], 0, failed);
+					}
+					require(state.failed && state.confirmedRevision == 16 && !state.pendingWrites,
+						"failed unload retains its original confirmed base");
+					writePen(125);
+					complete(take(store), Kind::Full, 17);
+					require(!state.failed && !state.Dirty(), "full write repairs the failed unload before continuing");
+					const auto path = store.FilePath();
+					store.Close();
+					writePen(130);
+					require(state.failed && state.Dirty() && !state.pendingWrites && !state.fullQueuedRevision &&
+						state.confirmedRevision == 17 && state.revision == 18 && !state.saveRequestedWhileWriting,
+						"closed store rejects both append and immediate Full and retains the dirty page");
+
+					// 用隔离会话重扫退出结果，读回实际文件，区分已保存的 r17 与被拒收的 r18。
+					const auto sessionRoot = root.path + L"\\append-session";
+					Recovery::FileIdentity fileId;
+					require(Recovery::QueryFileIdentity(path, fileId), "identify the last durable whiteboard file");
+					for (bool durable : {true, false})
+					{
+						Recovery::Session session;
+						require(session.Start(sessionRoot, true) && session.RegisterWhiteboardFile(path, fileId) &&
+							session.RegisterDesktopFile(path, fileId) && session.RegisterPresentationFile("fixture", path, fileId),
+							"register isolated exit candidates");
+						session.Stop(durable);
+						const auto abandoned = Recovery::ScanAbandonedSessions(sessionRoot, L"");
+						if (durable)
+						{
+							require(abandoned.empty(), "clean exit leaves no recovery candidate");
+							continue;
+						}
+						require(abandoned.size() == 1 && abandoned.front().record.whiteboard &&
+							abandoned.front().record.whiteboard->identity == fileId && !abandoned.front().record.settledWhiteboard &&
+							!abandoned.front().record.settledDesktop && abandoned.front().record.presentations.size() == 1,
+							"failed exit retains whiteboard without settling other recovery candidates");
+						const auto recovered = ReadUInkStoreFile(abandoned.front().record.whiteboard->path);
+						require(recovered.status == UInkReadStatus::Complete && recovered.document &&
+							recovered.document->canvases.size() == 1 && recovered.document->canvases.front().pageGuid == guid,
+							"reopen the durable page after the writer has closed");
+						auto imported = ImportUInkV11Page(recovered.document->canvases.front());
+						require(imported.status == Draw3UInkV11ImportStatus::Success && imported.page, "import the recovered page");
+						verifyInk(std::move(*imported.page), {110, 120, 125});
+						require(RunStorageTestChild(root.path.c_str(), L"--draw3-whiteboard-reopen-child-test", 0),
+							"new process must recover exactly the three durable pens");
+						std::fputs("[Whiteboard.StorageTest] PASS fresh process recovered r17, rejected r18 absent\n", stderr);
+					}
+					return;
+				}
+				writePen(40, true);
 				store.Drain();
 				std::vector<float> expected{10, 20, 40};
 				if (scenario == AppendCase::Exit)
@@ -20595,7 +20811,7 @@ namespace Inkeys::Drawing::Draw3
 						// r5 回执尚未交付时快速撤回、重做并续写，两次失败只应补最新版本。
 						require(undo(page, runtime) && redo(page, runtime), "quickly undo and redo before append settlement");
 						state.revision += 2;
-						writePen(50);
+						writePen(50, true);
 						expected.push_back(50);
 						complete(failed, Kind::Append, 5, PagedInkError::AppendBaseMismatch);
 						require(state.pendingWrites == 1 && state.confirmedRevision == 3 && !state.fullQueuedRevision &&
@@ -20664,6 +20880,9 @@ namespace Inkeys::Drawing::Draw3
 			testAppend(AppendCase::Exit, L"\\append-exit");
 			testAppend(AppendCase::NewRevision, L"\\append-revision");
 			testAppend(AppendCase::Clear, L"\\append-clear");
+			testAppend(AppendCase::Production, L"\\append-production");
+			testAppend(AppendCase::OldLast, L"\\append-old-last");
+			testAppend(AppendCase::Reordered, L"\\append-reordered");
 
 			for (const int scenario : {0, 1, 2})
 			{
@@ -30581,7 +30800,8 @@ namespace Inkeys::Drawing::Draw3
 				return activePresentationPages[currentPageIndex_].revision;
 			return std::nullopt;
 		};
-		// 抬笔成功后交出这一笔：只做单笔快照与有界入队，不读盘、不编码、不等待。
+		std::optional<PagedInkRequestIdentity> lastWhiteboardAppend;
+		// 抬笔成功后尝试单笔快照与入队，不读盘、不编码、不等待。
 		auto submitStrokeAppend = [&](std::optional<std::uint64_t> baseRevision, std::size_t strokeIndex)
 		{
 			if (!baseRevision || !document_ || !window_.CrashRecoverInkEnabled()) return;
@@ -30611,24 +30831,12 @@ namespace Inkeys::Drawing::Draw3
 				}
 				if (activeWorkspace == Bridge::Workspace::Whiteboard)
 				{
-					if (!whiteboardStore || currentPageIndex_ >= whiteboardPages.size()) return;
-					auto& state = whiteboardPages[currentPageIndex_];
-					if (state.cold || state.revision != *baseRevision + 1) return;
-					// 页还没有盘上版本也没有在途写入：先整页写入（此时页上内容很少），之后逐笔续接。
-					if (!state.confirmedRevision && state.pendingWrites == 0)
-					{
-						saveWhiteboardPage(currentPageIndex_);
-						return;
-					}
-					auto snapshot = CaptureStrokeForAppend(*page, strokeIndex, static_cast<std::uint32_t>(currentPageIndex_));
-					if (!snapshot) return;
+					if (!whiteboardStore || currentPageIndex_ >= whiteboardPages.size() ||
+						currentPageIndex_ >= pageRuntimeStates.size()) return;
 					const auto theme = currentPageIndex_ < whiteboardThemes.size() ? whiteboardThemes[currentPageIndex_] : WhiteboardTheme{};
-					snapshot->background = draw3::uink::Draw3UInkBackground{ theme.backgroundRgb, static_cast<int32_t>(theme.pattern) };
-					PagedInkSaveRequest request{ { snapshot->pageGuid, state.revision, kWhiteboardSlotGeneration, state.boundaryGeneration,
-						std::nullopt, PagedInkRequestKind::Append }, std::move(*snapshot), std::nullopt };
-					request.baseRevision = *baseRevision;
-					if (whiteboardStore->Save(std::move(request)) == PagedInkAdmission::Accepted) ++state.pendingWrites;
-					else state.saveRequestedWhileWriting = state.pendingWrites != 0;
+					SubmitWhiteboardStrokeAppend(*whiteboardStore, *page, pageRuntimeStates[currentPageIndex_],
+						whiteboardPages[currentPageIndex_], theme, currentPageIndex_,
+						*baseRevision, strokeIndex, lastWhiteboardAppend);
 					return;
 				}
 				if (activeWorkspace != Bridge::Workspace::Presentation || !activeDocumentSlot.store ||
