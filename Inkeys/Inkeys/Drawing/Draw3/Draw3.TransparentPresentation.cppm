@@ -83,13 +83,20 @@ export namespace Inkeys::Drawing::Draw3
 
 	using SetWindowStyleCallback = bool(*)(
 		void* context, HWND primary, DWORD setMask, DWORD clearMask);
+	struct CanvasPresentationInfo
+	{
+		bool whiteboard = false;
+		const char* primary = "尚未初始化";
+		const char* auxiliary = "尚未初始化";
+	};
+
 	struct TransparentPresentationCallbacks
 	{
 		void* context = nullptr;
 		SetWindowStyleCallback setExtendedStyleFlags = nullptr;
 		// 绘制 owner 低频发布实际初始化结果，UI 只读取 Host 缓存。
 		void* informationContext = nullptr;
-		void (*informationChanged)(void*, const std::string&) noexcept = nullptr;
+		void (*informationChanged)(void*, const std::string&, CanvasPresentationInfo) noexcept = nullptr;
 		void (*fallbackChanged)(void*, const PresentationFallbackReport&) noexcept = nullptr;
 	};
 

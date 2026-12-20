@@ -1261,6 +1261,7 @@ namespace Inkeys::Drawing::Draw3
 		// 初始化信息只在 owner 的状态边界更新；设置页不借用图形资源。
 		mutable std::mutex canvasInformationMutex;
 		std::uint64_t canvasInformationGeneration = 0;
+		CanvasPresentationInfo desktopInfo, whiteboardInfo;
 		std::string canvasLifecycle = "尚未初始化";
 		std::string canvasGraphics = "图形设备与交换链：尚未初始化\n";
 		std::string canvasInput = "输入后端：尚未启用\n";
@@ -1269,7 +1270,8 @@ namespace Inkeys::Drawing::Draw3
 
 		void UpdateCanvasInformation(const char* lifecycle = nullptr,
 			const std::string* graphicsText = nullptr, const std::string* inputText = nullptr,
-			bool beginGeneration = false, const PresentationFallbackReport* previous = nullptr) noexcept
+			bool beginGeneration = false, const PresentationFallbackReport* previous = nullptr,
+			const CanvasPresentationInfo* info = nullptr) noexcept
 		{
 			try
 			{
@@ -1277,15 +1279,22 @@ namespace Inkeys::Drawing::Draw3
 				if (beginGeneration)
 				{
 					++canvasInformationGeneration;
+					desktopInfo = {};
+					whiteboardInfo = {};
 					canvasFallback = previous ? *previous : PresentationFallbackReport{};
 					canvasGraphics = "图形设备与交换链：尚未初始化\n";
 					canvasInput = "输入后端：尚未启用\n";
 				}
 				if (lifecycle) canvasLifecycle = lifecycle;
+				// 桌面和白板分别发布诊断，保留本代两个窗口最近上报的呈现方式。
+				if (info) (info->whiteboard ? whiteboardInfo : desktopInfo) = *info;
 				if (graphicsText) canvasGraphics = *graphicsText;
 				if (inputText) canvasInput = *inputText;
 				canvasInformation = "画布状态：" + canvasLifecycle + "\n初始化代次："
-					+ std::to_string(canvasInformationGeneration) + "\n" + canvasGraphics + canvasInput;
+					+ std::to_string(canvasInformationGeneration)
+					+ "\n桌面透明画布呈现方式：" + desktopInfo.primary
+					+ "\n桌面辅助前置窗口呈现方式：" + desktopInfo.auxiliary
+					+ "\n白板窗口呈现方式：" + whiteboardInfo.primary + "\n" + canvasGraphics + canvasInput;
 			}
 			catch (...) {} // 可选诊断失败不得干扰启动/退出协议。
 		}
@@ -1303,10 +1312,10 @@ namespace Inkeys::Drawing::Draw3
 			catch (...) {} // 诊断分配失败不得中断启动清理。
 		}
 
-		static void ObserveCanvasGraphics(void* context, const std::string& information) noexcept
+		static void ObserveCanvasGraphics(void* context, const std::string& information, CanvasPresentationInfo info = {}) noexcept
 		{
 			if (auto* self = static_cast<Impl*>(context))
-				self->UpdateCanvasInformation(nullptr, &information);
+				self->UpdateCanvasInformation(nullptr, &information, nullptr, false, nullptr, &info);
 		}
 
 		static void ObserveCanvasFallback(void* context, const PresentationFallbackReport& report) noexcept

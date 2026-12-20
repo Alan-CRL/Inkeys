@@ -2932,12 +2932,15 @@ namespace Inkeys::Drawing::Draw3
 				text << "图形状态：" << state << "\n" << deviceInformation;
 				DXGI_SWAP_CHAIN_DESC1 description{};
 				const HRESULT result = swapChain ? swapChain->GetDesc1(&description) : E_NOINTERFACE;
+				CanvasPresentationInfo info{ windowTarget.kind == TargetPresentationKind::OpaqueWindow, "不可用", "不可用" };
 				if (IsUlwMode(activeMode) && !swapChain && renderer && renderer->backBufferTexture)
 				{
 					// ULW 不建交换链：最终目标是独立纹理，经 Staging 读回到 DIB 交给 UpdateLayeredWindow。
 					D3D11_TEXTURE2D_DESC finalDescription{};
 					renderer->backBufferTexture->GetDesc(&finalDescription);
-					text << "主画布呈现：UpdateLayeredWindow (ULW)\n辅助前置表面：由画布承担\n最终目标：独立纹理 "
+					info.primary = "UpdateLayeredWindow";
+					info.auxiliary = "由桌面透明画布承担";
+					text << "最终目标：独立纹理 "
 						<< finalDescription.Width << "×" << finalDescription.Height << " BGRA8\n读回模式："
 						<< (options.enableUlwAsyncReadback && !ulwAsyncFused ? "异步" : "同步")
 						<< "\nDWM 合成：" << (dwmComposing ? "开启" : "关闭") << "  刷新间隔：" << std::fixed
@@ -2945,14 +2948,15 @@ namespace Inkeys::Drawing::Draw3
 				}
 				else if (SUCCEEDED(result))
 				{
-					text << "主画布呈现：" << (IsDirectCompositionMode(activeMode) ? "DirectComposition" : TransparentPresentModeName(activeMode))
-						<< (windowTarget.kind == TargetPresentationKind::OpaqueWindow ? "\n辅助前置表面：由画布承担" : "\n辅助前置表面：UpdateLayeredWindow (ULW)")
-						<< "\n交换链类型：" << (IsDirectCompositionMode(activeMode) ? "Composition" : "HWND")
+					info.primary = IsDirectCompositionMode(activeMode) ? "DirectComposition" :
+						IsDwmBlurBehindMode(activeMode) ? "DwmBlurBehind" : TransparentPresentModeName(activeMode);
+					if (windowTarget.auxiliary) info.auxiliary = "UpdateLayeredWindow";
+					text << "交换链类型：" << (IsDirectCompositionMode(activeMode) ? "Composition" : "HWND")
 						<< "\n" << FormatDiagnosticSwapChain(description, waitableSwapChain);
 				}
 				else text << "窗口呈现与交换链：不可用（HRESULT：" << FormatDiagnosticHResult(result) << "）\n";
 				if (recoveryPending && FAILED(lastFailure)) text << "当前图形错误：HRESULT：" << FormatDiagnosticHResult(lastFailure) << "\n";
-				callbacks.informationChanged(callbacks.informationContext, text.str());
+				callbacks.informationChanged(callbacks.informationContext, text.str(), info);
 			}
 			catch (...) {} // 信息展示失败不能改变绘图和恢复结果。
 		}
