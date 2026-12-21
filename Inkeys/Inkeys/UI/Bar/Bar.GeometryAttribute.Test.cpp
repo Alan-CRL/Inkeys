@@ -68,6 +68,8 @@ public:
 	static auto Attributes(const BarGeometryAttributePanel& p) { return p.attributeList_.Snapshot(); }
 	static auto Candidate(const BarGeometryAttributePanel& p) { return p.frame_; }
 	static void RequestPalette(BarGeometryAttributePanel& p) { p.paletteOpen_ = true; }
+	static double PaletteMotionRemaining(const BarGeometryAttributePanel& p) { return p.paletteMotion_.Timeline().GetRemainingDuration(); }
+	static double PaletteMotionGeometry(const BarGeometryAttributePanel& p) { return p.paletteMotion_.Geometry(); }
 	static bool RoutedGeometryHit(const BarUISetClass& owner, POINT point)
 	{
 		return owner.IsPresentedPanelAt(BarPanelId::GeometryAttribute, point.x, point.y);
@@ -563,9 +565,19 @@ namespace Inkeys::UI::Bar
 				expect(!panel.PresentationSnapshot().paletteVisible && owner.barState.geometryAttribute, "outside Pointer down closes only the palette");
 				click(GeometryColorButton);
 			}
-			click(GeometryPaletteClose);
+			expect(pointer(WM_LBUTTONDOWN, GeometryPaletteClose, true), "palette close down is consumed");
+			tick(4);
+			expect(pointer(WM_LBUTTONUP, GeometryPaletteClose, false) && pointerAccepted, "palette close release is accepted");
+			tick();
+			expect(std::abs(BarGeometryAttributeTestAccess::PaletteMotionRemaining(panel) - (.4 - 1.0 / 60.0)) < .000001,
+				"shape palette close uses the full .4 second motion");
+			tick(11);
+			expect(BarGeometryAttributeTestAccess::PaletteMotionGeometry(panel) > 1.0,
+				"shape palette close keeps the EaseInBack rebound segment");
+			tick(12);
+			tick(30); // 同时收完关闭按钮自身的按压回弹，后续静止帧检查不受它干扰。
 			expect(!panel.PresentationSnapshot().paletteVisible && owner.barState.geometryAttribute,
-				"palette close leaves shape attributes open");
+				"palette finishes closing while shape attributes remain open");
 		}
 		const auto list = BarGeometryAttributeTestAccess::Categories(owner.geometryAttribute);
 		const auto grid = ResolveBarButtonListLayout(list, BarButtonListLayoutKind::GeometryGrid);

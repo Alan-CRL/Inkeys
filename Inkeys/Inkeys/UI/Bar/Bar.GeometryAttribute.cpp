@@ -1175,7 +1175,8 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	// 与编辑栏使用同一开合时间线，回弹过程中只显示色块，落定后再受理选色。
 	const bool showColor = !input.editorPreview;
 	const bool paletteShown = showColor && open && input.paletteOpen;
-	changed_ |= paletteMotion_.Retarget(paletteShown, paletteShown ? .4 : .24);
+	// 颜色调色层与绘制属性取色窗共用 .4 秒开合节奏，关闭由面板动效使用 EaseInBack 回弹。
+	changed_ |= paletteMotion_.Retarget(paletteShown, .4);
 	changed_ |= paletteMotion_.Advance(context);
 	active_ |= paletteMotion_.Active();
 	changed_ |= penColor_ != input.penColor; penColor_ = input.penColor;

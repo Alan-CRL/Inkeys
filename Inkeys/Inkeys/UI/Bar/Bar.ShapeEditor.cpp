@@ -1133,7 +1133,8 @@ namespace Inkeys::UI::Bar
 			{
 				std::scoped_lock lock(inputMutex); hoverId = hover; pressedId = pressed;
 			}
-			paletteMotion.Retarget(openColor, openColor ? .4 : .24);
+			// 预设色层关闭也保留完整 .4 秒，让 EaseInBack 曲线的回弹段能够呈现。
+			paletteMotion.Retarget(openColor, .4);
 			sidesMotion.Retarget(openSides, openSides ? .4 : .24);
 			colorPicker.SampleHold(now);
 			const COLORREF pickerSource = ShapeRgbToUiColor(object.style.stroke ? object.style.strokeRgb : object.style.fillRgb);
@@ -4577,9 +4578,16 @@ namespace Inkeys::UI::Bar
 			scene.impl_->CloseTopLayer(); settle(); actions.clear();
 			click(Color); settle();
 			expect(contained(scene.impl_->candidate.toolbar) && contained(scene.impl_->candidate.colors), "bar and palette fit four corners and small work area");
-			click(PaletteClose); settle();
+			click(PaletteClose);
+			now += std::chrono::milliseconds(17); scene.Advance(now);
+			expect(std::abs(scene.impl_->paletteMotion.Timeline().GetRemainingDuration() - .383) < .002,
+				"editor palette close uses the full .4 second motion");
+			now += std::chrono::milliseconds(183); scene.Advance(now);
+			expect(scene.impl_->paletteMotion.Geometry() > 1.0,
+				"editor palette close keeps the EaseInBack rebound segment");
+			settle();
 			expect(!scene.impl_->candidate.paletteLayer && scene.impl_->candidate.visible && actions.empty(),
-				"palette close leaves the editor active without changing the shape");
+				"palette finishes closing while the editor remains active");
 			click(Color); settle();
 			click(Custom); settle();
 			expect(contained(scene.impl_->candidate.toolbar) && contained(scene.impl_->candidate.colors) && contained(scene.impl_->candidate.picker), "bar plus both layers remain inside work area");
