@@ -43,7 +43,7 @@ namespace
 	constexpr int SidesBegin = GeometrySidesBegin, AuxBegin = GeometryAuxBegin, StyleBegin = GeometryStyleBegin, PatternBegin = GeometryPatternBegin;
 	constexpr int SegmentBegin = GeometrySegmentBegin;
 	constexpr int SegmentEnd = GeometrySegmentEnd, ColorButton = GeometryColorButton, SwatchBegin = GeometrySwatchBegin, CustomColor = GeometryCustomColor;
-	// 调色层与形状编辑浮条一致：250×75 底板，按组件页顺序排 6 列两行（中心距 35、色块 30）。
+	// 调色层与形状编辑浮条一致：250×75 底板，11 个预设 6 列两行（中心距 35、色块 30），“自定义”在右下。
 	constexpr int PaletteClose = GeometryPaletteClose;
 	constexpr double PaletteWidth = GeometryPaletteWidth, PaletteHeight = GeometryPaletteHeight, PaletteSwatchSide = 30;
 	constexpr bool PaletteItem(int item) noexcept { return item >= SwatchBegin && item <= CustomColor; }
@@ -702,7 +702,7 @@ namespace
 		const std::array<EraserAttributeRect, GeometryCategoryCount>& categoryAnchors,
 		const std::array<EraserAttributeRect, GeometryStyleBegin - GeometryCircleCenter>& parameterAnchors,
 		const std::array<UiValueClass, GeometrySegmentCount>& tabSlots, const std::array<UiValueClass, AttributeItems.size()>& attributeSlots,
-		const std::array<double, 10>& optionTextWidths, const PanelLayoutValues* order)
+		const std::array<double, 10>& optionTextWidths)
 	{
 		GeometryAttributeLayout result;
 		auto& [slots, lines, posedPanel, categoryClip, categoryPaintClip, parameterClip, scrollTrack, scrollThumb, attributeTop, parameterOpacity, palette] = result;
@@ -789,12 +789,8 @@ namespace
 			const double half = PaletteSwatchSide / 2;
 			return EraserAttributeRect{palette.left + x - half, palette.top + y - half, palette.left + x + half, palette.top + y + half};
 		};
-		const auto colorSlots = ResolveDrawColorSlots(order ? &(*order)[PanelListId::DrawColors] : nullptr);
-		for (int id = 0; id <= GeometrySwatchCount; ++id)
-		{
-			const auto slot = colorSlots[id];
-			slots[SwatchBegin + id] = paletteSlot(20 + (slot % 6) * 35, 20 + (slot / 6) * 35);
-		}
+		for (int k = 0; k < GeometrySwatchCount; ++k) slots[SwatchBegin + k] = paletteSlot(20 + (k % 6) * 35, 20 + (k / 6) * 35);
+		slots[CustomColor] = paletteSlot(195, 55);
 		slots[PaletteClose] = paletteSlot(PaletteWidth - 20, 20);
 		return result;
 	}
@@ -1175,8 +1171,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	// 与编辑栏使用同一开合时间线，回弹过程中只显示色块，落定后再受理选色。
 	const bool showColor = !input.editorPreview;
 	const bool paletteShown = showColor && open && input.paletteOpen;
-	// 颜色调色层与绘制属性取色窗共用 .4 秒开合节奏，关闭由面板动效使用 EaseInBack 回弹。
-	changed_ |= paletteMotion_.Retarget(paletteShown, .4);
+	changed_ |= paletteMotion_.Retarget(paletteShown, paletteShown ? .4 : .24);
 	changed_ |= paletteMotion_.Advance(context);
 	active_ |= paletteMotion_.Active();
 	changed_ |= penColor_ != input.penColor; penColor_ = input.penColor;
@@ -1203,7 +1198,7 @@ bool GeometryAttributeVisuals::AdvanceVisuals(const GeometryAttributeVisualInput
 	}
 
 	const auto layout = ResolveGeometryAttributeLayout(panel, rows, width, viewport, scrollMaximum, offset, categoryLayout_.height,
-		pf.pose, grid, categoryAnchors_, parameterAnchors_, categoryTabSlots_, attributeX_, optionTextWidths_, input.order);
+		pf.pose, grid, categoryAnchors_, parameterAnchors_, categoryTabSlots_, attributeX_, optionTextWidths_);
 	const auto& [slots, lines, posedPanel, categoryClip, categoryPaintClip, parameterClip, scrollTrack, scrollThumb, attributeTop, parameterOpacity, paletteRect] = layout;
 	// 色面、图标和命中共用从颜色按钮展开的姿态，允许跨出属性面板，仅在工作区边缘贴边。
 	const auto paletteFrame = UiResolvePanelFrame(paletteMotion_, paletteRect, slots[ColorButton], GeometryCompactWidth);
@@ -1917,19 +1912,14 @@ bool BarGeometryAttributePanel::Execute(BarUISetClass& owner, int item, std::uin
 	}
 	// 预设色写统一笔色（软笔、硬笔与之后的形状共用），不改已画形状；调色层保持打开，同浮条。
 	else if (item >= SwatchBegin && item < CustomColor)
-	{
-		// 写笔色不会推进工具切换版本，直接以带版本校验的写入结果判定是否接受。
-		const bool applied = ApplyBarPenColorIfRevision(owner, GetPresetColor(static_cast<BarThemePresetColorEnum>(item - SwatchBegin)), revision);
-		if (accepted) *accepted = applied;
-		return true;
-	}
+		(void)ApplyBarPenColorIfRevision(owner, GetPresetColor(static_cast<BarThemePresetColorEnum>(item - SwatchBegin)), revision);
 	else if (item == CustomColor) owner.ToggleGeometryColorPicker(presented_.below);
 	else if (item == PaletteClose) paletteOpen_ = false;
 	else if (item >= StyleBegin && item < PatternBegin) SetShapeFillModeIfRevision(static_cast<draw3::shapes::FillMode>(item - StyleBegin), revision);
 	else if (item >= PatternBegin && item < ThicknessBegin) SetShapeLinePatternIfRevision(static_cast<LinePattern>(item - PatternBegin), revision);
 	else if (item >= ThicknessBegin && item < ThicknessBegin + ThicknessCount) ApplyBarThicknessPresetIfRevision(owner, item - ThicknessBegin, revision);
 	else if (item == CloseButton) Close(owner);
-	// 其余工具选项即使重复选择也推进 revision，不能把面板消费消息当作按钮成功。
+	// 仅有效动作报告接受；重复选择也推进 revision，不能把面板消费消息当作按钮成功。
 	if (accepted) *accepted = item == CloseButton || item == PaletteClose || (item >= SegmentBegin && item < SegmentEnd) || item == ColorButton || item == CustomColor
 		|| StateModeTransitionRevision() == revision + 1;
 	return true;

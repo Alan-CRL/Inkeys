@@ -176,17 +176,6 @@ Wrong：依赖旧Facade转发或把RTS false改为true放行。Correct：选择�
 - 多指准入（2026-11-20）：已有活动 Touch 时，新独立 Touch 只在 `通用多指总开关 && ToolAllowsMultiTouch(batchTool, multiTouchTools_, multiStageShape)` 时准入。Pen/HardPen、Highlighter、Eraser、形状工具各查自己的子项位；Laser 在此放行，仍由 `IgnoreAdditionalLaserTouch` 按原时机用“总开关 && 激光子项”拒收；本次图形预设或任一活动触摸构造为多步（`GetToolCapabilities().multiStage`）时一律单指，在建笔前拒收，构造会话的“只接受一根物理接触”保留为兜底。
 - 实时笔锋：普通笔 Down 锁存 `LiveTaperOptions::Allows(device)`（左右键→Mouse，笔尾→Pen）。`HardwarePressure` 笔恢复 55 ms 时窗，逐点倍率 `1 − 0.50 × (1 − M)` 乘在已限幅的局部压感半径上（充分展开保留 65%）；其余宽度模式沿用原曲线；关闭即倍率 1。实时尾长缓存与定稿沿用原 `liveTipLength` 语义，不另设“真实尾长”。
 
-### 环境切换的输入重绑（2026-12-20）
-
-1. **范围**：Draw3 在桌面与独立白板之间切换、回滚。首次启动仍按上述偏好与回退链选择。
-2. **接口**：`Host::StopTargetInputOnOwner(bool captureSourceSnapshot)`、`Host::StartTargetInputOnOwner() -> TargetInputStart`、`Detail::EnsurePointerNotifications`。
-3. **合同**：仅 `StopOldInput` 保存实际后端类别和触控板是否 `Ok`。`StopNewInput` 保留来源快照。正向和回滚均以该类别调用 `StartInputAndNavigation(..., false)`，两档 RTS 属于同一类别。窗口 owner 在准入检查后按存活 HWND 注册一次 `RegisterPointerDeviceNotifications(hwnd, FALSE)`，专用子类在解绑时保留、`WM_NCDESTROY` 时移除。
-4. **失败**：注册失败先保存 `GetLastError()` 再撤销标记，错误码为 0 也不能视为成功。输入回执 `reason=3` 表示换绑失败，`4` 表示启动失败，`6` 表示生产者已启动但未恢复原触控板能力。候选失败回滚，恢复失败进入 `SafeFailure`。
-5. **用例**：新窗口首次注册；已注册窗口重启时复用；拒绝绑定时恢复原 HWND。即使目标句柄未变，仍须完成 owner 绑定才能重新开放触控板入口。
-6. **验证**：`--no-window` 验证注册失败重试、来源快照和尝试顺序；`--draw3-environment-retarget-test` 验证两轮双向提交及回滚后仍为 Pointer + `Ok`。双指手势单列实机验收。
-7. **易错点**：直接重复注册可能返回 FALSE；以 `GetWindowSubclass` 判断该窗口的标记，不能跨销毁缓存数值句柄，也不能跳过生产者停启。
-8. **扩展（未实现）**：若以后允许重绑时从 Pointer 退到 RTS 并放弃触控板，须同时调整三处严格策略：`allowFallback=false`、`retiringTargetInput.backend`、“来源有触控板而结果非 `Ok` 即失败”的检查（build < 22000 上 RTS 只得 `RtsOnLegacyOs`，应放宽要求而非删检查）；并在重绑换后端后刷新 `CaptureCanvasInputInformation`，否则设置页显示的实际后端会过期。
-
 ## 历史 Draw2 笔画生命周期
 
 `【直接确认】` `IdtDrawpad.cpp::MultiFingerDrawing` 为每个活动接触点处理临时 `StrokeImageClass`/`DibSurface`。可见行为包括：

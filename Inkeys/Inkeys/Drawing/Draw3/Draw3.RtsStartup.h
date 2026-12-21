@@ -68,22 +68,6 @@ namespace Inkeys::Drawing::Draw3
 		return actual == HostInputMode::RtsExtended || actual == HostInputMode::RtsBasicXY;
 	}
 
-	struct RetiringInputSnapshot
-	{
-		bool hasTouchpad = false;
-		InputPreference backend = InputPreference::Automatic;
-	};
-
-	constexpr void CaptureRetiringInputSnapshot(RetiringInputSnapshot& snapshot,
-		HostInputMode actual, bool hasTouchpad, bool captureSource) noexcept
-	{
-		if (!captureSource || actual == HostInputMode::Disabled) return;
-		snapshot.hasTouchpad = hasTouchpad;
-		snapshot.backend = IsRtsInput(actual) ? InputPreference::RealTimeStylus :
-			actual == HostInputMode::Pointer ? InputPreference::Pointer :
-			actual == HostInputMode::Win32Mouse ? InputPreference::MouseCompatibility : InputPreference::Automatic;
-	}
-
 	enum class TouchpadEntry : std::uint8_t { None, DirectManipulation, WindowRegistration };
 	enum class TouchpadAvailability : std::uint8_t
 	{
@@ -110,7 +94,7 @@ namespace Inkeys::Drawing::Draw3
 	// 跳过已尝试项；系统不支持 WM_POINTER 时不调用 pointer。
 	template<class TryPointer, class TryRts, class TryMouse>
 	HostInputMode StartInputBackend(InputPreference resolved, bool pointerSupported,
-		TryPointer&& pointer, TryRts&& rts, TryMouse&& mouse, bool allowFallback = true)
+		TryPointer&& pointer, TryRts&& rts, TryMouse&& mouse)
 	{
 		const auto attempt = [&](InputPreference backend) -> HostInputMode
 		{
@@ -125,7 +109,6 @@ namespace Inkeys::Drawing::Draw3
 			}
 		};
 		if (const auto mode = attempt(resolved); mode != HostInputMode::Disabled) return mode;
-		if (!allowFallback) return HostInputMode::Disabled;
 		for (const auto backend : { InputPreference::RealTimeStylus, InputPreference::Pointer,
 			InputPreference::MouseCompatibility })
 		{
@@ -137,12 +120,10 @@ namespace Inkeys::Drawing::Draw3
 
 	template<class TryPointer, class TryRts, class TryMouse, class StartNavigation>
 	HostInputMode StartInputAndNavigation(int major, int minor, int build, TouchpadAvailability& availability,
-		InputPreference resolved, TryPointer pointer, TryRts rts, TryMouse mouse, StartNavigation start,
-		bool allowFallback = true)
+		InputPreference resolved, TryPointer pointer, TryRts rts, TryMouse mouse, StartNavigation start)
 	{
 		// 所有回退均已结束，只有实际就绪的生产者可以触发窗口 owner 初始化。
-		const auto actual = StartInputBackend(resolved, SupportsPointerInput(major, minor), pointer, rts, mouse,
-			allowFallback);
+		const auto actual = StartInputBackend(resolved, SupportsPointerInput(major, minor), pointer, rts, mouse);
 		const auto entry = SelectTouchpadEntry(major, minor, build, actual);
 		if (entry != TouchpadEntry::None) availability = start(entry);
 		else if (major < 6 || (major == 6 && minor < 3)) availability = TouchpadAvailability::OsTooOld;

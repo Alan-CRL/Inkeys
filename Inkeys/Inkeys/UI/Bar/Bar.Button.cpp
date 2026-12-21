@@ -2555,16 +2555,6 @@ void BarUISetClass::BindInputFrame(const Inkeys::UI::Bar::BarExternalInputFrame&
 	barButtonSet.ReleaseRetiredLayoutInstances(hits->layoutGeneration);
 }
 
-namespace
-{
-	bool GeometryPaletteOwnsPoint(const PanelFrame& panel, const Inkeys::UI::Bar::GeometryAttributePresentation* frame, double x, double y)
-	{
-		// 调色层可以跨出父面板，只补入同一呈现帧的色板矩形，保留两者之间的透明空隙。
-		return panel.visible && panel.blocksInput && frame && frame->paletteVisible
-			&& frame->palette.Contains(x / frame->zoom, y / frame->zoom);
-	}
-}
-
 Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits, POINT point, bool* auxiliary)
 {
 	using namespace Inkeys::UI::Bar;
@@ -2583,9 +2573,8 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits,
 		const auto& frame = hits.panels[id];
 		switch (static_cast<BarPanelId>(id))
 		{
-		case BarPanelId::GeometryAttribute:
-			return frame.OwnsPoint(rigid.x, rigid.y) || GeometryPaletteOwnsPoint(frame, hits.geometry.get(), rigid.x, rigid.y);
-		case BarPanelId::EraserAttribute: case BarPanelId::EraserMenu: case BarPanelId::RecallAttribute:
+		case BarPanelId::GeometryAttribute: case BarPanelId::EraserAttribute:
+		case BarPanelId::EraserMenu: case BarPanelId::RecallAttribute:
 			return frame.OwnsPoint(rigid.x, rigid.y);
 		case BarPanelId::BottomDockIndicator:
 			return frame.OwnsPoint(point.x, point.y);
@@ -2719,14 +2708,10 @@ bool BarUISetClass::TestExternalButtonPoint(unsigned id, POINT& client) const
 			if (found == hits.buttonById.end()) return false;
 			hit = &found->second;
 		}
-		else if (id == 14 || id == 15 || id == 16)
+		else if (id == 14)
 		{
 			if (!hits.geometry) return false;
-			const auto& geometry = *hits.geometry;
-			hit = &geometry.hits[id == 14 ? GeometryCloseButton : id == 15 ? GeometryColorButton : GeometrySwatchBegin];
-			// 自检必须命中主面板左侧的真实色块，不能退化为面板内点击。
-			if (id == 16 && (!geometry.paletteVisible || EraserRectCenterX(geometry.items[GeometrySwatchBegin]) >= geometry.panel.left))
-				return false;
+			hit = &hits.geometry->hits[GeometryCloseButton];
 		}
 		else if (id == 13)
 		{
@@ -2851,8 +2836,7 @@ std::optional<PanelId> BarUISetClass::FrontPresentedPanel(double x, double y, st
 					if (id != BarPanelId::GeometryAttribute && id != BarPanelId::EraserAttribute
 						&& id != BarPanelId::EraserMenu && id != BarPanelId::RecallAttribute)
 					{ px /= hits.zoom; py /= hits.zoom; }
-					return hits.panels[entry.id].OwnsPoint(px,py) || (id == BarPanelId::GeometryAttribute
-						&& GeometryPaletteOwnsPoint(hits.panels[entry.id], hits.geometry.get(), px, py));
+					return hits.panels[entry.id].OwnsPoint(px,py);
 				}
 			}
 			PanelFrame frame;
@@ -2860,10 +2844,7 @@ std::optional<PanelId> BarUISetClass::FrontPresentedPanel(double x, double y, st
 			switch (id)
 			{
 			case BarPanelId::GeometryAttribute:
-				{
-					std::lock_guard lock(geometryAttribute.presentationMutex_); frame = geometryAttribute.panel_.Presented();
-					if (GeometryPaletteOwnsPoint(frame, &geometryAttribute.presented_, px, py)) return true;
-				} break;
+				{ std::lock_guard lock(geometryAttribute.presentationMutex_); frame = geometryAttribute.panel_.Presented(); } break;
 			case BarPanelId::EraserAttribute: case BarPanelId::EraserMenu:
 				{ std::lock_guard lock(eraserAttribute.presentationMutex_); frame = entry.panel->Presented(); } break;
 			case BarPanelId::RecallAttribute:

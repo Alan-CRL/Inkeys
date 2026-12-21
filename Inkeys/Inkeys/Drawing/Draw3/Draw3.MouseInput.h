@@ -16,27 +16,6 @@ namespace Inkeys::Drawing::Draw3::Detail
 	inline constexpr std::uintptr_t kMouseInputStart = 1;
 	inline constexpr std::uintptr_t kMouseInputDrain = 2;
 
-	struct PointerNotificationResult
-	{
-		bool ready;
-		const char* action;
-		DWORD error;
-	};
-
-	// HWND owner 串行执行。先确保能跟踪窗口生命周期，再执行不可撤销的通知注册。
-	template<class Install, class Register, class Remove>
-	PointerNotificationResult EnsurePointerNotifications(bool registered, Install install, Register notify, Remove remove)
-	{
-		if (registered) return { true, "reused", ERROR_SUCCESS };
-		SetLastError(ERROR_SUCCESS);
-		if (!install()) return { false, "install-subclass", GetLastError() };
-		SetLastError(ERROR_SUCCESS);
-		if (notify()) return { true, "registered", ERROR_SUCCESS };
-		const DWORD error = GetLastError();
-		remove();
-		return { false, "register", error };
-	}
-
 	// 失焦/失捕获可能发生在 Down 和绘制线程取包之间，统一推进路由取消代次。
 	template<class Coordinator>
 	void CancelRoutedOnWindowMessage(Coordinator& input, HWND window, UINT message, LPARAM parameter, bool whiteboard = false)

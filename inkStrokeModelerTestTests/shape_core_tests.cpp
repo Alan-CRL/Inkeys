@@ -320,65 +320,6 @@ namespace
 			SHAPE_CHECK(!focus.Commit());
 		}
 
-		// 双轴拖至等轴及略微越界均提交圆形几何；覆盖旧对象、构造对象和真实画布轴的归一化。
-		for (bool constructed : {false,true}) for (bool vertical : {false,true}) for (int transform = 0; transform < 3; ++transform)
-		{
-			auto ellipse = MakePresetShape({PresetKind::Ellipse,CreationMode::Drag},{20,30},vertical ? Vec2{100,150} : Vec2{140,110},{},Id(29));
-			SHAPE_CHECK(ellipse); if (!ellipse) continue;
-			if (!constructed) ellipse->construction.reset();
-			if (transform == 1) ellipse->transform = {1.2f,.9f,-.9f,1.2f,15,25};
-			if (transform == 2) ellipse->transform = {1.5f,.3f,.4f,1.1f,15,25};
-			const auto before = *ellipse; const auto handles = BuildEditHandles(before);
-			const auto center = getHandle(handles,EditHandleId::Center), major = getHandle(handles,EditHandleId::Axis1), minor = getHandle(handles,EditHandleId::Axis2);
-			SHAPE_CHECK(center && major && minor); if (!center || !major || !minor) continue;
-			for (uint32_t id : {EditHandleId::Axis1,EditHandleId::Axis2}) for (float overshoot : {0.f,.05f})
-			{
-				const auto source = id == EditHandleId::Axis1 ? major : minor;
-				const float radius = length(center->position,id == EditHandleId::Axis1 ? minor->position : major->position);
-				const float reach = radius + (id == EditHandleId::Axis1 ? -overshoot : overshoot);
-				const float ratio = reach / length(center->position,source->position);
-				const Vec2 target{center->position.x + (source->position.x - center->position.x) * ratio,
-					center->position.y + (source->position.y - center->position.y) * ratio};
-				// Down 可位于控制点热区内的偏移处，不能把指针绝对位置当成轴端点。
-				const Vec2 down{source->position.x + 5,source->position.y - 3}, release{target.x + 5,target.y - 3};
-				const auto direct = EditShape(before,id,down,release,2);
-				SHAPE_CHECK(direct && Validate(*direct));
-				EditSession session; SHAPE_CHECK(session.Begin(before,id,down));
-				SHAPE_CHECK(session.Preview(source->position,2) && session.Candidate());
-				SHAPE_CHECK(session.Preview(release,3) && session.Candidate());
-				const auto committed = session.Commit(); SHAPE_CHECK(committed && !session.Candidate()); if (!committed) continue;
-				SHAPE_CHECK(committed->kind == Kind::Ellipse && committed->id == before.id && committed->revision == 3 && committed->style == before.style);
-				SHAPE_CHECK(committed->construction.has_value() == constructed && (!constructed || committed->construction->tool == before.construction->tool));
-				const auto editedHandles = BuildEditHandles(*committed);
-				const auto nextCenter = getHandle(editedHandles,EditHandleId::Center), nextMajor = getHandle(editedHandles,EditHandleId::Axis1), nextMinor = getHandle(editedHandles,EditHandleId::Axis2);
-				SHAPE_CHECK(nextCenter && nextMajor && nextMinor); if (!nextCenter || !nextMajor || !nextMinor) continue;
-				SHAPE_CHECK(pointNear(nextCenter->position,center->position) && near(length(nextCenter->position,nextMajor->position),radius) && near(length(nextCenter->position,nextMinor->position),radius));
-				SHAPE_CHECK(Validate(*committed) && *ellipse == before);
-			}
-			// 轴经过中心仍属于退化手势，不能因等轴钳制变成可提交的圆。
-			for (uint32_t id : {EditHandleId::Axis1,EditHandleId::Axis2})
-			{
-				const auto source = id == EditHandleId::Axis1 ? major : minor;
-				for (float ratio : {0.f,-.1f})
-				{
-					const Vec2 target{center->position.x + (source->position.x - center->position.x) * ratio,
-						center->position.y + (source->position.y - center->position.y) * ratio};
-					EditSession invalid; SHAPE_CHECK(invalid.Begin(before,id,source->position));
-					SHAPE_CHECK(invalid.Preview(source->position,2) && invalid.Preview(target,3) && invalid.Candidate());
-					SHAPE_CHECK(!EditShape(before,id,source->position,target,3) && !invalid.Commit());
-				}
-			}
-			// 两个焦点收至中心原本就允许形成圆，保留该行为和椭圆身份。
-			for (uint32_t id : {EditHandleId::Focus1,EditHandleId::Focus2})
-			{
-				const auto focus = getHandle(handles,id); SHAPE_CHECK(focus); if (!focus) continue;
-				EditSession session; SHAPE_CHECK(session.Begin(before,id,focus->position) && session.Preview(center->position,2));
-				const auto committed = session.Commit(); SHAPE_CHECK(committed && committed->kind == Kind::Ellipse);
-				if (committed) SHAPE_CHECK(near(committed->geometry.end.x,committed->geometry.end.y) && near(length(center->position,major->position),
-					std::hypot(committed->transform.m11,committed->transform.m12) * committed->geometry.end.x));
-			}
-		}
-
 		for (PresetKind preset : {PresetKind::Arc,PresetKind::Sector}) for (float sign : {-1.f,1.f})
 		{
 			Construction c; c.tool = {preset,CreationMode::MultiStage}; c.start = {}; c.end = {0,100}; c.parameters = ArcConstruction{sign * pi / 180};

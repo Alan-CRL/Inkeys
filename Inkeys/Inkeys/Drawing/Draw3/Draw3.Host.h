@@ -596,11 +596,10 @@ namespace Inkeys::Drawing::Draw3
 		bool SetTargetInputAdmissionBlocked(bool blocked) noexcept;
 		bool DrainRetiringTargetInput() noexcept;
 		// 停启由 Host::Start 的输入 owner 串行执行；停止未获证明时不得换窗。
-		bool StopTargetInputOnOwner(bool captureSourceSnapshot) noexcept;
+		bool StopTargetInputOnOwner() noexcept;
 		// 旧 HWND owner 调用。完成后新窗可接收控制消息，接触准入仍关闭。
 		bool RetargetInputWindow(HWND primary);
-		enum class TargetInputStart { Ready, Failed, TouchpadFailed };
-		TargetInputStart StartTargetInputOnOwner();
+		bool StartTargetInputOnOwner();
 		bool FirstFrameReady() const noexcept;
 		CursorPresentation QueryCursorPresentation(bool mouseDragging) const noexcept;
 		const Bridge::EnvironmentSceneChannel& SceneFacts() const noexcept;

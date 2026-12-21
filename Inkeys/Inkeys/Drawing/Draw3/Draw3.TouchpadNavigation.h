@@ -24,7 +24,6 @@ namespace Inkeys::Drawing::Draw3
 	namespace Detail
 	{
 		inline constexpr unsigned kTouchpadNavigationMessage = 0x8000u + 0x3D5u;
-		inline constexpr unsigned kStartTouchpadNavigationMessage = 0x8000u + 0x3D6u;
 		template<class Point, class Hit, class Locate>
 		bool ControlAllowsTouchpad(const Hit& hit, Locate locate)
 		{

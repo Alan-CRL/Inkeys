@@ -7,7 +7,6 @@
 #include "Draw3.DiagnosticOutput.h"
 #include <windows.h>
 #include <windowsx.h>
-#include <commctrl.h>
 #include <dwmapi.h>
 #include <directmanipulation.h>
 #include <dbt.h>
@@ -51,18 +50,9 @@ namespace Inkeys::Drawing::Draw3
 	namespace
 	{
 		const UINT kRetargetWindowMessage = RegisterWindowMessageW(L"Inkeys.Draw3.RetargetExternal");
-		// 子类本身就是该 HWND 的注册标记；换窗不移除，也不借用已解绑的 WindowController。
-		constexpr UINT_PTR kPointerNotificationsSubclassId = 0xD3301;
-		LRESULT CALLBACK PointerNotificationsCleanupSubclass(HWND window, UINT message, WPARAM wParam,
-			LPARAM lParam, UINT_PTR subclassId, DWORD_PTR)
-		{
-			if (message == WM_NCDESTROY)
-				RemoveWindowSubclass(window, PointerNotificationsCleanupSubclass, subclassId);
-			return DefSubclassProc(window, message, wParam, lParam);
-		}
 		constexpr UINT kApplySystemCursorMessage = WM_APP + 1;
 		using Detail::kTouchpadNavigationMessage;
-		using Detail::kStartTouchpadNavigationMessage;
+		constexpr UINT kStartTouchpadNavigationMessage = WM_APP + 0x3D6;
 		std::atomic<UINT_PTR> nextTouchpadNavigationIdentity = 0;
 		constexpr LONG_PTR kPromotedPointerSignatureMask = 0xFFFFFF00;
 		constexpr LONG_PTR kPromotedPointerSignature = 0xFF515700;
@@ -517,50 +507,33 @@ namespace Inkeys::Drawing::Draw3
 			}
 			window_ = window;
 			const HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-			if (FAILED(apartment) && apartment != RPC_E_CHANGED_MODE)
-			{
-				DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] DirectManipulation stage=apartment hr="
-					<< "0x" << std::hex << static_cast<unsigned long>(apartment) << std::dec << std::endl;
-				LogCanvasPan("touchpad-init stage=apartment hr=0x%08lx", static_cast<unsigned long>(apartment));
-				return false;
-			}
+			if (FAILED(apartment) && apartment != RPC_E_CHANGED_MODE) return false;
 			uninitialize_ = SUCCEEDED(apartment);
-			const char* stage = "manager-create";
 			HRESULT result = CoCreateInstance(__uuidof(DirectManipulationManager), nullptr,
 				CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&manager_));
-			if (SUCCEEDED(result)) { stage = "update-manager"; result = manager_->GetUpdateManager(IID_PPV_ARGS(&updates_)); }
-			if (SUCCEEDED(result)) { stage = "create-viewport"; result = manager_->CreateViewport(nullptr, window, IID_PPV_ARGS(&viewport_)); }
-			if (SUCCEEDED(result)) { stage = "configure-viewport"; result = Detail::ConfigureTouchpadViewport(*viewport_.Get()); }
+			if (SUCCEEDED(result)) result = manager_->GetUpdateManager(IID_PPV_ARGS(&updates_));
+			if (SUCCEEDED(result)) result = manager_->CreateViewport(nullptr, window, IID_PPV_ARGS(&viewport_));
+			if (SUCCEEDED(result)) result = Detail::ConfigureTouchpadViewport(*viewport_.Get());
 			RECT rect{};
-			if (SUCCEEDED(result) && !GetClientRect(window, &rect))
-			{
-				stage = "client-rect";
-				const DWORD error = GetLastError();
-				result = error ? HRESULT_FROM_WIN32(error) : E_FAIL;
-			}
-			else if (SUCCEEDED(result) && (rect.right <= 0 || rect.bottom <= 0))
-			{ stage = "client-rect"; result = E_FAIL; }
-			if (SUCCEEDED(result)) { stage = "viewport-rect"; rect_ = rect; result = viewport_->SetViewportRect(&rect_); }
-			if (SUCCEEDED(result)) { stage = "primary-content"; result = viewport_->GetPrimaryContent(IID_PPV_ARGS(&content_)); }
+			if (SUCCEEDED(result) && (!GetClientRect(window, &rect) || rect.right <= 0 || rect.bottom <= 0)) result = E_FAIL;
+			if (SUCCEEDED(result)) { rect_ = rect; result = viewport_->SetViewportRect(&rect_); }
+			if (SUCCEEDED(result)) result = viewport_->GetPrimaryContent(IID_PPV_ARGS(&content_));
 			if (SUCCEEDED(result))
 			{
-				stage = "add-handler";
 				handler_ = Microsoft::WRL::Make<Handler>(weak_from_this());
 				result = handler_ ? viewport_->AddEventHandler(window, handler_.Get(), &cookie_) : E_OUTOFMEMORY;
 				retirement_.handlerRegistered = SUCCEEDED(result);
 			}
-			if (SUCCEEDED(result)) { stage = "activate-manager"; result = manager_->Activate(window); }
-			if (SUCCEEDED(result)) { retirement_.managerActivated = true; stage = "enable-viewport"; result = viewport_->Enable(); }
+			if (SUCCEEDED(result)) result = manager_->Activate(window);
+			if (SUCCEEDED(result)) { retirement_.managerActivated = true; result = viewport_->Enable(); }
 			if (SUCCEEDED(result))
 			{
 				viewportEnabled_ = bridge_->enabled.load();
-				if (!viewportEnabled_) { stage = "disable-initial-viewport"; result = viewport_->Disable(); }
+				if (!viewportEnabled_) result = viewport_->Disable();
 			}
 			if (FAILED(result))
 			{
-				DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] DirectManipulation stage=" << stage
-					<< " hr=0x" << std::hex << static_cast<unsigned long>(result) << std::dec << std::endl;
-				LogCanvasPan("touchpad-init stage=%s hr=0x%08lx action=unavailable", stage, static_cast<unsigned long>(result));
+				LogCanvasPan("touchpad-init result=0x%08lx action=unavailable", static_cast<unsigned long>(result));
 				(void)Shutdown(); // 若清理也失败，由调用方保留 holder，等待 Host 的 owner 停止证明。
 				return false;
 			}
@@ -630,17 +603,10 @@ namespace Inkeys::Drawing::Draw3
 		{
 			frontend_.Reset(bridge_->Epoch());
 			if (viewport_ && !retirement_.viewportAbandoned) { viewport_->Stop(); viewport_->Disable(); }
-			const auto retired = [](const char* stage, HRESULT result)
-			{
-				if (FAILED(result))
-					DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] DirectManipulation stage=" << stage
-						<< " hr=0x" << std::hex << static_cast<unsigned long>(result) << std::dec << std::endl;
-				return SUCCEEDED(result);
-			};
 			if (!retirement_.Complete(
-				[&]() { return !viewport_ || retired("remove-handler", viewport_->RemoveEventHandler(cookie_)); },
-				[&]() { return !viewport_ || retired("abandon", viewport_->Abandon()); },
-				[&]() { return !manager_ || retired("deactivate", manager_->Deactivate(window_)); }))
+				[this]() { return !viewport_ || SUCCEEDED(viewport_->RemoveEventHandler(cookie_)); },
+				[this]() { return !viewport_ || SUCCEEDED(viewport_->Abandon()); },
+				[this]() { return !manager_ || SUCCEEDED(manager_->Deactivate(window_)); }))
 				return false; // 不释放 holder/COM apartment，不把“已请求停止”冒充停止证明。
 			initialized_ = false;
 			ReleaseResources();
@@ -995,6 +961,7 @@ namespace Inkeys::Drawing::Draw3
 	bool WindowController::RequestExternalRetarget(HWND destination)
 	{
 		const HWND previous = Handle();
+		if (previous == destination) return true;
 		if (!previous || !destination || !kRetargetWindowMessage) return false;
 		if (GetWindowThreadProcessId(previous, nullptr) == GetCurrentThreadId())
 			return RetargetExternal(destination);
@@ -1347,12 +1314,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		const HWND window = Handle();
 		if (!window || !touchpadNavigationAllowed_.load() || entry == TouchpadEntry::None)
-		{
-			DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] Touchpad stage=owner-precondition hwnd="
-				<< reinterpret_cast<std::uintptr_t>(window) << " entry=" << static_cast<unsigned>(entry) << " allowed="
-				<< (touchpadNavigationAllowed_.load(std::memory_order_acquire) ? 1 : 0) << std::endl;
 			return TouchpadAvailability::InitFailed;
-		}
 		touchpadEntry_.store(entry);
 		touchpadNavigationOwnerStopped_.store(false);
 		const WPARAM identity = touchpadNavigationIdentity_.load();
@@ -1361,23 +1323,9 @@ namespace Inkeys::Drawing::Draw3
 		DWORD_PTR result = 0;
 		if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId())
 			result = HandleExternalMessage(window, kStartTouchpadNavigationMessage, identity, target);
-		else
-		{
-			// SendMessageTimeoutW 失败时可能不写错误码，避免把上次调用的错误归给本次重绑。
-			SetLastError(ERROR_SUCCESS);
-			if (!SendMessageTimeoutW(window, kStartTouchpadNavigationMessage, identity, target,
-				SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 5000, &result))
-			{
-				const DWORD error = GetLastError();
-				DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] Touchpad stage=owner-dispatch hwnd="
-					<< reinterpret_cast<std::uintptr_t>(window) << " entry=" << static_cast<unsigned>(entry) << " win32=" << error << std::endl;
-				return TouchpadAvailability::InitFailed;
-			}
-		}
+		else if (!SendMessageTimeoutW(window, kStartTouchpadNavigationMessage, identity, target,
+			SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 5000, &result)) return TouchpadAvailability::InitFailed;
 		if (result == static_cast<DWORD_PTR>(TouchpadAvailability::Ok)) return TouchpadAvailability::Ok;
-		if (result != static_cast<DWORD_PTR>(TouchpadAvailability::RegistrationUnavailable))
-			DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] Touchpad stage=owner-result hwnd="
-				<< reinterpret_cast<std::uintptr_t>(window) << " entry=" << static_cast<unsigned>(entry) << " result=" << result << std::endl;
 		return result == static_cast<DWORD_PTR>(TouchpadAvailability::RegistrationUnavailable)
 			? TouchpadAvailability::RegistrationUnavailable : TouchpadAvailability::InitFailed;
 	}
@@ -1815,13 +1763,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		const auto& api = DrawingPointerApi();
 		if (!ResolveGetPointerType() || !ResolveGetPointerPenInfo() || !api.touch || !api.device || !api.notifications)
-		{
-			DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] Pointer start failed at API resolution" << std::endl;
-			LogCanvasPan("pointer-start stage=api-resolution ok=0 type=%u pen=%u touch=%u device=%u notifications=%u",
-				ResolveGetPointerType() ? 1u : 0u, ResolveGetPointerPenInfo() ? 1u : 0u,
-				api.touch ? 1u : 0u, api.device ? 1u : 0u, api.notifications ? 1u : 0u);
 			return false;
-		}
 		pointerStartRequested_.store(true, std::memory_order_release);
 		return SetMouseCompatibilityEnabled(true);
 	}
@@ -1858,34 +1800,25 @@ namespace Inkeys::Drawing::Draw3
 	bool WindowController::SendMouseOwnerOperation(WPARAM operation) noexcept
 	{
 		const HWND window = Handle();
-		const auto failed = [&](const char* stage, DWORD error)
-		{
-			if (operation == Detail::kMouseInputStart && pointerStartRequested_.load(std::memory_order_acquire))
-				DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] Pointer stage=" << stage << " hwnd="
-					<< reinterpret_cast<std::uintptr_t>(window) << " win32=" << error << std::endl;
-			return false;
-		};
-		if (!window || !IsWindow(window)) return failed("owner-window", ERROR_INVALID_WINDOW_HANDLE);
+		if (!window || !IsWindow(window)) return false;
 		// pending start 也必须走 owner 停止握手，不能因超时前尚未执行而误认为静止。
 		if (operation == Detail::kMouseInputStart) mouseOwnerStopped_.store(false, std::memory_order_release);
 		const LPARAM identity = reinterpret_cast<LPARAM>(this);
 		if (GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId())
 		{
-			if (mouseDispatchDepth_ != 0) return failed("owner-reentrant", ERROR_BUSY);
+			if (mouseDispatchDepth_ != 0) return false;
 			return HandleExternalMessage(window, Detail::kMouseInputOwnerMessage, operation, identity) == 1;
 		}
 		const auto operationIndex = static_cast<std::size_t>(operation);
 		const HANDLE completed = mouseOwnerControlEvents_[operationIndex];
-		if (!completed) return failed("owner-event", ERROR_INVALID_HANDLE);
-		if (!ResetEvent(completed)) return failed("owner-reset", GetLastError());
+		if (!completed || !ResetEvent(completed)) return false;
 		mouseOwnerControlSucceeded_[operationIndex].store(false, std::memory_order_release);
 		// 队列屏障不能用 SendMessage：它可能在 SetCapture 的 USER32 调用中重入，
 		// 让停止确认先于外层 WM_MOUSE 退栈。PostMessage 在 owner 取下一消息时执行。
-		if (!PostMessageW(window, Detail::kMouseInputOwnerMessage, operation, identity)) return failed("owner-post", GetLastError());
+		if (!PostMessageW(window, Detail::kMouseInputOwnerMessage, operation, identity)) return false;
 		// 超时不是停止证明；Host 保留仍被 owner 借用的资源并走致命清理合同。
-		const DWORD wait = WaitForSingleObject(completed, 5000);
-		if (wait != WAIT_OBJECT_0) return failed("owner-wait", wait == WAIT_FAILED ? GetLastError() : wait);
-		return mouseOwnerControlSucceeded_[operationIndex].load(std::memory_order_acquire);
+		return WaitForSingleObject(completed, 5000) == WAIT_OBJECT_0 &&
+			mouseOwnerControlSucceeded_[operationIndex].load(std::memory_order_acquire);
 	}
 
 	void WindowController::ReleaseMouseCapture(HWND window) noexcept
@@ -3425,31 +3358,13 @@ namespace Inkeys::Drawing::Draw3
 			// 输入后端启停与排空：旧后端期间的按钮笔范围不跨到新生产者。
 			buttonPens_.Clear();
 			bool succeeded = false;
-			const bool pointerRequested = pointerStartRequested_.load(std::memory_order_acquire);
 			if (mouseDispatchDepth_ == 0 && wParam == Detail::kMouseInputStart)
 			{
-				const bool startAllowed = inputCoordinator_.load(std::memory_order_acquire) &&
+				const bool pointerRequested = pointerStartRequested_.load(std::memory_order_acquire);
+				if (inputCoordinator_.load(std::memory_order_acquire) &&
 					mouseStartAllowed_.load(std::memory_order_acquire) &&
-					!mouseCompatibilitySelected_.load(std::memory_order_acquire);
-				bool pointerReady = !pointerRequested;
-				if (pointerRequested && startAllowed)
-				{
-					DWORD_PTR data{};
-					const auto registration = Detail::EnsurePointerNotifications(
-						GetWindowSubclass(window, PointerNotificationsCleanupSubclass, kPointerNotificationsSubclassId, &data) != FALSE,
-						[&] { return SetWindowSubclass(window, PointerNotificationsCleanupSubclass, kPointerNotificationsSubclassId, 0); },
-						[&] { return DrawingPointerApi().notifications(window, FALSE); },
-						[&] { RemoveWindowSubclass(window, PointerNotificationsCleanupSubclass, kPointerNotificationsSubclassId); });
-					pointerReady = registration.ready;
-					RecordCursorDiagnostic("pointer-notifications hwnd=%p action=%s ok=%u error=%lu",
-						static_cast<void*>(window), registration.action, pointerReady ? 1u : 0u, registration.error);
-					if (!pointerReady)
-						DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] Pointer notification registration failed hwnd="
-							<< reinterpret_cast<std::uintptr_t>(window) << " action=" << registration.action << " win32=" << registration.error << std::endl;
-					LogCanvasPan("pointer-notifications hwnd=%p action=%s ok=%u error=%lu",
-						static_cast<void*>(window), registration.action, pointerReady ? 1u : 0u, registration.error);
-				}
-				if (startAllowed && pointerReady)
+					!mouseCompatibilitySelected_.load(std::memory_order_acquire) &&
+					(!pointerRequested || DrawingPointerApi().notifications(window, FALSE)))
 				{
 					const std::uint32_t held = ((GetKeyState(VK_LBUTTON) & 0x8000) ? decltype(mouseInput_)::Left : 0u) |
 						((GetKeyState(VK_RBUTTON) & 0x8000) ? decltype(mouseInput_)::Right : 0u);
@@ -3490,20 +3405,6 @@ namespace Inkeys::Drawing::Draw3
 					mouseOwnerStopped_.store(true, std::memory_order_release);
 					succeeded = true;
 				}
-			}
-			if (pointerRequested && wParam == Detail::kMouseInputStart)
-			{
-				if (!succeeded)
-					DiagnosticOutput::Line(DiagnosticOutput::OutError) << "[Draw3] Pointer owner start failed hwnd="
-						<< reinterpret_cast<std::uintptr_t>(window) << " coordinator=" << (inputCoordinator_.load(std::memory_order_acquire) ? 1 : 0)
-						<< " allowed=" << (mouseStartAllowed_.load(std::memory_order_acquire) ? 1 : 0)
-						<< " selected=" << (pointerInputSelected_ ? 1 : 0) << std::endl;
-				LogCanvasPan("pointer-owner-start hwnd=%p ok=%u coordinator=%u allowed=%u stopped=%u selected=%u",
-					static_cast<void*>(window), succeeded ? 1u : 0u,
-					inputCoordinator_.load(std::memory_order_acquire) ? 1u : 0u,
-					mouseStartAllowed_.load(std::memory_order_acquire) ? 1u : 0u,
-					mouseOwnerStopped_.load(std::memory_order_acquire) ? 1u : 0u,
-					pointerInputSelected_ ? 1u : 0u);
 			}
 			// start/stop 独立事件，超时的旧 start 不能冒充后来的 stop 确认。
 			const auto operationIndex = static_cast<std::size_t>(wParam);

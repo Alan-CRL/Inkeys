@@ -312,14 +312,7 @@ std::optional<ShapeObject> EditShape(const ShapeObject& before, uint32_t handleI
 				rotate.dx = center.x - moved.x; rotate.dy = center.y - moved.y; shape.transform = ComposeTransforms(shape.transform,rotate);
 			}
 		}
-		else
-		{
-			if (handleId == EditHandleId::Axis1) axes.x += delta.x; else axes.y += delta.y;
-			if (!Finite(axes) || !(axes.x >= minimum && axes.y >= minimum)) return fail("degenerate ellipse axis");
-			// 轴序不能越过等轴边界；有效正轴钳到圆，使预览与抬起提交一致，零轴/反向拖动仍拒绝。
-			if (handleId == EditHandleId::Axis1) axes.x = (std::max)(axes.x,axes.y);
-			else axes.y = (std::min)(axes.y,axes.x);
-		}
+		else if (handleId == EditHandleId::Axis1) axes.x += delta.x; else axes.y += delta.y;
 		if (!(axes.x >= axes.y && axes.y >= minimum)) return fail("degenerate ellipse axis");
 		if (shape.construction) { shape.construction->start = Sub(center,axes); shape.construction->end = Add(center,axes); }
 		else shape.geometry.end = axes;

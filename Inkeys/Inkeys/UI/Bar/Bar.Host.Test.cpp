@@ -60,8 +60,6 @@ import Inkeys.Display;
 import :Main;
 import :Layout;
 import Inkeys.Drawing.Draw3.graphics_initialization;
-import Inkeys.Drawing.Draw3.contact_input;
-import Inkeys.Drawing.Draw3.environments;
 import Inkeys.UI.PageControl;
 import :Scene;
 import :ContentInstance;
@@ -4590,8 +4588,7 @@ namespace Inkeys::UI::Bar
 			{
 				const auto name = std::format("bar.hosted.reverse.{}.{}", std::lround(dpi * 100), reverseMs);
 				WhiteboardControlsHost host([] {});
-				PresentationTarget scene;
-				auto& table = scene.upperLayers;
+				Layers::LayerTable table;
 				auto& layer = table.Ensure(Layers::LayerKind::Controls);
 				const auto& displayed = table.Committed(Layers::LayerKind::Controls);
 				const auto start = Clock::now();
@@ -4713,58 +4710,6 @@ namespace Inkeys::UI::Bar
 					name + ".stable",stats);
 				report.Check(settled.debug.finalFrame && !settled.capacityAnimating && EqualRect(&settled.bounds,&closed.bounds)
 					&& host.InstanceHit(swatch) == 0, name + ".settle");
-				if (clamped || dpi == 1.25)
-				{
-					// 在已呈现的白板上经真实接触路由依次打开形状属性、调色层并点选左伸色块。
-					const auto geometry = std::format("bar.hosted.geometry.{}",std::lround(dpi * 100));
-					ContactInputCoordinator input;
-					scene.canvasViews.front().clipInTarget = {0,0,client.cx,client.cy};
-					host.RegisterInput(&scene);
-					unsigned contact = 0;
-					const auto click = [&](unsigned button) {
-						POINT p{};
-						if (!host.TestBarPoint(button,p) || !PtInRect(&displayed.tiles.front().bounds,p)) return false;
-						ContactSnapshot sample{};
-						sample.position = {static_cast<float>(p.x),static_cast<float>(p.y)};
-						sample.qpc = ++contact * 2;
-						if (!input.PublishDown(1,contact,InputDeviceType::Pen,sample)) return false;
-						ContactRecord* record = nullptr;
-						while (input.TryDequeue(record) && !record) input.AcknowledgeControlWake();
-						if (!record) return false;
-						const ContactHandle handle{record,record->Generation()};
-						const auto route = scene.inputRouter.RouteDown(scene,input,handle);
-						++sample.qpc;
-						if (!input.PublishUp(1,contact,sample)) return false;
-						if (route == ContactRoute::Canvas) input.Recycle(handle);
-						scene.inputRouter.Drain(input);
-						return route == ContactRoute::Claimed && !scene.inputRouter.ActiveClaimedCount();
-					};
-					int ms = 1200;
-					const auto presentUntil = [&](unsigned button) {
-						POINT p{};
-						for (int i = 0; i < 90; ++i)
-						{
-							ms += 32;
-							prepare(client,dpi,ms);
-							if (!submit(ms)) return false;
-							if (displayed.tiles.front().debug.finalFrame && host.TestBarPoint(button,p)) return true;
-						}
-						return false;
-					};
-					const auto saved = GetPenColor();
-					const auto white = GetPresetColor(BarThemePresetColorEnum::ColorSelect1);
-					const bool opened = ChangeStateModeToShape() && SetPenColor(RGB(19,37,61),false)
-						&& click(6) && await([&] { return host.PublishedPanelMask() & BarPanelMask(BarPanelId::GeometryAttribute); })
-						&& presentUntil(15);
-					const bool palette = opened && click(15) && presentUntil(16);
-					const bool applied = palette && click(16) && await([&] { return GetPenColor() == white; });
-					report.Check(opened,geometry + ".open");
-					report.Check(palette,geometry + ".palette");
-					report.Check(applied && presentUntil(16),geometry + ".left-swatch-stays-open");
-					report.Check(host.UnregisterInput(&scene,&input),geometry + ".unregister");
-					(void)SetPenColor(saved,false);
-					(void)ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
-				}
 				if (dpi != 2 || reverseMs != 354) continue;
 
 				const auto due = host.CapacityDeadline();

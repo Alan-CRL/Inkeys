@@ -114,82 +114,6 @@ namespace
 			if (!Expect(actual == test.actual && calls == test.order,
 				"failed input producer falls through in order; successful selection ends attempts")) ++failures;
 		}
-		std::string calls;
-		const auto actual = StartInputBackend(P::Pointer, true,
-			[&] { calls += 'P'; return false; },
-			[&] { calls += 'R'; return M::RtsExtended; },
-			[&] { calls += 'M'; return true; }, false);
-		if (!Expect(actual == M::Disabled && calls == "P",
-			"runtime rebind failure does not start RTS or mouse compatibility")) ++failures;
-		calls.clear();
-		TouchpadAvailability availability = TouchpadAvailability::Ok;
-		const auto rebound = StartInputAndNavigation(10, 0, 19045, availability, P::Pointer,
-			[&] { calls += 'P'; return false; },
-			[&] { calls += 'R'; return M::RtsExtended; },
-			[&] { calls += 'M'; return true; },
-			[&](TouchpadEntry) { calls += 'D'; return TouchpadAvailability::Ok; }, false);
-		if (!Expect(rebound == M::Disabled && availability == TouchpadAvailability::BackendDisabled && calls == "P",
-			"failed Pointer rebind does not initialize RTS, mouse, or navigation owners")) ++failures;
-		calls.clear();
-		const auto withoutDm = StartInputAndNavigation(10, 0, 19045, availability, P::Pointer,
-			[&] { calls += 'P'; return true; },
-			[&] { calls += 'R'; return M::RtsExtended; },
-			[&] { calls += 'M'; return true; },
-			[&](TouchpadEntry entry)
-			{
-				if (entry == TouchpadEntry::DirectManipulation) calls += 'D';
-				return TouchpadAvailability::InitFailed;
-			}, false);
-		if (!Expect(withoutDm == M::Pointer && availability == TouchpadAvailability::InitFailed && calls == "PD",
-			"DM failure is reported separately without another producer attempt")) ++failures;
-	}
-
-	void TestPointerNotifications(int& failures)
-	{
-		struct Window { bool marked = false; unsigned attempts = 0; };
-		Window desktop, board;
-		const auto start = [](Window& window, bool succeed = true)
-		{
-			return Detail::EnsurePointerNotifications(window.marked,
-				[&] { window.marked = true; return true; },
-				[&]
-				{
-					++window.attempts;
-					if (!succeed) SetLastError(ERROR_ACCESS_DENIED);
-					return succeed;
-				},
-				[&] { window.marked = false; SetLastError(ERROR_SUCCESS); });
-		};
-		const auto failed = start(board, false);
-		if (!Expect(!failed.ready && failed.error == ERROR_ACCESS_DENIED && !board.marked,
-			"failed registration preserves its error and removes the provisional marker")) ++failures;
-		if (!Expect(start(desktop).ready && start(board).ready && start(desktop).ready && start(board).ready &&
-			desktop.attempts == 1 && board.attempts == 2,
-			"retry once after failure, then reuse each live HWND registration")) ++failures;
-		board.marked = false; // 模拟销毁后同一数值句柄对应的新窗口。
-		if (!Expect(start(board).ready && board.attempts == 3 && start(desktop).ready && desktop.attempts == 1,
-			"replacement HWND registers independently of the surviving desktop")) ++failures;
-	}
-
-	void TestRetiringInputSnapshot(int& failures)
-	{
-		RetiringInputSnapshot snapshot;
-		CaptureRetiringInputSnapshot(snapshot, HostInputMode::Pointer, true, true);
-		CaptureRetiringInputSnapshot(snapshot, HostInputMode::Win32Mouse, false, false);
-		if (!Expect(snapshot.hasTouchpad && snapshot.backend == InputPreference::Pointer,
-			"stopping a touchpad-less candidate preserves the source target input snapshot")) ++failures;
-		CaptureRetiringInputSnapshot(snapshot, HostInputMode::Win32Mouse, false, true);
-		if (!Expect(!snapshot.hasTouchpad && snapshot.backend == InputPreference::MouseCompatibility,
-			"stopping the next source target captures its own capabilities")) ++failures;
-		// 首选项仍为 Pointer 时，运行期重绑须用启动时实际提交的 RTS 类别。
-		CaptureRetiringInputSnapshot(snapshot, HostInputMode::RtsExtended, true, true);
-		std::string calls;
-		const auto rebound = StartInputBackend(snapshot.backend, true,
-			[&] { calls += 'P'; return true; },
-			[&] { calls += 'R'; return HostInputMode::RtsExtended; },
-			[&] { calls += 'M'; return true; }, false);
-		if (!Expect(rebound == HostInputMode::RtsExtended && calls == "R",
-			"rebind selects the previously committed backend when startup had fallen back")) ++failures;
 	}
 
 	void TestRtsHresultFallbackToMouse(int& failures)
@@ -594,8 +518,6 @@ int RunDraw3RtsStartupTests()
 	TestInputResolution(failures);
 	TestInputSettingsStatus(failures);
 	TestBackendFallback(failures);
-	TestPointerNotifications(failures);
-	TestRetiringInputSnapshot(failures);
 	TestRtsHresultFallbackToMouse(failures);
 	TestTouchpadStartup(failures);
 	TestRtsStylusAngles(failures);
