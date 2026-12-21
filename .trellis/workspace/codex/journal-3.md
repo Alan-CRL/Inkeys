@@ -1354,3 +1354,26 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Next Steps
 
 - 找到原 Win7 机器后再实测注册异常场景。
+
+
+## Session 221: 完成形状编辑与色板修复
+<!-- trellis-session: v=2 fp=adb688532d1dab6c -->
+
+**Date**: 2026-12-21
+**Task**: 完成形状编辑与色板修复
+**Branch**: `bugfix/shape`
+
+### Summary
+
+归档椭圆拖圆回退与形状色板交互修复、形状颜色浮窗关闭动画一致性两个任务。用户确认当前分支测试通过，本轮核对补丁并完成本地提交。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `32c6cc7b` | fix(shape): preserve circle edits and honor palette order and hit bounds |
+| `4807040e` | fix(shape): match palette close motion to the color picker |
+
+### Status
+
+[OK] **Completed**
