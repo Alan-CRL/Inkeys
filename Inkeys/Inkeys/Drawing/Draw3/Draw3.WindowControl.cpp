@@ -1017,6 +1017,8 @@ namespace Inkeys::Drawing::Draw3
 	bool WindowController::BindExternalWindow(HWND window, bool retarget)
 	{
 		if (!window || !IsWindow(window)) return false;
+		// 同 HWND 重绑（回滚）不会再收到白板就绪回调，须保留已确认的工作区位。
+		const bool sameWindow = retarget && Handle() == window;
 		RECT client{};
 		const bool prepared = Detail::PrepareExternalAttachment(retarget,
 			externalWindow_.load(std::memory_order_acquire), canvasCommandMutex_, canvasCommands_, [&]
@@ -1068,7 +1070,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 			}
 		}
-		mouseSelectionMode_.ResetWorkspace();
+		if (!sameWindow) mouseSelectionMode_.ResetWorkspace();
 		touchpadNavigationIdentity_.store(nextTouchpadNavigationIdentity.fetch_add(1, std::memory_order_acq_rel) + 1);
 		touchpadEntry_.store(TouchpadEntry::None, std::memory_order_release);
 		touchpadNavigationAllowed_.store(true, std::memory_order_release);
