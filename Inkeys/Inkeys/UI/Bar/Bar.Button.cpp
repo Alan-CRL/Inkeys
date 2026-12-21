@@ -11,6 +11,7 @@
 // 历史遗留问题
 #include "../../../IdtState.h"
 #include "../../Drawing/Draw3/Draw3.Product.h"
+#include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "../../Drawing/Draw3/Draw3.HapticDiagnostics.h"
 #include "../../Drawing/Draw3/Draw3.PresentationState.h"
 
@@ -1675,6 +1676,8 @@ BarButtonSetClass::ApplyResult BarButtonSetClass::ApplyPanelLayout(
 	}
 	// 请求一帧供属性面板读取新快照；保存由提交者排队。
 	owner_.UpdateRendering(false);
+	// 形状编辑器色板只在 Draw3 推进时读取颜色顺序，静止时需单独唤醒。
+	Inkeys::Drawing::Draw3::RequestShapeEditorRefresh();
 	return ApplyResult::Applied;
 }
 
