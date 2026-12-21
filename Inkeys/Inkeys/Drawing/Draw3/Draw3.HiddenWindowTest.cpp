@@ -81,6 +81,7 @@ import Inkeys.Other.Config;
 import Inkeys.UI.PageControl;
 
 #include "../../../IdtState.h"
+#include "../../../IdtStart.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
 
@@ -326,6 +327,9 @@ namespace Inkeys::Drawing::Draw3
 			controller.SetInputCoordinator(&input);
 			if (!Check(controller.SetMouseCompatibilityEnabled(true),
 				"compatibility producer starts on its HWND owner", failures)) return false;
+			if (!Check(controller.SetMouseCompatibilityEnabled(false) && controller.StopTouchpadNavigation() &&
+				controller.RequestExternalRetarget(window) && controller.SetMouseCompatibilityEnabled(true),
+				"same-HWND retarget reopens the attach touchpad gate and restarts input", failures)) return false;
 			// GetMessageTime 是生产路径的旧代次屏障；使用新排队消息，不伪造时间或调用私有处理函数。
 			const auto waitForInputTick = [&]()
 			{
@@ -3286,8 +3290,12 @@ namespace Inkeys::Drawing::Draw3
 			return DefSubclassProc(hwnd, message, wParam, lParam);
 		}
 
+		// 仅测试窗口拒绝一次指定消息，后续恢复旧 HWND 必须走完整的 owner 握手。
+		std::atomic<UINT> rejectRetargetMessageOnce = 0;
 		LRESULT CALLBACK RetargetTestWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 		{
+			if (message && rejectRetargetMessageOnce.load() == message && rejectRetargetMessageOnce.exchange(0) == message)
+				return 0;
 			if (message == appearanceBoundsMessage)
 				return wParam ? SetWindowSubclass(window, AppearanceBoundsSubclass, 0, 0)
 					: RemoveWindowSubclass(window, AppearanceBoundsSubclass, 0);
@@ -5607,8 +5615,19 @@ namespace Inkeys::Drawing::Draw3
 		int failures = 0;
 		try
 		{
-			for (const auto mode : { HostPresentationMode::DirectCompositionVisualTree, HostPresentationMode::UlwDirtyRect })
+			for (const auto [mode, preference] : {
+				std::pair{ HostPresentationMode::DirectCompositionVisualTree, InputPreference::MouseCompatibility },
+				std::pair{ HostPresentationMode::UlwDirtyRect, InputPreference::MouseCompatibility },
+				std::pair{ HostPresentationMode::UlwDirtyRect, InputPreference::Pointer } })
 			{
+				const bool pointer = preference == InputPreference::Pointer;
+				const auto version = GetWindowsVersion();
+				if (pointer && SelectTouchpadEntry(version.majorVersion, version.minorVersion, version.buildNumber,
+					HostInputMode::Pointer) != TouchpadEntry::DirectManipulation)
+				{
+					Report("SKIP", "Pointer + DirectManipulation requires Windows 8.1 or later");
+					continue;
+				}
 				const bool dcomp = mode == HostPresentationMode::DirectCompositionVisualTree;
 				if (dcomp && !ShouldPreconfigureNoRedirectionBitmap())
 				{
@@ -5632,7 +5651,7 @@ namespace Inkeys::Drawing::Draw3
 				{
 					const bool primary = role == Role::Drawpad || role == Role::Setting;
 					auto spec = MakeHiddenSpec(role, L"Inkeys.Draw3.Retarget." + std::to_wstring(GetCurrentProcessId()) +
-						(dcomp ? L".Composition." : L".Ulw.") + std::to_wstring(static_cast<int>(role)),
+						(pointer ? L".Pointer." : dcomp ? L".Composition." : L".Ulw.") + std::to_wstring(static_cast<int>(role)),
 						primary ? RetargetTestWindowProc : DefWindowProcW, role == Role::Setting ? 192 : 160, 120);
 					if (primary)
 					{
@@ -5668,7 +5687,7 @@ namespace Inkeys::Drawing::Draw3
 				HostStartOptions options{ mode };
 				options.allowDirectComposition = dcomp;
 				options.enableHardwareAcceleration = dcomp;
-				options.inputPreference = InputPreference::MouseCompatibility;
+				options.inputPreference = preference;
 				options.enableHiddenTestContactInjection = true;
 				options.autoSaveRoot = root.path;
 				if (!StartProduct(desktopTarget, callbacks, options))
@@ -5717,7 +5736,7 @@ namespace Inkeys::Drawing::Draw3
 				std::shared_ptr<const EnvironmentInkPixelsForTest> savedWhiteboardPixels;
 				std::array<std::uint8_t, 16> savedWhiteboardPage{};
 				EnvironmentSwitchStatus firstCold;
-				const auto exercise = [&](Workspace destination, Rollback rollback, bool rapid, bool leaveLoading)
+				const auto exercise = [&](Workspace destination, Rollback rollback, bool rapid, bool leaveLoading, UINT reject = 0)
 				{
 					const auto old = host.RuntimeSnapshot();
 					const HWND previous = old.environmentTarget.primary;
@@ -5731,7 +5750,7 @@ namespace Inkeys::Drawing::Draw3
 					if (destination == Workspace::Presentation) request.presentation = page;
 					request.windowSnapshot = snapshot;
 					request.captureInkPixelsForTest = rapid || savedWhiteboardInk.has_value();
-					const bool probeQueue = destination == Workspace::Whiteboard && rollback == Rollback::None && !firstCold.id;
+					const bool probeQueue = !pointer && destination == Workspace::Whiteboard && rollback == Rollback::None && !firstCold.id;
 					request.changed = [restored, probeQueue, &host](const EnvironmentSwitchStatus& state, std::shared_ptr<const void> payload)
 					{
 						// 停产已获确认、owner 尚未切换 HWND：把命令放进真实 Host 的窗口 FIFO。
@@ -5740,7 +5759,8 @@ namespace Inkeys::Drawing::Draw3
 					};
 					if (!Check(snapshot->previousVisible && !snapshot->candidateVisible,
 						"T0 records the visible old and hidden new targets", failures)) return false;
-					const auto fault = rollback == Rollback::A ? Step::PrepareHiddenFrame :
+					rejectRetargetMessageOnce.store(reject);
+					const auto fault = reject ? Step::Idle : rollback == Rollback::A ? Step::PrepareHiddenFrame :
 						rollback == Rollback::B ? Step::ConfirmFrame : Step::Idle;
 					const bool started = fault == Step::Idle ? host.BeginEnvironmentSwitch(std::move(request)) :
 						host.BeginEnvironmentSwitchForTest(std::move(request), fault);
@@ -5892,6 +5912,31 @@ namespace Inkeys::Drawing::Draw3
 					return Check(false, "retarget reaches terminal state", failures);
 				};
 
+				if (pointer)
+				{
+					const auto checkPointer = [&]
+					{
+						const auto current = host.RuntimeSnapshot();
+						return Check(host.Running() && current.inputMode == HostInputMode::Pointer &&
+							current.touchpadGestureAvailability == TouchpadAvailability::Ok && !rejectRetargetMessageOnce.load(),
+							"Pointer and DirectManipulation survive commit or rollback", failures);
+					};
+					if (!checkPointer()) return 1;
+					const UINT bind = RegisterWindowMessageW(L"Inkeys.Draw3.RetargetExternal");
+					// 拒绝换窗时仍在原 HWND；拒绝 DM 时已在候选 HWND。两种回滚都必须恢复导航。
+					if (!Check(bind != 0, "resolve retarget message", failures) ||
+						!exercise(Workspace::Whiteboard, Rollback::A, false, false, bind) || !checkPointer() ||
+						!exercise(Workspace::Whiteboard, Rollback::A, false, false, Detail::kStartTouchpadNavigationMessage) ||
+						!checkPointer()) return 1;
+					for (int round = 0; round < 2; ++round)
+					{
+						if (!exercise(Workspace::Whiteboard, Rollback::None, false, false) || !checkPointer() ||
+							!exercise(Workspace::Desktop, Rollback::A, false, false) || !checkPointer() ||
+							!exercise(Workspace::Desktop, Rollback::None, false, false) || !checkPointer()) return 1;
+					}
+					Report("PASS", "Pointer + DirectManipulation: two desktop/whiteboard round trips and input rollback");
+					continue;
+				}
 				for (const auto rollback : { Rollback::A, Rollback::B, Rollback::C, Rollback::None })
 					if (!exercise(Workspace::Whiteboard, rollback, false, false)) return 1;
 				// 白板 Bar 的样式确认属于另一独立准入条件，测试替身用当前页的真实令牌完成它。

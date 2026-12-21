@@ -1545,9 +1545,10 @@ namespace Inkeys::Drawing::Draw3
 		{
 			std::uint64_t id, sequence;
 			bool start;
+			bool captureSourceSnapshot;
 			HWND destination;
 		};
-		enum class OwnerResult { Done, DrainPending, StopUnproven, BindFailed, StartFailed, Closing };
+		enum class OwnerResult { Done, DrainPending, StopUnproven, BindFailed, StartFailed, Closing, TouchpadFailed };
 		struct OwnerReceipt
 		{
 			InputOwnerRequest request;
@@ -1579,9 +1580,9 @@ namespace Inkeys::Drawing::Draw3
 			if (environmentPending.load()) input.PublishControlWake();
 		}
 
-		std::optional<OwnerReceipt> PollInputOwner(bool start, HWND destination)
+		std::optional<OwnerReceipt> PollInputOwner(bool start, bool captureSourceSnapshot, HWND destination)
 		{
-			const InputOwnerRequest desired{ transaction.Id(), transaction.Sequence(), start, destination };
+			const InputOwnerRequest desired{ transaction.Id(), transaction.Sequence(), start, captureSourceSnapshot, destination };
 			std::scoped_lock lock(ownerMutex);
 			if (ownerReceipt)
 			{
@@ -1627,10 +1628,15 @@ namespace Inkeys::Drawing::Draw3
 				const bool drained = window.DrainExternalInput(&acknowledged);
 				targetInputDrained.store(drained);
 				if (!drained) result = acknowledged ? OwnerResult::DrainPending : OwnerResult::StopUnproven;
-				else result = facade->StopTargetInputOnOwner() ? OwnerResult::Done : OwnerResult::StopUnproven;
+				else result = facade->StopTargetInputOnOwner(request.captureSourceSnapshot) ? OwnerResult::Done : OwnerResult::StopUnproven;
 			}
 			else if (!window.RequestExternalRetarget(request.destination)) result = OwnerResult::BindFailed;
-			else result = facade->StartTargetInputOnOwner() ? OwnerResult::Done : OwnerResult::StartFailed;
+			else
+			{
+				const auto started = facade->StartTargetInputOnOwner();
+				result = started == TargetInputStart::Ready ? OwnerResult::Done :
+					started == TargetInputStart::TouchpadFailed ? OwnerResult::TouchpadFailed : OwnerResult::StartFailed;
+			}
 			lock.lock();
 			ownerBusy = false;
 			if (ownerRequest && ownerRequest->id == request.id && ownerRequest->sequence == request.sequence)
@@ -2019,15 +2025,17 @@ namespace Inkeys::Drawing::Draw3
 			{
 				const bool starting = step == Step::StartNewInput || step == Step::StartOldInput;
 				holdRenderer = true;
-				if (const auto receipt = PollInputOwner(starting,
-					step == Step::StartNewInput ? nextTarget.primary : previousTarget.primary))
+				if (const auto receipt = PollInputOwner(starting, step == Step::StopOldInput,
+					(step == Step::StartNewInput || step == Step::StopNewInput) ? nextTarget.primary : previousTarget.primary))
 				{
 					if (receipt->result == OwnerResult::DrainPending) { input.PublishControlWake(); break; }
 					transaction.Complete(step, receipt->complete && receipt->result == OwnerResult::Done);
 					if (receipt->result != OwnerResult::Done)
 						DiagnosticOutput::Line(DiagnosticOutput::OutWarn) << "[Draw3] environment input id=" <<
 							receipt->request.id << " sequence=" << receipt->request.sequence << " reason=" <<
-							static_cast<unsigned>(receipt->result) << " complete=" << receipt->complete << std::endl;
+							static_cast<unsigned>(receipt->result) << " complete=" << receipt->complete <<
+							" step=" << static_cast<unsigned>(step) << " hwnd=" <<
+							reinterpret_cast<std::uintptr_t>(receipt->request.destination) << std::endl;
 				}
 				break;
 			}
@@ -2293,7 +2301,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		DWORD inputOwnerThread = 0;
-		bool retiringTargetHasTouchpad = false; // 仅输入 owner 读写，保证换窗不会静默丢失已有导航。
+		RetiringInputSnapshot retiringTargetInput; // 仅输入 owner 读写，候选停止不能覆盖来源目标能力。
 		bool inputDecision = false;
 		bool inputSucceeded = false;
 		bool startupCompleted = false;
@@ -4224,7 +4232,7 @@ namespace Inkeys::Drawing::Draw3
 				pptUpdate.reset();
 				environmentPending.store(false);
 			}
-			retiringTargetHasTouchpad = false;
+			retiringTargetInput = {};
 			const auto version = GetWindowsVersion();
 			InputRun run{ options.inputPreference, options.largeScreenTouchMode,
 				ResolveInputBackend(options.inputPreference, options.largeScreenTouchMode,
@@ -4681,7 +4689,8 @@ namespace Inkeys::Drawing::Draw3
 			stylus.SetRtsTraceEnabled(startOptions.enableRtsTrace);
 		#endif
 			bool triedRts = false;
-			InitializeInputProducers(hwnd, version.majorVersion, version.minorVersion, version.buildNumber, run, triedRts, failedCleanup);
+			InitializeInputProducers(hwnd, version.majorVersion, version.minorVersion, version.buildNumber,
+				run, triedRts, failedCleanup, run.resolved, true);
 			inputInitialized = run.actual != HostInputMode::Disabled;
 			inputRun.store(run, std::memory_order_release);
 			CaptureCanvasInputInformation(run.actual, triedRts);
@@ -4784,7 +4793,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		void InitializeInputProducers(HWND hwnd, int major, int minor, int build, InputRun& run, bool& triedRts,
-			Shutdown::FailedCleanupSignal failedCleanup)
+			Shutdown::FailedCleanupSignal failedCleanup, InputPreference requiredBackend, bool allowFallback)
 		{
 			const auto addFallback = [&](InputFallback reason) noexcept
 			{
@@ -4792,7 +4801,7 @@ namespace Inkeys::Drawing::Draw3
 					static_cast<unsigned>(reason));
 			};
 			run.actual = StartInputAndNavigation(major, minor, build,
-				run.touchpad, run.resolved, [&]
+				run.touchpad, requiredBackend, [&]
 			{
 				if (window.StartPointerInput()) return true;
 				// 窗口 owner 必须确认 Pointer 和配套鼠标已停产，再开放 RTS。
@@ -4846,7 +4855,7 @@ namespace Inkeys::Drawing::Draw3
 					failedCleanup.FailUnprovenProducerStop();
 				}
 				return result;
-			});
+			}, allowFallback);
 		}
 
 		void CloseInputAdmission() noexcept
@@ -5175,13 +5184,13 @@ namespace Inkeys::Drawing::Draw3
 		return drained;
 	}
 
-	bool Host::StopTargetInputOnOwner() noexcept
+	bool Host::StopTargetInputOnOwner(bool captureSourceSnapshot) noexcept
 	{
 		if (GetCurrentThreadId() != impl_->inputOwnerThread || !impl_->input.TargetAdmissionBlocked() ||
 			!impl_->targetInputDrained.load(std::memory_order_acquire)) return false;
 		const auto oldRun = impl_->inputRun.load(std::memory_order_acquire);
-		if (oldRun.actual != HostInputMode::Disabled)
-			impl_->retiringTargetHasTouchpad = oldRun.touchpad == TouchpadAvailability::Ok;
+		CaptureRetiringInputSnapshot(impl_->retiringTargetInput, oldRun.actual,
+			oldRun.touchpad == TouchpadAvailability::Ok, captureSourceSnapshot);
 		Shutdown::FailedCleanupDeadline cleanup(impl_->startOptions.failedCleanup.Publisher());
 		if (impl_->startOptions.failedCleanup.HasPublisher()) cleanup.PrepareOrFatal();
 		return impl_->StopAttachedInputProducers(cleanup.Signal());
@@ -5194,12 +5203,12 @@ namespace Inkeys::Drawing::Draw3
 		return impl_->window.RetargetExternal(primary);
 	}
 
-	bool Host::StartTargetInputOnOwner()
+	Host::TargetInputStart Host::StartTargetInputOnOwner()
 	{
 		if (GetCurrentThreadId() != impl_->inputOwnerThread || !impl_->input.TargetAdmissionBlocked() ||
-			!impl_->targetInputDrained.load(std::memory_order_acquire)) return false;
+			!impl_->targetInputDrained.load(std::memory_order_acquire)) return TargetInputStart::Failed;
 		auto run = impl_->inputRun.load(std::memory_order_acquire);
-		if (run.actual != HostInputMode::Disabled) return false;
+		if (run.actual != HostInputMode::Disabled) return TargetInputStart::Failed;
 		// 启动监督已经结束；复用其进程级 publisher，为本次建/拆输入准备独立监督。
 		Shutdown::FailedCleanupDeadline cleanup(impl_->startOptions.failedCleanup.Publisher());
 		if (impl_->startOptions.failedCleanup.HasPublisher()) cleanup.PrepareOrFatal();
@@ -5209,24 +5218,24 @@ namespace Inkeys::Drawing::Draw3
 		try
 		{
 			impl_->InitializeInputProducers(impl_->window.Handle(), version.majorVersion, version.minorVersion,
-				version.buildNumber, run, triedRts, failedCleanup);
+				version.buildNumber, run, triedRts, failedCleanup, impl_->retiringTargetInput.backend, false);
 		}
 		catch (...)
 		{
 			failedCleanup.BeginKnownFailure();
 			if (!impl_->StopAttachedInputProducers(failedCleanup)) failedCleanup.FailUnprovenProducerStop();
-			return false;
+			return TargetInputStart::Failed;
 		}
-		if (impl_->retiringTargetHasTouchpad && run.touchpad != TouchpadAvailability::Ok)
+		if (impl_->retiringTargetInput.hasTouchpad && run.touchpad != TouchpadAvailability::Ok)
 		{
 			failedCleanup.BeginKnownFailure();
 			if (!impl_->StopAttachedInputProducers(failedCleanup)) failedCleanup.FailUnprovenProducerStop();
-			return false;
+			return run.actual == HostInputMode::Disabled ? TargetInputStart::Failed : TargetInputStart::TouchpadFailed;
 		}
 		impl_->inputRun.store(run, std::memory_order_release);
-		if (run.actual == HostInputMode::Disabled) return false;
+		if (run.actual == HostInputMode::Disabled) return TargetInputStart::Failed;
 		impl_->targetInputDrained.store(false, std::memory_order_release);
-		return true;
+		return TargetInputStart::Ready;
 	}
 	void Host::CancelInkRecoveryPrompts() noexcept { impl_->CancelInkRecoveryPrompts(); }
 	bool Host::WriteRuntimeMetrics(const wchar_t* absoluteOutputPath) const noexcept

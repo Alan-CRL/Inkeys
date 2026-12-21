@@ -68,6 +68,22 @@ public:
 	static auto Attributes(const BarGeometryAttributePanel& p) { return p.attributeList_.Snapshot(); }
 	static auto Candidate(const BarGeometryAttributePanel& p) { return p.frame_; }
 	static void RequestPalette(BarGeometryAttributePanel& p) { p.paletteOpen_ = true; }
+	static double PaletteMotionRemaining(const BarGeometryAttributePanel& p) { return p.paletteMotion_.Timeline().GetRemainingDuration(); }
+	static double PaletteMotionGeometry(const BarGeometryAttributePanel& p) { return p.paletteMotion_.Geometry(); }
+	static bool RoutedGeometryHit(const BarUISetClass& owner, POINT point)
+	{
+		return owner.IsPresentedPanelAt(BarPanelId::GeometryAttribute, point.x, point.y);
+	}
+	static BarHit ExternalGeometryHit(const BarGeometryAttributePanel& panel, POINT point)
+	{
+		BarUISetClass::ExternalHits hits;
+		const auto frame = panel.PresentationSnapshot();
+		hits.clip = {-10000, -10000, 10000, 10000}; hits.zoom = frame.zoom;
+		hits.geometry = std::make_shared<GeometryAttributePresentation>(frame);
+		hits.panels[static_cast<PanelId>(BarPanelId::GeometryAttribute)] = panel.panel_.Presented();
+		return BarUISetClass::HitTestExternal(hits, point);
+	}
+
 	static void RequestCategory(BarGeometryAttributePanel& p, ShapeToolbarCategory category) { p.categoryRequest_ = static_cast<int>(category); }
 	static auto PromptFrame(const BarConstructionPrompt& p) { return p.presented_; }
 	static auto PromptCandidate(const BarConstructionPrompt& p) { return p.frame_; }
@@ -470,9 +486,98 @@ namespace Inkeys::UI::Bar
 			}
 			expect(std::abs(EraserRectCenterX(settled.palette) - EraserRectCenterX(settled.items[GeometryColorButton])) < .01,
 				"shape palette centers on its color button");
-			click(GeometryPaletteClose);
+			owner.barButtonSet.RegisterBuiltInComponents();
+			owner.barButtonSet.InitializeBarLayout();
+			const auto savedOrder = owner.barButtonSet.ReadPanelLayout();
+			expect(savedOrder.has_value(), "shape palette reads committed component order");
+			if (savedOrder)
+			{
+				auto currentOrder = *savedOrder;
+				for (const bool reordered : {false, true})
+				{
+					auto order = currentOrder;
+					order[PanelListId::DrawColors] = DefaultList(PanelListId::DrawColors);
+					if (reordered) std::reverse(order[PanelListId::DrawColors].begin(), order[PanelListId::DrawColors].end());
+					if (!(currentOrder == order)) expect(owner.barButtonSet.ApplyPanelLayout(currentOrder, order) == BarButtonSetClass::ApplyResult::Applied,
+						"apply saved shape palette color order");
+					currentOrder = order; tick(90);
+					const auto frame = panel.PresentationSnapshot();
+					const auto pixels = capturePalette();
+					const LONG left = static_cast<LONG>(std::floor(frame.palette.left * frame.zoom));
+					const LONG top = static_cast<LONG>(std::floor(frame.palette.top * frame.zoom));
+					const LONG width = static_cast<LONG>(std::ceil(frame.palette.right * frame.zoom)) - left;
+					bool outsideMain = false;
+					for (size_t slot = 0; slot < order[PanelListId::DrawColors].size(); ++slot)
+					{
+						const auto& key = order[PanelListId::DrawColors][slot]; const auto& keys = DrawColorKeys();
+						const int id = static_cast<int>(std::find(keys.begin(), keys.end(), key) - keys.begin());
+						const int item = GeometrySwatchBegin + id;
+						const auto rect = frame.items[item];
+						const double scale = frame.palette.Width() / GeometryPaletteWidth;
+						expect(std::abs(EraserRectCenterX(rect) - frame.palette.left - (20 + slot % 6 * 35) * scale) < .01
+							&& std::abs(EraserRectCenterY(rect) - frame.palette.top - (20 + slot / 6 * 35) * scale) < .01,
+							"shape palette positions match saved keys including relocated Custom");
+						const POINT point{static_cast<LONG>(std::lround(EraserRectCenterX(rect) * frame.zoom)),
+							static_cast<LONG>(std::lround(EraserRectCenterY(rect) * frame.zoom))};
+						outsideMain |= point.x < frame.panel.left * frame.zoom;
+						expect(BarGeometryAttributeTestAccess::RoutedGeometryHit(owner, point), "public panel query includes all palette items beyond main panel");
+						expect(BarGeometryAttributeTestAccess::ExternalGeometryHit(panel, point) == BarHit::Panel,
+							"external canvas navigation reserves all presented palette items for UI");
+						if (id < GeometrySwatchCount)
+						{
+							const LONG px = point.x - static_cast<LONG>(std::lround(8 * scale * frame.zoom)), py = point.y - static_cast<LONG>(std::lround(8 * scale * frame.zoom));
+							const auto offset = (static_cast<size_t>(py - top) * width + (px - left)) * 4;
+							const auto color = GetPresetColor(static_cast<BarThemePresetColorEnum>(id));
+							expect(px >= left && py >= top && offset + 3 < pixels.size() && std::abs(int(pixels[offset]) - GetBValue(color)) <= 2
+								&& std::abs(int(pixels[offset+1]) - GetGValue(color)) <= 2 && std::abs(int(pixels[offset+2]) - GetRValue(color)) <= 2,
+								"rendered swatch color follows its stable identity after reordering");
+							click(item);
+							expect((GetPenColor() & 0x00FFFFFF) == (color & 0x00FFFFFF) && panel.PresentationSnapshot().paletteVisible
+								&& BarGeometryAttributeTestAccess::Button(panel, item).state->state == WidgetState::Selected,
+								"every swatch Pointer down/up applies its displayed color and stays open with selected feedback");
+						}
+						else
+						{
+							click(item);
+							expect(owner.barState.drawAttributeBar.colorPickerOpen && owner.barState.drawAttributeBar.colorPickerForGeometry,
+								"relocated Custom Pointer action opens geometry picker");
+							owner.ToggleGeometryColorPicker(frame.below); tick(90);
+						}
+					}
+					expect(outsideMain, "palette click coverage includes a swatch center left of the main panel");
+				}
+				// 配置先改变但尚未上屏时，旧帧的按下与 Up 仍使用旧颜色身份。
+				pointer(WM_LBUTTONDOWN, GeometrySwatchBegin + 1, true);
+				expect(owner.barButtonSet.ApplyPanelLayout(currentOrder, *savedOrder) == BarButtonSetClass::ApplyResult::Applied,
+					"publish next color order before its first visual frame");
+				pointer(WM_LBUTTONUP, GeometrySwatchBegin + 1, false);
+				expect(pointerAccepted && (GetPenColor() & 0x00FFFFFF) == (GetPresetColor(BarThemePresetColorEnum::ColorSelect2) & 0x00FFFFFF),
+					"unpresented color reorder cannot remap queued swatch release");
+				tick(90);
+				const auto outside = panel.PresentationSnapshot();
+				ExMessage down{}; down.message = WM_LBUTTONDOWN;
+				down.x = static_cast<short>(std::lround((outside.palette.left - 4) * outside.zoom));
+				down.y = static_cast<short>(std::lround(EraserRectCenterY(outside.palette) * outside.zoom));
+				expect(!BarGeometryAttributeTestAccess::RoutedGeometryHit(owner, {down.x, down.y})
+					&& BarGeometryAttributeTestAccess::ExternalGeometryHit(panel, {down.x, down.y}) == BarHit::None,
+					"blank space left of both panels remains outside public and external routes");
+				panel.Pointer(owner, down, false, false); tick(90);
+				expect(!panel.PresentationSnapshot().paletteVisible && owner.barState.geometryAttribute, "outside Pointer down closes only the palette");
+				click(GeometryColorButton);
+			}
+			expect(pointer(WM_LBUTTONDOWN, GeometryPaletteClose, true), "palette close down is consumed");
+			tick(4);
+			expect(pointer(WM_LBUTTONUP, GeometryPaletteClose, false) && pointerAccepted, "palette close release is accepted");
+			tick();
+			expect(std::abs(BarGeometryAttributeTestAccess::PaletteMotionRemaining(panel) - (.4 - 1.0 / 60.0)) < .000001,
+				"shape palette close uses the full .4 second motion");
+			tick(11);
+			expect(BarGeometryAttributeTestAccess::PaletteMotionGeometry(panel) > 1.0,
+				"shape palette close keeps the EaseInBack rebound segment");
+			tick(12);
+			tick(30); // 同时收完关闭按钮自身的按压回弹，后续静止帧检查不受它干扰。
 			expect(!panel.PresentationSnapshot().paletteVisible && owner.barState.geometryAttribute,
-				"palette close leaves shape attributes open");
+				"palette finishes closing while shape attributes remain open");
 		}
 		const auto list = BarGeometryAttributeTestAccess::Categories(owner.geometryAttribute);
 		const auto grid = ResolveBarButtonListLayout(list, BarButtonListLayoutKind::GeometryGrid);
@@ -549,8 +654,6 @@ namespace Inkeys::UI::Bar
 		expect(f.category == ShapeToolbarCategory::Solid && BarGeometryAttributeTestAccess::Button(owner.geometryAttribute,21).state->state == WidgetState::Selected,
 			"opening with solid tool selects solid category and its actual tool");
 		{
-			owner.barButtonSet.RegisterBuiltInComponents();
-			owner.barButtonSet.InitializeBarLayout();
 			const auto defaults = owner.barButtonSet.ReadPanelLayout();
 			expect(defaults.has_value(), "committed geometry layout is available");
 			if (defaults)

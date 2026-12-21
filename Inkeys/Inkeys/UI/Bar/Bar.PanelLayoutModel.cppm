@@ -81,6 +81,18 @@ export namespace Inkeys::UI::Bar
 		return {};
 	}
 
+	// 位置按保存顺序解析，返回值仍按 ColorSelect 身份索引，Custom 同样参与重排。
+	inline std::array<unsigned, 12> ResolveDrawColorSlots(const PanelList* colors)
+	{
+		static const auto defaults = DefaultList(PanelListId::DrawColors);
+		const auto& order = colors ? *colors : defaults;
+		const auto& keys = DrawColorKeys();
+		std::array<unsigned, 12> slots{};
+		for (std::size_t id = 0; id < slots.size(); ++id)
+			slots[id] = static_cast<unsigned>(std::find(order.begin(), order.end(), keys[id]) - order.begin());
+		return slots;
+	}
+
 	struct PanelListNormalization { PanelList list; bool changed; };
 
 	inline PanelListNormalization Normalize(PanelListId id, PanelList values)
