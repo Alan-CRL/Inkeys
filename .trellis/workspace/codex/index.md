@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 221
+- **Total Sessions**: 222
 - **Last Active**: 2026-12-21
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1379 | Active |
+| `journal-3.md` | ~1418 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 222 | 2026-12-21 | Win10 白板退出崩溃修复：静态复审、归档与提交 | `7b860c4a`, `c0e7f647` | `bugfix/whiteboard` |
 | 221 | 2026-12-21 | 完成形状编辑与色板修复 | `32c6cc7b`, `4807040e` | `bugfix/shape` |
 | 220 | 2026-12-20 | 修复放映结束页控制与长按页码闪烁 | `66033045`, `fc6d2e99` | `bugfix/draw` |
 | 219 | 2026-12-20 | 白板持久化与主栏容量修复验收 | `ca330793`, `83714d92` | `refactoring/draw` |

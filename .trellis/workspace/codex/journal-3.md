@@ -1377,3 +1377,42 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
+
+
+## Session 222: Win10 白板退出崩溃修复：静态复审、归档与提交
+<!-- trellis-session: v=2 fp=3b74b35b92842af9 -->
+
+**Date**: 2026-12-21
+**Task**: Win10 白板退出崩溃修复：静态复审、归档与提交
+**Branch**: `bugfix/whiteboard`
+
+### Summary
+
+静态复审确认 Pointer 每 HWND 一次注册与严格重绑修复正确、无结构性问题；记录约定偏离与运行期回退 RTS 扩展要点；按用户裁定结束任务
+
+### Main Changes
+
+- 复审记录写入任务 research/static-review-20261221.md，prd 记录用户裁定原话
+- spec input-and-ink.md 补充运行期回退 RTS 的扩展要点
+- 提交修复 7b860c4a 并归档任务 c0e7f647，未 push
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7b860c4a` | fix(draw3): keep Pointer input when rebinding between desktop and whiteboard |
+| `c0e7f647` | chore(task): archive 12-20-win10-whiteboard-exit-crash |
+
+### Testing
+
+- [OK] 本轮仅静态复审；此前 Debug|ARM64 构建、--no-window、--draw3-environment-retarget-test 通过
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Win10 22H2 实机验证白板往返与双指手势
+- CheckPenDwellAndResume 既有抬笔断言失败另行处理
+- 未来：运行期从 WM_POINTER 回退 RTS（Win10 及以下放弃触控板）
