@@ -1,0 +1,8 @@
+{"file":".trellis/spec/native-desktop/ui3-layers.md","reason":"UI3 分层、表面帧管线与容量约束"}
+{"file":".trellis/spec/native-desktop/bar-theme-material.md","reason":"主栏材质、透明度、边缘光与阴影合同"}
+{"file":".trellis/spec/native-desktop/bar-icons.md","reason":"箭头图标资源规则"}
+{"file":".trellis/spec/native-desktop/rendering-and-ui.md","reason":"底栏停靠与任务栏联动合同"}
+{"file":".trellis/spec/native-desktop/mouse-hook-and-autocollapse.md","reason":"自动收起策略"}
+{"file":".trellis/spec/native-desktop/ui-pointer-session.md","reason":"主栏触摸与鼠标会话"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"模块、编码与并发约束"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板主栏图层、命中与翻页布局合同"}

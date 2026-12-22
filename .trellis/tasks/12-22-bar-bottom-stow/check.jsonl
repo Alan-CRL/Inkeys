@@ -1,0 +1,5 @@
+{"file":".trellis/spec/native-desktop/ui3-layers.md","reason":"核对表面封装硬约束与受理顺序"}
+{"file":".trellis/spec/native-desktop/bar-theme-material.md","reason":"核对一体外观与透明度"}
+{"file":".trellis/spec/native-desktop/bar-icons.md","reason":"核对图标合同"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"构建与验证入口"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板主栏图层、命中与翻页布局合同"}

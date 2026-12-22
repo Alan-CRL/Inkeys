@@ -1,0 +1,64 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+.ctl{display:flex;flex-wrap:wrap;gap:8px 18px;margin:0 0 10px;font-size:13px;align-items:center}
+.ctl label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.scene{width:100%;height:300px;display:block;border-radius:var(--radius);touch-action:manipulation}
+.note{font-size:12px;color:var(--muted-foreground);margin:8px 0 0}
+#tab{cursor:pointer;outline:none}#tab:focus-visible #ring{stroke:#58ffec}
+</style></head><body>
+<div class="ctl">
+<label><input type="checkbox" id="compact">小尺寸主栏</label>
+<label><input type="checkbox" id="tb" checked>任务栏升起</label>
+<label><input type="checkbox" id="panel">打开属性面板</label>
+<label><input type="checkbox" id="prm">步骤提示条</label>
+<label><input type="checkbox" id="drag">脱离底栏（松手后）</label>
+<label><input type="checkbox" id="wb">白板</label>
+<label><input type="checkbox" id="hit">显示点击范围</label>
+<label><input type="checkbox" id="slow">慢放 5 倍</label>
+</div>
+<svg class="scene" viewBox="0 0 700 300" preserveAspectRatio="xMidYMax slice" role="img" aria-label="主栏收纳交互预览">
+<defs><radialGradient id="g1" gradientUnits="userSpaceOnUse" r="150"><stop offset="0" stop-color="#ffb020"/><stop offset="1" stop-color="#ffb020" stop-opacity="0"/></radialGradient><radialGradient id="g3" gradientUnits="userSpaceOnUse" r="80"><stop offset="0" stop-color="#ffb020"/><stop offset="1" stop-color="#ffb020" stop-opacity="0"/></radialGradient><filter id="glow" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="3"/></filter><clipPath id="cut"><rect id="cutr" x="0" y="0" width="700" height="260"/></clipPath><mask id="mk"><rect width="700" height="300" fill="#fff"/><path class="o" fill="#000"/></mask></defs>
+<rect width="700" height="300" fill="#d9dee6"/><rect x="60" y="24" width="580" height="190" rx="4" fill="#fff"/>
+<g fill="#c9cfd9"><rect x="90" y="52" width="260" height="12"/><rect x="90" y="80" width="420" height="7"/><rect x="90" y="98" width="380" height="7"/><rect x="90" y="116" width="440" height="7"/></g>
+<g id="taskbar"><rect width="700" height="40" fill="#eef1f6"/><rect width="700" height="1" fill="#c3c8d1"/><g fill="#8a94a6"><rect x="296" y="11" width="18" height="18" rx="4"/><rect x="326" y="11" width="18" height="18" rx="4"/><rect x="356" y="11" width="18" height="18" rx="4"/><rect x="386" y="11" width="18" height="18" rx="4"/></g></g>
+<g clip-path="url(#cut)"><g id="bar">
+<g mask="url(#mk)"><rect id="pan" fill="#20242b" fill-opacity=".95" stroke="#fff" stroke-opacity=".18"/></g>
+<rect id="main" fill="#20242b" fill-opacity=".85" stroke="#fff" stroke-opacity=".25"/><circle id="logo" fill="#58ffec"/>
+<path id="body" fill="#20242b" fill-opacity=".85" stroke="#fff" stroke-opacity=".25"/><g fill="none"><g stroke="url(#g1)"><path class="o" stroke-width="5" filter="url(#glow)" opacity=".7"/><path class="o" stroke-width="1.6"/></g><g stroke="url(#g3)" id="cur" opacity="0"><path class="o" stroke-width="5" filter="url(#glow)" opacity=".7"/><path class="o" stroke-width="1.6"/></g></g><g id="btns" fill="#e8ebf0"></g>
+<g id="tab" tabindex="0" role="button" aria-label="收起或展开主栏"><rect id="ring" fill="transparent" stroke="transparent" rx="6"/><rect id="ext" fill="#ff5c7a" fill-opacity="0"/><path id="chev" fill="none" stroke="#e8ebf0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+<g id="prompt"><rect id="pr" fill="#20242b" fill-opacity=".92" stroke="#fff" stroke-opacity=".25" rx="6"/><text id="pt" fill="#e8ebf0" font-size="12" text-anchor="middle">1/3 指定下一点</text></g></g></g></svg>
+<p class="note">点击凸起收起或展开，动画中途再点会从当前位置反向。打开属性面板时凸起保持在最上层；脱离底栏时缩回。黄色描边是光影：第一光源收起时移到凸起正中的截断边缘，第三光源跟随鼠标。尺寸和亮度为示意。</p>
+<script>
+const $=i=>document.getElementById(i),out=t=>1-Math.pow(1-t,3),io=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+class V{constructor(v){this.v=this.s=this.t=v;this.k=1;this.d=.4;this.e=out}to(t,d,e){if(t===this.t)return;this.s=this.v;this.t=t;this.k=0;this.d=d;this.e=e}
+step(dt){if(this.k>=1)return;this.k=Math.min(1,this.k+dt/this.d);this.v=this.s+(this.t-this.s)*this.e(this.k)}}
+const p=new V(0),tab=new V(1),tb=new V(1),size=new V(0),pan=new V(0),fl=new V(0),lt=new V(0),pv=new V(0);let stowed=false,last=0;
+const L=(a,b,t)=>a+(b-a)*t;
+function outline(x,y,w,h,r,cx,tw,th){ // 主栏与凸起的单一合并轮廓
+ let s=`M${x+r} ${y}`;if(th>.05){const f=Math.min(8,th/2),c=Math.min(8,th/2),a=cx-tw/2,b=cx+tw/2;
+ s+=`H${a-f}Q${a} ${y} ${a} ${y-f}V${y-th+c}Q${a} ${y-th} ${a+c} ${y-th}H${b-c}Q${b} ${y-th} ${b} ${y-th+c}V${y-f}Q${b} ${y} ${b+f} ${y}`}
+ return s+`H${x+w-r}Q${x+w} ${y} ${x+w} ${y+r}V${y+h-r}Q${x+w} ${y+h} ${x+w-r} ${y+h}H${x+r}Q${x} ${y+h} ${x} ${y+h-r}V${y+r}Q${x} ${y} ${x+r} ${y}Z`}
+const set=(e,o)=>{for(const k in o)$(e).setAttribute(k,o[k])};
+function draw(now){const dt=Math.min(.05,(now-last)/1000)/($('slow').checked?5:1);last=now;
+ const wb=$('wb').checked,floating=!wb&&$('drag').checked,open=$('panel').checked;if(floating)stowed=false;
+ size.to($('compact').checked?1:0,.4,out);tb.to(!wb&&$('tb').checked?1:0,.4,io);p.to(stowed?1:0,stowed?.32:.4,out);
+ pan.to(open&&!stowed?1:0,.3,out);fl.to(floating?1:0,.4,out);tab.to(!floating?1:0,.28,out);
+ pv.to($('prm').checked?1:0,.3,out);lt.to(stowed?1:0,.4,io);[p,tab,tb,size,pan,fl,lt,pv].forEach(v=>v.step(dt));
+ const h=L(64,48,size.v),g=L(8,5,size.v),bw=L(300,340,size.v),TH=16,VIS=14,SINK=16,TW=72;
+ const dock=L(295,260,tb.v),edge=L(300,260,tb.v); // 停靠线与收起遮挡线
+ const top0=dock-h,top=L(top0,edge+SINK,p.v)-fl.v*60,total=h+g+bw,x0=wb?-200:350-total/2,bx=wb?350-bw/2:x0+h+g,th=L(TH,VIS+SINK,p.v)*tab.v;
+ set('taskbar',{transform:`translate(0 ${L(300,260,tb.v)})`});set('cutr',{height:p.v>.0005?edge:300});
+ set('main',{x:x0,y:top,width:h,height:h,rx:h*.17});set('logo',{cx:x0+h/2,cy:top+h/2,r:h*.2});
+ set('body',{d:outline(bx,top,bw,h,8,350,TW*L(.82,1,tab.v),th)});
+ const o=outline(x0,top,h,h,h*.17,0,0,0)+outline(bx,top,bw,h,8,350,TW*L(.82,1,tab.v),th);document.querySelectorAll('.o').forEach(e=>e.setAttribute('d',o));
+ const n=size.v<.5?5:8,cw=(bw-10)/n;let b='';for(let i=0;i<n;i++)b+=`<rect x="${bx+5+i*cw+cw/2-9}" y="${top+h/2-9}" width="18" height="18" rx="5" fill-opacity="${i==1?1:.65}"/>`;$('btns').innerHTML=b;
+ const sx=bx+5+1.5*cw,sy=top+h/2;set('g1',{cx:L(sx,350,lt.v),cy:L(sy,edge,lt.v)});const pw=280,ph=70;set('pan',{x:350-pw/2,y:top-g-ph+(1-pan.v)*20,width:pw,height:ph,rx:8,opacity:pan.v});
+ set('ring',{x:350-TW/2-2,y:top-th-1,width:TW+4,height:Math.max(0,TH*tab.v+2)});
+ const em=L(15,-5,size.v),pb=L(top+em,top-th-5,Math.min(1,tab.v)),pc=350;set('pr',{x:pc-75,y:pb-30,width:150,height:30});set('pt',{x:pc,y:pb-11});set('prompt',{opacity:pv.v});
+ const eh=Math.min(12,5+h*.1)*(1-p.v);set('ext',{x:350-TW/2,y:top-th,width:TW,height:Math.max(0,th+eh),'fill-opacity':$('hit').checked?.35:0});
+ const cy=top-th+TH*tab.v/2+.5,a=L(2.5,-2.5,p.v);set('chev',{d:`M343 ${cy-a}L350 ${cy+a}L357 ${cy-a}`,opacity:tab.v});
+ $('tab').style.pointerEvents=tab.v>.6?'auto':'none';requestAnimationFrame(draw)}
+const sc=document.querySelector('.scene');sc.addEventListener('pointermove',e=>{const q=new DOMPoint(e.clientX,e.clientY).matrixTransform(sc.getScreenCTM().inverse());set('g3',{cx:q.x,cy:q.y});set('cur',{opacity:e.pointerType==='mouse'?1:0})});sc.addEventListener('pointerleave',()=>set('cur',{opacity:0}));
+const flip=()=>{stowed=!stowed;if(stowed)$('panel').checked=false};
+$('tab').addEventListener('click',flip);$('tab').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();flip()}});
+requestAnimationFrame(t=>{last=t;draw(t)});
+</script></body></html>
