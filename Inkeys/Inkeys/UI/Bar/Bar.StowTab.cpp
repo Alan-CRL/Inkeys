@@ -46,16 +46,19 @@ bool BarStowTab::Advance(BarUISetClass& owner, UiShapeClass& body, const BarStow
 		tab.height = geometry.heightDip;
 		tab.capRadius = geometry.capRadiusDip;
 		tab.footRadius = geometry.footRadiusDip;
+		tab.footLift = geometry.footLiftDip;
+		tab.dome = frame.stow > 0.0;
 	}
 	geometry_ = geometry;
-	inset_ = BarStowTabButtonInsetDip * frame.unit;
+	hitRadius_ = (std::max)(0.0, geometry.capRadiusDip - BarStowTabButtonInsetDip * frame.unit * (1.0 - frame.stow));
 	zoom_ = frame.zoom; growth_ = geometry.valid ? geometry.growth : 0.0;
 	stowed_ = frame.stowed;
 	// 生长过半才接受点击；收纳时凸起是唯一入口，始终可点。
 	interactive_ = geometry.valid && (frame.stowed || (frame.available && geometry.growth > 0.5));
 	blocksBar_ = frame.blocksBar;
 	clipBottomDip_ = frame.clipBottomDip;
-	bool changed = before.center != tab.center || before.width != tab.width || before.height != tab.height;
+	bool changed = before.center != tab.center || before.width != tab.width || before.height != tab.height
+		|| before.capRadius != tab.capRadius || before.footLift != tab.footLift || before.dome != tab.dome;
 
 	auto& b = button_;
 	struct HoverOps
@@ -74,21 +77,19 @@ bool BarStowTab::Advance(BarUISetClass& owner, UiShapeClass& body, const BarStow
 	RetargetButtonInteractionVisual(owner.barStyle.darkStyle, b, geometry.valid, true, false, ButtonHoverTransitionDuration,
 		std::nullopt, true, std::nullopt, GetThemeColor(ThemeColorEnum::SurfaceFrame));
 	// 底板覆盖实际可点的范围：上、左、右让出凸起轮廓，展开时下沿到扩展区底边；
-	// 收起后沉到收起线以下的那段不可点，也不参与居中。
+	// 收起后底板与凸起同心，圆心在收起线上，下半圆由窗口底边截掉。
 	const double inset = BarStowTabButtonInsetDip * frame.unit;
-	const double visible = BarStowTabHeightDip * frame.unit
-		+ (BarStowTabVisibleDip - BarStowTabHeightDip) * frame.unit * frame.stow;
-	const double height = (std::max)(0.0, (std::min)(geometry.heightDip, visible) + geometry.hitExtensionDip
-		- inset * (1.0 + frame.stow));
+	const double radius = (std::max)(0.0, geometry.capRadiusDip - inset);
+	const double expanded = (std::min)(geometry.heightDip, BarStowTabHeightDip * frame.unit) + geometry.hitExtensionDip - inset;
+	const double height = (std::max)(0.0, std::lerp(expanded, radius * 2.0, frame.stow));
 	const double width = (std::max)(0.0, geometry.widthDip - inset * 2.0);
 	const double left = geometry.centerDip - width / 2.0, top = geometry.topDip + inset;
 	b.button.x.SetDirect(left); b.button.y.SetDirect(top); b.button.w.SetDirect(width); b.button.h.SetDirect(height);
 	b.button.UpInh(UiInheritClass(left, top));
-	const double radius = (std::max)(0.0, geometry.capRadiusDip - inset);
 	b.button.rw->SetDirect((std::min)(radius, height / 2.0)); b.button.rh->SetDirect((std::min)(radius, height / 2.0));
-	const double icon = BarStowTabIconDip * frame.unit;
-	// 展开时箭头中心在底板上方三分之一处；收起后可点部分很矮，回到正中以免越出凸起。
-	b.icon.x.SetDirect(0); b.icon.y.SetDirect(-height / 6.0 * (1.0 - frame.stow));
+	const double icon = std::lerp(BarStowTabIconDip, BarStowTabStowedIconDip, frame.stow) * frame.unit;
+	// 展开时在底板正中；收起后底板中心就是收起线，箭头升到半圆的视觉中心。
+	b.icon.x.SetDirect(0); b.icon.y.SetDirect(-BarStowTabStowedIconRiseDip * frame.unit * frame.stow);
 	b.icon.w.SetDirect(icon); b.icon.h.SetDirect(icon);
 	b.icon.angle.SetDirect(180.0 * frame.stow);
 	ButtonAnimationContext context;
@@ -131,15 +132,15 @@ BarStowHit BarStowTab::CandidateHit() const noexcept
 	BarStowHit hit;
 	hit.blocksBar = blocksBar_;
 	hit.stowed = stowed_;
+	hit.clipBottomDip = clipBottomDip_;
 	if (!interactive_) return hit;
 	const double half = geometry_.widthDip / 2.0;
-	double bottom = geometry_.topDip + geometry_.heightDip + geometry_.hitExtensionDip;
-	// 按住后指针已被捕获，窗口裁剪不再起作用：滑到收起线以下抬起不算点中。
-	if (clipBottomDip_) bottom = (std::max)(geometry_.topDip, (std::min)(bottom, *clipBottomDip_));
+	// 半圆按完整圆角矩形判定，收起线以下由 clipBottomDip 截掉；高度须容得下两端圆角。
+	const double bottom = geometry_.topDip + (std::max)(geometry_.heightDip + geometry_.hitExtensionDip, hitRadius_ * 2.0);
 	hit.tab.boundsDip = D2D1::RectF(static_cast<FLOAT>(geometry_.centerDip - half), static_cast<FLOAT>(geometry_.topDip),
 		static_cast<FLOAT>(geometry_.centerDip + half), static_cast<FLOAT>(bottom));
 	// 可点范围与底板同为圆角矩形。
-	hit.tab.radiusX = hit.tab.radiusY = (std::max)(0.0, geometry_.capRadiusDip - inset_);
+	hit.tab.radiusX = hit.tab.radiusY = hitRadius_;
 	hit.tab.visible = hit.tab.enabled = true;
 	return hit;
 }
@@ -163,7 +164,7 @@ bool BarStowTab::Pointer(BarUISetClass& owner, const ExMessage& body, bool cance
 	}
 	const auto presented = owner.PresentedStowHit();
 	const double zoom = (std::max)(0.000001, owner.BottomDockPresentedSnapshot().zoom);
-	const bool inside = HitTestButton(presented.tab, body.x / zoom, body.y / zoom);
+	const bool inside = HitTestStowTab(presented, body.x / zoom, body.y / zoom);
 	// 收展期间主栏其余部分不接受输入，被截断或移动中的按钮不能被误点。
 	const bool consume = inside || presented.blocksBar;
 	const int hit = inside ? 0 : -1;

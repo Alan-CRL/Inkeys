@@ -34,11 +34,13 @@ export namespace Inkeys::UI::Bar
 	inline constexpr double BarStowTabWidthDip = 72.0;
 	inline constexpr double BarStowTabMinimumWidthDip = 36.0;
 	inline constexpr double BarStowTabHeightDip = 16.0;
-	inline constexpr double BarStowTabVisibleDip = 14.0;
+	inline constexpr double BarStowTabVisibleDip = 36.0; // 收起后为正半圆：半径即可见高度，等于宽度的一半
 	inline constexpr double BarStowTabCapRadiusDip = 7.0;
 	inline constexpr double BarStowTabFootRadiusDip = 7.0;
 	inline constexpr double BarStowTabIconDip = 12.0;
-	inline constexpr double BarStowTabHitExtensionDip = 12.0;
+	inline constexpr double BarStowTabStowedIconDip = 15.0;
+	inline constexpr double BarStowTabStowedIconRiseDip = 16.0; // 收起后箭头中心高出收起线的距离
+	inline constexpr double BarStowTabHitExtensionDip = 6.0;
 	inline constexpr double BarStowTabButtonInsetDip = 2.0; // 悬停、按下底板让出凸起轮廓的距离
 	inline constexpr double BarStowTabGrowthWidthScale = 0.82;
 	inline constexpr double BarStowPromptGapDip = 5.0;
@@ -1902,11 +1904,13 @@ export namespace Inkeys::UI::Bar
 		double stow = 0.0;      // 0 展开、1 收起
 		double sinkDip = 0.0;   // 收起后主栏上沿低于收起线的深度（布局 DIP）
 		double buttonGapDip = 5.0, buttonSideDip = 32.5;
+		std::optional<double> edgeDip; // 有收纳位移时的收起线（布局 DIP）
 	};
 	struct BarStowTabGeometry
 	{
 		double centerDip = 0.0, widthDip = 0.0, heightDip = 0.0; // 中心为布局绝对坐标
 		double capRadiusDip = 0.0, footRadiusDip = 0.0;
+		double footLiftDip = 0.0; // 主栏上沿沉到收起线以下后，根部小弧停在收起线上，高出主栏上沿的距离
 		double hitExtensionDip = 0.0; // 可点范围越过主栏上沿的部分：轮廓不延伸，悬停与按下底板覆盖到此
 		double topDip = 0.0;
 		double growth = 0.0; // 计入主栏可用宽度后的实际生长程度
@@ -1919,7 +1923,6 @@ export namespace Inkeys::UI::Bar
 		double growth = std::clamp(std::isfinite(input.growth) ? input.growth : 0.0, 0.0, 1.0);
 		const double stow = std::clamp(std::isfinite(input.stow) ? input.stow : 0.0, 0.0, 1.0);
 		result.footRadiusDip = BarStowTabFootRadiusDip * unit;
-		result.capRadiusDip = BarStowTabCapRadiusDip * unit;
 		// 主栏较窄时凸起跟着收窄；折叠、展开途中宽度不足则平滑缩没，不会突然消失。
 		const double span = input.barWidthDip - 2.0 * (input.barCornerDip + result.footRadiusDip);
 		if (!std::isfinite(span)) return {};
@@ -1927,11 +1930,15 @@ export namespace Inkeys::UI::Bar
 		result.growth = growth;
 		result.widthDip = (std::max)(0.0, (std::min)(span, BarStowTabWidthDip * unit
 			* (BarStowTabGrowthWidthScale + (1.0 - BarStowTabGrowthWidthScale) * growth)));
-		// 收起时略微拉长，让主栏上沿连同投影、柔光完全沉到收起线以下。
+		// 顶部圆角随收起连续变大，两侧相接后成为半圆。
+		result.capRadiusDip = (std::min)(std::lerp(BarStowTabCapRadiusDip, BarStowTabVisibleDip, stow) * unit, result.widthDip / 2.0);
+		// 收起时拉长，让主栏上沿连同投影、柔光完全沉到收起线以下。
 		const double stowedHeight = BarStowTabVisibleDip * unit + (std::max)(0.0, input.sinkDip);
 		result.heightDip = (BarStowTabHeightDip * unit
 			+ (stowedHeight - BarStowTabHeightDip * unit) * stow) * growth;
 		result.topDip = input.barTopDip - result.heightDip;
+		if (stow > 0.0 && input.edgeDip)
+			result.footLiftDip = std::clamp(input.barTopDip - *input.edgeDip, 0.0, result.heightDip);
 		// 有主按钮时以整体外框居中，白板没有主按钮则以主栏居中。
 		const double barRight = input.barLeftDip + input.barWidthDip;
 		const double left = input.hasMainButton ? (std::min)(input.barLeftDip, input.mainLeftDip) : input.barLeftDip;

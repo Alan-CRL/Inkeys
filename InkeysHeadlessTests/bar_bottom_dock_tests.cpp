@@ -108,10 +108,24 @@ namespace
 				"hit extension is bounded in screen size and button intrusion");
 			input.hasMainButton = false;
 			Check(Near(ResolveBarStowTabGeometry(input).centerDip, 290.0), "whiteboard tab centers on the bar itself");
-			input.stow = 1.0; input.sinkDip = 12.0;
+			input.stow = 1.0; input.sinkDip = 12.0; input.edgeDip = input.barTopDip - 12.0;
 			const auto stowed = ResolveBarStowTabGeometry(input);
 			Check(Near((stowed.heightDip - 12.0) * layoutZoom, BarStowTabVisibleDip) && Near(stowed.hitExtensionDip, 0.0),
 				"stowed tab leaves exactly the visible height above the edge and no extended hit area");
+			Check(Near(stowed.capRadiusDip * 2.0, stowed.widthDip) && Near(stowed.capRadiusDip * layoutZoom, BarStowTabVisibleDip)
+				&& Near(stowed.footLiftDip, 12.0), "stowed tab is a half circle whose foot stays on the clipping edge");
+			// 收起途中：主栏上沿逐渐沉到收起线以下，圆角始终容得下，根部小弧不越过收起线。
+			bool fits = true;
+			for (int step = 0; step <= 100; ++step)
+			{
+				auto moving = input;
+				moving.stow = step / 100.0;
+				moving.barTopDip = 440.0 + 60.0 * moving.stow; moving.edgeDip = 488.0;
+				const auto pose = ResolveBarStowTabGeometry(moving);
+				fits &= pose.valid && pose.capRadiusDip <= pose.heightDip - pose.footLiftDip + 0.000001
+					&& Near(pose.footLiftDip, (std::max)(0.0, moving.barTopDip - 488.0));
+			}
+			Check(fits, "the rounding tab always fits above its foot while stowing");
 			input.growth = 0.0;
 			Check(!ResolveBarStowTabGeometry(input).valid, "retracted tab has no geometry");
 			input.growth = 1.0; input.barWidthDip = 40.0;

@@ -311,15 +311,21 @@ protected:
 		FLOAT cap = 0.0F, foot = 0.0F;
 		FLOAT fullCap = 0.0F, fullFoot = 0.0F;
 		FLOAT growth = 1.0F;
+		FLOAT lift = 0.0F;
+		bool dome = false;
 	};
 	struct TopTabGeometryCacheClass
 	{
-		array<FLOAT, 10> key{};
+		array<FLOAT, 11> key{};
 		FLOAT translatedX = 0.0F, translatedY = 0.0F;
 		ComPtr<ID2D1PathGeometry> localGeometry;
 		ComPtr<ID2D1TransformedGeometry> translatedGeometry;
 		array<FLOAT, 3> maskKey{};
 		ComPtr<ID2D1PathGeometry> maskGeometry; // 柔光遮罩的规范形
+		// 半圆与过渡中的轮廓不能分片拉伸：只在形状变化时重画这一张固定大小的小遮罩，不新建位图。
+		array<FLOAT, 8> domeKey{};
+		FLOAT domePadding = 0.0F;
+		ComPtr<ID2D1Bitmap1> domeSource, domeMask;
 	};
 	struct SuperellipseGeometryCacheClass
 	{
@@ -363,6 +369,7 @@ protected:
 	ID2D1Geometry* GetTopTabGeometry(ID2D1DeviceContext* context,
 		const D2D1_ROUNDED_RECT& body, const TopTabPixelsClass& tab);
 	// 主体沿用九宫格柔光遮罩并让开凸起根部，凸起使用与高度、宽度无关的小遮罩分段落点。
+	bool PrepareTopTabDomeMask(ID2D1DeviceContext* deviceContext, const TopTabPixelsClass& tab, FLOAT strokeWidth);
 	void DrawTopTabDiffuse(ID2D1DeviceContext* deviceContext,
 		const FrameDiffuseMaskCacheClass& bodyMask,
 		const FrameDiffuseExactMaskSelectionClass& exactMask,

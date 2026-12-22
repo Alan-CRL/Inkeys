@@ -140,6 +140,7 @@ export namespace Inkeys::UI::UI3
 		{
 			out.Real(shape.topTab.center); out.Real(shape.topTab.width); out.Real(shape.topTab.height);
 			out.Real(shape.topTab.capRadius); out.Real(shape.topTab.footRadius);
+			out.Real(shape.topTab.footLift); out.Bool(shape.topTab.dome);
 		}
 	}
 	inline void WriteVisualState(VisualStateWriter& out, const UiSuperellipseClass& shape, bool position = true)

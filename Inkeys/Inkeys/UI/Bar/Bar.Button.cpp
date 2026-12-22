@@ -2587,7 +2587,7 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits,
 		// 步骤提示条在凸起之上；其余面板与按钮都让位给凸起及其扩展点击区。
 		const auto& prompt = hits.panels[static_cast<PanelId>(BarPanelId::ConstructionPrompt)];
 		if (!prompt.OwnsPoint(rigid.x / zoom, rigid.y / zoom)
-			&& HitTestButton(hits.stow.tab, body.x / zoom, body.y / zoom)) return BarHit::Button;
+			&& HitTestStowTab(hits.stow, body.x / zoom, body.y / zoom)) return BarHit::Button;
 	}
 	if (BarStatusIndicatorPanel::HitTestEntries(hits.indicators, grip, hits.indicatorZoom))
 		return BarHit::Button;
@@ -2678,7 +2678,7 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint, bool* 
 		const bool more = front == static_cast<PanelId>(BarPanelId::More);
 		const bool covered = front == static_cast<PanelId>(BarPanelId::BottomDockIndicator)
 			|| front == static_cast<PanelId>(BarPanelId::ConstructionPrompt);
-		if (!covered && HitTestButton(PresentedStowHit().tab, body.x / zoom, body.y / zoom)) result = BarHit::Button;
+		if (!covered && HitTestStowTab(PresentedStowHit(), body.x / zoom, body.y / zoom)) result = BarHit::Button;
 		else if (statusIndicator.HitTestPresented(grip)) result = BarHit::Button;
 		else if (front && !main && !more) result = BarHit::Panel;
 		else

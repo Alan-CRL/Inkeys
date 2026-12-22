@@ -721,7 +721,13 @@ export namespace Inkeys::UI::Bar
 	{
 		ButtonHitSnapshot tab;
 		bool blocksBar = false, stowed = false;
+		// 收起线（布局 DIP）。按住后指针已被捕获，窗口裁剪不再起作用：线以下没有像素，不算点中。
+		std::optional<double> clipBottomDip;
 	};
+	[[nodiscard]] inline bool HitTestStowTab(const BarStowHit& hit, double xDip, double yDip) noexcept
+	{
+		return (!hit.clipBottomDip || yDip < *hit.clipBottomDip) && Inkeys::UI::UI3::HitTestButton(hit.tab, xDip, yDip);
+	}
 }
 
 // 收纳凸起：外形由主栏的 UiShapeClass::topTab 绘制，这里只持有箭头按钮、命中与点击。
@@ -755,7 +761,7 @@ public:
 private:
 	void Initialize();
 	Inkeys::UI::Bar::BarStowTabGeometry geometry_;
-	double zoom_ = 1.0, growth_ = 0.0, inset_ = 0.0;
+	double zoom_ = 1.0, growth_ = 0.0, hitRadius_ = 0.0;
 	std::optional<double> clipBottomDip_;
 	bool initialized_ = false, interactive_ = false, blocksBar_ = false, stowed_ = false;
 	Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1};

@@ -4921,6 +4921,9 @@ namespace Inkeys::UI::Bar
 				const LONG visible = sample.client.cy - stowed.mainBarBody.top;
 				report.Check(stowed.mainBarBody.right - stowed.mainBarBody.left < (docked.mainBarBody.right - docked.mainBarBody.left) / 2,
 					name + ".avoids-tab-only", std::format("width={}", stowed.mainBarBody.right - stowed.mainBarBody.left));
+				// 半圆左上、右上的空白不属于凸起，点击落到画布。
+				const POINT corner{ stowed.mainBarBody.left + 4, stowed.mainBarBody.top + 4 };
+				report.Check(host.InstanceHit(corner) == 0 && host.InstanceHit({ corner.x, sample.client.cy - 3 }) == 1, name + ".half-circle");
 				report.Check(stowed.bounds.bottom <= sample.client.cy + 1 && host.TestBarPoint(17,tab) && host.InstanceHit(tab) == 1
 					&& host.InstanceHit(original) == 0 && host.InstanceHit(draw) == 0
 					&& std::abs(visible - BarStowTabVisibleDip * sample.dpi) <= 2.0,

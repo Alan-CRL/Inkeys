@@ -1068,7 +1068,7 @@ namespace
 			const double zoom = (std::max)(0.000001, before.zoom);
 			const auto main = barOwner.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
 			const auto bar = barOwner.shapeMap.find(BarUISetShapeEnum::MainBar);
-			inside = Inkeys::UI::UI3::HitTestButton(barOwner.PresentedStowHit().tab, body.x / zoom, body.y / zoom)
+			inside = Inkeys::UI::Bar::HitTestStowTab(barOwner.PresentedStowHit(), body.x / zoom, body.y / zoom)
 				|| (main != barOwner.superellipseMap.end() && main->second
 				&& barOwner.HitTestPresentedShape(*main->second, grip.x / zoom, grip.y / zoom))
 				|| (bar != barOwner.shapeMap.end() && bar->second
@@ -1447,7 +1447,7 @@ namespace
 				event.mainButtonHit.reset();
 			// 按入队时的画面，凸起盖住的按钮不算命中。排队期间凸起若已移走，这次按下落空，不会误派给下方按钮。
 			const auto stow = barOwner.PresentedStowHit();
-			const bool stowHit = Inkeys::UI::UI3::HitTestButton(stow.tab, body.x / zoom, body.y / zoom);
+			const bool stowHit = Inkeys::UI::Bar::HitTestStowTab(stow, body.x / zoom, body.y / zoom);
 			if (stowHit || stow.blocksBar) event.mainButtonHit.reset();
 			event.mainLayoutGeneration = layoutGeneration;
 			bool diagnosticBackground=false;
@@ -5993,7 +5993,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 			ApplyBarBottomDockBodyHitTestFromRigid(barUISet, body);
 			const auto stow = barUISet.PresentedStowHit();
 			const double zoom = (std::max)(0.000001, barUISet.BottomDockPresentedSnapshot().zoom);
-			stowCovered = stow.blocksBar || HitTestButton(stow.tab, body.x / zoom, body.y / zoom);
+			stowCovered = stow.blocksBar || Inkeys::UI::Bar::HitTestStowTab(stow, body.x / zoom, body.y / zoom);
 		}
 		if (mouse && !stowCovered && !barState.fold && !IsColorPickerOccludingPoint(msg.x, msg.y)
 			&& !IsPenTypeMenuOccludingPoint(msg.x, msg.y))

@@ -262,6 +262,8 @@ struct UiTopTab
 	double height = 0.0;
 	double capRadius = 0.0;  // 顶部外凸圆角
 	double footRadius = 0.0; // 根部内凹圆角
+	double footLift = 0.0;   // 根部小弧高出主体上沿的距离，其下以竖边接到主体
+	bool dome = false;       // 顶部圆角可大到与根部小弧直接相切（半圆），不再等比收小
 	[[nodiscard]] bool Visible() const noexcept { return width > 0.0 && height > 0.01; }
 };
 

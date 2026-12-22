@@ -1418,7 +1418,7 @@ namespace
 		const double unit = ResolveBarStowUnit(state.barStyle.dpiZoom, state.barStyle.configZoom, zoom);
 		const double height = BarStowTabHeightDip * unit;
 		return state.stowProgress.val > 0.0 || state.stowProgress.tar > 0.0
-			? max(height, BarStowTabVisibleDip * unit + state.stowSinkDip) : height;
+			? max(height, BarStowTabVisibleDip * unit + state.stowSinkDip + ButtonFrameThicknessDip / 2.0) : height;
 	}
 	// 收纳进度的唯一推进入口：桌面与白板共用。只推进进度，不改停靠基线。
 	void AdvanceBarStow(BarRenderLoopState& state, bool available, bool folded, bool dragActive,
@@ -5773,16 +5773,17 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			input.unit = ResolveBarStowUnit(state.barStyle.dpiZoom, state.barStyle.configZoom, frameZoom);
 			input.growth = mainBar->pct.val > 0.0 ? static_cast<double>(state.stowTabProgress.val) : 0.0;
 			input.stow = state.stowProgress.val;
-			input.sinkDip = state.stowSinkDip;
+			input.sinkDip = state.stowSinkDip + ButtonFrameThicknessDip / 2.0; // 下沉按描边外沿计，轮廓按中线计
+			if (state.stowOffsetPx != 0.0)
+				input.edgeDip = (lround(state.stowEdgeScreenY.val) - state.monitorOrigin.y
+					- frame.bottomDockTransitionTranslation.y) / max(0.000001, frameZoom);
 			input.buttonGapDip = state.sizeMetrics.gap; input.buttonSideDip = state.sizeMetrics.one;
 			const auto geometry = ResolveBarStowTabGeometry(input);
 			BarStowTab::Frame tab;
 			tab.zoom = frameZoom; tab.unit = input.unit; tab.growth = input.growth; tab.stow = input.stow;
 			tab.available = state.stowAvailable; tab.stowed = state.barState.stowed;
 			tab.blocksBar = tab.stowed || state.stowOffsetPx != 0.0;
-			if (state.stowOffsetPx != 0.0)
-				tab.clipBottomDip = (lround(state.stowEdgeScreenY.val) - state.monitorOrigin.y
-					- frame.bottomDockTransitionTranslation.y) / max(0.000001, frameZoom);
+			tab.clipBottomDip = input.edgeDip;
 			tab.dtSeconds = contentDt; tab.speedRate = currentAnimationSpeedRate; tab.animationEnabled = animationEnabled;
 			if (owner_.stowTab.Advance(owner_, *mainBar, geometry, tab))
 			{

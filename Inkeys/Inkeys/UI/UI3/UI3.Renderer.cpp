@@ -2085,9 +2085,21 @@ optional<UIRendering::TopTabPixelsClass> UIRendering::ResolveTopTabPixels(
 	const FLOAT half = static_cast<FLOAT>(tab.width) * zoom * 0.5F;
 	const FLOAT rounded = result.fullCap + result.fullFoot;
 	// 高度放不下完整圆角时两段等比收小，凸起从上沿平滑鼓起。
-	result.growth = rounded > 0.0F ? (std::min)(1.0F, height / rounded) : 1.0F;
-	result.cap = (std::min)(result.fullCap * result.growth, half);
-	result.foot = result.fullFoot * result.growth;
+	result.dome = tab.dome;
+	if (tab.dome)
+	{
+		// 高度从小弧所在的线算起；圆角不超过该高度，保证两段圆弧总能相切。
+		result.lift = clamp(static_cast<FLOAT>(tab.footLift) * zoom, 0.0F, (std::max)(0.0F, height));
+		const FLOAT contact = height - result.lift;
+		result.cap = (std::min)({ result.fullCap, half, contact });
+		result.foot = (std::min)(result.fullFoot, contact);
+	}
+	else
+	{
+		result.growth = rounded > 0.0F ? (std::min)(1.0F, height / rounded) : 1.0F;
+		result.cap = (std::min)(result.fullCap * result.growth, half);
+		result.foot = result.fullFoot * result.growth;
+	}
 	const FLOAT center = body.rect.left + static_cast<FLOAT>(tab.center) * zoom;
 	result.left = center - half;
 	result.right = center + half;
@@ -2100,6 +2112,39 @@ optional<UIRendering::TopTabPixelsClass> UIRendering::ResolveTopTabPixels(
 	return result;
 }
 
+// 从主体上沿左侧画到右侧的凸起轮廓；调用方已把画笔放在左侧上沿，base 为主体上沿的 y。
+static void AddTopTabContour(ID2D1GeometrySink* sink, FLOAT left, FLOAT right, FLOAT top, FLOAT base,
+	FLOAT cap, FLOAT foot, FLOAT lift, bool dome)
+{
+	const auto line = [&](FLOAT px, FLOAT py) { sink->AddLine(D2D1::Point2F(px, py)); };
+	const auto arc = [&](FLOAT px, FLOAT py, FLOAT radius, bool convex)
+		{
+			if (radius <= 0.0F) { line(px, py); return; }
+			sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(px, py), D2D1::SizeF(radius, radius), 0.0F,
+				convex ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+		};
+	if (!dome)
+	{
+		line(left - foot, base); arc(left, base - foot, foot, false);
+		line(left, top + cap); arc(left + cap, top, cap, true);
+		line(right - cap, top); arc(right, top + cap, cap, true);
+		line(right, base - foot); arc(right + foot, base, foot, false);
+		return;
+	}
+	// 高度够时两段圆弧由竖边相连；不够时外凸圆与内凹圆直接外切，切点落在两圆心连线上。
+	const FLOAT contact = base - lift, reach = cap + foot;
+	const FLOAT drop = (std::min)(0.0F, contact - foot - (top + cap));
+	const FLOAT span = sqrtf((std::max)(0.0F, reach * reach - drop * drop));
+	const FLOAT ratio = reach > 0.0F ? cap / reach : 0.0F;
+	const FLOAT jointX = cap - span * ratio, capY = top + cap + drop * ratio;
+	const FLOAT footY = drop < 0.0F ? capY : contact - foot;
+	const FLOAT outer = cap - span;
+	line(left + outer, base); line(left + outer, contact);
+	arc(left + jointX, footY, foot, false); line(left + jointX, capY); arc(left + cap, top, cap, true);
+	line(right - cap, top); arc(right - jointX, capY, cap, true); line(right - jointX, footY);
+	arc(right - outer, contact, foot, false); line(right - outer, base);
+}
+
 ID2D1Geometry* UIRendering::GetTopTabGeometry(ID2D1DeviceContext* context,
 	const D2D1_ROUNDED_RECT& body, const TopTabPixelsClass& tab)
 {
@@ -2109,8 +2154,8 @@ ID2D1Geometry* UIRendering::GetTopTabGeometry(ID2D1DeviceContext* context,
 	const FLOAT width = body.rect.right - x, height = body.rect.bottom - y;
 	const FLOAT rx = clamp(body.radiusX, 0.0F, width * 0.5F), ry = clamp(body.radiusY, 0.0F, height * 0.5F);
 	auto& cache = topTabGeometryCache;
-	const array<FLOAT, 10> key{ width, height, rx, ry, tab.left - x, tab.right - x,
-		tab.top - y, tab.cap, tab.foot, 1.0F };
+	const array<FLOAT, 11> key{ width, height, rx, ry, tab.left - x, tab.right - x,
+		tab.top - y, tab.cap, tab.foot, tab.lift, tab.dome ? 2.0F : 1.0F };
 	if (!cache.localGeometry || cache.key != key)
 	{
 		ComPtr<ID2D1PathGeometry> path;
@@ -2124,12 +2169,8 @@ ID2D1Geometry* UIRendering::GetTopTabGeometry(ID2D1DeviceContext* context,
 					convex ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
 					D2D1_ARC_SIZE_SMALL));
 			};
-		const FLOAT left = key[4], right = key[5], top = key[6], cap = tab.cap, foot = tab.foot;
 		sink->BeginFigure(D2D1::Point2F(rx, 0.0F), D2D1_FIGURE_BEGIN_FILLED);
-		line(left - foot, 0.0F); arc(left, -foot, foot, foot, false);
-		line(left, top + cap); arc(left + cap, top, cap, cap, true);
-		line(right - cap, top); arc(right, top + cap, cap, cap, true);
-		line(right, -foot); arc(right + foot, 0.0F, foot, foot, false);
+		AddTopTabContour(sink.Get(), key[4], key[5], key[6], 0.0F, tab.cap, tab.foot, tab.lift, tab.dome);
 		line(width - rx, 0.0F); arc(width, ry, rx, ry, true);
 		line(width, height - ry); arc(width - rx, height, rx, ry, true);
 		line(rx, height); arc(0.0F, height - ry, rx, ry, true);
@@ -2152,6 +2193,83 @@ ID2D1Geometry* UIRendering::GetTopTabGeometry(ID2D1DeviceContext* context,
 	return cache.translatedGeometry.Get();
 }
 
+bool UIRendering::PrepareTopTabDomeMask(ID2D1DeviceContext* deviceContext,
+	const TopTabPixelsClass& tab, FLOAT strokeWidth)
+{
+	auto* factory = ContextFactory(deviceContext);
+	// 主体遮罩先于凸起生成，烘焙上下文、模糊效果与恒白画刷此时应已就绪。
+	if (!factory || !frameMaskDeviceContext || !frameGaussianBlurEffect || strokeWidth <= 0.0F) return false;
+	auto& cache = topTabGeometryCache;
+	const FLOAT deviation = (std::max)(1.0F, static_cast<FLOAT>(lround(RenderingAttribute::pointLightDiffuseExtraWidth / 6.0
+		* (frameDiffuseReferenceZoom > 0.0 ? frameDiffuseReferenceZoom : frameZoom) * 4.0))) / 4.0F;
+	const FLOAT stroke = (std::max)(1.0F, static_cast<FLOAT>(lround(strokeWidth * 4.0F))) / 4.0F;
+	const FLOAT width = tab.right - tab.left, height = tab.base - tab.top;
+	// 平移只带来浮点误差，不应触发重画。
+	const auto step = [](FLOAT value) { return roundf(value * 32.0F) / 32.0F; };
+	const array<FLOAT, 8> key{ step(width), step(height), step(tab.cap), step(tab.foot), step(tab.lift), stroke, deviation, 1.0F };
+	if (cache.domeMask && cache.domeKey == key) return true;
+
+	const FLOAT pad = ceilf(deviation * 3.0F + stroke * 0.5F + 1.0F);
+	// 四周多留一倍外扩：上沿直线越过区域边界，边界处的模糊值才与主体一致。
+	const FLOAT margin = pad * 2.0F;
+	const auto fit = [&](FLOAT size) { return static_cast<UINT32>(ceilf(size + margin * 2.0F)) + 1U; };
+	// 高度在收展中变化而宽度基本不变，按较大边取正方形，整段动画只分配一次。
+	const UINT32 side = (std::max)(fit(width + tab.foot * 2.0F), fit(height));
+	HRESULT hr = S_OK;
+	if (!cache.domeMask || !cache.domeSource || cache.domeMask->GetPixelSize().width < side)
+	{
+		cache.domeMask.Reset(); cache.domeSource.Reset();
+		const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+			D2D1::PixelFormat(DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0F, 96.0F);
+		hr = frameMaskDeviceContext->CreateBitmap(D2D1::SizeU(side, side), nullptr, 0, properties, &cache.domeSource);
+		if (SUCCEEDED(hr)) hr = frameMaskDeviceContext->CreateBitmap(D2D1::SizeU(side, side), nullptr, 0, properties, &cache.domeMask);
+	}
+	if (SUCCEEDED(hr) && !frameDiffuseExactMaskBrush)
+		hr = frameMaskDeviceContext->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &frameDiffuseExactMaskBrush);
+	ComPtr<ID2D1PathGeometry> path;
+	ComPtr<ID2D1GeometrySink> sink;
+	if (SUCCEEDED(hr)) hr = factory->CreatePathGeometry(&path);
+	if (SUCCEEDED(hr)) hr = path->Open(&sink);
+	if (SUCCEEDED(hr))
+	{
+		const FLOAT run = tab.foot + margin * 2.0F;
+		sink->BeginFigure(D2D1::Point2F(-run, height), D2D1_FIGURE_BEGIN_HOLLOW);
+		AddTopTabContour(sink.Get(), 0.0F, width, 0.0F, height, tab.cap, tab.foot, tab.lift, true);
+		sink->AddLine(D2D1::Point2F(width + run, height));
+		sink->EndFigure(D2D1_FIGURE_END_OPEN);
+		hr = sink->Close();
+	}
+	if (SUCCEEDED(hr)) hr = frameGaussianBlurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, deviation);
+	if (SUCCEEDED(hr))
+	{
+		const D2D1_COLOR_F transparent = D2D1::ColorF(0.0F, 0.0F);
+		frameMaskDeviceContext->SetTarget(cache.domeSource.Get());
+		frameMaskDeviceContext->BeginDraw();
+		frameMaskDeviceContext->SetTransform(D2D1::Matrix3x2F::Translation(margin + tab.foot, margin));
+		frameMaskDeviceContext->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+		frameMaskDeviceContext->Clear(&transparent);
+		frameMaskDeviceContext->DrawGeometry(path.Get(), frameDiffuseExactMaskBrush.Get(), stroke);
+		hr = frameMaskDeviceContext->EndDraw();
+		frameMaskDeviceContext->SetTarget(nullptr);
+		if (SUCCEEDED(hr))
+		{
+			frameGaussianBlurEffect->SetInput(0, cache.domeSource.Get());
+			frameMaskDeviceContext->SetTarget(cache.domeMask.Get());
+			frameMaskDeviceContext->BeginDraw();
+			frameMaskDeviceContext->SetTransform(D2D1::Matrix3x2F::Identity());
+			frameMaskDeviceContext->Clear(&transparent);
+			frameMaskDeviceContext->DrawImage(frameGaussianBlurEffect.Get());
+			hr = frameMaskDeviceContext->EndDraw();
+			frameMaskDeviceContext->SetTarget(nullptr);
+			frameGaussianBlurEffect->SetInput(0, nullptr);
+		}
+	}
+	if (FAILED(hr)) { cache.domeMask.Reset(); cache.domeSource.Reset(); return false; }
+	cache.domeKey = key;
+	cache.domePadding = pad;
+	return true;
+}
+
 void UIRendering::DrawTopTabDiffuse(ID2D1DeviceContext* deviceContext,
 	const FrameDiffuseMaskCacheClass& bodyMask,
 	const FrameDiffuseExactMaskSelectionClass& exactMask,
@@ -2159,7 +2277,8 @@ void UIRendering::DrawTopTabDiffuse(ID2D1DeviceContext* deviceContext,
 	ID2D1RadialGradientBrush* brush, FLOAT opacity)
 {
 	if (!deviceContext || !brush || opacity <= 0.0F) return;
-	const FLOAT pad = bodyMask.padding;
+	const bool domeReady = tab.dome && PrepareTopTabDomeMask(deviceContext, tab, strokeWidth);
+	const FLOAT pad = domeReady ? topTabGeometryCache.domePadding : bodyMask.padding;
 	const FLOAT cap = lround(tab.fullCap * 4.0F) / 4.0F, foot = lround(tab.fullFoot * 4.0F) / 4.0F;
 	// 规范形只含两侧圆角和 1px 直边；两端多留一段直线，使接缝处的模糊值与主体上沿一致。
 	const FLOAT run = pad * 2.0F, middle = 1.0F;
@@ -2167,7 +2286,7 @@ void UIRendering::DrawTopTabDiffuse(ID2D1DeviceContext* deviceContext,
 	auto* factory = ContextFactory(deviceContext);
 	auto& cache = topTabGeometryCache;
 	const array<FLOAT, 3> maskKey{ cap, foot, pad };
-	if (factory && (!cache.maskGeometry || cache.maskKey != maskKey))
+	if (factory && !tab.dome && (!cache.maskGeometry || cache.maskKey != maskKey))
 	{
 		cache.maskGeometry.Reset();
 		ComPtr<ID2D1PathGeometry> canonical;
@@ -2196,10 +2315,10 @@ void UIRendering::DrawTopTabDiffuse(ID2D1DeviceContext* deviceContext,
 		}
 	}
 	// 尺寸相同的其他几何不会混用：变体键取负值区，并区分两段圆角。
-	const FrameGeometryDiffuseMaskCacheClass* mask = cache.maskGeometry
+	const FrameGeometryDiffuseMaskCacheClass* mask = !tab.dome && cache.maskGeometry
 		? GetGeometryDiffuseMask(deviceContext, cache.maskGeometry.Get(), strokeWidth,
 			-1 - static_cast<int>(lround(cap * 4.0F))) : nullptr;
-	if (!mask || !mask->bitmap)
+	if (!domeReady && (!mask || !mask->bitmap))
 	{
 		DrawRoundedRectDiffuseMask(deviceContext, bodyMask, exactMask, body, brush, opacity);
 		return;
@@ -2221,6 +2340,22 @@ void UIRendering::DrawTopTabDiffuse(ID2D1DeviceContext* deviceContext,
 	drawBody(D2D1::RectF(regionRight, -outside, outside, outside), opacity);
 	drawBody(D2D1::RectF(regionLeft, regionBottom, regionRight, outside), opacity);
 	const D2D1_RECT_F region = D2D1::RectF(regionLeft, regionTop, regionRight, regionBottom);
+	if (domeReady)
+	{
+		const auto size = cache.domeMask->GetPixelSize();
+		const FLOAT originX = tab.left - tab.foot - pad * 2.0F, originY = tab.top - pad * 2.0F;
+		const D2D1_RECT_F source = D2D1::RectF(0.0F, 0.0F, static_cast<FLOAT>(size.width), static_cast<FLOAT>(size.height));
+		const D2D1_RECT_F destination = D2D1::RectF(originX, originY, originX + source.right, originY + source.bottom);
+		brush->SetOpacity(clamp(opacity, 0.0F, 1.0F));
+		const D2D1_ANTIALIAS_MODE antialias = deviceContext->GetAntialiasMode();
+		deviceContext->PushAxisAlignedClip(region, D2D1_ANTIALIAS_MODE_ALIASED);
+		deviceContext->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+		(ObserveNonSvgRectWrite(deviceContext, region), deviceContext)->FillOpacityMask(cache.domeMask.Get(), brush, &destination, &source);
+		if (auto* diagnostics = Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics()) ++diagnostics->light.slices;
+		deviceContext->SetAntialiasMode(antialias);
+		deviceContext->PopAxisAlignedClip();
+		return;
+	}
 	// 圆角未长满时按生长程度从主体上沿的柔光过渡到凸起，出现与消失没有亮度跳变。
 	drawBody(region, opacity * (1.0F - tab.growth));
 	const FLOAT origin = mask->padding;

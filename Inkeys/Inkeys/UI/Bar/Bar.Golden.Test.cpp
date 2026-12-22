@@ -102,7 +102,7 @@ namespace Inkeys::UI::Bar
 		using Microsoft::WRL::ComPtr;
 		enum class Content { Expanded, Folded, More, Draw, Geometry, Eraser, Recall,
 			PickerDark, PickerLight, TooltipA, TooltipB, DockHint, Construction, Page, Shape,
-			Pressed, Disabled, Badge, PickerProgress, TooltipSoft, Stowed, StowDraw, StowPrompt, StowCursor, StowedCursor, StowPressed };
+			Pressed, Disabled, Badge, PickerProgress, TooltipSoft, Stowed, StowDraw, StowPrompt, StowCursor, StowedCursor, StowPressed, StowedPressed };
 		struct Scene
 		{
 			const char* name;
@@ -148,6 +148,7 @@ namespace Inkeys::UI::Bar
 			{"bar-stow-tab-pressed-light-100", Content::StowPressed},
 			{"bar-stow-tab-pressed-dark-150", Content::StowPressed, true, 1.5},
 			{"bar-stow-tab-pressed-compact-light-150", Content::StowPressed, false, 1.5, 1},
+			{"bar-stowed-pressed-light-150", Content::StowedPressed, false, 1.5},
 			{"bar-stow-tab-cursor-light-dark-150", Content::StowCursor, true, 1.5},
 			{"bar-stow-tab-cursor-light-light-150", Content::StowCursor, false, 1.5},
 			{"bar-stowed-cursor-light-dark-150", Content::StowedCursor, true, 1.5},
@@ -368,12 +369,12 @@ namespace Inkeys::UI::Bar
 				return true;
 			};
 			const bool stowed = scene.content == Content::Stowed || scene.content == Content::StowPrompt
-				|| scene.content == Content::StowedCursor;
+				|| scene.content == Content::StowedCursor || scene.content == Content::StowedPressed;
 			if (scene.content == Content::StowCursor || scene.content == Content::StowedCursor)
 			{
 				BarUiDynamicEdgeLightingEnabled = true;
 				// 展开时落在左侧根部，收起时落在凸起上方。
-				BarGoldenTestAccess::CursorLight(owner, scene.content == Content::StowCursor ? POINT{ 906, 958 } : POINT{ 960, 1012 });
+				BarGoldenTestAccess::CursorLight(owner, scene.content == Content::StowCursor ? POINT{ 906, 958 } : POINT{ 985, 990 });
 			}
 			if (stowed) BarGoldenTestAccess::Taskbar(owner, 1032);
 			if (!advance(240)) return E_FAIL;
@@ -448,7 +449,8 @@ namespace Inkeys::UI::Bar
 			}
 			owner.barButtonSet.StateUpdate(); owner.UpdateRendering(false);
 			auto* pressedButton = owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];
-			if (scene.content == Content::StowPressed) owner.stowTab.hovered_ = owner.stowTab.pressed_ = 0;
+			const bool stowPressed = scene.content == Content::StowPressed || scene.content == Content::StowedPressed;
+			if (stowPressed) owner.stowTab.hovered_ = owner.stowTab.pressed_ = 0;
 			if (scene.content == Content::Pressed)
 			{
 				if (!pressedButton) return E_FAIL;
@@ -536,7 +538,7 @@ namespace Inkeys::UI::Bar
 				}
 				return !host->settled || host->settled(renderFrame) ? S_OK : E_FAIL;
 			}
-			if (scene.content == Content::Pressed || scene.content == Content::StowPressed || scene.content == Content::Badge || scene.content == Content::PickerProgress
+			if (scene.content == Content::Pressed || stowPressed || scene.content == Content::Badge || scene.content == Content::PickerProgress
 				|| scene.content == Content::TooltipA || scene.content == Content::TooltipSoft || scene.content == Content::TooltipB
 				|| scene.content == Content::More || scene.content == Content::Draw || scene.content == Content::Geometry
 				|| scene.content == Content::Eraser || scene.content == Content::PickerDark || scene.content == Content::PickerLight)
@@ -545,7 +547,7 @@ namespace Inkeys::UI::Bar
 				const auto expected = pixels;
 				capture = false;
 				if (scene.content == Content::Pressed) SetButtonPressedVisual(*pressedButton, false);
-				if (scene.content == Content::StowPressed) (void)owner.stowTab.ResetPointerFeedback();
+				if (stowPressed) (void)owner.stowTab.ResetPointerFeedback();
 				if (scene.content == Content::Badge)
 					(void)ToggleShapeToolPinIfRevision(draw3::shapes::PresetKind::RegularPolygon, StateModeTransitionRevision());
 				if (scene.content == Content::PickerProgress) owner.colorPicker.colorPickerHoldProgress = 0.0f;
