@@ -102,7 +102,7 @@ namespace Inkeys::UI::Bar
 		using Microsoft::WRL::ComPtr;
 		enum class Content { Expanded, Folded, More, Draw, Geometry, Eraser, Recall,
 			PickerDark, PickerLight, TooltipA, TooltipB, DockHint, Construction, Page, Shape,
-			Pressed, Disabled, Badge, PickerProgress, TooltipSoft, Stowed, StowDraw, StowPrompt, StowCursor, StowedCursor };
+			Pressed, Disabled, Badge, PickerProgress, TooltipSoft, Stowed, StowDraw, StowPrompt, StowCursor, StowedCursor, StowPressed };
 		struct Scene
 		{
 			const char* name;
@@ -145,6 +145,9 @@ namespace Inkeys::UI::Bar
 			{"bar-stow-tab-over-popups-light-100", Content::StowDraw},
 			{"bar-stow-tab-over-popups-dark-100", Content::StowDraw, true},
 			{"bar-stowed-construction-prompt-dark-100", Content::StowPrompt, true},
+			{"bar-stow-tab-pressed-light-100", Content::StowPressed},
+			{"bar-stow-tab-pressed-dark-150", Content::StowPressed, true, 1.5},
+			{"bar-stow-tab-pressed-compact-light-150", Content::StowPressed, false, 1.5, 1},
 			{"bar-stow-tab-cursor-light-dark-150", Content::StowCursor, true, 1.5},
 			{"bar-stow-tab-cursor-light-light-150", Content::StowCursor, false, 1.5},
 			{"bar-stowed-cursor-light-dark-150", Content::StowedCursor, true, 1.5},
@@ -322,6 +325,9 @@ namespace Inkeys::UI::Bar
 				if (!SetPenWidthPresetIfRevision(static_cast<int>(Business::PenWidth::Preset::Medium),
 					StateModeTransitionRevision(), false) || !SetPenColor(drawMatch->color, false)) return E_FAIL;
 			}
+			struct RestoreSizeMode { BarUISetClass& owner; int value; ~RestoreSizeMode() { owner.barStyle.requestedSizeMode.store(value); } }
+				restoreSizeMode{ owner, owner.barStyle.requestedSizeMode.load() };
+			if (scene.content == Content::StowPressed && scene.layer) owner.barStyle.requestedSizeMode.store(static_cast<int>(BarSizeMode::Compact));
 			// 向下的面板由顶栏的位置派生，底部吸附会强制向上。
 			(void)owner.InitializeStartupPlacement(drawMatch && drawMatch->below
 				? Inkeys::UI::StartupPlacement::CenteredTopBarRight : Inkeys::UI::StartupPlacement::CenteredBottomBar);
@@ -442,6 +448,7 @@ namespace Inkeys::UI::Bar
 			}
 			owner.barButtonSet.StateUpdate(); owner.UpdateRendering(false);
 			auto* pressedButton = owner.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Eraser)];
+			if (scene.content == Content::StowPressed) owner.stowTab.hovered_ = owner.stowTab.pressed_ = 0;
 			if (scene.content == Content::Pressed)
 			{
 				if (!pressedButton) return E_FAIL;
@@ -529,7 +536,7 @@ namespace Inkeys::UI::Bar
 				}
 				return !host->settled || host->settled(renderFrame) ? S_OK : E_FAIL;
 			}
-			if (scene.content == Content::Pressed || scene.content == Content::Badge || scene.content == Content::PickerProgress
+			if (scene.content == Content::Pressed || scene.content == Content::StowPressed || scene.content == Content::Badge || scene.content == Content::PickerProgress
 				|| scene.content == Content::TooltipA || scene.content == Content::TooltipSoft || scene.content == Content::TooltipB
 				|| scene.content == Content::More || scene.content == Content::Draw || scene.content == Content::Geometry
 				|| scene.content == Content::Eraser || scene.content == Content::PickerDark || scene.content == Content::PickerLight)
@@ -538,6 +545,7 @@ namespace Inkeys::UI::Bar
 				const auto expected = pixels;
 				capture = false;
 				if (scene.content == Content::Pressed) SetButtonPressedVisual(*pressedButton, false);
+				if (scene.content == Content::StowPressed) (void)owner.stowTab.ResetPointerFeedback();
 				if (scene.content == Content::Badge)
 					(void)ToggleShapeToolPinIfRevision(draw3::shapes::PresetKind::RegularPolygon, StateModeTransitionRevision());
 				if (scene.content == Content::PickerProgress) owner.colorPicker.colorPickerHoldProgress = 0.0f;

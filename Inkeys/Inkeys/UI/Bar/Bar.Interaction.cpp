@@ -5314,6 +5314,18 @@ private:
 			}
 		}
 
+	// 指针离开登记的屏幕位置后解除抑制。
+	bool HoverStillSuppressed()
+		{
+			if (!suppressHoverUntilPointerMove) return false;
+			POINT currentPoint{};
+			if (ReadBarPointerPosition(&currentPoint)
+				&& currentPoint.x == hoverSuppressionScreenPoint.x
+				&& currentPoint.y == hoverSuppressionScreenPoint.y) return true;
+			suppressHoverUntilPointerMove = false;
+			return false;
+		}
+
 	bool ThicknessSliderAvailable()
 		{
 			return stateMode.StateModeSelect
@@ -6195,18 +6207,8 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		}
 		if (msg.message == WM_MOUSEMOVE)
 		{
-			if (suppressHoverUntilPointerMove)
-			{
-				POINT currentPoint{};
-				if (ReadBarPointerPosition(&currentPoint)
-					&& currentPoint.x == hoverSuppressionScreenPoint.x
-					&& currentPoint.y == hoverSuppressionScreenPoint.y)
-				{
-					// 窗口伸缩会产生相对坐标变化，但屏幕坐标未变时不算重新进入按钮。
-					return BarInteractionStageResult::Consumed;
-				}
-				suppressHoverUntilPointerMove = false;
-			}
+			// 窗口伸缩会产生相对坐标变化，但屏幕坐标未变时不算重新进入按钮。
+			if (HoverStillSuppressed()) return BarInteractionStageResult::Consumed;
 
 // 颜色选择器盖住绘制属性时，下方滑块/提示/按钮都不得再被悬停激活。
 				bool colorPickerOccludes =
@@ -9232,8 +9234,12 @@ public:
 				const bool captured = !down && !IsBarPointerCancelMessage(msg) && !barUISet.PresentedStowHit().blocksBar
 					&& (barUISet.geometryAttribute.PointerCaptured() || barUISet.eraserAttribute.PointerCaptured()
 						|| barUISet.recallAttribute.PointerCaptured());
-				if (!captured && barUISet.stowTab.Pointer(barUISet, body, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg)))
+				bool stowAccepted = false;
+				if (!captured && barUISet.stowTab.Pointer(barUISet, body, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg),
+					msg.message == WM_MOUSEMOVE && HoverStillSuppressed(), &stowAccepted))
 				{
+					// 与其他按钮一致：点击后指针未真正移动前不重播悬停。
+					if (stowAccepted) SuppressHoverUntilPointerMove();
 					if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
 					if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
 					{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }

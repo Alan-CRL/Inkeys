@@ -742,7 +742,9 @@ public:
 	void RegisterVisuals(Inkeys::UI::UI3::VisualDirtyRegistry& registry, Inkeys::UI::UI3::VisualGroupId group,
 		Inkeys::UI::UI3::VisualSamplerContext context);
 	// body 为主体逆映射后的布局像素坐标；返回 true 表示消息由凸起消费或被收展门控拦下。
-	bool Pointer(BarUISetClass& owner, const ExMessage& body, bool cancelled, bool contactPointer);
+	// suppressHover：上次点击后指针的屏幕位置未变，不重播悬停；accepted 报告本次抬起是否认定为点击。
+	bool Pointer(BarUISetClass& owner, const ExMessage& body, bool cancelled, bool contactPointer,
+		bool suppressHover = false, bool* accepted = nullptr);
 	bool ResetPointerFeedback();
 	[[nodiscard]] Inkeys::UI::Bar::BarStowHit CandidateHit() const noexcept;
 	[[nodiscard]] const Inkeys::UI::Bar::BarStowTabGeometry& Geometry() const noexcept { return geometry_; }
@@ -753,7 +755,7 @@ public:
 private:
 	void Initialize();
 	Inkeys::UI::Bar::BarStowTabGeometry geometry_;
-	double zoom_ = 1.0, growth_ = 0.0;
+	double zoom_ = 1.0, growth_ = 0.0, inset_ = 0.0;
 	std::optional<double> clipBottomDip_;
 	bool initialized_ = false, interactive_ = false, blocksBar_ = false, stowed_ = false;
 	Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1};

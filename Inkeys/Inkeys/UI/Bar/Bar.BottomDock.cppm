@@ -39,6 +39,7 @@ export namespace Inkeys::UI::Bar
 	inline constexpr double BarStowTabFootRadiusDip = 7.0;
 	inline constexpr double BarStowTabIconDip = 12.0;
 	inline constexpr double BarStowTabHitExtensionDip = 12.0;
+	inline constexpr double BarStowTabButtonInsetDip = 2.0; // 悬停、按下底板让出凸起轮廓的距离
 	inline constexpr double BarStowTabGrowthWidthScale = 0.82;
 	inline constexpr double BarStowPromptGapDip = 5.0;
 	inline constexpr double BarStowSeconds = 0.32;
@@ -1906,7 +1907,7 @@ export namespace Inkeys::UI::Bar
 	{
 		double centerDip = 0.0, widthDip = 0.0, heightDip = 0.0; // 中心为布局绝对坐标
 		double capRadiusDip = 0.0, footRadiusDip = 0.0;
-		double hitExtensionDip = 0.0; // 只扩大命中，不绘制
+		double hitExtensionDip = 0.0; // 可点范围越过主栏上沿的部分：轮廓不延伸，悬停与按下底板覆盖到此
 		double topDip = 0.0;
 		double growth = 0.0; // 计入主栏可用宽度后的实际生长程度
 		bool valid = false;
@@ -1944,7 +1945,7 @@ export namespace Inkeys::UI::Bar
 		// 收窄到恰好占满直边时上下限只差舍入误差。
 		result.centerDip = std::clamp((left + right) / 2.0, minimum, (std::max)(minimum, maximum));
 		result.hitExtensionDip = (std::min)(BarStowTabHitExtensionDip * unit,
-			input.buttonGapDip + input.buttonSideDip / 4.0) * (1.0 - stow);
+			input.buttonGapDip + input.buttonSideDip / 4.0) * (1.0 - stow) * growth;
 		result.valid = growth > 0.0 && result.widthDip > 0.0;
 		return result;
 	}

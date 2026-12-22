@@ -48,6 +48,7 @@ bool BarStowTab::Advance(BarUISetClass& owner, UiShapeClass& body, const BarStow
 		tab.footRadius = geometry.footRadiusDip;
 	}
 	geometry_ = geometry;
+	inset_ = BarStowTabButtonInsetDip * frame.unit;
 	zoom_ = frame.zoom; growth_ = geometry.valid ? geometry.growth : 0.0;
 	stowed_ = frame.stowed;
 	// 生长过半才接受点击；收纳时凸起是唯一入口，始终可点。
@@ -60,19 +61,25 @@ bool BarStowTab::Advance(BarUISetClass& owner, UiShapeClass& body, const BarStow
 	struct HoverOps
 	{
 		BarButtonClass& button;
+		bool pressed;
 		void Enter(int) const { StartButtonHoverVisual(button); }
-		void Leave(int) const { StopButtonHoverVisual(button, false); }
+		// 按下时与主栏按钮一样立即结束悬停并保留当前透明度，由按压态接续，两套动画不争用同一底板。
+		void Leave(int) const { StopButtonHoverVisual(button, pressed, pressed); }
 	};
-	if (hoverVisual_.Reconcile(hovered_.load(), HoverOps{ b })) changed = true;
+	// 按住滑出可点范围后不再显示按下，滑回时恢复。
+	const bool pressed = pressed_ == 0 && hovered_ == 0;
+	if (hoverVisual_.Reconcile(pressed_ >= 0 ? -1 : hovered_.load(), HoverOps{ b, pressed })) changed = true;
 	b.state->state = WidgetState::None;
-	SetButtonPressedVisual(b, pressed_ == 0);
+	SetButtonPressedVisual(b, pressed);
 	RetargetButtonInteractionVisual(owner.barStyle.darkStyle, b, geometry.valid, true, false, ButtonHoverTransitionDuration,
 		std::nullopt, true, std::nullopt, GetThemeColor(ThemeColorEnum::SurfaceFrame));
-	// 底板落在凸起可见部分内；收起后沉到收起线以下的那段不参与居中。
-	const double inset = 2.0 * frame.unit;
+	// 底板覆盖实际可点的范围：上、左、右让出凸起轮廓，展开时下沿到扩展区底边；
+	// 收起后沉到收起线以下的那段不可点，也不参与居中。
+	const double inset = BarStowTabButtonInsetDip * frame.unit;
 	const double visible = BarStowTabHeightDip * frame.unit
 		+ (BarStowTabVisibleDip - BarStowTabHeightDip) * frame.unit * frame.stow;
-	const double height = (std::max)(0.0, (std::min)(geometry.heightDip, visible) - inset * 2.0);
+	const double height = (std::max)(0.0, (std::min)(geometry.heightDip, visible) + geometry.hitExtensionDip
+		- inset * (1.0 + frame.stow));
 	const double width = (std::max)(0.0, geometry.widthDip - inset * 2.0);
 	const double left = geometry.centerDip - width / 2.0, top = geometry.topDip + inset;
 	b.button.x.SetDirect(left); b.button.y.SetDirect(top); b.button.w.SetDirect(width); b.button.h.SetDirect(height);
@@ -80,7 +87,8 @@ bool BarStowTab::Advance(BarUISetClass& owner, UiShapeClass& body, const BarStow
 	const double radius = (std::max)(0.0, geometry.capRadiusDip - inset);
 	b.button.rw->SetDirect((std::min)(radius, height / 2.0)); b.button.rh->SetDirect((std::min)(radius, height / 2.0));
 	const double icon = BarStowTabIconDip * frame.unit;
-	b.icon.x.SetDirect(0); b.icon.y.SetDirect(0);
+	// 展开时箭头中心在底板上方三分之一处；收起后可点部分很矮，回到正中以免越出凸起。
+	b.icon.x.SetDirect(0); b.icon.y.SetDirect(-height / 6.0 * (1.0 - frame.stow));
 	b.icon.w.SetDirect(icon); b.icon.h.SetDirect(icon);
 	b.icon.angle.SetDirect(180.0 * frame.stow);
 	ButtonAnimationContext context;
@@ -130,6 +138,8 @@ BarStowHit BarStowTab::CandidateHit() const noexcept
 	if (clipBottomDip_) bottom = (std::max)(geometry_.topDip, (std::min)(bottom, *clipBottomDip_));
 	hit.tab.boundsDip = D2D1::RectF(static_cast<FLOAT>(geometry_.centerDip - half), static_cast<FLOAT>(geometry_.topDip),
 		static_cast<FLOAT>(geometry_.centerDip + half), static_cast<FLOAT>(bottom));
+	// 可点范围与底板同为圆角矩形。
+	hit.tab.radiusX = hit.tab.radiusY = (std::max)(0.0, geometry_.capRadiusDip - inset_);
 	hit.tab.visible = hit.tab.enabled = true;
 	return hit;
 }
@@ -141,8 +151,10 @@ bool BarStowTab::ResetPointerFeedback()
 	return changed;
 }
 
-bool BarStowTab::Pointer(BarUISetClass& owner, const ExMessage& body, bool cancelled, bool contactPointer)
+bool BarStowTab::Pointer(BarUISetClass& owner, const ExMessage& body, bool cancelled, bool contactPointer,
+	bool suppressHover, bool* accepted)
 {
+	if (accepted) *accepted = false;
 	if (cancelled)
 	{
 		const bool owned = ResetPointerFeedback();
@@ -157,27 +169,30 @@ bool BarStowTab::Pointer(BarUISetClass& owner, const ExMessage& body, bool cance
 	const int hit = inside ? 0 : -1;
 	if (body.message == WM_MOUSEMOVE)
 	{
-		if (hovered_ != hit && !(contactPointer && pressed_ < 0))
+		// 点击后凸起会移到静止的光标下，系统随之补发移动消息；屏幕坐标没变不算重新进入。
+		const int target = suppressHover && pressed_ < 0 ? -1 : hit;
+		if (hovered_ != target && !(contactPointer && pressed_ < 0))
 		{
-			hovered_ = hit;
+			hovered_ = target;
 			owner.UpdateRendering(false);
 		}
 		return consume || pressed_ >= 0;
 	}
 	if (body.message == WM_LBUTTONDOWN || body.message == WM_LBUTTONDBLCLK)
 	{
-		pressed_ = hit;
+		pressed_ = hovered_ = hit;
 		if (inside) owner.UpdateRendering(false);
 		return consume;
 	}
 	if (body.message == WM_LBUTTONUP)
 	{
 		const bool pressed = pressed_ == 0;
-		pressed_ = -1;
-		if (contactPointer) hovered_ = -1;
+		// 抬起后不立即重播悬停，等下一次移动。
+		pressed_ = hovered_ = -1;
 		if (pressed && inside)
 		{
 			NotifyActivation();
+			if (accepted) *accepted = true;
 			if (owner.TryBeginToggle(BarToggleChannel::Stow)) owner.ToggleStow();
 		}
 		if (pressed || contactPointer) owner.UpdateRendering(false);
