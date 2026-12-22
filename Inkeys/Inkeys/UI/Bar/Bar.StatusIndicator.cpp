@@ -376,6 +376,13 @@ bool BarStatusIndicatorPanel::ResetPointerFeedback()
 {
 	{std::lock_guard lock(presentedMutex_);pointer_.Reset();}Command command;command.kind=CommandKind::Feedback;Queue(std::move(command));return false;
 }
+void BarStatusIndicatorPanel::PointerElsewhere(bool down)
+{
+	ButtonPointerResult result;
+	{std::lock_guard lock(presentedMutex_);result=pointer_.Update(ButtonPointerEvent::Cancel,0);}
+	if(result.previousHover||result.previousPressed){Command c;c.kind=CommandKind::Feedback;Queue(std::move(c));}
+	if(down){Command c;c.kind=CommandKind::Outside;Queue(std::move(c));}
+}
 bool BarStatusIndicatorPanel::Pointer(BarUISetClass& owner,const ExMessage& message,bool cancelled,bool contactPointer,bool* accepted)
 {
 	if(accepted)*accepted=false;

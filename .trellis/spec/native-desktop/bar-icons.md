@@ -21,7 +21,7 @@
 | 间隙 | 主体与角标/相邻部件统一 1.5（`knock`）；镂空细线 1.75–2.25；实心最小宽 2 |
 | 角标 | 位于右下（中心约 `18,18`，半径 ≤5），主体让出 1.5 间隙 |
 | 禁止 | 写死颜色（`#…`/`rgb()`）、color2、`opacity`、渐变、`clip-path`、`transform`、`stroke`、`<text>`、`id` |
-| 朝向 | `barMore`、`barThicknessAdjust` 的 0° 基准朝上（翻页角度合同依赖，见 [rendering-and-ui.md](rendering-and-ui.md)） |
+| 朝向 | `barStowChevron`（收纳凸起专用）的 0° 基准朝下，收起时旋转到 180°；`barMore`、`barThicknessAdjust` 的 0° 基准朝上（翻页角度合同依赖，见 [rendering-and-ui.md](rendering-and-ui.md)） |
 
 资源映射（每个行为一个专属图标，禁止跨行为复用）：
 

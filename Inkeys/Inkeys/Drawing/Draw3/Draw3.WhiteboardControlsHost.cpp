@@ -540,6 +540,8 @@ namespace Inkeys::Drawing::Draw3
 		};
 		if (!s.frozen && s.input) return observeReady(!s.settleAnimations || s.input->InitialSnapshotPublished());
 		if (s.frozen && s.input && !Freeze()) return false;
+		// 进入白板从展开状态开始。此时没有输入注册在写状态；会话中途换发注册不经过这里，收纳状态保留。
+		if (s.frozen) s.owner->barState.stowed = false;
 		s.input = BarUISetClass::RegisterRoutedInput(s.owner, {reinterpret_cast<std::uintptr_t>(this), 1}, s.wake, true);
 		s.frozen = false;
 		s.dirty = true;
@@ -896,7 +898,10 @@ namespace Inkeys::Drawing::Draw3
 		layer.tiles.resize(s.showRight ? 3 : 2);
 		layer.tiles[0].bounds = s.frame.bounds;
 		layer.tiles[0].mainBarHitVersion = s.hits ? s.hits->version : 0;
-		IntersectRect(&layer.tiles[0].mainBarBody, &layout.mainBar, &client);
+		// 避让范围跟随收纳后的实际位置，收起后让出原主栏区域。
+		RECT visibleBody = s.frame.visibleBody;
+		OffsetRect(&visibleBody, s.frame.translation.x, s.frame.translation.y);
+		IntersectRect(&layer.tiles[0].mainBarBody, &visibleBody, &client);
 		for (unsigned side = 0; side < 2; ++side)
 		{
 			if (side && !s.showRight && !s.frame.settleAnimations) break;

@@ -125,6 +125,7 @@ BarUiMainLightingInput ReadMainBarLightingInput(BarUISetClass* owner)
 				{ return static_cast<const BarButtonClass*>(owner->barButtonSet.preset[static_cast<int>(preset)]); });
 		}
 	}
+	input.stowAnchor = owner->stowTab.lightAnchor;
 	{
 		std::lock_guard lock(owner->borderCursorLightMutex);
 		input.cursorScreenPoint = owner->borderCursorLightScreenPoint;
@@ -189,6 +190,13 @@ UiFrameLightingInput ResolveMainBarFrameLightingInput(const MainBarLightingTool&
 	if (input.anchorAvailable[anchor])
 	{
 		result.primaryAnchor = input.anchors[anchor];
+		result.primaryAnchorAvailable = true;
+	}
+	if (input.stowAnchor)
+	{
+		// 锚点编号变化触发状态机既有的光位过渡，从当前位置连续移动并可中途反向。
+		result.primaryAnchorId = static_cast<int>(BarBorderPrimaryAnchorEnum::Stow);
+		result.primaryAnchor = *input.stowAnchor;
 		result.primaryAnchorAvailable = true;
 	}
 	result.usesAccentColor = drawingMode == static_cast<int>(StateModeSelectEnum::IdtPen)

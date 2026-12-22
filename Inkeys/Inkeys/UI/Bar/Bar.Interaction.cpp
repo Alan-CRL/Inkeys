@@ -1068,7 +1068,8 @@ namespace
 			const double zoom = (std::max)(0.000001, before.zoom);
 			const auto main = barOwner.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
 			const auto bar = barOwner.shapeMap.find(BarUISetShapeEnum::MainBar);
-			inside = (main != barOwner.superellipseMap.end() && main->second
+			inside = Inkeys::UI::UI3::HitTestButton(barOwner.PresentedStowHit().tab, body.x / zoom, body.y / zoom)
+				|| (main != barOwner.superellipseMap.end() && main->second
 				&& barOwner.HitTestPresentedShape(*main->second, grip.x / zoom, grip.y / zoom))
 				|| (bar != barOwner.shapeMap.end() && bar->second
 					&& barOwner.HitTestPresentedShape(*bar->second, body.x / zoom, body.y / zoom));
@@ -1209,7 +1210,8 @@ namespace
 
 	bool FoldBarAutomatically(BarUISetClass& barOwner, bool preserveCurrentDrag = false)
 	{
-		if (barOwner.barState.fold) return false;
+		// 收纳时凸起是唯一入口，不能再折叠掉它依附的主栏。
+		if (barOwner.barState.fold || barOwner.barState.stowed) return false;
 		barOwner.barState.fold = true;
 		if (preserveCurrentDrag)
 			barOwner.interaction->barPointerFoldAtDown = true; // 仅本手势发起的收起可以更新其基线。
@@ -1443,13 +1445,17 @@ namespace
 			if (barOwner.barButtonSet.LayoutHitSuspended()
 				|| barOwner.barButtonSet.LayoutGeneration() != layoutGeneration)
 				event.mainButtonHit.reset();
+			// 按入队时的画面，凸起盖住的按钮不算命中。排队期间凸起若已移走，这次按下落空，不会误派给下方按钮。
+			const auto stow = barOwner.PresentedStowHit();
+			const bool stowHit = Inkeys::UI::UI3::HitTestButton(stow.tab, body.x / zoom, body.y / zoom);
+			if (stowHit || stow.blocksBar) event.mainButtonHit.reset();
 			event.mainLayoutGeneration = layoutGeneration;
 			bool diagnosticBackground=false;
 			const auto shape=barOwner.shapeMap.find(BarUISetShapeEnum::MainBar);
 			if(shape!=barOwner.shapeMap.end()&&shape->second)
 				diagnosticBackground=barOwner.HitTestPresentedShape(*shape->second,body.x/zoom,body.y/zoom);
 			const auto main=barOwner.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
-			event.mainIdleHit=diagnosticBackground||(!moreHit&&event.mainButtonHit!=nullptr)||(main!=barOwner.superellipseMap.end()&&main->second
+			event.mainIdleHit=diagnosticBackground||stowHit||(!moreHit&&event.mainButtonHit!=nullptr)||(main!=barOwner.superellipseMap.end()&&main->second
 				&&barOwner.HitTestPresentedShape(*main->second,grip.x/zoom,grip.y/zoom));
 			if (barOwner.BottomDockPresentedSnapshot().serial != before.serial) continue;
 			event.surface.presentedRevision = before.serial;
@@ -3978,7 +3984,8 @@ namespace
 		const auto idle = Inkeys::UI::Bar::SnapshotPptIdleInput(barOwner);
 		UpdatePptIdleInput(barOwner, false, idle.pressed);
 		if (barOwner.eraserAttribute.ResetPointerFeedback()) barOwner.UpdateRendering(false);
-		if (barOwner.recallAttribute.ResetPointerFeedback()) barOwner.UpdateRendering(false);
+		const bool stowChanged = barOwner.stowTab.ResetPointerFeedback();
+		if (barOwner.recallAttribute.ResetPointerFeedback() || stowChanged) barOwner.UpdateRendering(false);
 		// 原生窗口线程统一处理离开反馈，解除边缘光效的重新激活限制。
 		Inkeys::UI::Bar::NotifyBorderCursorSurfacePointerLeft();
 		if (barOwner.barState.drawAttributeBar.thicknessSliderHover
@@ -5966,7 +5973,17 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		hoverHintPublished = mouse;
 		std::shared_ptr<BarButtonClass> target;
 		bool fromMore = false;
-		if (mouse && !barState.fold && !IsColorPickerOccludingPoint(msg.x, msg.y)
+		// 凸起及其扩展区盖住下方按钮：点击归凸起，提示也不再指向按钮；收展期间同样没有按钮目标。
+		bool stowCovered = false;
+		if (mouse)
+		{
+			ExMessage body = msg;
+			ApplyBarBottomDockBodyHitTestFromRigid(barUISet, body);
+			const auto stow = barUISet.PresentedStowHit();
+			const double zoom = (std::max)(0.000001, barUISet.BottomDockPresentedSnapshot().zoom);
+			stowCovered = stow.blocksBar || HitTestButton(stow.tab, body.x / zoom, body.y / zoom);
+		}
+		if (mouse && !stowCovered && !barState.fold && !IsColorPickerOccludingPoint(msg.x, msg.y)
 			&& !IsPenTypeMenuOccludingPoint(msg.x, msg.y))
 		{
 			ExMessage body = msg;
@@ -6019,6 +6036,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		if (barUISet.interaction->routed.load()) barUISet.constructionPrompt.ResetPointerFeedback();
 		else barUISet.statusIndicator.ResetPointerFeedback();
 		barUISet.eraserAttribute.ResetPointerFeedback(); barUISet.recallAttribute.ResetPointerFeedback();
+		barUISet.stowTab.ResetPointerFeedback();
 		CancelThicknessFineDialSelection();
 		CloseThicknessSlider(true); CloseColorPicker(true); ClosePenTypeMenu();
 		RequestCurrentBarTouchCancellation(barUISet);
@@ -9205,6 +9223,29 @@ public:
 				{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
 				continue;
 			}
+			{
+				// 凸起及其扩展区优先于状态指示、面板和按钮；收展期间主栏其余输入在此拦下。
+				ExMessage body = msg;
+				ApplyBarBottomDockBodyHitTestFromRigid(barUISet, body);
+				const bool down = msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONDBLCLK;
+				// 滚动条拖动、面板按钮按住时滑过凸起，后续消息仍归起始面板；收展期间一律由凸起拦下。
+				const bool captured = !down && !IsBarPointerCancelMessage(msg) && !barUISet.PresentedStowHit().blocksBar
+					&& (barUISet.geometryAttribute.PointerCaptured() || barUISet.eraserAttribute.PointerCaptured()
+						|| barUISet.recallAttribute.PointerCaptured());
+				if (!captured && barUISet.stowTab.Pointer(barUISet, body, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg)))
+				{
+					if (hoveredMainBarButton) { StopMainBarButtonHover(hoveredMainBarButton.get(), true); hoveredMainBarButton = nullptr; }
+					if (hoveredIndependentButton != IndependentHoverTargetEnum::None)
+					{ StopIndependentHover(hoveredIndependentButton, true); hoveredIndependentButton = IndependentHoverTargetEnum::None; }
+					// 落在凸起上的指针不属于其下的面板，撤销它们残留的悬停。
+					bool cleared = barUISet.geometryAttribute.ResetPointerFeedback();
+					cleared |= barUISet.eraserAttribute.ResetPointerFeedback();
+					cleared |= barUISet.recallAttribute.ResetPointerFeedback();
+					if (desktop) barUISet.statusIndicator.PointerElsewhere(down);
+					if (cleared) UpdateRendering(false);
+					continue;
+				}
+			}
 			bool statusAccepted=false;
 			if(desktop && barUISet.statusIndicator.Pointer(barUISet,msg,IsBarPointerCancelMessage(msg),IsBarTouchPointerMessage(msg),&statusAccepted))
 			{
@@ -10076,6 +10117,19 @@ void BarUISetClass::RefreshBorderCursorVisibleRegions()
 	{
 		// 指示器只使用成功呈现边界，第三光源邻域不能领先于屏幕像素。
 		nextRegions[nextCount++] = bottomDockSnapshot.indicatorBounds;
+	}
+
+	if (bottomDockSnapshot.stowOffsetPx != 0.0)
+	{
+		// 收起后只有收起线以上的像素可见，被截断的主栏不参与第三光源的邻近判断。
+		std::optional<RECT> clip;
+		{
+			std::lock_guard lock(presentedButtonHitsMutex_);
+			clip = presentedInstanceHits_.clip;
+		}
+		if (clip)
+			for (size_t i = 0; i < nextCount; ++i)
+				if (nextRegions[i].bottom > clip->bottom) nextRegions[i].bottom = clip->bottom;
 	}
 
 	// 距离判断统一在屏幕坐标完成，避免接受区内外分别换算客户区坐标。

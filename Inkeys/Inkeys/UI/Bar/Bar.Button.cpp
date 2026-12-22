@@ -2125,6 +2125,7 @@ void BarUISetClass::YieldRecallToPanel()
 		UpdateRecallDeadlineLocked(*this, before);
 	}
 	recallAttribute.ResetPointerFeedback();
+	stowTab.ResetPointerFeedback();
 }
 
 void BarUISetClass::NoteRecallPopupDismissed()
@@ -2156,7 +2157,8 @@ bool BarUISetClass::ClearRecallForDrawing()
 			|| Inkeys::UI::Bar::ResolveRecallChrome(before,
 				IsCompactSelectionBar(*this), IsCompactSizeBar(*this)).popupOpen;
 	}
-	return recallAttribute.ResetPointerFeedback() || changed;
+	const bool stowChanged = stowTab.ResetPointerFeedback();
+	return recallAttribute.ResetPointerFeedback() || stowChanged || changed;
 }
 
 void BarUISetClass::SettleRecallChromeForWorkspace()
@@ -2168,6 +2170,7 @@ void BarUISetClass::SettleRecallChromeForWorkspace()
 			recallChrome, Inkeys::UI::Bar::RecallChromeEvent::ReturnToDesktop);
 	}
 	recallAttribute.ResetPointerFeedback();
+	stowTab.ResetPointerFeedback();
 	UpdateRendering(false);
 }
 
@@ -2200,6 +2203,7 @@ bool BarUISetClass::AdvanceRecallChromeIdle(double)
 		DisarmRecallChromeIdleTimer();
 	}
 	recallAttribute.ResetPointerFeedback();
+	stowTab.ResetPointerFeedback();
 	return true;
 }
 
@@ -2419,6 +2423,7 @@ std::shared_ptr<const BarUISetClass::ExternalHits> BarUISetClass::CaptureExterna
 	hits->buttons = std::move(candidateInstanceHits_.buttons);
 	hits->moreButtons = std::move(candidateInstanceHits_.moreButtons);
 	hits->grip = candidateInstanceHits_.grip;
+	hits->stow = candidateInstanceHits_.stow;
 	hits->visiblePanels = std::move(candidateInstanceHits_.visiblePanels);
 	for (const auto& entry : panelStack.DrawOrder())
 	{
@@ -2578,6 +2583,12 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits,
 	const POINT rigid = pixel(ResolveBarBottomDockRigidHitTestPoint(point.x, point.y, hits.horizontal, hits.vertical, zoom));
 	const POINT body = pixel(ResolveBarBottomDockBodyHitTestPointFromRigid(rigid.x, rigid.y, hits.horizontal, hits.vertical, zoom));
 	const POINT grip = pixel(ResolveBarBottomDockGripHitTestPointFromRigid(rigid.x, rigid.y, hits.horizontal, hits.vertical, zoom));
+	{
+		// 步骤提示条在凸起之上；其余面板与按钮都让位给凸起及其扩展点击区。
+		const auto& prompt = hits.panels[static_cast<PanelId>(BarPanelId::ConstructionPrompt)];
+		if (!prompt.OwnsPoint(rigid.x / zoom, rigid.y / zoom)
+			&& HitTestButton(hits.stow.tab, body.x / zoom, body.y / zoom)) return BarHit::Button;
+	}
 	if (BarStatusIndicatorPanel::HitTestEntries(hits.indicators, grip, hits.indicatorZoom))
 		return BarHit::Button;
 	// 面板栈仅提供固定的输入优先级；范围与坐标倍率全部取自同一候选。
@@ -2665,7 +2676,10 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint, bool* 
 		BarHit result = BarHit::None;
 		const bool main = front == static_cast<PanelId>(BarPanelId::Main);
 		const bool more = front == static_cast<PanelId>(BarPanelId::More);
-		if (statusIndicator.HitTestPresented(grip)) result = BarHit::Button;
+		const bool covered = front == static_cast<PanelId>(BarPanelId::BottomDockIndicator)
+			|| front == static_cast<PanelId>(BarPanelId::ConstructionPrompt);
+		if (!covered && HitTestButton(PresentedStowHit().tab, body.x / zoom, body.y / zoom)) result = BarHit::Button;
+		else if (statusIndicator.HitTestPresented(grip)) result = BarHit::Button;
 		else if (front && !main && !more) result = BarHit::Panel;
 		else
 		{
@@ -2704,6 +2718,14 @@ bool BarUISetClass::TestExternalButtonPoint(unsigned id, POINT& client) const
 		if (r.Width() <= 0 || r.Height() <= 0) return false;
 		x = (r.left + r.right) * 0.5 * hits.eraser->zoom;
 		y = (r.top + r.bottom) * 0.5 * hits.eraser->zoom;
+	}
+	else if (id == 17 || id == 18)
+	{
+		// 17 为收纳凸起的可见部分，18 为其下方不绘制的扩展点击区。
+		if (!hits.stow.tab.visible) return false;
+		const auto& r = hits.stow.tab.boundsDip;
+		x = (r.left + r.right) * 0.5 * hits.zoom;
+		y = id == 17 ? r.top * hits.zoom + 6.0 * presentedExternalDpi_ : r.bottom * hits.zoom - 2.0;
 	}
 	else if (id == 12)
 	{
@@ -2921,6 +2943,7 @@ void BarUISetClass::PreparePresentedButtonHits(const StateModeClass& /*stateMode
 	const auto more = barButtonSet.GetMoreButtonSnapshot();
 	for (const auto& button : more.explicitMore) Add(button, true);
 	for (const auto& button : more.forcedOverflow) Add(button, true);
+	candidateInstanceHits_.stow = stowTab.CandidateHit();
 	// 透明 hit area 的 pct=0 是有意设计，沿用原 IsClick 几何语义；可用性仍由交互调用方门控。
 	std::unordered_map<const void*,Inkeys::UI::UI3::ButtonHitSnapshot> visualHits;
 	for (Panel* panel : {&mainPanel, &morePanel, &colorPickerPanel, &annotationTooltipPanel,

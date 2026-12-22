@@ -179,33 +179,48 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 	const double panelWidth=width_.val+textWidth_.val,panelHeight=height_.val;
 	// 手动收起只改变锚点，不能结束构造提示；展开时以主按钮和主栏可见并集定位。
 	const double rootLeft=root->inhX,rootRight=rootLeft+root->w.val,rootTop=root->inhY,rootBottom=rootTop+root->h.val;
-	const bool folded=owner.barState.fold;
-	const double anchorLeft=folded?rootLeft:(std::min)(rootLeft,static_cast<double>(main->inhX));
-	const double anchorRight=folded?rootRight:(std::max)(rootRight,main->inhX+main->w.val);
-	const double anchorTop=folded?rootTop:(std::min)(rootTop,static_cast<double>(main->inhY));
-	const double anchorBottom=folded?rootBottom:(std::max)(rootBottom,main->inhY+main->h.val);
+	// 折叠时主栏逐帧收拢到主按钮内，始终取可见并集即可连续过渡，不能按折叠状态切换锚点。
+	const double anchorLeft=(std::min)(rootLeft,static_cast<double>(main->inhX));
+	const double anchorRight=(std::max)(rootRight,main->inhX+main->w.val);
+	const double anchorTop=(std::min)(rootTop,static_cast<double>(main->inhY));
+	const double anchorBottom=(std::max)(rootBottom,main->inhY+main->h.val);
 	const double targetWidth=targetChrome+desiredTextWidth;
-	const double targetLeft=(std::clamp)((anchorLeft+anchorRight-targetWidth)/2,workLeft+5,(std::max)(workLeft+5,workRight-targetWidth-5));
-	const double workTop=(workArea.top-origin.y)/zoom-rigidY,workBottom=(workArea.bottom-origin.y)/zoom-rigidY;
+	const double workTop=(workArea.top-origin.y)/zoom-rigidY;double workBottom=(workArea.bottom-origin.y)/zoom-rigidY;
 	// 与居中底栏提示相同的嵌入深度：提示条半高压入主栏边缘；空间不足翻到主栏下方时同样向上压入。
 	// 小尺寸不再嵌入：embed 取负的属性窗间隙，上方 = 主栏上沿 - 间隙 - 高度，翻到下方 = 主栏下沿 + 间隙。
 	const bool compactSize=NormalizeBarSizeMode(owner.barStyle.appliedSizeMode.load(std::memory_order_acquire))==BarSizeMode::Compact;
 	const double embed=compactSize?-ResolveBarSizeMetrics(BarSizeMode::Compact).attachedGap:BarBottomDockIndicatorHeightDip/2;
-	const double above=anchorTop+embed-targetHeight;
+	// 位置继承主栏：锚点直接取本帧主栏与凸起的实际位置，left_/top_ 只保存相对锚点的偏移。
+	// 收起、展开与凸起长出时偏移不变，提示条与主栏逐帧同步，不会形成滞后的第二条曲线。
+	const double growth=owner.stowTab.Growth();
+	const double anchorX=(anchorLeft+anchorRight)/2;
+	const double anchorY=std::lerp(anchorTop+embed,anchorTop-main->topTab.height-BarStowPromptGapDip,growth);
+	const double targetLeft=(std::clamp)(anchorX-targetWidth/2,workLeft+5,(std::max)(workLeft+5,workRight-targetWidth-5));
+	const double above=anchorY-targetHeight;
+	// 依附凸起时允许随收起线靠近屏幕底边，不能被工作区下沿夹高而拉开间距。
+	if(growth>0)workBottom=(std::max)(workBottom,anchorY+5);
 	const double targetTop=(std::clamp)(above>=workTop+5?above:anchorBottom-embed,workTop+5,(std::max)(workTop+5,workBottom-targetHeight-5));
-	if(opening&&hidden){left_.SetDirect(targetLeft);top_.SetDirect(targetTop);}
-	else{left_.SetTar(targetLeft,.4);top_.SetTar(targetTop,.4);}advance(left_);advance(top_);
+	if(opening&&hidden){left_.SetDirect(targetLeft-anchorX);top_.SetDirect(targetTop-anchorY);}
+	else{left_.SetTar(targetLeft-anchorX,.4);top_.SetTar(targetTop-anchorY,.4);}advance(left_);advance(top_);
+	// 偏移追上目标前锚点可能先移动：出图与命中位置同样留在工作区内。
+	const double left=(std::clamp)(anchorX+left_.val,workLeft+5,(std::max)(workLeft+5,workRight-panelWidth-5));
+	const double top=(std::clamp)(anchorY+top_.val,workTop+5,(std::max)(workTop+5,workBottom-panelHeight-5));
+	changed_|=frame_.visible&&(frame_.panel.left!=left||frame_.panel.top!=top);
 	Frame next;next.identity=snapshot?snapshot->identity:frame_.identity;next.zoom=zoom;
 	next.scale=(std::max)(0.,static_cast<double>(opacity_.val));next.opacity=(std::clamp)(next.scale,0.,1.);next.visible=next.opacity>.000001;
 	next.ring=open?status.totalSteps>1:frame_.ring;
-	next.panel={left_.val,top_.val,left_.val+panelWidth,top_.val+panelHeight};
+	next.panel={left,top,left+panelWidth,top+panelHeight};
 	const double cx=(next.panel.left+next.panel.right)/2,cy=(next.panel.top+next.panel.bottom)/2;
 	next.visualPanel={cx-panelWidth*next.scale/2,cy-panelHeight*next.scale/2,cx+panelWidth*next.scale/2,cy+panelHeight*next.scale/2};
 	// 文字换入与外壳动画可错峰。入场首帧同时覆盖目标文字、位置和缩放回弹。
 	if(!opacity_.IsSame()||!left_.IsSame()||!top_.IsSame()||!width_.IsSame()||!height_.IsSame()
 		||!textWidth_.IsSame()||textTransition_)
 	{
-		const auto x=UiPredictRange(left_),y=UiPredictRange(top_);
+		auto x=UiPredictRange(left_),y=UiPredictRange(top_);
+		// 锚点自身也可能在动（折叠、换边）：同时覆盖当前与目标锚点。
+		const double rootX=root->x.tar,mainLeft=rootX+main->x.tar-main->w.tar/2;
+		const double finalX=((std::min)(rootX-root->w.tar/2,mainLeft)+(std::max)(rootX+root->w.tar/2,mainLeft+main->w.tar))/2;
+		x.minimum+=(std::min)(anchorX,finalX);x.maximum+=(std::max)(anchorX,finalX);y.minimum+=anchorY;y.maximum+=anchorY;
 		const double w=UiPredictRange(width_).maximum+(std::max)(UiPredictRange(textWidth_).maximum,desiredTextWidth);
 		const double h=UiPredictRange(height_).maximum;
 		const double peak=(std::max)(1.,UiPredictRange(opacity_).maximum);
@@ -213,7 +228,7 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 		motionBounds_=PromptPixels({x.minimum-dx,y.minimum-dy,x.maximum+w+dx,y.maximum+h+dy},zoom,PromptOutset(zoom,peak));
 	}
 	next.input=open&&opacity_.IsSame()&&left_.IsSame()&&top_.IsSame()&&width_.IsSame()&&height_.IsSame()&&textWidth_.IsSame();
-	surface_.x.SetDirect(left_.val);surface_.y.SetDirect(top_.val);surface_.w.SetDirect(panelWidth);surface_.h.SetDirect(panelHeight);surface_.UpInh({left_.val,top_.val});surface_.lightMaterial=main->lightMaterial;
+	surface_.x.SetDirect(left);surface_.y.SetDirect(top);surface_.w.SetDirect(panelWidth);surface_.h.SetDirect(panelHeight);surface_.UpInh({left,top});surface_.lightMaterial=main->lightMaterial;
 	const auto join=[&](const auto& r){changed_|=r.changed;active|=r.active;};
 	join(AdvanceShapeVisual(surface_,{dt,speed,anim.animationEnabled}));
 	label_.x.SetDirect(textLeft+textWidth_.val/2);label_.y.SetDirect(21.25);label_.w.SetDirect(textWidth_.val);label_.color.SetTar(GetThemeColor(ThemeColorEnum::TextPrimary));
@@ -261,13 +276,13 @@ bool BarConstructionPrompt::Advance(BarUISetClass& owner,std::shared_ptr<const S
 		if(hoverPlan.Leaves(i))StopButtonHoverVisual(b,!enabled[i]);
 		SetButtonPressedVisual(b,enabled[i]&&pressed_==i);
 		join(AdvanceButtonVisual(b,{dt,speed,anim.animationEnabled,false,wanted[i]||b.icon.pct.val>.000001,enabled[i]}));
-		b.hide=!wanted[i]&&b.icon.pct.val<=.000001;b.button.x.SetDirect(left_.val+x_[i].val+(stacked?0.:textLeft+textWidth_.val+5));b.button.y.SetDirect(top_.val+y_[i].val);
+		b.hide=!wanted[i]&&b.icon.pct.val<=.000001;b.button.x.SetDirect(left+x_[i].val+(stacked?0.:textLeft+textWidth_.val+5));b.button.y.SetDirect(top+y_[i].val);
 		b.button.UpInh({b.button.x.val-ButtonOneSideDip/2,b.button.y.val-ButtonOneSideDip/2});
 		next.buttons[i]=ResolveButtonHitSnapshot(b,{b.button.inhX,b.button.inhY});
 		next.buttons[i].enabled&=next.input&&enabled[i]&&wanted[i]&&x_[i].IsSame()&&y_[i].IsSame()&&b.icon.pct.IsSame();next.buttons[i].visible=next.visible&&!b.hide.load();
 	}
 	divider_->hide=stacked;divider_->button.fill->SetTar(GetThemeColor(ThemeColorEnum::Divider));divider_->button.frame->SetTar(GetThemeColor(ThemeColorEnum::Divider));divider_->button.lightMaterial=surface_.lightMaterial;
-	divider_->button.UpInh({left_.val+textLeft+textWidth_.val+10,top_.val+(42.5-(ButtonOneSideDip-4))/2});
+	divider_->button.UpInh({left+textLeft+textWidth_.val+10,top+(42.5-(ButtonOneSideDip-4))/2});
 	join(AdvanceButtonVisual(*divider_,{dt,speed,anim.animationEnabled,false,!stacked,false}));
 	hoverVisual_.Commit(requestedHover);
 	buttonState_=state;if(!anim.animationEnabled)layoutTimeline_.Restart(0);else layoutTimeline_.Advance(dt,speed);

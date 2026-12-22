@@ -22,6 +22,7 @@ export namespace Inkeys::UI::Bar
 		EraserAttribute,
 		EraserSensitivity,
 		RecallAttribute,
+		Stow,
 		Count,
 	};
 

@@ -3,6 +3,7 @@
 #include "../../../IdtMain.h"
 #include "../../../IdtConfiguration.h"
 #include "../../../IdtState.h"
+#include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
 #include "../../../resource.h"
@@ -1972,6 +1973,257 @@ namespace Inkeys::UI::Bar
 				return failures_;
 			}
 
+			// 收纳：停靠基线、截断线、任务栏交错、中途反向、光位与资源分配。
+			int RunStow(bool compact)
+			{
+				caseName_ += compact ? "-stow-compact" : "-stow-large";
+				DesktopBarInstance().barStyle.requestedSizeMode = static_cast<int>(compact ? BarSizeMode::Compact : BarSizeMode::Large);
+				if (!Initialize(1)) return failures_;
+				auto& bar = *owner_;
+				if (!Settle()) return failures_;
+				frameTime_ += std::chrono::seconds(6);
+				if (!Settle()) return failures_;
+				// 离屏回调没有调度器诊断，直接数绘制器缓存里的凸起遮罩（变体键为负）。
+				struct RendererProbe : UIRendering
+				{
+					static unsigned TabMasks(UIRendering& renderer)
+					{
+						unsigned count = 0;
+						for (const auto& mask : renderer.*&RendererProbe::frameGeometryDiffuseMaskCache)
+							count += mask.geometryVariantQuarter < 0;
+						return count;
+					}
+				};
+				unsigned long long generation = 200;
+				const auto publish = [&](LONG dockTop)
+				{
+					// dockTop=0 表示没有任务栏垫底，停靠线退到屏幕底边以上 5 DIP。
+					monitor_.workArea.bottom = dockTop ? dockTop : monitor_.bounds.bottom;
+					monitor_.taskbar = {};
+					monitor_.taskbar.edge = dockTop ? Inkeys::Display::TaskbarEdge::Bottom : Inkeys::Display::TaskbarEdge::Left;
+					monitor_.taskbar.dockTopPx = dockTop;
+					auto display = std::make_shared<Inkeys::Display::Snapshot>();
+					display->generation = ++generation;
+					display->monitors = { monitor_ };
+					display->virtualBounds = monitor_.bounds;
+					bar.PublishDisplaySnapshot(display);
+				};
+				const LONG taskbarTop = monitor_.bounds.bottom - static_cast<LONG>(std::lround(48 * scale_));
+				publish(taskbarTop);
+				if (!Settle()) return failures_;
+				const auto docked = bar.BottomDockPresentedSnapshot();
+				const double dockedY = docked.mainCenterScreenY;
+				const double travel = 200.0 * scale_;
+				if (!bar.PresentedStowHit().tab.visible || bar.PresentedStowHit().blocksBar) { (void)Fail("docked bar does not offer its stow tab"); return failures_; }
+				double lastY = dockedY;
+				unsigned backingChanges = 0;
+				auto backing = bar.specTarget.PixelSize();
+				RECT window{};
+				double edgeCurrent = taskbarTop;
+				const auto frame = [&](const char* phase, unsigned index, double edgeLimit)
+				{
+					if (!Step(phase, nullptr, index, false)) return false;
+					const auto size = bar.specTarget.PixelSize();
+					if (size.width != backing.width || size.height != backing.height)
+					{
+						std::fprintf(stderr, "[UI3Stow] case=%s phase=%s frame=%u backing=%ux%u->%ux%u\n", caseName_.c_str(), phase, index,
+							backing.width, backing.height, size.width, size.height);
+						++backingChanges; backing = size;
+					}
+					const auto snapshot = bar.BottomDockPresentedSnapshot();
+					if (!std::isfinite(snapshot.mainCenterScreenY) || std::abs(snapshot.mainCenterScreenY - lastY) > travel * .35)
+						return Fail("stow motion jumped between frames");
+					lastY = snapshot.mainCenterScreenY;
+					if (presentedUlw_)
+					{
+						window = { presentedUlw_->destination.x, presentedUlw_->destination.y,
+							presentedUlw_->destination.x + presentedUlw_->size.cx, presentedUlw_->destination.y + presentedUlw_->size.cy };
+						// 任务栏上不能出现任何主栏像素：窗口底边不得越过收起线。
+						if (snapshot.stowOffsetPx != 0.0 && window.bottom > std::lround(edgeLimit))
+						{
+							std::fprintf(stderr, "[UI3Stow] case=%s phase=%s frame=%u bottom=%ld limit=%.1f\n", caseName_.c_str(), phase, index, window.bottom, edgeLimit);
+							return Fail("stowed window crosses its clipping edge");
+						}
+					}
+					const auto hit = bar.PresentedStowHit();
+					if (snapshot.stowOffsetPx != 0.0 && (!hit.blocksBar || !hit.tab.visible)) return Fail("moving bar lost its only entry or accepts bar input");
+					return true;
+				};
+				const auto settle = [&](const char* phase, double edgeLimit)
+				{
+					for (unsigned i = 0; i < 180; ++i)
+					{
+						if (!frame(phase, i, edgeLimit)) return false;
+						if (i && lastResult_ == Pipeline::FrameResult::Idle) return true;
+					}
+					return Fail("stow animation did not reach idle");
+				};
+				const auto toggle = [&] { bar.ToggleStow(); bar.UpdateRendering(false); };
+				const auto checkStowed = [&](double edge)
+				{
+					const auto hit = bar.PresentedStowHit().tab;
+					const auto snapshot = bar.BottomDockPresentedSnapshot();
+					const double top = snapshot.monitorOrigin.y + hit.boundsDip.top * snapshot.zoom;
+					const double center = snapshot.monitorOrigin.x + (hit.boundsDip.left + hit.boundsDip.right) / 2.0 * snapshot.zoom;
+					const double visible = edge - top, expected = BarStowTabVisibleDip * bar.barStyle.dpiZoom * bar.barStyle.configZoom;
+					const auto light = bar.lightingStateMachine.SnapshotFrameLighting().primaryLight;
+					std::fprintf(stderr, "[UI3Stow] case=%s stowed window=(%ld,%ld,%ld,%ld) edge=%.1f visible=%.2f center=%.2f light=%.2f,%.2f\n",
+						caseName_.c_str(), window.left, window.top, window.right, window.bottom, edge, visible, center,
+						light.x + snapshot.monitorOrigin.x, light.y + snapshot.monitorOrigin.y);
+					if (window.bottom != std::lround(edge)) return Fail("stowed window does not end at the clipping edge");
+					if (std::abs(visible - expected) > 1.0) return Fail("stowed tab leaves an unexpected height");
+					if (std::abs(center - (monitor_.bounds.left + monitor_.bounds.right) / 2.0) > 1.0) return Fail("centered bar does not keep its tab on the screen center");
+					if (std::abs(light.x + snapshot.monitorOrigin.x - center) > 1.0 || std::abs(light.y + snapshot.monitorOrigin.y - edge) > 1.0)
+						return Fail("primary light is not anchored to the tab center on the clipping edge");
+					return true;
+				};
+				const auto checkDocked = [&](double expected)
+				{
+					const auto snapshot = bar.BottomDockPresentedSnapshot();
+					if (snapshot.stowOffsetPx != 0.0 || snapshot.mainCenterScreenY != expected)
+					{
+						std::fprintf(stderr, "[UI3Stow] case=%s docked=%.12f expected=%.12f\n", caseName_.c_str(), snapshot.mainCenterScreenY, expected);
+						return Fail("bar did not return to its exact docked position");
+					}
+					return true;
+				};
+				for (unsigned cycle = 0; cycle < 3; ++cycle)
+				{
+					backingChanges = 0;
+					toggle();
+					if (!settle("Stow", edgeCurrent) || !checkStowed(edgeCurrent)) return failures_;
+					toggle();
+					if (!settle("Unstow", edgeCurrent) || !checkDocked(dockedY)) return failures_;
+					// 首轮允许按收起时的凸起高度扩一次位图，之后不得再分配；遮罩与凸起宽高无关，始终只有一张。
+					const unsigned masks = RendererProbe::TabMasks(bar.spec);
+					if (backingChanges > (cycle ? 0u : 1u) || masks != 1)
+					{
+						std::fprintf(stderr, "[UI3Stow] case=%s cycle=%u backing=%u masks=%u\n", caseName_.c_str(), cycle, backingChanges, masks);
+						{ (void)Fail("stow cycle keeps reallocating surfaces or light masks"); return failures_; }
+					}
+				}
+				// 收展两个方向的中途反向，之后仍精确回到原位。
+				for (const unsigned at : { 2u, 6u, 11u })
+				{
+					toggle();
+					for (unsigned i = 0; i < at; ++i) if (!frame("StowReverse", i, edgeCurrent)) return failures_;
+					toggle();
+					for (unsigned i = 0; i < at; ++i) if (!frame("UnstowReverse", i, edgeCurrent)) return failures_;
+					toggle();
+					if (!settle("StowAgain", edgeCurrent) || !checkStowed(edgeCurrent)) return failures_;
+					toggle();
+					if (!settle("UnstowAgain", edgeCurrent) || !checkDocked(dockedY)) return failures_;
+				}
+				// 任务栏在收起的开始、中段、结束时降下再升起；默认过渡曲线的回弹允许截断线短暂越过端点。
+				const double overshoot = 48 * scale_ * .12;
+				for (const unsigned at : { 0u, 8u, 40u })
+				{
+					toggle();
+					for (unsigned i = 0; i < at; ++i) if (!frame("StowTaskbar", i, edgeCurrent)) return failures_;
+					publish(0);
+					if (!settle("TaskbarHides", monitor_.bounds.bottom + overshoot) || !checkStowed(monitor_.bounds.bottom)) return failures_;
+					publish(taskbarTop);
+					if (!settle("TaskbarRises", monitor_.bounds.bottom + overshoot) || !checkStowed(taskbarTop)) return failures_;
+					publish(0);
+					for (unsigned i = 0; i < 6; ++i) if (!frame("TaskbarHidesAgain", i, monitor_.bounds.bottom + overshoot)) return failures_;
+					toggle();
+					publish(taskbarTop);
+					if (!settle("UnstowTaskbar", monitor_.bounds.bottom + overshoot) || !checkDocked(dockedY)) return failures_;
+				}
+				// 放映不接管时进出都保持收纳：停靠基线换场景的那一帧，凸起也不能离开原位。
+				{
+					auto& mask = Inkeys::config.UI.Bar.Workspace.Ppt.AutoDockMask;
+					struct RestoreMask { int value; ~RestoreMask() { Inkeys::config.UI.Bar.Workspace.Ppt.AutoDockMask = value; } } restoreMask{ mask.load() };
+					mask = 0;
+					const auto tabTop = [&]
+					{
+						const auto snapshot = bar.BottomDockPresentedSnapshot();
+						return snapshot.monitorOrigin.y + bar.PresentedStowHit().tab.boundsDip.top * snapshot.zoom;
+					};
+					toggle();
+					if (!settle("StowBeforePpt", edgeCurrent) || !checkStowed(taskbarTop)) return failures_;
+					for (const bool entering : { true, false })
+					{
+						workspaceScope_->Set(entering ? WorkspaceScene::Presentation : WorkspaceScene::Desktop);
+						PublishPptSession(1, entering, nullptr);
+						double previous = tabTop();
+						for (unsigned i = 0; i < 60; ++i)
+						{
+							if (!frame(entering ? "PptEnter" : "PptLeave", i, monitor_.bounds.bottom + overshoot)) return failures_;
+							const double top = tabTop();
+							if (std::abs(top - previous) > 48 * scale_ * .35 || !bar.barState.stowed)
+							{
+								std::fprintf(stderr, "[UI3Stow] case=%s entering=%d frame=%u top=%.2f previous=%.2f stowed=%d\n", caseName_.c_str(),
+									entering, i, top, previous, bar.barState.stowed.load());
+								{ (void)Fail("stow tab jumped while switching presentation"); return failures_; }
+							}
+							previous = top;
+						}
+						if (!settle("PptSettled", monitor_.bounds.bottom + overshoot)) return failures_;
+					}
+					if (!checkStowed(taskbarTop)) return failures_;
+					toggle();
+					if (!settle("UnstowAfterPpt", edgeCurrent) || !checkDocked(dockedY)) return failures_;
+				}
+				// 步骤提示条继承主栏：与凸起上沿的间距在整个收展过程中保持 5 DIP。
+				{
+					auto snapshot = std::make_shared<Inkeys::Drawing::Draw3::ShapeUiSnapshot>();
+					snapshot->identity.session = snapshot->identity.generation = 9;
+					snapshot->construction.active = true;
+					snapshot->construction.preset = draw3::shapes::PresetKind::Arc;
+					snapshot->construction.step = 2; snapshot->construction.totalSteps = 2;
+					snapshot->construction.confirmedSteps = 1;
+					Inkeys::Drawing::Draw3::PublishShapeUiSnapshot(snapshot);
+					struct ResetPrompt { ~ResetPrompt() { Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({}); } } resetPrompt;
+					bar.UpdateRendering(false);
+					if (!settle("Prompt", edgeCurrent)) return failures_;
+					const auto gap = [&]
+					{
+						const auto dock = bar.BottomDockPresentedSnapshot();
+						const double pad = std::ceil(ThemeMaterial::SurfaceShadowOutsetDip * dock.zoom) + RenderingAttribute::dirtyAntialiasPadding;
+						return bar.PresentedStowHit().tab.boundsDip.top * dock.zoom - (bar.constructionPrompt.Bounds().bottom - pad);
+					};
+					const double expected = BarStowPromptGapDip * bar.BottomDockPresentedSnapshot().zoom;
+					backingChanges = 0;
+					for (const char* phase : { "PromptStow", "PromptUnstow" })
+					{
+						toggle();
+						for (unsigned i = 0; i < 60; ++i)
+						{
+							if (!frame(phase, i, edgeCurrent)) return failures_;
+							if (std::abs(gap() - expected) > 1.0)
+							{
+								std::fprintf(stderr, "[UI3Stow] case=%s phase=%s frame=%u gap=%.2f expected=%.2f\n", caseName_.c_str(), phase, i, gap(), expected);
+								{ (void)Fail("construction prompt does not follow the stow tab"); return failures_; }
+							}
+						}
+					}
+				}
+				if (backingChanges > 1) { (void)Fail("prompt stow keeps reallocating surfaces"); return failures_; }
+				bar.UpdateRendering(false);
+				if (!settle("PromptGone", edgeCurrent) || !checkDocked(dockedY)) return failures_;
+				// 放映期间没有任务栏垫底；折叠与离开底栏都会撤销收纳，不留下没有入口的主栏。
+				toggle();
+				if (!settle("BeforeFold", edgeCurrent)) return failures_;
+				bar.barState.fold = true;
+				bar.UpdateRendering(false);
+				lastY = bar.BottomDockPresentedSnapshot().mainCenterScreenY;
+				if (!Settle()) return failures_;
+				if (bar.barState.stowed || bar.PresentedStowHit().tab.visible || bar.BottomDockPresentedSnapshot().stowOffsetPx != 0.0)
+					{ (void)Fail("folding keeps a stale stow state"); return failures_; }
+				bar.barState.fold = false;
+				bar.UpdateRendering(false);
+				if (!Settle()) return failures_;
+				if (!bar.PresentedStowHit().tab.visible) { (void)Fail("expanded docked bar did not regain its tab"); return failures_; }
+				Access::MoveFloating(bar, true, false);
+				bar.UpdateRendering(false);
+				if (!Settle()) return failures_;
+				if (bar.PresentedStowHit().tab.visible || bar.shapeMap[BarUISetShapeEnum::MainBar]->topTab.Visible())
+					{ (void)Fail("floating bar keeps the stow tab"); return failures_; }
+				std::fprintf(stderr, "[UI3Stow] case=%s PASS\n", caseName_.c_str());
+				return failures_;
+			}
+
 			int RunInterruptedExpand()
 			{
 				using namespace std::chrono_literals;
@@ -3756,6 +4008,30 @@ namespace Inkeys::UI::Bar
 		BarUiDebugModeEnabled = false;
 		bool presetsInitialized = false;
 		int failures = FAILED(fontResult) || !I18n::load(1, L"JSON", L"zh-CN") || !samples ? 1 : 0;
+		// INKEYS_UI3_BOTTOM_DOCK_CASE=stow 只跑收纳，便于与其余吸附用例并行。
+		wchar_t onlyCase[8]{};
+		const bool onlyStow = bottomDock && GetEnvironmentVariableW(L"INKEYS_UI3_BOTTOM_DOCK_CASE", onlyCase, 8) == 4
+			&& std::wstring_view(onlyCase) == L"stow";
+		const auto runStow = [&]
+		{
+			for (const double scale : { 1.0, 1.5 })
+				for (const bool compact : { false, true })
+				{
+					WorkspaceCenteringFixture fixture(scale, compact, presetsInitialized, samples, scale == 1.0 && compact);
+					failures += fixture.RunStow(compact);
+				}
+			DesktopBarInstance().barStyle.requestedSizeMode = static_cast<int>(BarSizeMode::Large);
+		};
+		if (onlyStow && !failures) runStow();
+		if (onlyStow)
+		{
+			DesktopBarInstance().specTarget.Discard();
+			Pipeline::Shutdown();
+			globalPath = originalGlobalPath;
+			CoUninitialize();
+			std::fprintf(stderr, "[UI3Stow] summary failures=%d result=%s\n", failures, failures ? "FAIL" : "PASS");
+			return failures ? 1 : 0;
+		}
 		if (bottomDock && !failures)
 		{
 			UiAnimationEnabled = false;
@@ -3842,6 +4118,7 @@ namespace Inkeys::UI::Bar
 			failures += fixture.RunDockTransitions();
 			UiAnimationEnabled = true;
 		}
+		if (bottomDock && !failures) runStow();
 		DesktopBarInstance().specTarget.Discard();
 		Pipeline::Shutdown();
 		globalPath = originalGlobalPath;

@@ -277,6 +277,7 @@ ID2D1Factory* UIRendering::ContextFactory(ID2D1DeviceContext* context)
 			roundStrokeStyle.Reset();
 			roundStrokeStyleUnavailable = roundStrokeStyleFailureLogged = false;
 			superellipseGeometryCache = {};
+			topTabGeometryCache = {};
 		}
 		geometryFactory = std::move(factory);
 		geometryContext = context;
@@ -294,6 +295,7 @@ void UIRendering::DiscardDeviceDependentCaches()
 	frameDiffuseMaskCache.clear();
 	frameGeometryDiffuseMaskCache.clear();
 	superellipseGeometryCache = {};
+	topTabGeometryCache = {};
 	frameSolidColorBrush.Reset();
 	surfaceHighlightBrush.Reset();
 	surfaceHighlightUnavailable = false;
@@ -1636,10 +1638,14 @@ bool UIRendering::DrawPointLightFrame(ID2D1DeviceContext* deviceContext, COLORRE
 	double lightCursorLightIntensityScale,
 	double baseFramePct, double lightPct, FLOAT strokeWidth,
 	const D2D1_ROUNDED_RECT* roundedRect,
-	ID2D1Geometry* geometry, int geometryVariantQuarter)
+	ID2D1Geometry* geometry, int geometryVariantQuarter,
+	const TopTabPixelsClass* topTab)
 {
 	if (!deviceContext || (!roundedRect && !geometry) || strokeWidth <= 0.0F)
 		return false;
+	if (topTab && (!roundedRect || !geometry)) return false;
+	// 带凸起时描边走合并轮廓，圆角矩形只供主体柔光遮罩使用。
+	const D2D1_ROUNDED_RECT* strokeRect = topTab ? nullptr : roundedRect;
 
 	FLOAT baseOpacity = static_cast<FLOAT>(clamp(baseFramePct, 0.0, 1.0));
 	const FLOAT sourceLightOpacity = static_cast<FLOAT>(
@@ -1683,6 +1689,7 @@ bool UIRendering::DrawPointLightFrame(ID2D1DeviceContext* deviceContext, COLORRE
 	if (roundedRect) lightBounds = roundedRect->rect;
 	else if (geometry && FAILED(geometry->GetBounds(nullptr, &lightBounds)))
 		return false;
+	if (topTab) lightBounds.top = (std::min)(lightBounds.top, topTab->top);
 	FLOAT lightBoundsOutset = strokeWidth
 		+ static_cast<FLOAT>(
 			RenderingAttribute::pointLightDiffuseExtraWidth
@@ -1740,14 +1747,14 @@ bool UIRendering::DrawPointLightFrame(ID2D1DeviceContext* deviceContext, COLORRE
 		{
 			if (!brush || intensity <= 0.0F) return;
 			brush->SetOpacity(clamp(opacity * intensity, 0.0F, 1.0F));
-			if (roundedRect) (ObserveNonSvgRectWrite(deviceContext, roundedRect->rect, width * 0.5F), deviceContext)->DrawRoundedRectangle(roundedRect, brush, width);
+			if (strokeRect) (ObserveNonSvgRectWrite(deviceContext, strokeRect->rect, width * 0.5F), deviceContext)->DrawRoundedRectangle(strokeRect, brush, width);
 			else (ObserveNonSvgGeometryWrite(deviceContext, geometry, width), deviceContext)->DrawGeometry(geometry, brush, width);
 		};
 	deviceContext->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 	// 点光范围之外仍完整保留原边框，光源只在基础灰边上增加强调。
 	if (baseFrameBrush)
 	{
-		if (roundedRect) (ObserveNonSvgRectWrite(deviceContext, roundedRect->rect, strokeWidth * 0.5F), deviceContext)->DrawRoundedRectangle(roundedRect, baseFrameBrush, strokeWidth);
+		if (strokeRect) (ObserveNonSvgRectWrite(deviceContext, strokeRect->rect, strokeWidth * 0.5F), deviceContext)->DrawRoundedRectangle(strokeRect, baseFrameBrush, strokeWidth);
 		else (ObserveNonSvgGeometryWrite(deviceContext, geometry, strokeWidth), deviceContext)->DrawGeometry(geometry, baseFrameBrush, strokeWidth);
 	}
 
@@ -1789,20 +1796,20 @@ bool UIRendering::DrawPointLightFrame(ID2D1DeviceContext* deviceContext, COLORRE
 					ResolveRoundedRectExactMask(
 						deviceContext, *diffuseMask, *roundedRect);
 				// 模糊后的几何遮罩跨帧复用，光源颜色和位置仍由实时径向画刷决定。
+				const auto drawDiffuse = [&](ID2D1RadialGradientBrush* brush, FLOAT opacity)
+					{
+						if (topTab)
+							DrawTopTabDiffuse(deviceContext, *diffuseMask, exactMask,
+								*roundedRect, *topTab, strokeWidth, brush, opacity);
+						else DrawRoundedRectDiffuseMask(deviceContext, *diffuseMask,
+							exactMask, *roundedRect, brush, opacity);
+					};
 				if (drawPrimaryLight)
-				{
-					DrawRoundedRectDiffuseMask(deviceContext, *diffuseMask,
-						exactMask, *roundedRect, primaryBrush.Get(),
-						CompositeOpacity(primaryLightOpacity
-							* primaryDiffuseSourceOpacity));
-				}
+					drawDiffuse(primaryBrush.Get(), CompositeOpacity(primaryLightOpacity
+						* primaryDiffuseSourceOpacity));
 				if (drawCursorLight)
-				{
-					DrawRoundedRectDiffuseMask(deviceContext, *diffuseMask,
-						exactMask, *roundedRect, cursorBrush.Get(),
-						CompositeOpacity(cursorLightOpacity * cursorLightIntensity
-							* cursorDiffuseSourceOpacity));
-				}
+					drawDiffuse(cursorBrush.Get(), CompositeOpacity(cursorLightOpacity
+						* cursorLightIntensity * cursorDiffuseSourceOpacity));
 			}
 		}
 		else if (geometry)
@@ -1963,7 +1970,15 @@ bool UIRendering::Shape(ID2D1DeviceContext* deviceContext, const UiShapeClass& s
 	FLOAT tarZoom = static_cast<FLOAT>(frameZoom);
 	D2D1_ROUNDED_RECT roundedRect = D2D1::RoundedRect(D2D1::RectF(static_cast<FLOAT>(tarX) * tarZoom, static_cast<FLOAT>(tarY) * tarZoom, static_cast<FLOAT>(tarX + tarW) * tarZoom, static_cast<FLOAT>(tarY + tarH) * tarZoom), static_cast<FLOAT>(tarRw) * tarZoom, static_cast<FLOAT>(tarRh) * tarZoom);
 
-	if (!ShouldDrawFrameBounds(deviceContext, roundedRect.rect, GetFrameShapeDrawOutset(shape)))
+	auto topTab = ResolveTopTabPixels(shape, roundedRect);
+	ID2D1Geometry* merged = topTab ? GetTopTabGeometry(deviceContext, roundedRect, *topTab) : nullptr;
+	if (!merged) topTab.reset();
+	// 合并轮廓存在时，清底、投影、填充、描边与高光都只用这一条路径，半透明主体不会叠色。
+	const D2D1_ROUNDED_RECT* outlineRect = merged ? nullptr : &roundedRect;
+	D2D1_RECT_F outlineBounds = roundedRect.rect;
+	if (topTab) outlineBounds.top = topTab->top;
+
+	if (!ShouldDrawFrameBounds(deviceContext, outlineBounds, GetFrameShapeDrawOutset(shape)))
 	{
 		if (targetRect) RenderingAttribute::UnionRectInPlace(*targetRect, RenderingAttribute::GetWeigetRect(shape, tarZoom));
 		return false;
@@ -1976,13 +1991,14 @@ bool UIRendering::Shape(ID2D1DeviceContext* deviceContext, const UiShapeClass& s
 			GetFrameSolidColorBrush(deviceContext, RGB(0, 0, 0), 0.0);
 		if (!fillBrush) return false;
 		deviceContext->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-		(ObserveNonSvgRectWrite(deviceContext, roundedRect.rect), deviceContext)->FillRoundedRectangle(&roundedRect, fillBrush);
+		if (merged) (ObserveNonSvgGeometryWrite(deviceContext, merged), deviceContext)->FillGeometry(merged, fillBrush);
+		else (ObserveNonSvgRectWrite(deviceContext, roundedRect.rect), deviceContext)->FillRoundedRectangle(&roundedRect, fillBrush);
 		deviceContext->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 	}
 	// 渲染到 DC
 	{
 		if (shape.themeSurface)
-			DrawSurfaceMaterialShadows(deviceContext, material, tarPct, &roundedRect, nullptr);
+			DrawSurfaceMaterialShadows(deviceContext, material, tarPct, outlineRect, merged);
 		// 渲染填充
 		if (shape.fill.has_value() && tarPct > 0.0)
 		{
@@ -2006,7 +2022,8 @@ bool UIRendering::Shape(ID2D1DeviceContext* deviceContext, const UiShapeClass& s
 			ID2D1SolidColorBrush* fillBrush =
 				GetFrameSolidColorBrush(deviceContext, fill, fillPct);
 			if (!fillBrush) return false;
-			(ObserveNonSvgRectWrite(deviceContext, roundedRect.rect), deviceContext)->FillRoundedRectangle(&roundedRect, fillBrush);
+			if (merged) (ObserveNonSvgGeometryWrite(deviceContext, merged), deviceContext)->FillGeometry(merged, fillBrush);
+			else (ObserveNonSvgRectWrite(deviceContext, roundedRect.rect), deviceContext)->FillRoundedRectangle(&roundedRect, fillBrush);
 		}
 		// 渲染边框
 		if (shape.frame.has_value())
@@ -2036,24 +2053,196 @@ bool UIRendering::Shape(ID2D1DeviceContext* deviceContext, const UiShapeClass& s
 						shape.framePrimaryLightEnabled, shape.frameCursorLightIntensityScale,
 						shape.frameLightCursorLightIntensityScale,
 						tarFramePct, tarFrameLightPct,
-						strokeWidth, &roundedRect, nullptr);
+						strokeWidth, &roundedRect, merged, 0, topTab ? &*topTab : nullptr);
 				if (!pointLightDrawn)
 				{
 					ID2D1SolidColorBrush* borderBrush =
 						GetFrameSolidColorBrush(deviceContext, frame, tarFramePct);
 					if (!borderBrush) return false;
-					(ObserveNonSvgRectWrite(deviceContext, roundedRect.rect, strokeWidth * 0.5F), deviceContext)->DrawRoundedRectangle(
+					if (merged) (ObserveNonSvgGeometryWrite(deviceContext, merged, strokeWidth), deviceContext)->DrawGeometry(merged, borderBrush, strokeWidth);
+					else (ObserveNonSvgRectWrite(deviceContext, roundedRect.rect, strokeWidth * 0.5F), deviceContext)->DrawRoundedRectangle(
 						&roundedRect, borderBrush, strokeWidth);
 				}
 			}
 		}
 		if (shape.themeSurface)
-			DrawSurfaceMaterialHighlight(deviceContext, material, tarPct, &roundedRect, nullptr);
+			DrawSurfaceMaterialHighlight(deviceContext, material, tarPct, outlineRect, merged);
 	}
 
 	if (targetRect) RenderingAttribute::UnionRectInPlace(*targetRect, RenderingAttribute::GetWeigetRect(shape, tarZoom));
 	return true;
 }
+optional<UIRendering::TopTabPixelsClass> UIRendering::ResolveTopTabPixels(
+	const UiShapeClass& shape, const D2D1_ROUNDED_RECT& body) const noexcept
+{
+	const auto& tab = shape.topTab;
+	if (!tab.Visible()) return nullopt;
+	const FLOAT zoom = static_cast<FLOAT>(frameZoom);
+	TopTabPixelsClass result;
+	result.fullCap = (std::max)(0.0F, static_cast<FLOAT>(tab.capRadius) * zoom);
+	result.fullFoot = (std::max)(0.0F, static_cast<FLOAT>(tab.footRadius) * zoom);
+	const FLOAT height = static_cast<FLOAT>(tab.height) * zoom;
+	const FLOAT half = static_cast<FLOAT>(tab.width) * zoom * 0.5F;
+	const FLOAT rounded = result.fullCap + result.fullFoot;
+	// 高度放不下完整圆角时两段等比收小，凸起从上沿平滑鼓起。
+	result.growth = rounded > 0.0F ? (std::min)(1.0F, height / rounded) : 1.0F;
+	result.cap = (std::min)(result.fullCap * result.growth, half);
+	result.foot = result.fullFoot * result.growth;
+	const FLOAT center = body.rect.left + static_cast<FLOAT>(tab.center) * zoom;
+	result.left = center - half;
+	result.right = center + half;
+	result.base = body.rect.top;
+	result.top = body.rect.top - height;
+	// 根部必须落在主体上沿的直边内，否则合并轮廓会自交。
+	if (!isfinite(height) || !isfinite(center) || !isfinite(half)
+		|| result.left - result.foot < body.rect.left + body.radiusX
+		|| result.right + result.foot > body.rect.right - body.radiusX) return nullopt;
+	return result;
+}
+
+ID2D1Geometry* UIRendering::GetTopTabGeometry(ID2D1DeviceContext* context,
+	const D2D1_ROUNDED_RECT& body, const TopTabPixelsClass& tab)
+{
+	auto* factory = ContextFactory(context ? context : deviceContext.Get());
+	if (!factory) return nullptr;
+	const FLOAT x = body.rect.left, y = body.rect.top;
+	const FLOAT width = body.rect.right - x, height = body.rect.bottom - y;
+	const FLOAT rx = clamp(body.radiusX, 0.0F, width * 0.5F), ry = clamp(body.radiusY, 0.0F, height * 0.5F);
+	auto& cache = topTabGeometryCache;
+	const array<FLOAT, 10> key{ width, height, rx, ry, tab.left - x, tab.right - x,
+		tab.top - y, tab.cap, tab.foot, 1.0F };
+	if (!cache.localGeometry || cache.key != key)
+	{
+		ComPtr<ID2D1PathGeometry> path;
+		ComPtr<ID2D1GeometrySink> sink;
+		if (FAILED(factory->CreatePathGeometry(&path)) || FAILED(path->Open(&sink))) return nullptr;
+		const auto line = [&](FLOAT px, FLOAT py) { sink->AddLine(D2D1::Point2F(px, py)); };
+		const auto arc = [&](FLOAT px, FLOAT py, FLOAT radiusX, FLOAT radiusY, bool convex)
+			{
+				if (radiusX <= 0.0F || radiusY <= 0.0F) { line(px, py); return; }
+				sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(px, py), D2D1::SizeF(radiusX, radiusY), 0.0F,
+					convex ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+					D2D1_ARC_SIZE_SMALL));
+			};
+		const FLOAT left = key[4], right = key[5], top = key[6], cap = tab.cap, foot = tab.foot;
+		sink->BeginFigure(D2D1::Point2F(rx, 0.0F), D2D1_FIGURE_BEGIN_FILLED);
+		line(left - foot, 0.0F); arc(left, -foot, foot, foot, false);
+		line(left, top + cap); arc(left + cap, top, cap, cap, true);
+		line(right - cap, top); arc(right, top + cap, cap, cap, true);
+		line(right, -foot); arc(right + foot, 0.0F, foot, foot, false);
+		line(width - rx, 0.0F); arc(width, ry, rx, ry, true);
+		line(width, height - ry); arc(width - rx, height, rx, ry, true);
+		line(rx, height); arc(0.0F, height - ry, rx, ry, true);
+		line(0.0F, ry); arc(rx, 0.0F, rx, ry, true);
+		sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+		if (FAILED(sink->Close())) return nullptr;
+		cache.key = key;
+		cache.localGeometry = move(path);
+		cache.translatedGeometry.Reset();
+	}
+	if (!cache.translatedGeometry || cache.translatedX != x || cache.translatedY != y)
+	{
+		const D2D1_MATRIX_3X2_F translation = D2D1::Matrix3x2F::Translation(x, y);
+		ComPtr<ID2D1TransformedGeometry> next;
+		if (FAILED(factory->CreateTransformedGeometry(cache.localGeometry.Get(), &translation, &next))) return nullptr;
+		cache.translatedX = x;
+		cache.translatedY = y;
+		cache.translatedGeometry = move(next);
+	}
+	return cache.translatedGeometry.Get();
+}
+
+void UIRendering::DrawTopTabDiffuse(ID2D1DeviceContext* deviceContext,
+	const FrameDiffuseMaskCacheClass& bodyMask,
+	const FrameDiffuseExactMaskSelectionClass& exactMask,
+	const D2D1_ROUNDED_RECT& body, const TopTabPixelsClass& tab, FLOAT strokeWidth,
+	ID2D1RadialGradientBrush* brush, FLOAT opacity)
+{
+	if (!deviceContext || !brush || opacity <= 0.0F) return;
+	const FLOAT pad = bodyMask.padding;
+	const FLOAT cap = lround(tab.fullCap * 4.0F) / 4.0F, foot = lround(tab.fullFoot * 4.0F) / 4.0F;
+	// 规范形只含两侧圆角和 1px 直边；两端多留一段直线，使接缝处的模糊值与主体上沿一致。
+	const FLOAT run = pad * 2.0F, middle = 1.0F;
+	const FLOAT canonicalWidth = (run + foot + cap) * 2.0F + middle, canonicalHeight = cap + middle + foot;
+	auto* factory = ContextFactory(deviceContext);
+	auto& cache = topTabGeometryCache;
+	const array<FLOAT, 3> maskKey{ cap, foot, pad };
+	if (factory && (!cache.maskGeometry || cache.maskKey != maskKey))
+	{
+		cache.maskGeometry.Reset();
+		ComPtr<ID2D1PathGeometry> canonical;
+		ComPtr<ID2D1GeometrySink> sink;
+		if (FAILED(factory->CreatePathGeometry(&canonical)) || FAILED(canonical->Open(&sink))) return;
+		const auto line = [&](FLOAT x, FLOAT y) { sink->AddLine(D2D1::Point2F(x, y)); };
+		const auto arc = [&](FLOAT x, FLOAT y, FLOAT radius, bool convex)
+			{
+				if (radius <= 0.0F) { line(x, y); return; }
+				sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(x, y), D2D1::SizeF(radius, radius), 0.0F,
+					convex ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+			};
+		const FLOAT left = run + foot, right = canonicalWidth - run - foot, base = canonicalHeight;
+		// GetBounds 不计空心图形，遮罩会因范围为空而建不出来；开放图形只描边，起始方式不影响像素。
+		sink->BeginFigure(D2D1::Point2F(0.0F, base), D2D1_FIGURE_BEGIN_FILLED);
+		line(run, base); arc(left, base - foot, foot, false);
+		line(left, cap); arc(left + cap, 0.0F, cap, true);
+		line(right - cap, 0.0F); arc(right, cap, cap, true);
+		line(right, base - foot); arc(right + foot, base, foot, false);
+		line(canonicalWidth, base);
+		sink->EndFigure(D2D1_FIGURE_END_OPEN);
+		if (SUCCEEDED(sink->Close()))
+		{
+			cache.maskKey = maskKey;
+			cache.maskGeometry = move(canonical);
+		}
+	}
+	// 尺寸相同的其他几何不会混用：变体键取负值区，并区分两段圆角。
+	const FrameGeometryDiffuseMaskCacheClass* mask = cache.maskGeometry
+		? GetGeometryDiffuseMask(deviceContext, cache.maskGeometry.Get(), strokeWidth,
+			-1 - static_cast<int>(lround(cap * 4.0F))) : nullptr;
+	if (!mask || !mask->bitmap)
+	{
+		DrawRoundedRectDiffuseMask(deviceContext, bodyMask, exactMask, body, brush, opacity);
+		return;
+	}
+	// 凸起贴近主体圆角时只替换到直边为止，圆角处仍由主体遮罩负责。
+	const FLOAT regionLeft = max(tab.left - tab.foot - pad, body.rect.left + body.radiusX);
+	const FLOAT regionRight = min(tab.right + tab.foot + pad, body.rect.right - body.radiusX);
+	const FLOAT regionTop = tab.top - pad, regionBottom = tab.base + pad;
+	constexpr FLOAT outside = 65536.0F;
+	const auto drawBody = [&](const D2D1_RECT_F& clip, FLOAT amount)
+		{
+			if (amount <= 0.0F) return;
+			deviceContext->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+			DrawRoundedRectDiffuseMask(deviceContext, bodyMask, exactMask, body, brush, amount);
+			deviceContext->PopAxisAlignedClip();
+		};
+	// 三块互不重叠的区域画主体，根部区域只由凸起贡献，边界两侧的遮罩值相同。
+	drawBody(D2D1::RectF(-outside, -outside, regionLeft, outside), opacity);
+	drawBody(D2D1::RectF(regionRight, -outside, outside, outside), opacity);
+	drawBody(D2D1::RectF(regionLeft, regionBottom, regionRight, outside), opacity);
+	const D2D1_RECT_F region = D2D1::RectF(regionLeft, regionTop, regionRight, regionBottom);
+	// 圆角未长满时按生长程度从主体上沿的柔光过渡到凸起，出现与消失没有亮度跳变。
+	drawBody(region, opacity * (1.0F - tab.growth));
+	const FLOAT origin = mask->padding;
+	// 横向两端各多取 1px，由区域裁剪给出与主体完全相同的边界。
+	const FLOAT sourceX[] = { origin + run - (tab.left - tab.foot - regionLeft) - 1.0F, origin + run, origin + run + foot + cap,
+		origin + run + foot + cap + middle, origin + canonicalWidth - run, origin + canonicalWidth - run + (regionRight - tab.right - tab.foot) + 1.0F };
+	const FLOAT destinationX[] = { regionLeft - 1.0F, tab.left - tab.foot, tab.left + tab.cap,
+		tab.right - tab.cap, tab.right + tab.foot, regionRight + 1.0F };
+	const FLOAT sourceY[] = { origin - pad, origin, origin + cap, origin + cap + middle,
+		origin + canonicalHeight, origin + canonicalHeight + pad };
+	const FLOAT destinationY[] = { regionTop, tab.top, tab.top + tab.cap,
+		tab.base - tab.foot, tab.base, regionBottom };
+	brush->SetOpacity(clamp(opacity * tab.growth, 0.0F, 1.0F));
+	const D2D1_ANTIALIAS_MODE originalAntialiasMode = deviceContext->GetAntialiasMode();
+	deviceContext->PushAxisAlignedClip(region, D2D1_ANTIALIAS_MODE_ALIASED);
+	deviceContext->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+	FillRoundedRectDiffuseMaskSlices(deviceContext, mask->bitmap.Get(), brush,
+		sourceX, sourceY, destinationX, destinationY, 5);
+	deviceContext->SetAntialiasMode(originalAntialiasMode);
+	deviceContext->PopAxisAlignedClip();
+}
+
 ID2D1Geometry* UIRendering::GetSuperellipseGeometry(
 	FLOAT x, FLOAT y, FLOAT width, FLOAT height, FLOAT n, int segments, ID2D1DeviceContext* context)
 {

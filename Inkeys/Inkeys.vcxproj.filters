@@ -2411,6 +2411,9 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.RecallAttribute.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.StowTab.cpp">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.Metrics.cppm">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
@@ -3348,6 +3351,9 @@
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\barMore.svg">
+      <Filter>资源文件</Filter>
+    </None>
+    <None Include="src\UI\barStowChevron.svg">
       <Filter>资源文件</Filter>
     </None>
     <None Include="src\UI\barMinimize.svg">

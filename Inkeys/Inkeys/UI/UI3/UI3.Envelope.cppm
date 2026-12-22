@@ -60,6 +60,8 @@ public:
 		ret.top = static_cast<LONG>(floor(shape.inhY * tarZoom) - ft);
 		ret.right = static_cast<LONG>(ceil((shape.inhX + shape.w.val) * tarZoom) + ft);
 		ret.bottom = static_cast<LONG>(ceil((shape.inhY + shape.h.val) * tarZoom) + ft);
+		if (shape.topTab.Visible())
+			ret.top = static_cast<LONG>(floor((shape.inhY - shape.topTab.height) * tarZoom) - ft);
 
 		return ret;
 	}

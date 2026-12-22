@@ -1145,6 +1145,7 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.RecallChrome.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.RecallAttributeMotion.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.RecallAttribute.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.StowTab.cpp" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.Metrics.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.Main.cpp" />
     <ClCompile Include="Inkeys\UI\UI3\UI3.PresentationProbe.cpp" />
@@ -1515,6 +1516,7 @@
     <None Include="src\UI\color\colorSun.svg" />
     <None Include="src\UI\color\colorMoon.svg" />
     <None Include="src\UI\barMore.svg" />
+    <None Include="src\UI\barStowChevron.svg" />
     <None Include="src\UI\barMinimize.svg" />
     <None Include="src\UI\barPalette.svg" />
     <None Include="src\UI\barEndShow.svg" />

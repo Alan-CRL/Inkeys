@@ -65,6 +65,22 @@ public:
 		owner.pendingProtectBottomEdge = false;
 		owner.pendingDisplaySerial.fetch_add(1);
 	}
+	// 有任务栏垫底的桌面：收起线为任务栏上沿。
+	static void Taskbar(BarUISetClass& owner, double line)
+	{
+		owner.pendingDisplaySerial.fetch_add(1);
+		owner.pendingWorkAreaBottom = static_cast<LONG>(line);
+		owner.pendingDesktopDockLine = line;
+		owner.pendingDisplaySerial.fetch_add(1);
+	}
+	// 第三光源固定在给定屏幕点；计时与原始输入不参与。
+	static void CursorLight(BarUISetClass& owner, POINT screen)
+	{
+		std::lock_guard lock(owner.borderCursorLightMutex);
+		owner.borderCursorLightScreenPoint = { static_cast<FLOAT>(screen.x), static_cast<FLOAT>(screen.y) };
+		++owner.borderCursorLightSerial;
+		owner.borderCursorInputAvailable = owner.borderCursorLightReady = owner.borderCursorLightNearVisibleRegion = true;
+	}
 	static void DockHint(BarUISetClass& owner)
 	{
 		const auto frame = owner.BottomDockPresentedSnapshot();
@@ -86,7 +102,7 @@ namespace Inkeys::UI::Bar
 		using Microsoft::WRL::ComPtr;
 		enum class Content { Expanded, Folded, More, Draw, Geometry, Eraser, Recall,
 			PickerDark, PickerLight, TooltipA, TooltipB, DockHint, Construction, Page, Shape,
-			Pressed, Disabled, Badge, PickerProgress, TooltipSoft };
+			Pressed, Disabled, Badge, PickerProgress, TooltipSoft, Stowed, StowDraw, StowPrompt, StowCursor, StowedCursor };
 		struct Scene
 		{
 			const char* name;
@@ -123,6 +139,15 @@ namespace Inkeys::UI::Bar
 			{"bar-tooltip-b-light-100", Content::TooltipB},
 			{"bar-bottom-dock-hint-light-100", Content::DockHint},
 			{"bar-construction-prompt-light-100", Content::Construction},
+			{"bar-stowed-light-100", Content::Stowed},
+			{"bar-stowed-dark-100", Content::Stowed, true},
+			{"bar-stowed-dark-150", Content::Stowed, true, 1.5},
+			{"bar-stow-tab-over-popups-light-100", Content::StowDraw},
+			{"bar-stow-tab-over-popups-dark-100", Content::StowDraw, true},
+			{"bar-stowed-construction-prompt-dark-100", Content::StowPrompt, true},
+			{"bar-stow-tab-cursor-light-dark-150", Content::StowCursor, true, 1.5},
+			{"bar-stow-tab-cursor-light-light-150", Content::StowCursor, false, 1.5},
+			{"bar-stowed-cursor-light-dark-150", Content::StowedCursor, true, 1.5},
 			{"page-ppt-compact-light", Content::Page},
 			{"page-ppt-compact-dark", Content::Page, true},
 			{"page-whiteboard-expanded-light", Content::Page, false, 1, 1},
@@ -336,12 +361,22 @@ namespace Inkeys::UI::Bar
 				}
 				return true;
 			};
+			const bool stowed = scene.content == Content::Stowed || scene.content == Content::StowPrompt
+				|| scene.content == Content::StowedCursor;
+			if (scene.content == Content::StowCursor || scene.content == Content::StowedCursor)
+			{
+				BarUiDynamicEdgeLightingEnabled = true;
+				// 展开时落在左侧根部，收起时落在凸起上方。
+				BarGoldenTestAccess::CursorLight(owner, scene.content == Content::StowCursor ? POINT{ 906, 958 } : POINT{ 960, 1012 });
+			}
+			if (stowed) BarGoldenTestAccess::Taskbar(owner, 1032);
 			if (!advance(240)) return E_FAIL;
+			if (stowed) owner.ToggleStow();
 			owner.barState.fold = scene.content == Content::Folded;
 			owner.barState.moreExpanded = scene.content == Content::More;
 			owner.barState.drawAttribute = scene.content == Content::Draw || scene.content == Content::PickerDark
 				|| scene.content == Content::PickerLight || scene.content == Content::TooltipA || scene.content == Content::TooltipB
-				|| scene.content == Content::PickerProgress || scene.content == Content::TooltipSoft;
+				|| scene.content == Content::PickerProgress || scene.content == Content::TooltipSoft || scene.content == Content::StowDraw;
 			const bool drawPanelExpected = owner.barState.drawAttribute;
 			owner.barState.geometryAttribute = scene.content == Content::Geometry;
 			owner.barState.eraserAttribute = scene.content == Content::Eraser;
@@ -364,7 +399,7 @@ namespace Inkeys::UI::Bar
 				(void)ChangeStateModeToPenTool(PenToolSelectionEnum::SoftPen);
 				(void)SetPenWidth(4, false);
 			}
-			if (scene.content == Content::Construction)
+			if (scene.content == Content::Construction || scene.content == Content::StowPrompt)
 			{
 				(void)ChangeStateModeToShape();
 				auto snapshot = std::make_shared<Inkeys::Drawing::Draw3::ShapeUiSnapshot>();
@@ -389,7 +424,7 @@ namespace Inkeys::UI::Bar
 					owner.colorPicker.colorPickerPointerY = 0;
 				}
 			}
-			if (scene.content == Content::TooltipA || scene.content == Content::TooltipSoft)
+			if (scene.content == Content::TooltipA || scene.content == Content::TooltipSoft || scene.content == Content::StowDraw)
 			{
 				// 先等属性面板换边完成，再按生产交互锁存菜单方向和笔型，避免首帧被关闭。
 				owner.barButtonSet.StateUpdate(); owner.UpdateRendering(false);
@@ -447,6 +482,8 @@ namespace Inkeys::UI::Bar
 							: I18nKey.UI.Bar.DrawAttributes.AnnotationUnavailableTitle))) return E_FAIL;
 			if (scene.content == Content::TooltipB && !visible(BarUISetShapeEnum::DrawAttributeBar_ThicknessOverflowPopup)) return E_FAIL;
 			if (scene.content == Content::DockHint && !owner.BottomDockPresentedSnapshot().indicatorVisible) return E_FAIL;
+			if (stowed && (!owner.barState.stowed || !owner.PresentedStowHit().tab.visible || !owner.PresentedStowHit().blocksBar)) return E_FAIL;
+			if (scene.content == Content::StowDraw && !owner.PresentedStowHit().tab.visible) return E_FAIL;
 			if (scene.content == Content::Construction && !owner.constructionPrompt.Visible()) return E_FAIL;
 			if (scene.content == Content::Pressed && (!pressedButton->IsVisible() || pressedButton->icon.pct.val <= .01
 				|| pressedButton->button.pct.val <= .01 || pressedButton->pressScale.val >= .999)) return E_FAIL;

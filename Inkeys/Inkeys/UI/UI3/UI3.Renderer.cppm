@@ -304,6 +304,23 @@ protected:
 		D2D1_SIZE_F size{};
 		ComPtr<ID2D1Bitmap1> bitmap;
 	};
+	// 上沿凸起的像素几何：圆角已按当前高度收小，growth 为圆角完整程度（1=完整）。
+	struct TopTabPixelsClass
+	{
+		FLOAT left = 0.0F, right = 0.0F, top = 0.0F, base = 0.0F;
+		FLOAT cap = 0.0F, foot = 0.0F;
+		FLOAT fullCap = 0.0F, fullFoot = 0.0F;
+		FLOAT growth = 1.0F;
+	};
+	struct TopTabGeometryCacheClass
+	{
+		array<FLOAT, 10> key{};
+		FLOAT translatedX = 0.0F, translatedY = 0.0F;
+		ComPtr<ID2D1PathGeometry> localGeometry;
+		ComPtr<ID2D1TransformedGeometry> translatedGeometry;
+		array<FLOAT, 3> maskKey{};
+		ComPtr<ID2D1PathGeometry> maskGeometry; // 柔光遮罩的规范形
+	};
 	struct SuperellipseGeometryCacheClass
 	{
 		FLOAT width = 0.0F;
@@ -340,6 +357,17 @@ public:
 protected:
 	ID2D1Geometry* GetSuperellipseGeometry(
 		FLOAT x, FLOAT y, FLOAT width, FLOAT height, FLOAT n, int segments, ID2D1DeviceContext* context = nullptr);
+	// 主体与凸起的合并轮廓；路径在主体左上角的局部坐标中缓存，移动时只更新平移。
+	[[nodiscard]] optional<TopTabPixelsClass> ResolveTopTabPixels(
+		const UiShapeClass& shape, const D2D1_ROUNDED_RECT& body) const noexcept;
+	ID2D1Geometry* GetTopTabGeometry(ID2D1DeviceContext* context,
+		const D2D1_ROUNDED_RECT& body, const TopTabPixelsClass& tab);
+	// 主体沿用九宫格柔光遮罩并让开凸起根部，凸起使用与高度、宽度无关的小遮罩分段落点。
+	void DrawTopTabDiffuse(ID2D1DeviceContext* deviceContext,
+		const FrameDiffuseMaskCacheClass& bodyMask,
+		const FrameDiffuseExactMaskSelectionClass& exactMask,
+		const D2D1_ROUNDED_RECT& body, const TopTabPixelsClass& tab, FLOAT strokeWidth,
+		ID2D1RadialGradientBrush* brush, FLOAT opacity);
 	FrameDiffuseMaskCacheClass* GetRoundedRectDiffuseMask(
 		ID2D1DeviceContext* deviceContext,
 		const D2D1_ROUNDED_RECT& roundedRect, FLOAT strokeWidth);
@@ -378,7 +406,8 @@ public:
 		double lightCursorLightIntensityScale,
 		double baseFramePct, double lightPct, FLOAT strokeWidth,
 		const D2D1_ROUNDED_RECT* roundedRect,
-		ID2D1Geometry* geometry, int geometryVariantQuarter = 0);
+		ID2D1Geometry* geometry, int geometryVariantQuarter = 0,
+		const TopTabPixelsClass* topTab = nullptr);
 protected:
 	void DrawSurfaceMaterialShadows(ID2D1DeviceContext* deviceContext,
 		const ThemeMaterial::Material& material, double opacity,
@@ -473,6 +502,7 @@ protected:
 	using ButtonLabelFitKey = std::tuple<wstring,double,double,double,unsigned>;
 	std::map<ButtonLabelFitKey,double> buttonLabelFitCache;
 	SuperellipseGeometryCacheClass superellipseGeometryCache;
+	TopTabGeometryCacheClass topTabGeometryCache;
 	ComPtr<ID2D1DeviceContext> frameMaskDeviceContext;
 	ComPtr<ID2D1Effect> frameGaussianBlurEffect;
 	ComPtr<ID2D1SolidColorBrush> frameDiffuseExactMaskBrush;

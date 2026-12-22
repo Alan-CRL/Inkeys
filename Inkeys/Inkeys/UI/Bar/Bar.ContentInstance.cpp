@@ -415,13 +415,25 @@ namespace Inkeys::UI::Bar
 
 	void DrawContentBody(UIRendering& renderer, ID2D1DeviceContext* dc, Panel& panel, UiShapeClass& body,
 		const std::vector<std::shared_ptr<BarButtonClass>>& buttons, const std::vector<BarMainButtonLayoutEntry>& layout,
-		RECT* bounds, double idleFade)
+		RECT* bounds, double idleFade, const D2D1_RECT_F* excludedFrame)
 	{
 		renderer.SetResidentIdleFade(idleFade);
 		panel.BindFrame(body);
-		panel.DrawFrame(renderer, dc, UiInheritClass(
-				body.inhX, body.inhY),
-			bounds, true);
+		const auto drawFrame = [&] { panel.DrawFrame(renderer, dc, UiInheritClass(body.inhX, body.inhY), bounds, true); };
+		if (!excludedFrame) drawFrame();
+		else
+		{
+			// 该区域稍后由调用方在浮层之上补画；这里画四块互不重叠的补集，投影和柔光不会叠两次。
+			constexpr float outside = 65536.0F;
+			const auto& r = *excludedFrame;
+			for (const D2D1_RECT_F& clip : { D2D1::RectF(-outside, -outside, outside, r.top), D2D1::RectF(-outside, r.top, r.left, r.bottom),
+				D2D1::RectF(r.right, r.top, outside, r.bottom), D2D1::RectF(-outside, r.bottom, outside, outside) })
+			{
+				dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+				drawFrame();
+				dc->PopAxisAlignedClip();
+			}
+		}
 
 		// 退场按钮先画，收拢时由仍可见的前驱覆盖，不改变列表与命中顺序。
 		// 主栏图标/文字属于常驻内容，受用户内容透明度控制；选中底板等形状不受影响。

@@ -135,6 +135,12 @@ export namespace Inkeys::UI::UI3
 		Detail::WriteOptionalColor(out, shape.fill); Detail::WriteOptionalColor(out, shape.frame);
 		Detail::WriteOptionalPct(out, shape.framePct); Detail::WriteOptionalPct(out, shape.frameLightPct);
 		Detail::WriteFrameLighting(out, shape);
+		out.Bool(shape.topTab.Visible());
+		if (shape.topTab.Visible())
+		{
+			out.Real(shape.topTab.center); out.Real(shape.topTab.width); out.Real(shape.topTab.height);
+			out.Real(shape.topTab.capRadius); out.Real(shape.topTab.footRadius);
+		}
 	}
 	inline void WriteVisualState(VisualStateWriter& out, const UiSuperellipseClass& shape, bool position = true)
 	{

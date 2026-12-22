@@ -19,6 +19,8 @@ export class BarUISetClass;
 struct BarContentState
 {
 	IdtAtomic<bool> fold = false;
+	// 底栏收纳目标：主栏下移到收起线之后，只留上沿凸起。桌面与白板实例各自持有。
+	IdtAtomic<bool> stowed = false;
 	IdtAtomic<bool> drawAttribute = false;
 	IdtAtomic<bool> geometryAttribute = false;
 	IdtAtomic<bool> eraserAttribute = false;

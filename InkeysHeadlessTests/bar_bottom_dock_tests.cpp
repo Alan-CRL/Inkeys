@@ -56,6 +56,69 @@ namespace
 			"preview bar follows its page and suppresses product actions");
 	}
 
+	void TestStowGeometry()
+	{
+		using namespace Inkeys::UI::Bar;
+		using Mode = BarBottomDockMode;
+		Check(IsBarStowAvailable(true, false, Mode::BottomDocked, false)
+			&& !IsBarStowAvailable(true, false, Mode::Floating, false)
+			&& !IsBarStowAvailable(true, false, Mode::BottomDocked, true)
+			&& !IsBarStowAvailable(false, false, Mode::BottomDocked, false)
+			&& IsBarStowAvailable(false, true, Mode::Floating, true),
+			"stow is available only on an expanded docked bar or the whiteboard bar");
+		Check(!ResolveBarStowTabTarget(true, false, true, false) && ResolveBarStowTabTarget(false, false, true, true)
+			&& ResolveBarStowTabTarget(true, false, false, false) && !ResolveBarStowTabTarget(false, false, false, true)
+			&& !ResolveBarStowTabTarget(false, true, true, true),
+			"dragging latches the tab until release while folding still removes it");
+
+		const RECT monitor{ 0, 0, 1920, 1080 };
+		Check(Near(ResolveBarStowEdgeScreenY(monitor, 1032.0, 1.0), 1032.0)
+			&& Near(ResolveBarStowEdgeScreenY(monitor, 1075.0, 1.0), 1080.0)
+			&& Near(ResolveBarStowEdgeScreenY(monitor, 1070.0, 2.0), 1080.0)
+			&& Near(ResolveBarStowEdgeScreenY(monitor, 1080.0, 1.0), 1080.0),
+			"stow edge is the taskbar top, otherwise the screen bottom without the dock inset");
+		Check(Near(ResolveBarStowOffsetPx(1000.0, 1032.0, 16.0, 24.0, 0.0), 0.0)
+			&& Near(1000.0 + ResolveBarStowOffsetPx(1000.0, 1032.0, 16.0, 24.0, 1.0) - 24.0, 1032.0 + 16.0),
+			"stow offset keeps the dock baseline and sinks the bar top below the edge");
+		// 任务栏在收展中途移动端点：同一进度下位移只随端点连续变化。
+		double previous = 0.0;
+		bool continuous = true;
+		for (int step = 0; step <= 40; ++step)
+		{
+			const double line = 1032.0 + step, center = line - 24.0;
+			const double y = center + ResolveBarStowOffsetPx(center, line, 16.0, 24.0, 0.6);
+			if (step) continuous &= Near(y - previous, 1.0);
+			previous = y;
+		}
+		Check(continuous, "taskbar motion during a stow never jumps");
+
+		for (const double layoutZoom : { 0.6, 1.0, 48.0 / 42.5, 2.0 })
+		{
+			BarStowTabInput input;
+			input.unit = ResolveBarStowUnit(1.0, 1.0, layoutZoom);
+			input.barLeftDip = 100.0; input.barTopDip = 500.0; input.barWidthDip = 380.0; input.barCornerDip = 8.0;
+			input.mainLeftDip = 10.0; input.mainWidthDip = 80.0;
+			input.growth = 1.0;
+			const auto tab = ResolveBarStowTabGeometry(input);
+			Check(tab.valid && Near(tab.widthDip * layoutZoom, BarStowTabWidthDip)
+				&& Near(tab.heightDip * layoutZoom, BarStowTabHeightDip) && Near(tab.centerDip, 245.0),
+				"tab keeps its screen size at every bar scale and centers on the button and bar");
+			Check(tab.hitExtensionDip > 0.0 && tab.hitExtensionDip <= 5.0 + 32.5 / 4.0 + 0.000001
+				&& tab.hitExtensionDip * layoutZoom <= BarStowTabHitExtensionDip + 0.000001,
+				"hit extension is bounded in screen size and button intrusion");
+			input.hasMainButton = false;
+			Check(Near(ResolveBarStowTabGeometry(input).centerDip, 290.0), "whiteboard tab centers on the bar itself");
+			input.stow = 1.0; input.sinkDip = 12.0;
+			const auto stowed = ResolveBarStowTabGeometry(input);
+			Check(Near((stowed.heightDip - 12.0) * layoutZoom, BarStowTabVisibleDip) && Near(stowed.hitExtensionDip, 0.0),
+				"stowed tab leaves exactly the visible height above the edge and no extended hit area");
+			input.growth = 0.0;
+			Check(!ResolveBarStowTabGeometry(input).valid, "retracted tab has no geometry");
+			input.growth = 1.0; input.barWidthDip = 40.0;
+			Check(!ResolveBarStowTabGeometry(input).valid, "bar narrower than the tab does not host it");
+		}
+	}
+
 	void TestFixedSurfaceWorldTargets()
 	{
 		using namespace Inkeys::UI::Bar;
@@ -853,6 +916,7 @@ namespace
 int RunBarBottomDockTests()
 {
 	TestBarInstancePolicies();
+	TestStowGeometry();
 	TestFixedSurfaceWorldTargets();
 	TestFixedSurfaceFramePresentation();
 	TestFixedSurfaceHorizontalHandoff();

@@ -253,6 +253,18 @@ bool UiRoundedRectContainsPoint(double mx, double my, double zoom,
 	double leftDip, double topDip, double widthDip, double heightDip,
 	double radiusXDip, double radiusYDip, double epsilon = 1e-6) noexcept;
 
+// 上沿凸起：与主体共用一条轮廓的填充、描边、投影和光照，不是叠加在主体上的第二个图元。
+// 全部为 DIP，由渲染线程逐帧写入；高度接近 0 时视为不存在，图元走原圆角矩形路径。
+struct UiTopTab
+{
+	double center = 0.0; // 相对主体左边
+	double width = 0.0;
+	double height = 0.0;
+	double capRadius = 0.0;  // 顶部外凸圆角
+	double footRadius = 0.0; // 根部内凹圆角
+	[[nodiscard]] bool Visible() const noexcept { return width > 0.0 && height > 0.01; }
+};
+
 class UiShapeClass : public UiInnheritBaseClass
 {
 public:
@@ -291,6 +303,7 @@ public:
 	bool framePrimaryLightEnabled = true; // PointLight 默认接受主光源，可按控件关闭
 	double frameCursorLightIntensityScale = 1.0; // 鼠标光默认与主光同强度
 	double frameLightCursorLightIntensityScale = -1.0; // >=0 时作为浅色端点，保持 Dark 原倍率
+	UiTopTab topTab; // 默认不存在
 };
 //// 单个超椭圆控件
 class UiSuperellipseClass : public UiInnheritBaseClass

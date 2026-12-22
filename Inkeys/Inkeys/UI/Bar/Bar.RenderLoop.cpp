@@ -299,6 +299,7 @@ struct BarExternalSnapshot
 	int eraserAttributePress{};
 	int recallAttributeHover{};
 	int recallAttributePress{};
+	int stowTabHover = -1, stowTabPress = -1;
 	int geometryAttributeHover{};
 	int geometryAttributePress{};
 	int constructionPromptHover{};
@@ -427,6 +428,8 @@ void BarUISetClass::PublishExternalRenderSnapshot()
 	next->eraserAttributePress = eraserAttribute.pressed_.load();
 	next->recallAttributeHover = recallAttribute.hovered_.load();
 	next->recallAttributePress = recallAttribute.pressed_.load();
+	next->stowTabHover = stowTab.hovered_.load();
+	next->stowTabPress = stowTab.pressed_.load();
 	next->geometryAttributeHover = geometryAttribute.hovered_.load();
 	next->geometryAttributePress = geometryAttribute.pressed_.load();
 	next->constructionPromptHover = constructionPrompt.hovered_.load();
@@ -515,6 +518,8 @@ void BarUISetClass::ApplyExternalFeedback(const BarExternalSnapshot& inputs)
 	eraserAttribute.pressed_ = inputs.eraserAttributePress;
 	recallAttribute.hovered_ = inputs.recallAttributeHover;
 	recallAttribute.pressed_ = inputs.recallAttributePress;
+	stowTab.hovered_ = inputs.stowTabHover;
+	stowTab.pressed_ = inputs.stowTabPress;
 	geometryAttribute.hovered_ = inputs.geometryAttributeHover;
 	geometryAttribute.pressed_ = inputs.geometryAttributePress;
 	constructionPrompt.hovered_ = inputs.constructionPromptHover;
@@ -783,6 +788,15 @@ constexpr double DebugFrameIndicatorGapDip = 2.0;
 using Inkeys::UI::UI3::ResolveLightBorderDamage;
 using Inkeys::UI::UI3::ResolveScaledDirtyBounds;
 using Inkeys::UI::Bar::AdvanceBarBottomDockSpring;
+using Inkeys::UI::Bar::BarStowPromptGapDip;
+using Inkeys::UI::Bar::BarStowTabGeometry;
+using Inkeys::UI::Bar::BarStowTabInput;
+using Inkeys::UI::Bar::IsBarStowAvailable;
+using Inkeys::UI::Bar::ResolveBarStowEdgeScreenY;
+using Inkeys::UI::Bar::ResolveBarStowOffsetPx;
+using Inkeys::UI::Bar::ResolveBarStowTabGeometry;
+using Inkeys::UI::Bar::ResolveBarStowTabTarget;
+using Inkeys::UI::Bar::ResolveBarStowUnit;
 using Inkeys::UI::Bar::BarBottomDockMode;
 using Inkeys::UI::Bar::BarBottomDockCenterMode;
 using Inkeys::UI::Bar::BarBottomDockPhase;
@@ -843,6 +857,13 @@ using Inkeys::UI::Bar::ResolveBarBottomDockFramePresentation;
 		DeviceLost,
 		Stop,
 	};
+
+	// 收起后主栏上沿须连同投影、柔光与凸起根部一起沉到收起线以下。
+	[[nodiscard]] double ResolveBarStowSinkDip(double unit, double strokeDip) noexcept
+	{
+		return Inkeys::UI::Bar::BarStowTabFootRadiusDip * unit + strokeDip
+			+ max(ThemeMaterial::SurfaceShadowOutsetDip, RenderingAttribute::pointLightDiffuseExtraWidth);
+	}
 
 	[[nodiscard]] double CurrentBarBottomDockLine(bool folded,
 		const RECT& monitorBounds, const RECT& workArea, UINT dpi,
@@ -1086,6 +1107,14 @@ struct BarRenderLoopState
 	bool taskbarDockRetargetPending = false;
 	double activeDesktopDockLine = 1.0;
 	bool activeProtectBottomEdge = false;
+	// 收纳：两个进度共用同一帧推进；收起线为屏幕绝对坐标，与停靠中心同时长同曲线移动。
+	UiValueClass stowProgress{ 0.0 }, stowTabProgress{ 0.0 }, stowEdgeScreenY{ 0.0 };
+	RECT stowEdgeMonitor{};
+	bool stowEdgeInitialized = false, stowTabTarget = false, stowAvailable = false;
+	double stowOffsetPx = 0.0; // 本帧叠加在停靠中心上的下移量；停靠基线本身不含它
+	double stowSinkDip = 0.0;
+	bool stowMoving = false;   // 本帧位置或外形有变化，或仍未到目标
+	bool desktopStowed = false;
 	double displayCapacityZoom = 1.0;
 	UiValueClass displayUiBaseScale{ 1.0 };
 	UiValueClass displayCenterX{ 0.0 };
@@ -1381,6 +1410,48 @@ struct BarRenderLoopState
 
 namespace
 {
+	// 凸起在当前动画段可能达到的最大高度（布局 DIP），供首帧预留；不存在且不会出现时为 0。
+	[[nodiscard]] double BarStowTabReserveDip(const BarRenderLoopState& state, double zoom) noexcept
+	{
+		using namespace Inkeys::UI::Bar;
+		if (state.stowTabProgress.val <= 0.0 && state.stowTabProgress.tar <= 0.0) return 0.0;
+		const double unit = ResolveBarStowUnit(state.barStyle.dpiZoom, state.barStyle.configZoom, zoom);
+		const double height = BarStowTabHeightDip * unit;
+		return state.stowProgress.val > 0.0 || state.stowProgress.tar > 0.0
+			? max(height, BarStowTabVisibleDip * unit + state.stowSinkDip) : height;
+	}
+	// 收纳进度的唯一推进入口：桌面与白板共用。只推进进度，不改停靠基线。
+	void AdvanceBarStow(BarRenderLoopState& state, bool available, bool folded, bool dragActive,
+		const UiAnimationAdvanceContextClass& context)
+	{
+		using namespace Inkeys::UI::Bar;
+		if (!available && state.barState.stowed) state.barState.stowed = false;
+		const bool stowed = state.barState.stowed;
+		state.stowAvailable = available;
+		state.stowTabTarget = ResolveBarStowTabTarget(available, folded, dragActive, state.stowTabTarget);
+		constexpr UiCurveSpecClass curve{ UiCurveEnum::EaseOutCubic, UiCurveEnum::EaseOutCubic, 0.0, false };
+		state.stowMoving = false;
+		const auto advance = [&](UiValueClass& value, double target, double seconds)
+			{
+				// 重复点击从当前值重定向，中途反向没有跳变。
+				(void)value.SetTar(target, seconds, std::nullopt, false, curve);
+				if (value.IsSame()) return;
+				state.stowMoving = true;
+				(void)UiAdvanceAnimation(value, context);
+			};
+		advance(state.stowProgress, stowed ? 1.0 : 0.0, stowed ? BarStowSeconds : BarUnstowSeconds);
+		// 仍有收纳位移时凸起必须保留，否则展开途中会失去唯一入口。
+		advance(state.stowTabProgress, state.stowTabTarget || stowed ? 1.0 : 0.0, BarStowTabSeconds);
+	}
+
+	// 按当前停靠中心与收起线合成位移。改写停靠中心后必须重算，旧位移不能与新基线相加。
+	void UpdateBarStowOffset(BarRenderLoopState& state, double strokeDip, double zoom) noexcept
+	{
+		state.stowOffsetPx = Inkeys::UI::Bar::ResolveBarStowOffsetPx(state.displayCenterY.val,
+			state.stowEdgeScreenY.val - state.monitorOrigin.y, state.stowSinkDip * zoom,
+			(state.mainBodyHeight.val + strokeDip) * zoom / 2.0, state.stowProgress.val);
+	}
+
 	Inkeys::UI::Bar::DrawAttributeParts DrawParts(BarRenderLoopState& state)
 	{
 		return {state.shapeMap, state.svgMap, state.wordMap, state.pngMap};
@@ -2368,13 +2439,14 @@ RECT BarMainButtonPaintBounds(const BarRenderLoopState& state, const UiSuperelli
 }
 
 // 桌面：共享主栏内容登记 + 桌面独有的主按钮、Logo 与背景提示（Logo 与背景提示在绘制时才继承，这里按同一公式纯计算，不写对象）。
-void RegisterBarMainVisuals(BarRenderLoopState& state, const Inkeys::UI::Bar::MainContentVisualSource& source)
+void RegisterBarMainVisuals(BarRenderLoopState& state, BarStowTab& stowTab, const Inkeys::UI::Bar::MainContentVisualSource& source)
 {
 	using Inkeys::UI::UI3::VisualSample;
 	Inkeys::UI::Bar::RegisterMainContentVisuals(state.visualPanels, source, state.visualMainContent,
-		[&state](Inkeys::UI::UI3::VisualGroupId mainGroup)
+		[&state, &stowTab, &source](Inkeys::UI::UI3::VisualGroupId mainGroup)
 	{
 	auto& registry = state.visualPanels;
+	stowTab.RegisterVisuals(registry, mainGroup, { source.zoom, source.mapBody, {} });
 	(void)registry.Add(mainGroup, [&state](VisualSample& out)
 		{
 			const auto found = state.superellipseMap.find(BarUISetSuperellipseEnum::MainButton);
@@ -2523,7 +2595,7 @@ void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, dou
 	const auto mainContent = MakeBarMainContentVisualSource(state, context);
 	if (!state.visualPanelsRegistered[4])
 	{
-		RegisterBarMainVisuals(state, mainContent);
+		RegisterBarMainVisuals(state, owner.stowTab, mainContent);
 		state.visualPanelsRegistered[4] = true;
 	}
 	Inkeys::UI::Bar::PrepareMainContentButtonVisuals(state.visualPanels, mainContent, state.visualMainContent, mainButtons, moreButtons);
@@ -2548,6 +2620,7 @@ void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, dou
 	owner.geometryAttribute.PrepareVisuals();
 	owner.eraserAttribute.PrepareVisuals();
 	owner.recallAttribute.PrepareVisuals();
+	owner.stowTab.PrepareVisuals();
 	// 调试模式也记录变化项名称，供整窗刷新诊断日志使用（最多 16 项）。
 	state.visualPanels.SetRecordChanged(static_cast<bool>(owner.visualShadowObserver) || state.surface.debug.observedEnabled);
 	{
@@ -3271,7 +3344,7 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 		const double currentZoom = max(0.01,
 			static_cast<double>(state.barStyle.zoom));
 		const double oldLocalX = mainButton->x.val * currentZoom;
-		const double oldLocalY = mainButton->y.val * currentZoom;
+		const double oldLocalY = mainButton->y.val * currentZoom - state.stowOffsetPx;
 		const LONG targetWidth = (std::max)(1L,
 			targetBounds.right - targetBounds.left);
 		const LONG targetHeight = (std::max)(1L,
@@ -3439,8 +3512,8 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 		const auto presented = owner_.BottomDockPresentedSnapshot();
 		const double frozenY = presented.serial != 0
 			&& EqualRect(&presented.monitorBounds, &targetBounds)
-			? presented.mainCenterScreenY - state.monitorOrigin.y - presented.directTranslation.y
-			: mainButton->y.val * max(0.01, static_cast<double>(state.barStyle.zoom));
+			? presented.mainCenterScreenY - presented.stowOffsetPx - state.monitorOrigin.y - presented.directTranslation.y
+			: mainButton->y.val * max(0.01, static_cast<double>(state.barStyle.zoom)) - state.stowOffsetPx;
 		// 新手势使用实际已呈现的中心，不能接管尚未上屏的动画候选。
 		state.displayCenterY.SetDirect(frozenY);
 		state.taskbarDockAnimationActive = false;
@@ -3461,7 +3534,7 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 			const auto presented = owner_.BottomDockPresentedSnapshot();
 			const double presentedY = presented.serial != 0
 				&& EqualRect(&presented.monitorBounds, &targetBounds)
-				? presented.mainCenterScreenY - state.monitorOrigin.y - presented.directTranslation.y
+				? presented.mainCenterScreenY - presented.stowOffsetPx - state.monitorOrigin.y - presented.directTranslation.y
 				: static_cast<double>(state.displayCenterY.val);
 			state.taskbarDockAnimationActive = Inkeys::UI::Bar::RetargetBarTaskbarDockY(
 				state.displayCenterY, nextY, presentedY);
@@ -3540,15 +3613,43 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 					? static_cast<double>(mainButton->ft.value().tar) : 0.0,
 			currentZoom) - state.monitorOrigin.y);
 	}
+	{
+		const bool available = state.initialBottomDockPlacementApplied && IsBarStowAvailable(owner_.policy.dockable, false,
+			frame.bottomDockMode, state.barState.fold);
+		// 首次放置前不清除也不显示；折叠与悬浮则立即撤销收纳目标。
+		AdvanceBarStow(state, available, state.barState.fold, dragging, animationContext);
+		// 收起线：放映时没有任务栏垫底，直接取屏幕底边。
+		const double edge = ResolveBarStowEdgeScreenY(state.activeMonitorBounds,
+			desktopDock ? state.activeDesktopDockLine : static_cast<double>(state.activeMonitorBounds.bottom), targetDpiScale);
+		const bool visible = state.barState.stowed || state.stowProgress.val > 0.0;
+		if (!state.stowEdgeInitialized || !visible || !EqualRect(&state.stowEdgeMonitor, &state.activeMonitorBounds))
+			state.stowEdgeScreenY.SetDirect(edge);
+		else
+		{
+			// 与停靠中心的任务栏过渡同一帧、同时长、同默认曲线，两端点始终同步。
+			(void)state.stowEdgeScreenY.SetTar(edge, 0.4);
+			if (!state.stowEdgeScreenY.IsSame())
+			{
+				state.stowMoving = true;
+				(void)UiAdvanceAnimation(state.stowEdgeScreenY, animationContext);
+			}
+		}
+		state.stowEdgeInitialized = true;
+		state.stowEdgeMonitor = state.activeMonitorBounds;
+		const double stroke = mainButton->ft.has_value() ? max(0.0, static_cast<double>(mainButton->ft.value().val)) : 0.0;
+		state.stowSinkDip = ResolveBarStowSinkDip(ResolveBarStowUnit(targetDpiScale, configZoom, currentZoom), stroke);
+		UpdateBarStowOffset(state, stroke, currentZoom);
+	}
 	mainButton->x.SetDirect(state.displayCenterX.val / currentZoom);
-	mainButton->y.SetDirect(state.displayCenterY.val / currentZoom);
+	mainButton->y.SetDirect((state.displayCenterY.val + state.stowOffsetPx) / currentZoom);
 	state.barState.PositionUpdate(currentZoom);
 
 	if (!state.displayTransitionActive && serial == state.observedDisplaySerial)
 	{
 		// 直接拖动吸收完成后，用实际位置重新同步下一次显示变化的起点。
 		state.displayCenterX.SetDirect(mainButton->x.val * currentZoom);
-		state.displayCenterY.SetDirect(mainButton->y.val * currentZoom);
+		// 收纳位移不属于停靠基线；为零时直接沿用原值，不经加减引入舍入。
+		if (state.stowOffsetPx == 0.0) state.displayCenterY.SetDirect(mainButton->y.val * currentZoom);
 	}
 }
 
@@ -5662,6 +5763,38 @@ bool BarRenderLoopCoordinator::AdvanceAnimationsAndDeriveLayout(
 			mainButton->y.val - mainButton->h.val / 2.0));
 		auto mainBar = state.shapeMap[BarUISetShapeEnum::MainBar];
 		mainBar->Inherit(UiInheritEnum::Center, *mainButton);
+		{
+			// 凸起挂在主栏图元上：位置、形变、裁剪与光照都随主栏，不另设窗口或图层。
+			BarStowTabInput input;
+			input.barLeftDip = mainBar->inhX; input.barTopDip = mainBar->inhY; input.barWidthDip = mainBar->w.val;
+			input.barCornerDip = mainBar->rw ? static_cast<double>(mainBar->rw->val) : 0.0;
+			input.hasMainButton = owner_.policy.showMainButton;
+			input.mainLeftDip = mainButton->inhX; input.mainWidthDip = mainButton->w.val;
+			input.unit = ResolveBarStowUnit(state.barStyle.dpiZoom, state.barStyle.configZoom, frameZoom);
+			input.growth = mainBar->pct.val > 0.0 ? static_cast<double>(state.stowTabProgress.val) : 0.0;
+			input.stow = state.stowProgress.val;
+			input.sinkDip = state.stowSinkDip;
+			input.buttonGapDip = state.sizeMetrics.gap; input.buttonSideDip = state.sizeMetrics.one;
+			const auto geometry = ResolveBarStowTabGeometry(input);
+			BarStowTab::Frame tab;
+			tab.zoom = frameZoom; tab.unit = input.unit; tab.growth = input.growth; tab.stow = input.stow;
+			tab.available = state.stowAvailable; tab.stowed = state.barState.stowed;
+			tab.blocksBar = tab.stowed || state.stowOffsetPx != 0.0;
+			if (state.stowOffsetPx != 0.0)
+				tab.clipBottomDip = (lround(state.stowEdgeScreenY.val) - state.monitorOrigin.y
+					- frame.bottomDockTransitionTranslation.y) / max(0.000001, frameZoom);
+			tab.dtSeconds = contentDt; tab.speedRate = currentAnimationSpeedRate; tab.animationEnabled = animationEnabled;
+			if (owner_.stowTab.Advance(owner_, *mainBar, geometry, tab))
+			{
+				needRendering = true;
+				state.dirtyRegionTracker.MarkChanged(registryDirtyKey);
+			}
+			owner_.stowTab.lightAnchor.reset();
+			if (tab.stowed && geometry.valid)
+				owner_.stowTab.lightAnchor = D2D1::Point2F(static_cast<FLOAT>(geometry.centerDip),
+					static_cast<FLOAT>((state.stowEdgeScreenY.val - state.monitorOrigin.y
+						- frame.bottomDockTransitionTranslation.y) / max(0.000001, frameZoom)));
+		}
 		auto drawButton =
 			state.barButtonSet.preset[static_cast<int>(BarButtonPresetEnum::Draw)];
 		drawButton->button.Inherit(
@@ -7051,6 +7184,33 @@ void BarRenderLoopCoordinator::DrawMainBarContent(
 				contentRenderer.SetFontTargetScale(1.0);
 				barDeviceContext->SetTransform(rigidTransform);
 			};
+		// 绘制属性的二级浮层和取色器在主栏之后画，打开期间凸起需要在它们之上补画。
+		const auto& stowTabGeometry = owner_.stowTab.Geometry();
+		const bool stowTabOverlaid = stowTabGeometry.valid
+			&& (state.shapeMap[BarUISetShapeEnum::DrawAttributeBar]->pct.val > 0.0
+				|| owner_.colorPicker.Opacity() > 0.0);
+		D2D1_RECT_F stowTabRegion{};
+		if (stowTabOverlaid)
+		{
+			// 只取主栏上沿以上；左右与顶部含投影和柔光外扩，取整后与主体补集无缝拼合。
+			const double outset = ThemeMaterial::SurfaceShadowOutsetDip * frameZoom + RenderingAttribute::dirtyAntialiasPadding;
+			const double half = stowTabGeometry.widthDip / 2.0 + stowTabGeometry.footRadiusDip;
+			stowTabRegion = D2D1::RectF(
+				static_cast<FLOAT>(floor((stowTabGeometry.centerDip - half) * frameZoom - outset)),
+				static_cast<FLOAT>(floor(stowTabGeometry.topDip * frameZoom - outset)),
+				static_cast<FLOAT>(ceil((stowTabGeometry.centerDip + half) * frameZoom + outset)),
+				static_cast<FLOAT>(floor((stowTabGeometry.topDip + stowTabGeometry.heightDip) * frameZoom)));
+		}
+		auto DrawStowTabContent = [&]()
+			{
+				// 箭头同属主栏常驻内容，随内容透明度与放映闲置淡化。
+				SetBodyTransform();
+				contentRenderer.SetResidentIdleFade(state.pptIdleFade.val);
+				contentRenderer.SetResidentContentOpacity(contentRenderer.ResidentContentOpacity());
+				owner_.stowTab.Draw(contentRenderer, barDeviceContext);
+				contentRenderer.SetResidentContentOpacity(1.0);
+				contentRenderer.SetResidentIdleFade(0);
+			};
 		// 清除背景
 		{
 
@@ -7164,7 +7324,9 @@ void BarRenderLoopCoordinator::DrawMainBarContent(
 						*body, content.moreButtons ? *content.moreButtons : state.barButtonSet.GetMoreButtonSnapshot(), &state.current);
 				SetBodyTransform();
 				Inkeys::UI::Bar::DrawContentBody(contentRenderer, barDeviceContext, owner_.mainPanel,
-					*body, *content.mainButtons, *state.mainBarBatch.layout, &state.current, state.pptIdleFade.val);
+					*body, *content.mainButtons, *state.mainBarBatch.layout, &state.current, state.pptIdleFade.val,
+					stowTabOverlaid ? &stowTabRegion : nullptr);
+				if (!stowTabOverlaid) DrawStowTabContent();
 			}
 			{ /**/ }
 
@@ -7455,6 +7617,20 @@ void BarRenderLoopCoordinator::DrawMainBarContent(
 				contentRenderer, barDeviceContext, frameZoom, state.barLightMaterial.val,
 				state.drawAttributeThicknessSliderAccentOpacity.val, state.drawAttributeThicknessSliderCenterDiameter.val,
 				state.drawAttributeThicknessSliderThumbScale.val);
+		}
+
+		if (stowTabOverlaid)
+		{
+			// 二级浮层画完后，在凸起区域内补画同一条主栏轮廓：清底、光影与主体逐像素一致，浮层不会盖住凸起。
+			SetBodyTransform();
+			barDeviceContext->PushAxisAlignedClip(stowTabRegion, D2D1_ANTIALIAS_MODE_ALIASED);
+			contentRenderer.SetResidentIdleFade(state.pptIdleFade.val);
+			owner_.mainPanel.BindFrame(*state.shapeMap[BarUISetShapeEnum::MainBar]);
+			owner_.mainPanel.DrawFrame(contentRenderer, barDeviceContext, UiInheritClass(
+				state.shapeMap[BarUISetShapeEnum::MainBar]->inhX, state.shapeMap[BarUISetShapeEnum::MainBar]->inhY), nullptr, true);
+			contentRenderer.SetResidentIdleFade(0);
+			barDeviceContext->PopAxisAlignedClip();
+			DrawStowTabContent();
 		}
 
 		// 绘制函数内部记录的是未套组变换的布局边界，提交时改用同源的实际视觉外框。
@@ -7971,7 +8147,18 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 	const double centerY = ResolveBarBottomDockCenterScreenY(
 		block.bottom - std::lround(BarWhiteboardBottomInsetDip * hosted->dpiScale),
 		state.mainButtonBaseSize, ButtonFrameThicknessDip, frame.zoom);
-	root.y.SetDirect(centerY / frame.zoom);
+	{
+		// 白板主栏固定贴底：收纳只叠加下移量，停靠本体（hosted->body）与翻页布局不变，客户区底边自然截断。
+		const auto stowContext = UiAnimationAdvanceContextClass::ForFrame(
+			frame.animationDtSeconds, frame.animationSpeedRate, frame.settleAnimations);
+		AdvanceBarStow(state, true, false, false, stowContext);
+		state.stowEdgeScreenY.SetDirect(static_cast<double>(block.bottom));
+		state.stowSinkDip = ResolveBarStowSinkDip(ResolveBarStowUnit(hosted->dpiScale, state.barStyle.configZoom, frame.zoom),
+			ButtonFrameThicknessDip);
+		state.stowOffsetPx = ResolveBarStowOffsetPx(centerY, state.stowEdgeScreenY.val, state.stowSinkDip * frame.zoom,
+			(state.mainButtonBaseSize + ButtonFrameThicknessDip) * frame.zoom / 2.0, state.stowProgress.val);
+	}
+	root.y.SetDirect((centerY + state.stowOffsetPx) / frame.zoom);
 	RefreshLocalizedText(state);
 	// 字号需求与桌面同一入口：BeginFontFrame 之前读取登记表覆盖与未覆盖的修正。
 	const bool fontPending = state.spec.FontAnimationsActive();
@@ -7993,7 +8180,7 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 			std::chrono::duration<double>(BarHoverHintDelaySeconds));
 		hosted->hoverDeadlineReached = frame.frameTime >= state.hoverHint.enteredAt + delay;
 	}
-	const bool animated = AdvanceAnimationsAndDeriveLayout(state, frame);
+	const bool animated = AdvanceAnimationsAndDeriveLayout(state, frame) || state.stowMoving;
 	if (hosted->observeLabel)
 	{
 		hosted->hoverTimerStarted = !state.hoverHint.text.empty() && !state.hoverHint.shown && state.hoverHint.enteredAt == frame.frameTime;
@@ -8046,6 +8233,15 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		hosted->body = WhiteboardDockedBodyBounds(body.inhX,
 			block.bottom - std::lround(BarWhiteboardBottomInsetDip * hosted->dpiScale),body.w.val,body.h.val,
 			body.ft ? static_cast<double>(body.ft->val) : 0.0,frame.zoom);
+		hosted->visibleBody = hosted->body;
+		OffsetRect(&hosted->visibleBody, 0, static_cast<LONG>(lround(state.stowOffsetPx)));
+		if (body.topTab.Visible() && hosted->visibleBody.top >= block.bottom)
+		{
+			// 主栏主体已完全沉入，只剩凸起可见，不再按整栏宽度避让。
+			hosted->visibleBody.left = static_cast<LONG>(floor((body.inhX + body.topTab.center - body.topTab.width / 2.0) * frame.zoom));
+			hosted->visibleBody.right = static_cast<LONG>(ceil((body.inhX + body.topTab.center + body.topTab.width / 2.0) * frame.zoom));
+		}
+		hosted->visibleBody.top -= static_cast<LONG>(ceil(body.topTab.height * frame.zoom));
 		RECT bounds = RenderingAttribute::GetWeigetRect(body, frame.zoom);
 		const BarMainBarBoundsUnion collect{state, frame.zoom};
 		for (const auto& [id, item] : state.shapeMap) collect.Shape(bounds, item.get());
@@ -8071,6 +8267,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		for (const RECT& item : {owner_.geometryAttribute.Bounds(), owner_.recallAttribute.Bounds(),
 			owner_.eraserAttribute.Bounds(), owner_.constructionPrompt.Bounds(), state.hoverHintBounds})
 			UnionBarWindowRect(bounds, item);
+		// 沉到客户区以下的部分不占纹理，也不参与命中；凸起始终在上方，外框不会为空。
+		if (state.stowOffsetPx != 0.0) bounds.bottom = min(bounds.bottom, max(bounds.top + 1, block.bottom));
 		externalBlock_ = bounds; // 命中快照只使用实际内容。
 		hosted->finalFrame = frame.settleAnimations || demand.finalIdleFramePending || !demand.hasActiveRendering;
 		{
@@ -8410,6 +8608,7 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 		== BarThicknessPreviewReservationMode::Target;
 	const bool reserveAnimationEnvelope =
 		state.displayTransitionActive || state.taskbarDockAnimationActive || state.whiteboardDockAnimationActive
+		|| state.stowMoving
 		|| state.mainBarBatch.timeline.IsActive()
 		|| state.drawAttributeTimeline.IsActive()
 		|| owner_.constructionPrompt.LayoutActive()
@@ -8601,7 +8800,10 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 			}
 		}
 		// Y由displayCenterY逐帧SetDirect派生，预约其完整已知段而不是当前采样。
-		const auto displayAnchorY = ValueRange(state.displayCenterY);
+		// 收纳位移叠加在停靠中心之外，锚点扫掠要用含位移的实际根位置，否则会按错开的距离放大位图。
+		auto displayAnchorY = ValueRange(state.displayCenterY);
+		displayAnchorY.minimum += state.stowOffsetPx;
+		displayAnchorY.maximum += state.stowOffsetPx;
 		minimumCapacityAnchor.y = static_cast<LONG>(floor(min(mainButtonY.minimum * frameZoom, displayAnchorY.minimum)));
 		maximumCapacityAnchor.y = static_cast<LONG>(ceil(max(mainButtonY.maximum * frameZoom, displayAnchorY.maximum)));
 		// 白板借用主按钮作为布局根，隐藏时不计入按钮自身的光影和描边。
@@ -8638,6 +8840,40 @@ BarAnimationEnvelope BarRenderLoopCoordinator::PredictMainBarAnimationEnvelope(
 					mainBarY, {}, ValueRange(mainBar->h), frameZoom, extent.outset));
 		}
 		else AddRoot(mainBarX, mainBarY, mainBar);
+		if (const double reserve = BarStowTabReserveDip(state, frameZoom); reserve > 0.0)
+		{
+			// 首帧即预留凸起的完整高度：主栏展开、换档与收展途中窗口都不再二次扩高。
+			// 桌面窗口随根移动；白板图层块还需覆盖展开后的停靠位置。
+			const auto extent = VisualExtent(mainBar);
+			const bool verticalMotion = state.stowMoving || state.displayTransitionActive
+				|| state.taskbarDockAnimationActive || state.whiteboardDockAnimationActive;
+			RECT tabBounds{ static_cast<LONG>(floor(mainBarX.minimum * frameZoom)) - 1,
+				// 根按 lround 平移，外框向外取整，竖向移动中相对位置最多再差 1 px。静止时不加，否则队列停留收窗后会再次扩高。
+				static_cast<LONG>(floor((mainBarY.minimum - ValueRange(mainBar->h).maximum / 2.0 - reserve) * frameZoom)) - extent.outset - (verticalMotion ? 1 : 0),
+				static_cast<LONG>(ceil(mainBarX.maximum * frameZoom)) + 1,
+				static_cast<LONG>(ceil(mainBarY.maximum * frameZoom)) };
+			UnionBarWindowRect(predictedEnvelope, tabBounds);
+			if (owner_.constructionPrompt.Visible())
+			{
+				// 步骤提示条依附凸起上沿：凸起长出或拉长时它同步上移，按最终高度一次留足。
+				const auto& tab = owner_.stowTab.Geometry();
+				const double lift = max(0.0, reserve - tab.heightDip) + (1.0 - owner_.stowTab.Growth())
+					* (BarStowPromptGapDip + BarBottomDockIndicatorHeightDip / 2.0);
+				RECT prompt = TransformBarBottomDockBoundsAt(state, frameZoom, owner_.constructionPrompt.Bounds(), BottomDockBoundsTransform::Rigid);
+				if (!IsBarWindowRectEmpty(prompt))
+				{
+					prompt.top -= static_cast<LONG>(ceil(lift * frameZoom)) + 1;
+					UnionBarWindowRect(predictedEnvelope, prompt);
+				}
+			}
+			if (!desktop && state.stowProgress.val > 0.0 && state.stowProgress.tar == 0.0)
+			{
+				RECT docked = tabBounds;
+				UnionBarWindowRect(docked, RenderingAttribute::GetWeigetRect(*mainBar, frameZoom));
+				OffsetRect(&docked, 0, -static_cast<LONG>(ceil(state.stowOffsetPx)));
+				UnionBarWindowRect(predictedEnvelope, docked);
+			}
+		}
 
 		const auto mainBarLeft = centeredPoseRange.valid
 			? BarWindowScalarRange{ centeredPoseRange.barLeftMinimumDip, centeredPoseRange.barLeftMaximumDip }
@@ -9593,7 +9829,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 	// 期限可在主栏完全静止时到达。仅唤醒调度器不会自动产生绘制需求。
 	auto& retention = state.retention;
 	if (frame.bottomDockDragActive || frame.bottomDockReleaseInputFlush || frame.bottomDockRecoveryActive
-		|| state.bottomDockVisualActive || state.displayTransitionActive || state.sizeScaleBlendActive
+		|| state.bottomDockVisualActive || state.displayTransitionActive || state.stowMoving || state.sizeScaleBlendActive
 		|| context.epoch.generation != state.specTarget.DeviceGeneration())
 		retention.Cancel(owner_);
 	const bool maintenance = retention.Expired(frame.frameTime) && !state.presentDecision.ShouldPresent();
@@ -10006,6 +10242,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			|| owner_.statusIndicator.Changed()
 			|| state.animationActivity.AnyActive(UiActivityTag::OuterFrame | UiActivityTag::ThicknessTarget | UiActivityTag::DockIndicator)
 			|| owner_.colorPicker.Active()
+			|| state.stowMoving || state.stowOffsetPx != 0.0
 			|| state.bottomDockTargetIndicatorBoundsVisible
 			|| bottomDockBoundsChanged
 			|| state.bottomDockVisualActive
@@ -10228,8 +10465,10 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			const auto baseBottom=unmap(visibleContentBounds.right,visibleContentBounds.bottom);
 			const POINT origin{state.monitorOrigin.x+state.bottomDockFrameTransitionTranslation.x,
 				state.monitorOrigin.y+state.bottomDockFrameTransitionTranslation.y};
-			const auto workTop=unmap(state.activeWorkArea.left-origin.x,state.activeWorkArea.top-origin.y);
-			const auto workBottom=unmap(state.activeWorkArea.right-origin.x,state.activeWorkArea.bottom-origin.y);
+			// 指示器依附主按钮：收纳下移时工作区随之平移，不能把它夹回屏幕内而脱离主栏。
+			const LONG stowShift=static_cast<LONG>(lround(state.stowOffsetPx));
+			const auto workTop=unmap(state.activeWorkArea.left-origin.x,state.activeWorkArea.top-origin.y+stowShift);
+			const auto workBottom=unmap(state.activeWorkArea.right-origin.x,state.activeWorkArea.bottom-origin.y+stowShift);
 			Inkeys::UI::Bar::StatusIndicatorLayoutInput input;
 			// 小尺寸状态展示时，指示器按绘制层加宽后的主按钮布局文字与停靠方块；扇形仍以原主按钮为基准。
 			const double compactWidenSign=state.compactWidenSign;
@@ -10377,9 +10616,13 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 				minY = min(minY, line - (side.maximum + mainButtonStroke) * peakZoom / 2.0);
 				maxY = max(maxY, line - (side.minimum + mainButtonStroke) * min(frameZoom, endZoom) / 2.0);
 			}
+			// 收纳中换档：轨迹整体叠加当前下移量。
+			minY += state.stowOffsetPx;
+			maxY += state.stowOffsetPx;
 			// 工作区夹取会截断轨迹，屏幕外不计入窗口。面板退场和指示器继续合并独立轨迹。
 			const RECT sweep{ static_cast<LONG>(floor(minX - margin)),
-				static_cast<LONG>(floor(minY - halfHeight * peakZoom - margin)),
+				static_cast<LONG>(floor(minY - halfHeight * peakZoom - margin
+					- max(BarStowTabReserveDip(state, frameZoom) * frameZoom, BarStowTabReserveDip(state, peakZoom) * peakZoom))),
 				static_cast<LONG>(ceil(maxX + margin)),
 				static_cast<LONG>(ceil(maxY + halfHeight * peakZoom + margin)) };
 			UnionBarWindowRect(predictedEnvelope, IntersectBarWindowRect(sweep, layoutBounds));
@@ -10424,7 +10667,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		}
 		const bool geometrySettled = !fixedSurfaceGeometry && IsBarWindowRectEmpty(panelReserve)
 			&& state.mainBodyHeight.IsSame() && !state.mainBarBatch.timeline.IsActive() && !state.drawAttributeTimeline.IsActive()
-			&& !state.displayTransitionActive && !state.taskbarDockAnimationActive && !state.whiteboardDockAnimationActive
+			&& !state.displayTransitionActive && !state.stowMoving && !state.taskbarDockAnimationActive && !state.whiteboardDockAnimationActive
 			&& !reserveBottomDockCapacity && !frame.bottomDockReleaseInputFlush && !state.sizeScaleBlendActive
 			&& !owner_.geometryAttribute.HoverHintMotionActive() && !owner_.colorPicker.Active()
 			&& !owner_.constructionPrompt.LayoutActive() && !envelope.thicknessActive
@@ -10502,6 +10745,14 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		candidateViewport = Inkeys::UI::Bar::ClipBarViewportForTaskbarEdge(
 			candidateViewport, state.monitorOrigin, state.bottomDockFrameTransitionTranslation,
 			state.activeMonitorBounds.bottom, protectBottomEdge);
+		RECT stowVisibleBounds = layoutBounds;
+		if (state.stowOffsetPx != 0.0)
+		{
+			// 收纳截断：直接缩短窗口。像素、命中与任务栏都以同一条整数线为界，绘制不另加裁剪层。
+			stowVisibleBounds.bottom = min(stowVisibleBounds.bottom, static_cast<LONG>(lround(state.stowEdgeScreenY.val))
+				- state.monitorOrigin.y - state.bottomDockFrameTransitionTranslation.y);
+			candidateViewport.bottom = min(candidateViewport.bottom, max(candidateViewport.top, stowVisibleBounds.bottom));
+		}
 #if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
 		// 固定拖动只在首次准备及释放交接记录几何，保留旧窗口和实际内容以便核对重复预留。
 		if (present_ && ((frame.bottomDockDragActive && !fixedDragGeometry)
@@ -10721,7 +10972,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			SIZE{ static_cast<LONG>(targetBitmapSize.width), static_cast<LONG>(targetBitmapSize.height) })
 			&& Inkeys::UI::Bar::ContainsBarWindowRect(candidateViewport,
 				(frame.bottomDockDragActive || fixedReleaseGeometry) ? dockTargetIndicatorEnvelopeBounds
-					: IntersectBarWindowRect(dockTargetIndicatorEnvelopeBounds, layoutBounds))
+					: IntersectBarWindowRect(dockTargetIndicatorEnvelopeBounds, stowVisibleBounds))
 			&& (!fixedSurfaceGeometry || Inkeys::UI::Bar::ContainsBarWindowRect(candidateViewport, currentContentBounds));
 		if (!candidateGeometryValid)
 		{
@@ -11272,6 +11523,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 				state.activeDesktopDockLine, memory_order_relaxed);
 			owner_.bottomDockPresentedProtectBottomEdge.store(
 				state.activeProtectBottomEdge, memory_order_relaxed);
+			owner_.bottomDockPresentedStowOffsetPx.store(state.stowOffsetPx, memory_order_relaxed);
 			owner_.bottomDockPresentedDisplayDpi.store(
 				state.activeDisplayDpi, memory_order_relaxed);
 			owner_.bottomDockPresentedDisplaySerial.store(
@@ -11782,6 +12034,7 @@ BarRenderLoopCoordinator::RenderFrame(
 				state.desktopDockMode = owner_.bottomDockMode.load(memory_order_acquire);
 				state.desktopCenterMode = owner_.bottomDockCenterMode.load(memory_order_acquire);
 				state.desktopFold = state.barState.fold;
+				state.desktopStowed = state.barState.stowed;
 				state.desktopSide = state.barState.widgetPosition.mainBar;
 				state.desktopPrimarySide = state.barState.widgetPosition.primaryBar;
 				state.desktopScreenX = state.monitorOrigin.x + state.displayCenterX.val;
@@ -11804,6 +12057,7 @@ BarRenderLoopCoordinator::RenderFrame(
 				owner_.bottomDockRecoveryActive.store(false, memory_order_relaxed);
 				(void)owner_.FinishBottomDockTransition(true);
 				state.barState.fold = state.desktopFold;
+				state.barState.stowed = state.desktopStowed;
 				state.barState.widgetPosition.mainBar = state.desktopSide;
 				state.barState.widgetPosition.primaryBar = state.desktopPrimarySide;
 				state.mainBarLayoutSide = state.desktopSide;
@@ -11829,6 +12083,7 @@ BarRenderLoopCoordinator::RenderFrame(
 				owner_.bottomDockRecoveryActive.store(false, memory_order_relaxed);
 				(void)owner_.FinishBottomDockTransition(true);
 				state.barState.fold = false;
+				state.barState.stowed = false;
 				// 居中态锁存展开方向：同时写入布局侧缓存，避免被旧侧覆盖。
 				const bool side = ResolveBarWorkspaceEntrySide(direction, state.barState.widgetPosition.mainBar);
 				state.workspaceEntryRootTween = !alreadyCentered || side != static_cast<bool>(state.barState.widgetPosition.mainBar);
@@ -12072,12 +12327,14 @@ BarRenderLoopCoordinator::RenderFrame(
 		// ApplyDisplayTransition 可能已写入桌面目标；返回动画必须从最后成功显示的 Y 接续。
 		const auto presented = owner_.BottomDockPresentedSnapshot();
 		state.displayCenterY.SetDirect(presented.serial != 0
-			? presented.mainCenterScreenY - state.monitorOrigin.y - presented.directTranslation.y
-			: main->y.val * zoom);
+			? presented.mainCenterScreenY - presented.stowOffsetPx - state.monitorOrigin.y - presented.directTranslation.y
+			: main->y.val * zoom - state.stowOffsetPx);
 		if (UiAnimationEnabled) state.displayCenterY.SetTar(y - state.monitorOrigin.y, 0.4);
 		else state.displayCenterY.SetDirect(y - state.monitorOrigin.y);
+		// ApplyDisplayTransition 的位移按桌面停靠中心算出；中心已改回最后显示的位置，同一帧内重算。
+		UpdateBarStowOffset(state, main->ft.has_value() ? max(0.0, static_cast<double>(main->ft.value().val)) : 0.0, zoom);
 		main->x.SetDirect((x - state.monitorOrigin.x) / zoom);
-		main->y.SetDirect(state.displayCenterY.val / zoom);
+		main->y.SetDirect((state.displayCenterY.val + state.stowOffsetPx) / zoom);
 		// 复用场景 Y 所有权，避免下一帧吸附归位截断动画；居中 X 仍按当前宽度反推。
 		state.whiteboardDockAnimationActive = !state.displayCenterY.IsSame();
 		state.displayTransitionActive = state.whiteboardDockAnimationActive;
@@ -12130,7 +12387,7 @@ BarRenderLoopCoordinator::RenderFrame(
 	finiteExit.Stage(Ui3FiniteDiagnosticStage::AdvanceAnimationsAndDeriveLayout);
 	FrameStageTimer advanceAnimationsTimer(diagnostics, FrameStage::AdvanceAnimationsAndDeriveLayout);
 	const bool needRendering = AdvanceAnimationsAndDeriveLayout(state, frame)
-		|| state.displayTransitionActive;
+		|| state.displayTransitionActive || state.stowMoving;
 	advanceAnimationsTimer.Stop();
 	if (state.bottomDockFrameTransitionInvalidated)
 	{

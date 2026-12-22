@@ -30,6 +30,21 @@ export namespace Inkeys::UI::Bar
 	inline constexpr double BarBottomDockIndicatorHeightDip = 30.0;
 	inline constexpr double BarBottomDockIndicatorCornerRadiusDip = 6.0;
 
+	// 收纳凸起按屏幕 DIP 定尺寸，两档主栏观感一致；VisibleDip 为收起后留在收起线以上的高度。
+	inline constexpr double BarStowTabWidthDip = 72.0;
+	inline constexpr double BarStowTabMinimumWidthDip = 36.0;
+	inline constexpr double BarStowTabHeightDip = 16.0;
+	inline constexpr double BarStowTabVisibleDip = 14.0;
+	inline constexpr double BarStowTabCapRadiusDip = 7.0;
+	inline constexpr double BarStowTabFootRadiusDip = 7.0;
+	inline constexpr double BarStowTabIconDip = 12.0;
+	inline constexpr double BarStowTabHitExtensionDip = 12.0;
+	inline constexpr double BarStowTabGrowthWidthScale = 0.82;
+	inline constexpr double BarStowPromptGapDip = 5.0;
+	inline constexpr double BarStowSeconds = 0.32;
+	inline constexpr double BarUnstowSeconds = 0.4;
+	inline constexpr double BarStowTabSeconds = 0.28;
+
 	enum class BarBottomDockMode
 	{
 		Floating,
@@ -1834,6 +1849,104 @@ export namespace Inkeys::UI::Bar
 			(baseTopDip + baseBottomDip) / 2.0,
 			0.0,
 		};
+	}
+
+	// —— 底栏收纳 ——
+	// 桌面底栏展开时可用；白板主栏固定贴底，始终可用。
+	[[nodiscard]] constexpr bool IsBarStowAvailable(bool dockable, bool fixedBottom,
+		BarBottomDockMode mode, bool folded) noexcept
+	{
+		return fixedBottom || (dockable && mode == BarBottomDockMode::BottomDocked && !folded);
+	}
+	// 拖动期间锁存上一次显隐，松手后再按最终结果求值；折叠会移除依附的主栏，不受锁存限制。
+	[[nodiscard]] constexpr bool ResolveBarStowTabTarget(bool available, bool folded,
+		bool dragActive, bool previousTarget) noexcept
+	{
+		return dragActive && !folded ? previousTarget : available;
+	}
+	// 屏幕 DIP → 主栏布局 DIP。用户自定义缩放（configZoom）仍然作用于凸起。
+	[[nodiscard]] inline double ResolveBarStowUnit(double dpiZoom, double configZoom, double layoutZoom) noexcept
+	{
+		dpiZoom = NormalizeBarBottomDockZoom(dpiZoom);
+		configZoom = NormalizeBarBottomDockZoom(configZoom);
+		return dpiZoom * configZoom / NormalizeBarBottomDockZoom(layoutZoom);
+	}
+	// 收起线：有任务栏垫底时为停靠线（任务栏上沿），否则为屏幕底边；5 DIP 停靠间隙不参与截断。
+	[[nodiscard]] inline double ResolveBarStowEdgeScreenY(const RECT& monitorBounds,
+		double dockLineScreenY, double dpiScale) noexcept
+	{
+		const double bottom = static_cast<double>(monitorBounds.bottom);
+		if (!std::isfinite(dockLineScreenY)) return bottom;
+		const double inset = ResolveBarBottomDockInsetPixels(BarWhiteboardBottomInsetDip, dpiScale);
+		return dockLineScreenY >= bottom - inset - 0.5 || dockLineScreenY <= monitorBounds.top
+			? bottom : dockLineScreenY;
+	}
+	// 根位置由停靠中心与收起中心按同一进度合成；任务栏移动任一端点时进度不变，位置保持连续。
+	[[nodiscard]] inline double ResolveBarStowOffsetPx(double dockCenterY, double stowEdgeY,
+		double sinkPx, double bodyHalfHeightPx, double progress) noexcept
+	{
+		progress = std::clamp(std::isfinite(progress) ? progress : 0.0, 0.0, 1.0);
+		if (progress <= 0.0) return 0.0;
+		const double offset = (stowEdgeY + sinkPx + bodyHalfHeightPx - dockCenterY) * progress;
+		return std::isfinite(offset) ? offset : 0.0;
+	}
+
+	struct BarStowTabInput
+	{
+		double barLeftDip = 0.0, barTopDip = 0.0, barWidthDip = 0.0, barCornerDip = 0.0;
+		bool hasMainButton = true;
+		double mainLeftDip = 0.0, mainWidthDip = 0.0;
+		double unit = 1.0;      // 屏幕 DIP → 布局 DIP
+		double growth = 0.0;    // 0 缩回、1 长出
+		double stow = 0.0;      // 0 展开、1 收起
+		double sinkDip = 0.0;   // 收起后主栏上沿低于收起线的深度（布局 DIP）
+		double buttonGapDip = 5.0, buttonSideDip = 32.5;
+	};
+	struct BarStowTabGeometry
+	{
+		double centerDip = 0.0, widthDip = 0.0, heightDip = 0.0; // 中心为布局绝对坐标
+		double capRadiusDip = 0.0, footRadiusDip = 0.0;
+		double hitExtensionDip = 0.0; // 只扩大命中，不绘制
+		double topDip = 0.0;
+		double growth = 0.0; // 计入主栏可用宽度后的实际生长程度
+		bool valid = false;
+	};
+	[[nodiscard]] inline BarStowTabGeometry ResolveBarStowTabGeometry(const BarStowTabInput& input) noexcept
+	{
+		BarStowTabGeometry result;
+		const double unit = std::isfinite(input.unit) && input.unit > 0.0 ? input.unit : 1.0;
+		double growth = std::clamp(std::isfinite(input.growth) ? input.growth : 0.0, 0.0, 1.0);
+		const double stow = std::clamp(std::isfinite(input.stow) ? input.stow : 0.0, 0.0, 1.0);
+		result.footRadiusDip = BarStowTabFootRadiusDip * unit;
+		result.capRadiusDip = BarStowTabCapRadiusDip * unit;
+		// 主栏较窄时凸起跟着收窄；折叠、展开途中宽度不足则平滑缩没，不会突然消失。
+		const double span = input.barWidthDip - 2.0 * (input.barCornerDip + result.footRadiusDip);
+		if (!std::isfinite(span)) return {};
+		growth *= std::clamp((span / (BarStowTabMinimumWidthDip * unit) - 1.0) * 2.0, 0.0, 1.0);
+		result.growth = growth;
+		result.widthDip = (std::max)(0.0, (std::min)(span, BarStowTabWidthDip * unit
+			* (BarStowTabGrowthWidthScale + (1.0 - BarStowTabGrowthWidthScale) * growth)));
+		// 收起时略微拉长，让主栏上沿连同投影、柔光完全沉到收起线以下。
+		const double stowedHeight = BarStowTabVisibleDip * unit + (std::max)(0.0, input.sinkDip);
+		result.heightDip = (BarStowTabHeightDip * unit
+			+ (stowedHeight - BarStowTabHeightDip * unit) * stow) * growth;
+		result.topDip = input.barTopDip - result.heightDip;
+		// 有主按钮时以整体外框居中，白板没有主按钮则以主栏居中。
+		const double barRight = input.barLeftDip + input.barWidthDip;
+		const double left = input.hasMainButton ? (std::min)(input.barLeftDip, input.mainLeftDip) : input.barLeftDip;
+		const double right = input.hasMainButton
+			? (std::max)(barRight, input.mainLeftDip + input.mainWidthDip) : barRight;
+		// 根部须落在主栏上沿的直边内；主栏过窄（展开、折叠途中）时视为放不下。
+		const double reserve = input.barCornerDip + result.footRadiusDip + result.widthDip / 2.0;
+		const double minimum = input.barLeftDip + reserve, maximum = barRight - reserve;
+		if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(input.barTopDip)
+			|| !std::isfinite(minimum) || !std::isfinite(maximum)) return {};
+		// 收窄到恰好占满直边时上下限只差舍入误差。
+		result.centerDip = std::clamp((left + right) / 2.0, minimum, (std::max)(minimum, maximum));
+		result.hitExtensionDip = (std::min)(BarStowTabHitExtensionDip * unit,
+			input.buttonGapDip + input.buttonSideDip / 4.0) * (1.0 - stow);
+		result.valid = growth > 0.0 && result.widthDip > 0.0;
+		return result;
 	}
 
 	struct BarBottomDockSpringState

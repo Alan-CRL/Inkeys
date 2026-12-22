@@ -318,7 +318,7 @@ namespace Inkeys::UI::Bar
 		std::optional<double> surfaceOpacity = {});
 	void DrawContentBody(UIRendering& renderer, ID2D1DeviceContext* dc, Panel& panel, UiShapeClass& body,
 		const std::vector<std::shared_ptr<BarButtonClass>>& buttons, const std::vector<BarMainButtonLayoutEntry>& layout,
-		RECT* bounds, double idleFade);
+		RECT* bounds, double idleFade, const D2D1_RECT_F* excludedFrame = nullptr);
 	void DrawContentMore(UIRendering& renderer, ID2D1DeviceContext* dc, Panel& panel, MoreChrome chrome,
 		UiShapeClass& body, const BarMoreButtonSnapshotClass& buttons, RECT* bounds);
 	// UI3 自动脏区：主栏内容（主栏组、More 组、主栏底、More 底/分割线/关闭键、主栏与 More 按钮）的成员登记共享入口，

@@ -1347,10 +1347,18 @@ namespace Inkeys::UI::Bar
 					const auto& realExtension = *DesktopBarInstance().shapeMap.at(BarUISetShapeEnum::DrawAttributeBar_PenTypeExtensionHit);
 					const bool realHasExtension = realExtension.w.val > 0 && realExtension.h.val > 0;
 					const auto extensionRect = pixelRect(realExtension);
+					// 收纳凸起属于实栏并盖在面板之上，设置页预览没有它：同样排除。
+					const auto& realBar = *DesktopBarInstance().shapeMap.at(BarUISetShapeEnum::MainBar);
+					auto tabRect = realBody;
+					tabRect.left += float((realBar.topTab.center - realBar.topTab.width / 2 - realBar.topTab.footRadius) * zoom);
+					tabRect.right = realBody.left + float((realBar.topTab.center + realBar.topTab.width / 2 + realBar.topTab.footRadius) * zoom);
+					tabRect.top -= float(realBar.topTab.height * zoom);
+					const bool realHasTab = realBar.topTab.Visible();
 					CheckPanelPixels(report, name, sample, pixels, [&](LONG x, LONG y)
 					{
 						return !insideOutset(body, x, y, pad) && !insideOutset(realBody, x, y, pad)
 							&& !(realHasExtension && insideOutset(extensionRect, x, y, pad))
+							&& !(realHasTab && insideOutset(tabRect, x, y, pad))
 							&& std::any_of(expected.begin(), expected.end(), [&](auto r) { return insideOutset(r, x, y, pad); });
 					}, 101);
 					// 夹具验证实栏能否到达并重放目标状态；几何与像素各自报告。
@@ -4800,6 +4808,147 @@ namespace Inkeys::UI::Bar
 			}
 		}
 
+		// 白板收纳：真实交互 worker 与接触路由，核对截断、命中、避让范围、翻页独立与重新进入。
+		void CheckHostedStow(Report& report)
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			using Clock = std::chrono::steady_clock;
+			struct Restore
+			{
+				double zoom = config.UI.Bar.Zoom2.load();
+				int base = config.UI.Bar.UseTaskbarHeightAsScaleBase.load(), size = DesktopBarInstance().barStyle.requestedSizeMode.load();
+				~Restore() { config.UI.Bar.Zoom2 = zoom; config.UI.Bar.UseTaskbarHeightAsScaleBase = base; SetSizeMode(size); }
+			} restore;
+			config.UI.Bar.Zoom2 = 1;
+			const auto epoch = Pipeline::GetDeviceEpoch();
+			auto worker = CreateOffscreenInteractionWorker();
+			if (!worker) { report.Check(false, "bar.hosted.stow.worker"); return; }
+			const auto await = [](const auto& ready) {
+				const auto end = Clock::now() + std::chrono::seconds(5);
+				while (!ready()) { if (Clock::now() >= end) return false; std::this_thread::yield(); }
+				return true;
+			};
+			struct Sample { const char* name; SIZE client; double dpi; BarSizeMode size; Inkeys::Display::UiScaleBaseMode base; };
+			for (const auto& sample : { Sample{"large-150", {2560,1440}, 1.5, BarSizeMode::Large, Inkeys::Display::UiScaleBaseMode::Dpi},
+				Sample{"compact-100", {1920,1080}, 1, BarSizeMode::Compact, Inkeys::Display::UiScaleBaseMode::TaskbarBasic} })
+			{
+				const auto name = std::string("bar.hosted.stow.") + sample.name;
+				config.UI.Bar.UseTaskbarHeightAsScaleBase = static_cast<int>(sample.base);
+				SetSizeMode(static_cast<int>(sample.size));
+				WhiteboardControlsHost host([] {});
+				PresentationTarget scene;
+				auto& table = scene.upperLayers;
+				auto& layer = table.Ensure(Layers::LayerKind::Controls);
+				const auto& displayed = table.Committed(Layers::LayerKind::Controls);
+				const auto start = Clock::now();
+				std::array<FrameTarget, 3> bitmaps{ FrameTarget{FrameTargetKind::PlainBitmap}, FrameTarget{FrameTargetKind::PlainBitmap}, FrameTarget{FrameTargetKind::PlainBitmap} };
+				int ms = 0;
+				const auto submit = [&] {
+					host.Prepare(layer,sample.client,sample.dpi,2,4,false,0xffffff,0,false,1,1+ms,{});
+					if (!host.BeginBatch(layer,nullptr,start + std::chrono::milliseconds(ms)) || layer.tiles.empty()) return false;
+					const auto result = table.Submit([&](const auto&, bool) {
+						for (size_t i = 0; i < layer.tiles.size(); ++i)
+						{
+							auto& tile = layer.tiles[i];
+							tile.capacity = {tile.bounds.right-tile.bounds.left,tile.bounds.bottom-tile.bounds.top};
+							if (FAILED(bitmaps[i].Ensure(epoch,tile.capacity.cx,tile.capacity.cy))) return false;
+							auto* dc = bitmaps[i].DeviceContext();
+							dc->BeginDraw(); dc->Clear(D2D1::ColorF(0,0.f));
+							const HRESULT draw = host.Paint(i,dc,epoch.generation), end = dc->EndDraw();
+							host.DrawEnded(i,FAILED(draw) ? draw : end);
+							if (FAILED(draw) || FAILED(end)) return false;
+						}
+						return true;
+					}, [] { return true; });
+					if (result != Layers::SubmitResult::Accepted) { host.Discard(false); return false; }
+					host.Accept(layer);
+					return true;
+				};
+				const auto run = [&](int frames) {
+					for (int i = 0; i < frames; ++i) { ms += 16; if (!submit()) return false; }
+					return true;
+				};
+				if (!await([&] { return host.Freeze(); }) || !await([&] { return host.Resume(); }) || !run(4))
+				{ report.Check(false, name + ".resume"); return; }
+				ContactInputCoordinator input;
+				scene.canvasViews.front().clipInTarget = {0,0,sample.client.cx,sample.client.cy};
+				host.RegisterInput(&scene);
+				unsigned contact = 0;
+				const auto click = [&](unsigned id, POINT slide = {}) {
+					POINT p{};
+					if (!host.TestBarPoint(id,p)) return false;
+					ContactSnapshot value{};
+					value.position = {static_cast<float>(p.x),static_cast<float>(p.y)};
+					value.qpc = ++contact * 2;
+					if (!input.PublishDown(1,contact,InputDeviceType::Touch,value)) return false;
+					ContactRecord* record = nullptr;
+					while (input.TryDequeue(record) && !record) input.AcknowledgeControlWake();
+					if (!record) return false;
+					const ContactHandle handle{record,record->Generation()};
+					const auto route = scene.inputRouter.RouteDown(scene,input,handle);
+					++value.qpc;
+					value.position.x += static_cast<float>(slide.x); value.position.y += static_cast<float>(slide.y);
+					if (!input.PublishUp(1,contact,value)) return false;
+					if (route == ContactRoute::Canvas) input.Recycle(handle);
+					scene.inputRouter.Drain(input);
+					return route == ContactRoute::Claimed && !scene.inputRouter.ActiveClaimedCount();
+				};
+				// 点击经 worker 发布新快照后，画面才会离开当前姿态。
+				const auto settleTo = [&](bool stowed) {
+					for (int i = 0; i < 400; ++i)
+					{
+						if (!run(1)) return false;
+						const bool body = displayed.tiles.front().mainBarBody.bottom < sample.client.cy;
+						if (body != stowed && displayed.tiles.front().debug.finalFrame) return true;
+						std::this_thread::yield();
+					}
+					return false;
+				};
+				POINT draw{}, extension{};
+				const bool ready = run(60) && host.TestBarPoint(0,draw) && host.TestBarPoint(18,extension) && host.InstanceHit(draw) == 1;
+				report.Check(ready, name + ".baseline");
+				if (!ready) return;
+				const auto docked = displayed.tiles.front();
+				const RECT pager = displayed.tiles[1].bounds;
+				const auto mode = GetStateModeSnapshot().StateModeSelect;
+				// 按下后滑出再抬起不收起；扩展区点击收起且不触发其下的按钮。
+				report.Check(click(17,{400,0}) && run(20) && displayed.tiles.front().mainBarBody.bottom < sample.client.cy, name + ".slide-out-cancels");
+				report.Check(extension.y > docked.mainBarBody.top && click(18) && settleTo(true)
+					&& GetStateModeSnapshot().StateModeSelect == mode, name + ".extension-stows");
+				const auto stowed = displayed.tiles.front();
+				const POINT original{ docked.mainBarBody.left + 24, (docked.mainBarBody.top + docked.mainBarBody.bottom) / 2 };
+				POINT tab{}, hidden{};
+				const LONG visible = sample.client.cy - stowed.mainBarBody.top;
+				report.Check(stowed.mainBarBody.right - stowed.mainBarBody.left < (docked.mainBarBody.right - docked.mainBarBody.left) / 2,
+					name + ".avoids-tab-only", std::format("width={}", stowed.mainBarBody.right - stowed.mainBarBody.left));
+				report.Check(stowed.bounds.bottom <= sample.client.cy + 1 && host.TestBarPoint(17,tab) && host.InstanceHit(tab) == 1
+					&& host.InstanceHit(original) == 0 && host.InstanceHit(draw) == 0
+					&& std::abs(visible - BarStowTabVisibleDip * sample.dpi) <= 2.0,
+					name + ".clipped", std::format("bounds={}..{} body={}..{} visible={}", stowed.bounds.top, stowed.bounds.bottom,
+						stowed.mainBarBody.top, stowed.mainBarBody.bottom, visible));
+				report.Check(EqualRect(&displayed.tiles[1].bounds,&pager), name + ".pager-stays");
+				// 双击合并按真实时钟计 300 ms；离屏帧跑得更快，先等它过去。
+				std::this_thread::sleep_for(BarToggleMergeWindow + std::chrono::milliseconds(20));
+				// 沿凸起竖直滑过收起线再抬起：那里已没有像素，不能触发展开。
+				report.Check(click(17,{0,std::lround(BarStowTabVisibleDip * sample.dpi)}) && run(20)
+					&& displayed.tiles.front().mainBarBody.bottom >= sample.client.cy, name + ".slide-below-edge-cancels");
+				const bool returned = click(17) && settleTo(false) && run(30);
+				const auto& restored = displayed.tiles.front().mainBarBody;
+				const bool drawable = host.TestBarPoint(0,hidden);
+				report.Check(returned && EqualRect(&restored,&docked.mainBarBody) && drawable
+					&& hidden.x == draw.x && hidden.y == draw.y && host.InstanceHit(draw) == 1, name + ".restores",
+					std::format("returned={} body={},{},{},{} docked={},{},{},{} drawable={} hidden={},{} draw={},{} hit={}", returned,
+						restored.left, restored.top, restored.right, restored.bottom, docked.mainBarBody.left, docked.mainBarBody.top,
+						docked.mainBarBody.right, docked.mainBarBody.bottom, drawable, hidden.x, hidden.y, draw.x, draw.y, host.InstanceHit(draw)));
+				// 收起后退出再进入，白板主栏从展开状态开始。
+				std::this_thread::sleep_for(BarToggleMergeWindow + std::chrono::milliseconds(20));
+				const bool again = click(17) && settleTo(true) && host.UnregisterInput(&scene,&input)
+					&& await([&] { return host.Freeze(); }) && await([&] { return host.Resume(); }) && run(60);
+				report.Check(again && EqualRect(&displayed.tiles.front().mainBarBody,&docked.mainBarBody), name + ".reenter-expanded");
+				(void)await([&] { return host.Freeze(); });
+			}
+		}
+
 		// 走白板真实托管布局，检查打开首帧给出的局部纹理尺寸能否容纳后续回弹。
 		void CheckHostedDrawCapacity(Report& report)
 		{
@@ -4814,6 +4963,7 @@ namespace Inkeys::UI::Bar
 			UiAnimationEnabled = true;
 			(void)ChangeStateModeToPenTool(PenToolSelectionEnum::HardPen);
 			CheckWhiteboardDrawReverse(report);
+			CheckHostedStow(report);
 			if (!SetPenWidth(200, false)) { report.Check(false, "bar.hosted.draw.width"); return; }
 			const auto epoch = Pipeline::GetDeviceEpoch();
 			const auto interval = std::chrono::milliseconds(16);
@@ -5551,9 +5701,11 @@ namespace Inkeys::UI::Bar
 				owner->PublishExternalRenderSnapshot();
 				if (!frame(cursor)) break;
 				++moved;
-				const auto areaOf = [](const RECT& r) { return std::int64_t(r.right - r.left) * (r.bottom - r.top); };
-				if (last.full || 2 * areaOf(last.clip) >= areaOf(RECT{0,0,bounds.right - bounds.left,bounds.bottom - bounds.top}))
-					why = "frame " + std::to_string(i) + (last.full ? " full" : " damage too large");
+				// 损伤横跨主栏全高；凸起抬高了图层块，占比按宽度判断，不受块内上下留白影响。
+				if (last.full || 20 * (last.clip.right - last.clip.left) >= 11 * (bounds.right - bounds.left))
+					why = std::format("frame {}{} cursor={},{} clip={},{},{},{} tile={}x{}", i, last.full ? " full" : " damage too large",
+						cursor.x, cursor.y, last.clip.left, last.clip.top, last.clip.right, last.clip.bottom,
+						bounds.right - bounds.left, bounds.bottom - bounds.top);
 				else if (!last.skip) ++partialFrames;
 			}
 			report.Check(tool && broken.empty() && why.empty() && moved == 24 && partialFrames > 0, "bar.hosted.current-tool-cursor-partial",
@@ -6601,7 +6753,9 @@ namespace Inkeys::UI::Bar
 			std::optional<POINT> buttonPoint;
 			for (LONG y=block.top; y<block.bottom && !buttonPoint; y+=8)
 				for (LONG x=block.left; x<block.right; x+=8)
-					if (whiteboard->HitTestInstance({x,y})==BarHit::Button)
+					// 收纳凸起先于按钮命中；这里只取主栏本体上的按钮。
+					if (whiteboard->HitTestInstance({x,y})==BarHit::Button
+						&& !HitTestButton(whiteboard->PresentedStowHit().tab, x / hosted.uiScale, y / hosted.uiScale))
 					{
 						buttonPoint=POINT{x,y};
 						break;

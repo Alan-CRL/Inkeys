@@ -163,6 +163,8 @@ public:
 	void CommitPresented();
 	bool Pointer(BarUISetClass&, const ExMessage&, bool cancelled, bool contactPointer, bool* accepted);
 	bool ResetPointerFeedback();
+	// 指针落在盖住本组件的控件上：撤销悬停与按压；按下时等同点到外部，收回扇形。
+	void PointerElsewhere(bool down);
 	std::chrono::steady_clock::time_point PollDeadline(BarUISetClass& owner, std::chrono::steady_clock::time_point);
 	RECT Bounds() const;
 	RECT OverflowBounds() const;
@@ -349,6 +351,8 @@ public:
 	void CommitPresented();
 	bool Pointer(BarUISetClass& owner, const ExMessage& message, bool cancelled = false, bool contactPointer = false, bool* accepted = nullptr);
 	bool ResetPointerFeedback();
+	// 已在本面板按下且尚未抬起：凸起不截走这次手势的后续消息。
+	[[nodiscard]] bool PointerCaptured() const noexcept { return pressed_ >= 0; }
 	void Close(BarUISetClass& owner);
 	RECT Bounds() const;
 	RECT CapacityBounds() const;
@@ -400,6 +404,8 @@ public:
 	void CommitPresented();
 	bool Pointer(BarUISetClass& owner, const ExMessage& message, bool cancelled = false, bool contactPointer = false, bool* accepted = nullptr);
 	bool ResetPointerFeedback();
+	// 已在本面板按下且尚未抬起：凸起不截走这次手势的后续消息。
+	[[nodiscard]] bool PointerCaptured() const noexcept { return pressed_ >= 0; }
 	void Close(BarUISetClass& owner);
 	RECT Bounds() const;
 	RECT CapacityBounds() const;
@@ -708,6 +714,53 @@ private:
 	bool initialized_ = false, changed_ = false, textTransition_ = false;
 };
 
+// 收纳凸起的已呈现命中。blocksBar 表示收展期间主栏其余部分不接受输入。
+export namespace Inkeys::UI::Bar
+{
+	struct BarStowHit
+	{
+		ButtonHitSnapshot tab;
+		bool blocksBar = false, stowed = false;
+	};
+}
+
+// 收纳凸起：外形由主栏的 UiShapeClass::topTab 绘制，这里只持有箭头按钮、命中与点击。
+class BarStowTab
+{
+public:
+	struct Frame
+	{
+		double zoom = 1.0, unit = 1.0, growth = 0.0, stow = 0.0;
+		bool available = false, stowed = false, blocksBar = false;
+		std::optional<double> clipBottomDip; // 有收纳位移时的收起线（布局 DIP）；以下没有像素，也不接受点击
+		double dtSeconds = 0.0, speedRate = 1.0;
+		bool animationEnabled = true;
+	};
+	bool Advance(BarUISetClass& owner, UiShapeClass& body, const Inkeys::UI::Bar::BarStowTabGeometry& geometry, const Frame& frame);
+	void Draw(UIRendering& renderer, ID2D1DeviceContext* context);
+	void PrepareVisuals();
+	void RegisterVisuals(Inkeys::UI::UI3::VisualDirtyRegistry& registry, Inkeys::UI::UI3::VisualGroupId group,
+		Inkeys::UI::UI3::VisualSamplerContext context);
+	// body 为主体逆映射后的布局像素坐标；返回 true 表示消息由凸起消费或被收展门控拦下。
+	bool Pointer(BarUISetClass& owner, const ExMessage& body, bool cancelled, bool contactPointer);
+	bool ResetPointerFeedback();
+	[[nodiscard]] Inkeys::UI::Bar::BarStowHit CandidateHit() const noexcept;
+	[[nodiscard]] const Inkeys::UI::Bar::BarStowTabGeometry& Geometry() const noexcept { return geometry_; }
+	[[nodiscard]] double Growth() const noexcept { return growth_; }
+	// 仅渲染侧：收纳时第一光源的位置（布局 DIP）；空表示沿用工具锚点。
+	std::optional<D2D1_POINT_2F> lightAnchor;
+	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
+private:
+	void Initialize();
+	Inkeys::UI::Bar::BarStowTabGeometry geometry_;
+	double zoom_ = 1.0, growth_ = 0.0;
+	std::optional<double> clipBottomDip_;
+	bool initialized_ = false, interactive_ = false, blocksBar_ = false, stowed_ = false;
+	Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1};
+	BarButtonClass button_;
+	unsigned long long deviceGeneration_ = 0;
+};
+
 // 图形面板仅保存拓扑和资源，按钮行为与动画交给共享 BarButton 运行时。
 class BarGeometryAttributePanel : private Inkeys::UI::Bar::GeometryAttributeVisuals
 {
@@ -723,6 +776,8 @@ public:
 	void CommitPresented();
 	bool Pointer(BarUISetClass& owner, const ExMessage& message, bool cancelled = false, bool contactPointer = false, bool* accepted = nullptr);
 	bool ResetPointerFeedback();
+	// 已在本面板按下且尚未抬起：凸起不截走这次手势的后续消息。
+	[[nodiscard]] bool PointerCaptured() const noexcept { return pressed_ >= 0 || scrollDragging_; }
 	void Close(BarUISetClass& owner);
 	void StopCarousel() noexcept;
 	std::chrono::steady_clock::time_point ConsumeCarouselWake(
@@ -1009,6 +1064,7 @@ struct BarBottomDockPresentedSnapshot
 		unsigned long long displaySerial = 0;
 	double desktopDockLine = 1.0;
 	bool protectBottomEdge = false;
+	double stowOffsetPx = 0.0; // 成功帧中收纳叠加在停靠中心上的下移量
 	POINT directTranslation{}, hostedLayoutOffset{};
 	double mainCenterScreenX = 0.0;
 	double mainCenterScreenY = 0.0;
@@ -1031,6 +1087,7 @@ enum class BarBorderPrimaryAnchorEnum : int
 	Eraser,
 	Geometry,
 	Pierce,
+	Stow, // 收纳：光位固定在凸起中心与收起线，不随工具移动
 };
 
 // 主栏只发布一次当前帧的光源输入；独立目标不需要构造主栏 owner。
@@ -1038,6 +1095,7 @@ export struct BarUiMainLightingInput
 {
 	std::array<D2D1_POINT_2F, 6> anchors{};
 	std::array<bool, 6> anchorAvailable{};
+	std::optional<D2D1_POINT_2F> stowAnchor; // 有值时优先于工具锚点
 	D2D1_POINT_2F cursorScreenPoint{};
 	unsigned long long cursorSerial = 0;
 	bool cursorAvailable = false;
@@ -1133,6 +1191,7 @@ export namespace Inkeys::UI::Bar
 		BarSizeMode sizeMode{};
 		ThemeStyleState style;
 		RECT body{}, bounds{};
+		RECT visibleBody{}; // 主栏本体与凸起的当前位置（布局坐标，含收纳下移），供图形编辑器避让
 		// Draw3 按已受理的客户区绘制块稳定原点。内容外框独立用于命中、光照和损伤。
 		bool stableTile = false;
 		RECT previousTile{}, previousContent{}, content{};
@@ -1172,6 +1231,7 @@ export namespace Inkeys::UI::Bar
 		std::vector<ButtonHitSnapshot> buttons, moreButtons, visiblePanels;
 		std::multimap<std::string, ButtonHitSnapshot> buttonById;
 		ButtonHitSnapshot grip{};
+		BarStowHit stow;
 		// 面板成员只保存 CPU 命中值，键取布局中的稳定身份，不保存渲染图的节点地址。
 		std::map<BarUISetShapeEnum, ButtonHitSnapshot> shapeMembers;
 		std::optional<ColorPickerSnapshot> picker;
@@ -1388,6 +1448,10 @@ public:
 	BarStyleClass barStyle;
 	BarGeometryAttributePanel geometryAttribute;
 	BarConstructionPrompt constructionPrompt;
+	BarStowTab stowTab;
+	// 已呈现的收纳命中与门控；点击后画面尚未跟上时同样拦住主栏。
+	[[nodiscard]] Inkeys::UI::Bar::BarStowHit PresentedStowHit() const;
+	void ToggleStow();
 	BarEraserAttributePanel eraserAttribute;
 	BarStatusIndicatorPanel statusIndicator;
 	// 小尺寸悬停提示的输入来源：输入线程写 hoverHintRequest，渲染帧首按序号应用到这里，仅渲染线程读写。
@@ -1688,6 +1752,7 @@ public:
 				bottomDockPresentedDisplaySerial.load(memory_order_relaxed);
 			snapshot.desktopDockLine = bottomDockPresentedDesktopDockLine.load(memory_order_relaxed);
 			snapshot.protectBottomEdge = bottomDockPresentedProtectBottomEdge.load(memory_order_relaxed);
+			snapshot.stowOffsetPx = bottomDockPresentedStowOffsetPx.load(memory_order_relaxed);
 			snapshot.directTranslation = POINT{
 				bottomDockPresentedDirectTranslationX.load(memory_order_relaxed),
 				bottomDockPresentedDirectTranslationY.load(memory_order_relaxed) };
@@ -1900,6 +1965,7 @@ protected:
 	{
 		std::vector<ButtonHitSnapshot> buttons, moreButtons;
 		ButtonHitSnapshot grip;
+		Inkeys::UI::Bar::BarStowHit stow;
 		std::vector<ButtonHitSnapshot> visiblePanels;
 		std::uint32_t visiblePanelMask = ~std::uint32_t{};
 		std::optional<RECT> clip;
@@ -2147,6 +2213,7 @@ protected:
 		atomic<unsigned long long> bottomDockPresentedDisplaySerial = 0;
 	atomic<double> bottomDockPresentedDesktopDockLine = 1.0;
 	atomic<bool> bottomDockPresentedProtectBottomEdge = false;
+	atomic<double> bottomDockPresentedStowOffsetPx = 0.0;
 	atomic<LONG> bottomDockPresentedDirectTranslationX = 0;
 	atomic<LONG> bottomDockPresentedDirectTranslationY = 0;
 	atomic<double> bottomDockPresentedMainCenterScreenX = 0.0;
