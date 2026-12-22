@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "KeyboardShortcuts.h"
 
@@ -122,13 +122,41 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			std::atomic_uint64_t stamp = 0;
 			std::atomic_uint32_t tools = 0;
 			std::atomic_uint64_t configuration = 0;
+			std::atomic_uint32_t pause = 0;
+			std::atomic_uint64_t ended = 0;
+			std::atomic_uint32_t endedAt = 0;
 		};
 		std::array<Slot, 272> slots{};
-		std::atomic_uint32_t epoch = 1, order = 0;
+		std::atomic_uint32_t epoch = 1, order = 0, pause = 1;
 	public:
+		// 输入线程须在读取路由前取得代次。发布方在换路由前后各推进一次，旧路由写入的按住状态因此无效。
+		struct Era { std::uint32_t end = 0, pause = 0; };
+		[[nodiscard]] Era Now() const noexcept { return { epoch.load(), pause.load() }; }
 		void Cancel() noexcept { ++epoch; }
+		// 前台变化时可能错过抬键，先停用；真实的重复按下证明键仍按着，再由 Matcher 恢复。
+		void Pause() noexcept { ++pause; }
+		[[nodiscard]] bool Any() const noexcept
+		{
+			for (unsigned i = 0; i < slots.size(); ++i) if (Active(i, Now())) return true;
+			return false;
+		}
+		[[nodiscard]] bool Active(unsigned slot, Era now) const noexcept
+		{
+			return slots[slot].stamp.load() >> 32 == now.end && slots[slot].pause.load() == now.pause;
+		}
+		[[nodiscard]] std::uint32_t NextOrder() noexcept { return ++order; }
 		[[nodiscard]] std::uint32_t Epoch() const noexcept { return epoch.load(); }
-		void Release(unsigned slot) noexcept { slots[slot].stamp.store(0); }
+		// 数位板的笔侧键映射成键盘键时，部分驱动在笔尖落下的同时抬起该键。实测两者相差不超过约 20 ms。
+		// 笔落下前这段时间内的抬键仍算按住，其他设备不受影响。
+		static constexpr std::uint32_t PenReleaseGrace = 100;
+		void Release(unsigned slot) noexcept { slots[slot].ended.store(0); slots[slot].stamp.store(0); }
+		void Release(unsigned slot, std::uint32_t now) noexcept
+		{
+			// 先留下抬起记录再撤销按住，落笔线程不会在两者之间漏读。
+			slots[slot].endedAt.store(now);
+			slots[slot].ended.store(slots[slot].stamp.load());
+			slots[slot].stamp.store(0);
+		}
 		void ReleaseModifiers(unsigned released) noexcept
 		{
 			if (!released) return;
@@ -139,8 +167,8 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 					(void)slot.stamp.compare_exchange_strong(stamp, 0);
 			}
 		}
-		void Press(unsigned slot, const Table& table, const Entry* match, std::uint32_t generation,
-			std::uint64_t config) noexcept
+		void Press(unsigned slot, const Table& table, const Entry* match, Era era,
+			std::uint64_t config, std::uint32_t sequence) noexcept
 		{
 			unsigned tools = match->trigger.modifiers << 24;
 			for (auto e = match; e != table.entries.data() + table.entries.size() && e->trigger == match->trigger; ++e)
@@ -149,29 +177,48 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 				for (unsigned i = 0; i < 3; ++i)
 					if (e->devices & (1u << i)) tools |= tool << (8 * i);
 			}
+			slots[slot].ended.store(0);
 			slots[slot].configuration.store(config);
 			slots[slot].tools.store(tools);
-			slots[slot].stamp.store((static_cast<std::uint64_t>(generation) << 32) | ++order);
+			slots[slot].pause.store(era.pause);
+			slots[slot].stamp.store((static_cast<std::uint64_t>(era.end) << 32) | sequence);
 		}
-		[[nodiscard]] Bindings::Held Current(std::uint8_t device, std::uint64_t config) const noexcept
+		[[nodiscard]] Bindings::Held Current(std::uint8_t device, std::uint64_t config, std::uint32_t time) const noexcept
 		{
 			unsigned shift = 0;
 			if (device == Bindings::Touch) shift = 8;
 			else if (device == Bindings::Pen) shift = 16;
 			else if (device != Bindings::Mouse) return {};
-			const auto generation = Epoch();
+			const auto now = Now();
 			unsigned latest = 0, selected = 0;
-			for (const auto& slot : slots)
+			std::uint32_t age = 0;
+			const auto find = [&](std::atomic_uint64_t Slot::* field)
 			{
-				const auto stamp = slot.stamp.load();
-				if (stamp >> 32 != generation || slot.configuration.load() != config) continue;
-				const auto sequence = static_cast<unsigned>(stamp);
-				const auto tool = (slot.tools.load() >> shift) & 255;
-				if (tool && (!selected || static_cast<std::int32_t>(sequence - latest) > 0)
-					&& stamp == slot.stamp.load()) { selected = tool; latest = sequence; }
+				for (const auto& slot : slots)
+				{
+					const auto stamp = (slot.*field).load();
+					if (!stamp || stamp >> 32 != now.end || slot.pause.load() != now.pause || slot.configuration.load() != config) continue;
+					const auto sequence = static_cast<unsigned>(stamp);
+					const auto tool = (slot.tools.load() >> shift) & 255;
+					const auto elapsed = static_cast<std::int32_t>(time - slot.endedAt.load());
+					if (tool && (!selected || static_cast<std::int32_t>(sequence - latest) > 0) && stamp == (slot.*field).load())
+					{
+						selected = tool;
+						latest = sequence;
+						age = elapsed > 0 ? static_cast<std::uint32_t>(elapsed) : 0;
+					}
+				}
+			};
+			find(&Slot::stamp);
+			bool active = selected != 0;
+			if (active) age = 0;
+			else if (device == Bindings::Pen)
+			{
+				find(&Slot::ended);
+				active = selected && age <= PenReleaseGrace;
 			}
-			if (!selected || generation != Epoch()) return {};
-			return { static_cast<Action>(selected & 31), static_cast<Bindings::PenKind>(selected >> 5), true };
+			if (const auto after = Now(); !selected || now.end != after.end || now.pause != after.pause) return {};
+			return { static_cast<Action>(selected & 31), static_cast<Bindings::PenKind>(selected >> 5), active, age };
 		}
 	};
 }

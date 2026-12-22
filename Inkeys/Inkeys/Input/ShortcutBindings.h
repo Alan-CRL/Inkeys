@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <algorithm>
 #include <array>
@@ -55,6 +55,7 @@ namespace Inkeys::Input::Bindings
 		Action action = Action::HoldEraser;
 		PenKind pen = PenKind::Recent;
 		bool active = false;
+		std::uint32_t releasedFor = 0; // 落笔前已抬起的毫秒数，仍按着时为 0。
 	};
 
 	inline constexpr bool IsHold(Action action) noexcept
@@ -146,6 +147,14 @@ namespace Inkeys::Input::Bindings
 		inline std::mutex catalogMutex;
 		inline std::vector<Component> catalog;
 		inline std::atomic<bool> rightEraser{ true };
+		inline std::atomic_uint64_t settingsKeyWindow{ 0 };
+	}
+	// 设置窗口在前台也可继续批注，只有它正在接收文字、录入或显示弹窗时才让出按键。
+	// 保存窗口身份，钩子可直接与当前前台比较，不必等主栏下一次发布路由。
+	inline void SetSettingsKeyInput(std::uint64_t window) noexcept { Detail::settingsKeyWindow.store(window); }
+	inline bool SettingsOwnKeys(std::uint64_t foreground) noexcept
+	{
+		return foreground && Detail::settingsKeyWindow.load() == foreground;
 	}
 	inline bool RightEraserEnabled() noexcept { return Detail::rightEraser.load(); }
 	inline void UpdateRightEraser(const Config& config) noexcept

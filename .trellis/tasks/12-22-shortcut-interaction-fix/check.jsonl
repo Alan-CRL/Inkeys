@@ -1,0 +1,4 @@
+{"file":".trellis/spec/native-desktop/keyboard-shortcuts.md","reason":"按压归属、按住工具、回执与租约的现行约定。"}
+{"file":".trellis/tasks/12-22-shortcut-interaction-fix/research/findings.md","reason":"各问题的代码位置、已排除项与 B 的候选原因。"}
+{"file":".trellis/tasks/12-18-shortcut-routing-repair/handoff.md","reason":"上一轮实测线索、日志计数含义和遗留项。"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"ARM64 构建、Win7 兼容与无窗口验证边界。"}

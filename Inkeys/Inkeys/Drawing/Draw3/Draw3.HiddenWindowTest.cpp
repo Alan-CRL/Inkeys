@@ -1,6 +1,8 @@
 ﻿#include "Draw3.HiddenWindowTest.h"
 #include "Draw3.WhiteboardPattern.h"
 #include "Draw3.Product.h"
+#include "Draw3.Shortcut.h"
+#include "../../Input/KeyboardShortcuts.h"
 #include "Draw3.TouchpadNavigation.h"
 #include "Draw3.Presentation.h"
 #include "Draw3.PresentationState.h"
@@ -8309,6 +8311,239 @@ namespace Inkeys::Drawing::Draw3
 			Report("FAIL", "U3H unexpected Host metrics smoke exception");
 		}
 		if (failures == 0) Report("PASS", "U3H real Host metrics lifecycle smoke");
+		return failures == 0 ? 0 : 1;
+	}
+
+	int RunShortcutCanvasHiddenTest() noexcept
+	{
+		namespace Keys = Inkeys::Input::Bindings;
+		namespace Keyboard = Inkeys::Input::KeyboardShortcuts;
+		int failures = 0;
+		try
+		{
+			Inkeys::Window::Service service;
+			StyleContext style{ &service };
+			struct StopBeforeWindowDestruction
+			{
+				Inkeys::Window::Service& service;
+				~StopBeforeWindowDestruction() { StopProduct(); service.StopAndJoin(); }
+			} stopGuard{ service };
+			const std::wstring suffix = std::to_wstring(GetCurrentProcessId()) + L".Shortcut";
+			std::vector<Inkeys::Window::WindowSpec> specs;
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::MagnifierHost,
+				L"Inkeys.Draw3.Hidden.Magnifier." + suffix, DefWindowProcW, 320, 240));
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::DrawpadPresentation,
+				L"Inkeys.Draw3.Hidden.Presentation." + suffix, DefWindowProcW, 320, 240));
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::Drawpad,
+				L"Inkeys.Draw3.Hidden.Drawpad." + suffix, HiddenDrawpadWindowProc, 320, 240));
+			if (!Check(service.Start(specs), "SK00 create invisible windows", failures)) return 1;
+			const HWND drawpad = service.Handle(Inkeys::Window::WindowRole::Drawpad);
+			HostStartOptions options{ HostPresentationMode::UlwDirtyRect };
+			options.allowDirectComposition = false;
+			options.enableHiddenTestContactInjection = true;
+			static std::atomic_uint64_t acceptedStrokes;
+			acceptedStrokes.store(0);
+			HostRuntimeCallbacks callbacks;
+			callbacks.acceptedStrokeBegan = [](void*, const Bridge::AcceptedStrokeBegin&) noexcept { ++acceptedStrokes; };
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad,
+				service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation)),
+				HostStyleCallbacks{ &style, &ApplyDrawpadStyle }, options, callbacks), "SK01 real Host starts", failures)) return 1;
+			SpeedEraser::DevelopmentOptions diagnostics;
+			diagnostics.diagnostics = true;
+			ProductHost().SetEraserDevelopmentOptions(diagnostics);
+
+			const auto send = [&](HiddenTestContactPhase phase, WPARAM source, int x, int y)
+			{
+				DWORD_PTR accepted = 0;
+				return SendMessageTimeoutW(drawpad, kDraw3HiddenTestContactMessage, static_cast<WPARAM>(phase) | source,
+					MAKELPARAM(x, y), SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000, &accepted) != 0 && accepted == 0;
+			};
+			const auto apply = [&](const Bridge::ProductState& state)
+			{
+				PublishProductState(state);
+				const auto desired = ProductHost().ProductBridge().Snapshot().revision;
+				return WaitUntil([desired]
+				{
+					const auto value = ProductHost().RuntimeSnapshot();
+					return value.appliedProductRevision >= desired && !value.selectionMode &&
+						value.readyOutputTarget == HostOutputTarget::PrimaryDrawpad &&
+						value.readyOutputRevision == value.requestedOutputRevision;
+				}, 3s);
+			};
+
+			// 从模块的按键入口一直走到绘制线程选定的工具。只替换系统钩子，不替换按住状态或落笔读取。
+			struct HoldProbe
+			{
+				decltype(send)& contact;
+				decltype(apply)& applyState;
+				int& failures;
+			} probe{ send, apply, failures };
+			Keys::Configure({ true, { { 41, Keys::Action::HoldEraser, {}, { Keys::Source::Keyboard, 'B' },
+				true, false, static_cast<std::uint8_t>(Keys::Mouse | Keys::Touch | Keys::Pen) } } });
+			const bool exercised = Keyboard::RunInputProbe([](bool (*key)(unsigned, bool), void* opaque)
+			{
+				auto& test = *static_cast<HoldProbe*>(opaque);
+				const auto beat = []
+				{
+					Keyboard::RouteSnapshot route;
+					route.lifecycle = Keyboard::GetStatus().lifecycleGeneration;
+					route.modeRevision = route.sceneScope = route.contextGeneration = route.foreground = 1;
+					route.heartbeatTick = GetTickCount();
+					route.annotation = route.businessReady = true;
+					Keyboard::PublishRoute(route);
+				};
+				const auto erasing = [] { return ProductHost().RuntimeSnapshot().eraser.eraserContact; };
+				for (const auto tool : { Bridge::Tool::Pen, Bridge::Tool::Highlighter, Bridge::Tool::Shape })
+				{
+					Bridge::ProductState state;
+					state.tool = tool;
+					state.widthDip = 6;
+					state.shapeTool.preset = draw3::shapes::PresetKind::Rectangle;
+					state.shapeStyle.width = 3;
+					state.selectionMode = false;
+					state.autoSaveEnabled = false;
+					if (!Check(test.applyState(state), "SK02 base tool applied", test.failures)) return false;
+					for (const auto source : { kHiddenTestMouseFlag, kHiddenTestTouchFlag, kHiddenTestIntegratedPenFlag })
+					{
+						const auto before = ProductHost().RuntimeSnapshot();
+						beat();
+						Check(key('B', true), "SK03 held key is owned", test.failures);
+						beat();
+						Check(test.contact(HiddenTestContactPhase::Down, source, 60, 60) && WaitUntil(erasing, 2s),
+							"SK04 contact under held B erases", test.failures);
+						beat();
+						Check(key('B', false), "SK05 release is owned", test.failures);
+						test.contact(HiddenTestContactPhase::Move, source, 90, 80);
+						Check(erasing(), "SK06 release keeps the current contact erasing", test.failures);
+						test.contact(HiddenTestContactPhase::Up, source, 90, 80);
+						Check(WaitUntil([&] { return !erasing() &&
+							ProductHost().RuntimeSnapshot().inputRecycled > before.inputRecycled; }, 3s),
+							"SK07 erasing contact retires", test.failures);
+						// 刚抬起的键对下一次落笔仍有短暂宽限，先等它过去。
+						std::this_thread::sleep_for(150ms);
+						const auto next = ProductHost().RuntimeSnapshot();
+						const auto strokes = acceptedStrokes.load();
+						test.contact(HiddenTestContactPhase::Down, source, 120, 60);
+						test.contact(HiddenTestContactPhase::Move, source, 126, 64);
+						// 必须等绘制线程真正建笔，不能只看输入已发布。
+						Check(WaitUntil([&] { return acceptedStrokes.load() > strokes; }, 2s) && !erasing(),
+							"SK08 next contact returns to the base tool", test.failures);
+						test.contact(HiddenTestContactPhase::Cancelled, source, 126, 64);
+						Check(WaitUntil([&] { return ProductHost().RuntimeSnapshot().inputRecycled > next.inputRecycled; }, 3s),
+							"SK09 cancelled contact retires", test.failures);
+					}
+					// 笔侧键映射的 B 随笔尖落下抬起。
+					beat();
+					(void)key('B', true);
+					(void)key('B', false);
+					const auto before = ProductHost().RuntimeSnapshot();
+					Check(test.contact(HiddenTestContactPhase::Down, kHiddenTestExternalPenFlag, 60, 60) && WaitUntil(erasing, 2s),
+						"SK11 key released as the pen lands still erases", test.failures);
+					test.contact(HiddenTestContactPhase::Up, kHiddenTestExternalPenFlag, 60, 60);
+					Check(WaitUntil([&] { return ProductHost().RuntimeSnapshot().inputRecycled > before.inputRecycled; }, 3s),
+						"SK12 pen contact retires", test.failures);
+				}
+				return true;
+			}, &probe);
+			Check(exercised, "SK10 module input probe completes", failures);
+			Keys::Configure(Keys::Defaults());
+
+			const auto request = [](Bridge::CommandType type)
+			{
+				return PublishProductShortcutCommand(type, CaptureProductShortcutContext().scope);
+			};
+			const auto completed = [](std::uint64_t id, Shortcuts::Result expected)
+			{
+				Shortcuts::Completion completion;
+				return WaitUntil([&] { return TryTakeProductShortcutCompletion(id, completion); }, 1s) && completion.result == expected;
+			};
+			Bridge::ProductState state;
+			state.tool = Bridge::Tool::Shape;
+			state.shapeStyle.width = 3;
+			state.shapeStyle.strokeOpacity = 1;
+			state.selectionMode = false;
+			state.autoSaveEnabled = false;
+			state.shapeTool.preset = draw3::shapes::PresetKind::Rectangle;
+			state.shapeTool.creationMode = draw3::shapes::DefaultCreationMode(draw3::shapes::PresetKind::Rectangle);
+			if (!Check(apply(state), "SK20 rectangle applied", failures)) return 1;
+			const auto editing = []
+			{
+				const auto shape = ProductShapeUiSnapshot();
+				return shape && shape->object && !shape->construction.active && !shape->drawingPreview;
+			};
+			// 接触期间画布不取命令。借此让请求在执行前作废，再检查它没有动已打开的编辑框。
+			send(HiddenTestContactPhase::Down, kHiddenTestExternalPenFlag, 60, 60);
+			send(HiddenTestContactPhase::Move, kHiddenTestExternalPenFlag, 130, 110);
+			const auto stale = request(Bridge::CommandType::Undo);
+			Check(stale != 0, "SK21 undo accepted during a contact", failures);
+			RetireProductShortcutRequest(stale);
+			send(HiddenTestContactPhase::Up, kHiddenTestExternalPenFlag, 130, 110);
+			Check(WaitUntil(editing, 3s), "SK22 shape editor opens", failures);
+			std::this_thread::sleep_for(300ms);
+			Check(editing(), "SK23 retired undo leaves the editor open", failures);
+			if (const auto shape = ProductShapeUiSnapshot(); shape && shape->object)
+			{
+				ShapeUiAction close;
+				close.identity = shape->identity;
+				close.kind = ShapeUiActionKind::CloseEditor;
+				close.finishEditing = true;
+				(void)PublishShapeUiAction(close);
+			}
+			Check(WaitUntil([] { const auto shape = ProductShapeUiSnapshot(); return !shape || !shape->object; }, 3s),
+				"SK24 editor closes", failures);
+
+			// 笔未抬起时按撤销，再离开批注并立即返回。没有主栏参与，画布也须自行拒绝旧撤销。
+			auto ink = state;
+			ink.tool = Bridge::Tool::Pen;
+			ink.widthDip = 6;
+			Check(apply(ink), "SK25 pen applied", failures);
+			send(HiddenTestContactPhase::Down, kHiddenTestExternalPenFlag, 40, 180);
+			send(HiddenTestContactPhase::Move, kHiddenTestExternalPenFlag, 90, 190);
+			const auto toolUndo = request(Bridge::CommandType::Undo);
+			ink.tool = Bridge::Tool::HardPen;
+			PublishProductState(ink);
+			send(HiddenTestContactPhase::Up, kHiddenTestExternalPenFlag, 90, 190);
+			Check(toolUndo && completed(toolUndo, Shortcuts::Result::Applied), "SK26 tool change keeps the pending undo", failures);
+			send(HiddenTestContactPhase::Down, kHiddenTestExternalPenFlag, 40, 180);
+			send(HiddenTestContactPhase::Move, kHiddenTestExternalPenFlag, 90, 190);
+			const auto leftUndo = request(Bridge::CommandType::Undo);
+			ink.selectionMode = true;
+			PublishProductState(ink);
+			ink.selectionMode = false;
+			PublishProductState(ink);
+			send(HiddenTestContactPhase::Up, kHiddenTestExternalPenFlag, 90, 190);
+			Check(leftUndo && completed(leftUndo, Shortcuts::Result::Stale), "SK27 leaving annotation cancels the pending undo", failures);
+
+			state.shapeTool.preset = draw3::shapes::PresetKind::Polygon;
+			state.shapeTool.creationMode = draw3::shapes::CreationMode::Points;
+			if (!Check(apply(state), "SK30 polygon applied", failures)) return 1;
+			std::this_thread::sleep_for(100ms);
+			const auto points = [](std::size_t count)
+			{
+				const auto shape = ProductShapeUiSnapshot();
+				return shape && shape->construction.active && !shape->constructionContactActive && shape->handles.size() == count;
+			};
+			std::size_t expected = 0;
+			for (const auto point : { POINT{ 50, 50 }, POINT{ 160, 50 }, POINT{ 160, 160 } })
+			{
+				++expected;
+				send(HiddenTestContactPhase::Down, kHiddenTestExternalPenFlag, point.x, point.y);
+				send(HiddenTestContactPhase::Up, kHiddenTestExternalPenFlag, point.x, point.y);
+				Check(WaitUntil([&] { return points(expected); }, 3s), "SK31 construction point confirmed", failures);
+			}
+			const auto undo = request(Bridge::CommandType::Undo);
+			Check(undo && completed(undo, Shortcuts::Result::Applied), "SK32 construction undo reports completion", failures);
+			Check(WaitUntil([&] { return points(2); }, 1s), "SK33 construction undo removes one point", failures);
+			const auto redo = request(Bridge::CommandType::Redo);
+			Check(redo && completed(redo, Shortcuts::Result::Applied), "SK34 construction redo reports completion", failures);
+			Check(WaitUntil([&] { return points(3); }, 1s), "SK35 construction redo restores the point", failures);
+		}
+		catch (...)
+		{
+			++failures;
+			Report("FAIL", "SK unexpected exception");
+		}
+		if (failures == 0) Report("PASS", "SK shortcuts reach canvas contacts and construction");
 		return failures == 0 ? 0 : 1;
 	}
 

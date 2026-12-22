@@ -36,6 +36,7 @@ namespace Inkeys::Drawing::Draw3::Shortcuts
 		Scope scope;
 		std::uint64_t leaseId = 0;
 		std::optional<std::uint64_t> expectedContentRevision; // Fence 只验证具名 Clear 的后置空态。
+		std::uint64_t annotationEpoch = 0; // 仅撤销和重做使用，0 表示不核对。
 	};
 
 	constexpr Result ResolveFence(const Request& request, const Context& actual) noexcept

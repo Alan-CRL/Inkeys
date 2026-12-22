@@ -1,10 +1,11 @@
-#pragma once
+﻿#pragma once
 
 #include "KeyboardShortcuts.Bindings.h"
 
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <utility>
 
 namespace Inkeys::Input::KeyboardShortcuts::Transport
 {
@@ -97,7 +98,8 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 	};
 	struct Decision
 	{
-		bool consume = false, submit = false;
+		bool consume = false, submit = false, holdStarted = false, holdResumed = false;
+		HoldEnd holdEnded = HoldEnd::None;
 		enum class Rejection { None, Unknown, Untrusted, Stale, Unavailable } rejected = Rejection::None;
 		Intent intent;
 	};
@@ -109,9 +111,25 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			bool down = false, known = false, owned = false, repeatAllowed = false;
 			Entry entry;
 			std::uint64_t id = 0, config = 0, context = 0, mode = 0, scene = 0, foreground = 0;
+			std::uint32_t holdEpoch = 0, holdOrder = 0;
 		};
 		std::array<Press, 256> keys{};
 		std::array<bool, 256> injectedModifiers{};
+		std::array<bool, 256> absentModifiers{};
+		// 修饰键松开后，依赖它的按住操作须重新按下，不能由后续重复恢复。代次从 1 开始，0 表示已撤销资格。
+		bool ReleaseModifiers(unsigned released, Holds& holds) noexcept
+		{
+			if (!released) return false;
+			bool ended = false;
+			for (auto& press : keys)
+				if (press.down && press.holdEpoch && (press.entry.trigger.modifiers & released))
+				{
+					press.holdEpoch = 0;
+					ended = true;
+				}
+			holds.ReleaseModifiers(released);
+			return ended;
+		}
 		std::uint64_t nextPress = 0, ctrlSession = 0, gesture = 1, interruption = 1, lastForeground = 0;
 		[[nodiscard]] bool Down(unsigned key) const noexcept { return keys[key].down && keys[key].known; }
 		[[nodiscard]] bool Ctrl() const noexcept { return Down(0xa2) || Down(0xa3); }
@@ -161,6 +179,38 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			return intent;
 		}
 		void Reset() noexcept { *this = Matcher{}; }
+		[[nodiscard]] bool ModifierDown() const noexcept
+		{
+			for (const unsigned key : { 0xa0U, 0xa1U, 0xa2U, 0xa3U, 0xa4U, 0xa5U, 0x5bU, 0x5cU })
+				if (keys[key].down || injectedModifiers[key]) return true;
+			return false;
+		}
+		// 锁屏或前台权限更高时钩子收不到抬键。采样须由调用方确认可信，连续两次都已抬起才清理，
+		// 以免把钩子刚看到、系统状态尚未更新的新按压当成遗漏。
+		[[nodiscard]] unsigned ReconcileModifiers(const std::array<bool, 256>& held, Holds& holds) noexcept
+		{
+			unsigned count = 0;
+			const auto before = PhysicalModifiers();
+			for (const unsigned key : { 0xa0U, 0xa1U, 0xa2U, 0xa3U, 0xa4U, 0xa5U, 0x5bU, 0x5cU })
+			{
+				auto& press = keys[key];
+				// 录入期间拦截的修饰键不会更新系统状态，只能等真实抬起。启动时已按住的键同样可能错过抬起。
+				const bool tracked = (press.down && !press.owned) || injectedModifiers[key];
+				if (!tracked || press.owned || held[key]) { absentModifiers[key] = false; continue; }
+				if (!std::exchange(absentModifiers[key], true)) continue;
+				absentModifiers[key] = injectedModifiers[key] = false;
+				press = Press{};
+				press.known = true;
+				++count;
+			}
+			if (count)
+			{
+				++gesture;
+				++interruption;
+				(void)ReleaseModifiers(before & ~PhysicalModifiers(), holds);
+			}
+			return count;
+		}
 		void SeedInitialState(const std::array<bool, 256>& held) noexcept
 		{
 			// 仅受保护的启动快照可调用；不覆盖采样期间已由 Hook 观察到的任何边沿。
@@ -180,13 +230,14 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		[[nodiscard]] GestureState GetGestureState() const noexcept { return { ctrlSession, gesture, interruption, Ctrl(), true }; }
 		[[nodiscard]] Decision Handle(const KeyEvent& event, const RouteSnapshot& route, bool trusted,
 			bool fresh, std::uint32_t enabled, std::uint64_t config, std::uint64_t service,
-			const Table& table, Capture& capture, Holds& holds) noexcept
+			const Table& table, Capture& capture, Holds& holds, Holds::Era era, std::uint32_t now) noexcept
 		{
 			Decision result;
 			if (event.virtualKey >= keys.size() || event.source == Source::Pen) return result;
 			if (event.source == Source::Mouse && event.virtualKey != 2 && event.virtualKey != 5 && event.virtualKey != 6) return result;
 			if (event.source == Source::Keyboard && event.virtualKey < 7) return result;
 			const auto key = Normalize(event);
+			absentModifiers[key] = false;
 			if (event.injected)
 			{
 				// 注入修饰键只能阻止新的精确组合，不建立物理动作、也不清理物理按压所有权。
@@ -204,23 +255,35 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			{
 				result.consume = press.down && press.owned;
 				const bool wasCtrl = Ctrl();
-				holds.Release(key);
+				if (press.down && holds.Active(key, holds.Now())) result.holdEnded = HoldEnd::KeyUp;
+				holds.Release(key, now);
 				const auto oldMods = PhysicalModifiers();
 				// 同侧真实抬起也结束缺少配对 Up 的模拟阻断，绝不由模拟 Up 清掉物理按压。
 				if (Modifier(key)) injectedModifiers[key] = false;
 				press = Press{};
 				press.known = true;
-				if (Modifier(key)) holds.ReleaseModifiers(oldMods & ~PhysicalModifiers());
+				if (Modifier(key) && ReleaseModifiers(oldMods & ~PhysicalModifiers(), holds)) result.holdEnded = HoldEnd::Modifier;
 				if (wasCtrl && !Ctrl()) ++gesture;
 				return result;
 			}
-			const auto epoch = holds.Epoch();
 			const bool repeat = press.down;
 			const auto mods = Modifiers();
 			const Trigger trigger{ event.source, key, mods };
 			if (repeat)
 			{
 				result.consume = press.owned;
+				if (press.owned && press.entry.devices)
+				{
+					// 退出批注、录入、改绑等会换代，这次按压不再恢复。前台变化和按下时路由过期可以恢复。
+					if (fresh && trusted && route.annotation && !route.textInput && !route.modal && !capture.Active() &&
+						press.config == config && press.holdEpoch == era.end && press.entry.trigger == trigger && !holds.Active(key, era))
+						if (const auto* held = table.Find(trigger); held && held->devices)
+						{
+							holds.Press(key, table, held, era, config, press.holdOrder);
+							result.holdResumed = true;
+						}
+					return result;
+				}
 				if (!press.repeatAllowed || !press.entry.Repeatable() || event.source != Source::Keyboard ||
 					!fresh || !trusted || !route.businessReady || !route.annotation || capture.Active() ||
 					route.textInput || route.modal || press.config != config || press.mode != route.modeRevision ||
@@ -271,7 +334,11 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 				press.foreground = route.foreground;
 				if (match->devices)
 				{
-					if (fresh) holds.Press(key, table, match, epoch, config);
+					press.holdEpoch = era.end;
+					press.holdOrder = holds.NextOrder();
+					result.holdStarted = fresh;
+					if (fresh) holds.Press(key, table, match, era, config, press.holdOrder);
+					else result.rejected = Decision::Rejection::Stale;
 					return result;
 				}
 			}
@@ -317,6 +384,13 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		std::atomic_bool controlDown = false, synchronized = false;
 		std::atomic_uint64_t submitted = 0, dropped = 0, consumed = 0, paused = 0;
 		std::atomic_uint64_t stale = 0, unavailable = 0, historyRejected = 0, unknown = 0, untrusted = 0;
+		std::atomic_uint64_t holdStarts = 0, holdPauses = 0, holdResumes = 0, holdEnds = 0, releasedModifiers = 0;
+		std::atomic<HoldEnd> lastHoldEnd = HoldEnd::None;
+		void EndHolds(HoldEnd reason) noexcept
+		{
+			if (holds.Any()) { ++holdEnds; lastHoldEnd.store(reason); }
+			holds.Cancel();
+		}
 		void PublishGesture() noexcept
 		{
 			const auto state = matcher.GetGestureState();
@@ -353,6 +427,9 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			if (decision.rejected == Reason::Untrusted) ++untrusted;
 			if (decision.rejected == Reason::Stale) ++stale;
 			if (decision.rejected == Reason::Unavailable) ++unavailable;
+			if (decision.holdStarted) ++holdStarts;
+			if (decision.holdResumed) ++holdResumes;
+			if (decision.holdEnded != HoldEnd::None) { ++holdEnds; lastHoldEnd.store(decision.holdEnded); }
 			const bool history = History(decision.intent.command);
 			if (!decision.submit && history && !decision.intent.repeat) ++historyRejected;
 			if (decision.consume) consumed.fetch_add(1, std::memory_order_relaxed);
@@ -378,7 +455,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		{
 			matcher.Reset();
 			synchronized.store(false);
-			holds.Cancel();
+			EndHolds(HoldEnd::Service);
 			DisconnectPen();
 			capture.End();
 			lastRoute = {};
@@ -389,22 +466,39 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			matcher.SeedInitialState(held);
 			PublishGesture();
 		}
+		[[nodiscard]] bool ModifierDown() const noexcept { return matcher.ModifierDown(); }
+		void ReconcileModifiers(const std::array<bool, 256>& held) noexcept
+		{
+			const bool active = holds.Any();
+			if (const auto count = matcher.ReconcileModifiers(held, holds))
+			{
+				if (active && !holds.Any()) { ++holdEnds; lastHoldEnd.store(HoldEnd::Modifier); }
+				releasedModifiers.fetch_add(count);
+				PublishGesture();
+			}
+		}
 		[[nodiscard]] bool Synchronized() const noexcept { return synchronized.load(std::memory_order_acquire); }
 		void PublishRoute(const RouteSnapshot& route) noexcept
 		{
 			RouteSnapshot old;
-			if (!route.annotation || route.modal || route.textInput ||
-				!routes.TryRead(old) || old.foreground != route.foreground || old.lifecycle != route.lifecycle)
-				holds.Cancel();
+			const auto reason = !route.annotation ? HoldEnd::Annotation : route.modal ? HoldEnd::Modal :
+				route.textInput ? HoldEnd::TextInput : !routes.TryRead(old) || old.lifecycle != route.lifecycle
+				? HoldEnd::Service : HoldEnd::None;
+			const bool pause = reason == HoldEnd::None && old.foreground != route.foreground;
+			if (reason != HoldEnd::None) EndHolds(reason);
+			else if (pause) { if (holds.Any()) ++holdPauses; holds.Pause(); }
 			routes.Publish(route);
+			// 钩子可能取得新代次却仍读到旧路由，换完后再推进一次，废掉这段时间写入的状态。
+			if (reason != HoldEnd::None) holds.Cancel();
+			else if (pause) holds.Pause();
 		}
 		void Changed(bool navigate, std::uint64_t config) noexcept
 		{
 			holdConfig.store(config);
 			navigation.store(navigate);
-			holds.Cancel();
+			EndHolds(HoldEnd::Configuration);
 		}
-		void BeginCapture() noexcept { capture.Begin(); holds.Cancel(); }
+		void BeginCapture() noexcept { capture.Begin(); EndHolds(HoldEnd::Capture); }
 		void EndCapture() noexcept { capture.End(); }
 		bool TakeCapture(Trigger& trigger) noexcept { return capture.Take(trigger); }
 		bool Capturing() const noexcept { return capture.Active(); }
@@ -412,6 +506,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		{
 			RouteSnapshot route;
 			return !capture.Active() && routes.TryRead(route) && route.lifecycle && route.annotation &&
+				!Bindings::SettingsOwnKeys(route.foreground) &&
 				!route.modal && !route.textInput && now - route.heartbeatTick <= OwnerLeaseMilliseconds;
 		}
 		[[nodiscard]] bool AltVisible(std::uint32_t now) const noexcept
@@ -420,13 +515,18 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		}
 		[[nodiscard]] Bindings::Held CurrentHold(std::uint8_t device, std::uint32_t now) const noexcept
 		{
-			return Annotation(now) ? holds.Current(device, holdConfig.load()) : Bindings::Held{};
+			return Annotation(now) ? holds.Current(device, holdConfig.load(), now) : Bindings::Held{};
+		}
+		void ReleasePen(unsigned index, HoldEnd reason) noexcept
+		{
+			if (holds.Active(256 + index, holds.Now())) { ++holdEnds; lastHoldEnd.store(reason); }
+			holds.Release(256 + index);
 		}
 		void DisconnectPen() noexcept
 		{
 			for (unsigned i = 0; i < penKeys.size(); ++i)
 			{
-				holds.Release(256 + i);
+				ReleasePen(i, HoldEnd::Service);
 				penKeys[i].store(0);
 			}
 		}
@@ -434,7 +534,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			std::uint64_t config, std::uint64_t service, const Table& table) noexcept
 		{
 			if (!key) return;
-			const auto epoch = holds.Epoch();
+			const auto era = holds.Now();
 			unsigned slot = static_cast<unsigned>(penKeys.size());
 			for (unsigned i = 0; i < penKeys.size(); ++i)
 			{
@@ -443,7 +543,7 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 				{
 					if (!down)
 					{
-						holds.Release(256 + i);
+						ReleasePen(i, HoldEnd::KeyUp);
 						penKeys[i].store(0);
 					}
 					return;
@@ -457,14 +557,15 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 			if (trigger.modifiers > 15 || capture.Record(trigger)) return;
 			RouteSnapshot route;
 			if (!routes.TryRead(route) || !route.lifecycle || route.modal ||
-				route.textInput || !route.annotation || route.foreground != foreground ||
+				route.textInput || Bindings::SettingsOwnKeys(foreground) || !route.annotation || route.foreground != foreground ||
 				now - route.heartbeatTick > OwnerLeaseMilliseconds) return;
 			// 窗口级 RTS 没有全局覆盖，不能将仅在本窗口收到的事件当作全局绑定。
 			const auto* match = table.Find(trigger);
 			if (!match || match->global) return;
 			if (match->devices)
 			{
-				holds.Press(256 + slot, table, match, epoch, config);
+				holds.Press(256 + slot, table, match, era, config, holds.NextOrder());
+				++holdStarts;
 				if (penKeys[slot].load() != key) holds.Release(256 + slot);
 				return;
 			}
@@ -478,11 +579,14 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		[[nodiscard]] bool HandleKey(const KeyEvent& event, std::uint64_t foreground, std::uint32_t now,
 			std::uint32_t enabled, std::uint64_t config, std::uint64_t service, const Table* table = nullptr) noexcept
 		{
+			const auto era = holds.Now();
 			RouteSnapshot route;
 			bool fresh = false;
 			const bool trusted = ReadRoute(route, foreground, now, fresh);
 			if (!trusted) route.foreground = foreground;
-			const auto decision = matcher.Handle(event, route, trusted, fresh, enabled, config, service, table ? *table : defaults, capture, holds);
+			// 文本框刚获得焦点时主栏可能尚未发布新路由，前台设置直接优先。
+			if (Bindings::SettingsOwnKeys(foreground)) route.textInput = true;
+			const auto decision = matcher.Handle(event, route, trusted, fresh, enabled, config, service, table ? *table : defaults, capture, holds, era, now);
 			PublishGesture();
 			Submit(decision);
 			return decision.consume;
@@ -513,6 +617,12 @@ namespace Inkeys::Input::KeyboardShortcuts::Transport
 		void ReadCounters(Status& status) const noexcept
 		{
 			status.stale = stale.load();
+			status.holdStarts = holdStarts.load();
+			status.holdPauses = holdPauses.load();
+			status.holdResumes = holdResumes.load();
+			status.holdEnds = holdEnds.load();
+			status.lastHoldEnd = lastHoldEnd.load();
+			status.releasedModifiers = releasedModifiers.load();
 			status.unknown = unknown.load();
 			status.untrusted = untrusted.load();
 			status.unavailable = unavailable.load();

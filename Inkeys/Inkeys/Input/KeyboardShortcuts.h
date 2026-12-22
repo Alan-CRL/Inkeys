@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "ShortcutBindings.h"
 
@@ -45,6 +45,7 @@ namespace Inkeys::Input::KeyboardShortcuts
 		std::uint64_t ctrlSessionId = 0, gestureGeneration = 0, interruptionGeneration = 0;
 		bool controlDown = false, valid = false;
 	};
+	enum class HoldEnd : std::uint8_t { None, KeyUp, Modifier, Annotation, Modal, TextInput, Service, Configuration, Capture };
 	struct Status
 	{
 		bool running = false, hookInstalled = false, hotkeyRegistered = false;
@@ -54,7 +55,9 @@ namespace Inkeys::Input::KeyboardShortcuts
 		std::uint64_t submitted = 0, dropped = 0, consumed = 0, paused = 0;
 		std::uint64_t callbacks = 0, injected = 0, hotkeys = 0, acceptedHotkeys = 0, retired = 0;
 		std::uint64_t stale = 0, unavailable = 0, historyRejected = 0, unknown = 0, untrusted = 0;
-		std::uint32_t lastCallback = 0;
+		std::uint32_t lastCallback = 0, longestCallback = 0; // 后者为微秒。
+		std::uint64_t holdStarts = 0, holdPauses = 0, holdResumes = 0, holdEnds = 0, releasedModifiers = 0;
+		HoldEnd lastHoldEnd = HoldEnd::None;
 	};
 
 	// Start/Stop 由生命周期 owner 串行调用；新配置经 Bindings::Configure 发布，SetEnabled 兼容六项旧偏好。

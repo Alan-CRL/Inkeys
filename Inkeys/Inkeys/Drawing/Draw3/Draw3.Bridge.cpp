@@ -55,6 +55,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 			state.hasPage != state_.hasPage || (state.hasPage && state.page != state_.page) ||
 			state.presentationTarget != state_.presentationTarget;
 		state.shortcutIntentEpoch = state_.shortcutIntentEpoch + (sceneChanged ? 1 : 0);
+		state.annotationEpoch = state_.annotationEpoch + (state.selectionMode && !state_.selectionMode ? 1 : 0);
 		state.revision = state_.revision + 1;
 		state.cacheBudget = state_.cacheBudget; // 工具快照不覆盖存储页独立发布的预算。
 		state_ = state;

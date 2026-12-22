@@ -88,6 +88,7 @@ using namespace Inkeys::UI::UI3;
 		Context context{};
 		std::uint64_t scene = 1, generation = 1, ownRevision = 0;
 		std::uint64_t chainSourceRevision = 0, handoffDeadline = 0;
+		std::uint64_t ownFrom = 0; // [ownFrom, ownRevision] 全由快捷键推进，期间按下的键仍有效。
 		std::uint64_t foreground = 0, configGeneration = 0, lifecycle = 0;
 		bool textInput = false, modal = false, initialized = false;
 		std::uint64_t queueDropped = 0, reportedInputDrops = 0, reportedOwnerDrops = 0;
@@ -107,6 +108,52 @@ using namespace Inkeys::UI::UI3;
 			return completion.result == ShortcutCanvas::Shortcuts::Result::Applied ||
 				completion.result == ShortcutCanvas::Shortcuts::Result::NoContent;
 		}
+		// 撤销和重做由画布核对页面，切换工具不影响它们。
+		static bool PageOnly(Command command) noexcept
+		{
+			return command == Command::Undo || command == Command::RedoY || command == Command::RedoShiftZ;
+		}
+		static constexpr std::size_t None = static_cast<std::size_t>(-1);
+		// 画布要等抬笔才撤销。无关的工具和导航可先执行，清空与往返仍按顺序等待。
+		std::size_t NextReady() const noexcept
+		{
+			if (!pending.request) return queue.empty() ? None : 0;
+			if (!PageOnly(pending.intent.command)) return None;
+			using Action = ShortcutBindings::Action;
+			bool history = false;
+			for (std::size_t i = 0; i < queue.size(); ++i)
+			{
+				const auto& item = queue[i];
+				// 离开批注的操作须等此前的撤销完成。组件和导航也可能离开，只在后面还排着撤销时等待。
+				const bool leaves = item.action == Action::Select || item.action == Action::PassThrough || item.action == Action::ToggleEraser ||
+					(history && (item.action == Action::Component || item.action == Action::Navigate));
+				if ((item.command == Command::Custom && !leaves) || item.command == Command::Freeze) return i;
+				if (!PageOnly(item.command)) return None;
+				history = true;
+			}
+			return None;
+		}
+		void AcceptOwnChange(const StateModeVersionedSnapshot& mode, ShortcutBindings::Action action)
+		{
+			using Action = ShortcutBindings::Action;
+			using Mode = StateModeSelectEnum;
+			const auto result = GetStateModeVersionedSnapshot();
+			const auto before = mode.revision, after = result.revision;
+			// 图形预设从其他工具进入时先切到图形，再选预设。
+			const std::uint64_t steps = action == Action::ShapePreset && mode.state.StateModeSelect != Mode::IdtShape ? 2 : 1;
+			// 增量或最终工具不符，说明期间另有修改，留给下一轮 Poll 按外部变化处理。组件可改动任意状态，不认作自有切换。
+			if (after == before || ownRevision != before || after - before > steps || action == Action::Component) return;
+			if (action != Action::ToggleEraser)
+			{
+				const auto expected = action == Action::Eraser ? Mode::IdtEraser :
+					action == Action::Shape || action == Action::ShapePreset ? Mode::IdtShape :
+					action == Action::Select ? Mode::IdtSelection :
+					action == Action::PassThrough ? Mode::IdtClickThrough : Mode::IdtPen;
+				if (result.state.StateModeSelect != expected) return;
+			}
+			if (!ownFrom) ownFrom = before;
+			ownRevision = after;
+		}
 		void CancelPending()
 		{
 			if (pending.request) Backend::Retire(pending.request);
@@ -116,11 +163,13 @@ using namespace Inkeys::UI::UI3;
 		void Timeout()
 		{
 			++timedOut;
+			const bool dependent = !pending.request || !PageOnly(pending.intent.command);
 			CancelPending();
 			// 清空失败后不能补切选择，保留不依赖这次回执的工具和导航，由 Dispatch 再核对身份。
-			std::erase_if(queue, [](const Keyboard::Intent& item)
+			std::erase_if(queue, [dependent](const Keyboard::Intent& item)
 			{
-				return Keyboard::History(item.command) || item.command == Command::ToggleAnnotation;
+				// 撤销超时只带走后续撤销和重做。独立清空仍会重新核对页面。
+				return PageOnly(item.command) || (dependent && (Keyboard::History(item.command) || item.command == Command::ToggleAnnotation));
 			});
 			handoffDeadline = chainSourceRevision = 0;
 			Report(true);
@@ -129,7 +178,13 @@ using namespace Inkeys::UI::UI3;
 		{
 			CancelPending();
 			queue.clear();
-			handoffDeadline = chainSourceRevision = 0;
+			handoffDeadline = chainSourceRevision = ownFrom = 0;
+		}
+		void RetireForTool()
+		{
+			if (pending.request && !PageOnly(pending.intent.command)) CancelPending();
+			std::erase_if(queue, [](const Keyboard::Intent& item) { return !PageOnly(item.command); });
+			handoffDeadline = chainSourceRevision = ownFrom = 0;
 		}
 		bool Current(const Keyboard::Intent& intent, bool allowToggleChain = false,
 			bool requireAvailable = true) const
@@ -139,7 +194,9 @@ using namespace Inkeys::UI::UI3;
 				intent.configGeneration != configGeneration || intent.serviceGeneration != lifecycle || modal ||
 				(requireAvailable && !context.available))
 				return false;
+			if (PageOnly(intent.command)) return true;
 			const auto revision = StateModeTransitionRevision();
+			if (ownFrom && ownRevision == revision && intent.modeRevision >= ownFrom && intent.modeRevision <= revision) return true;
 			return intent.modeRevision == revision || (allowToggleChain && chainSourceRevision &&
 				intent.modeRevision == chainSourceRevision && ownRevision == revision);
 		}
@@ -218,7 +275,11 @@ using namespace Inkeys::UI::UI3;
 		void Dispatch(Keyboard::Intent intent)
 		{
 			const bool toggle = intent.command == Command::ToggleAnnotation;
-			if (!Current(intent, toggle, false) || (textInput && !(toggle && intent.global))) return;
+			if (!Current(intent, toggle, false) || (textInput && !(toggle && intent.global)))
+			{
+				++discarded;
+				return;
+			}
 			if (Keyboard::History(intent.command) && !context.available) { Report(); return; }
 			const auto mode = GetStateModeVersionedSnapshot();
 			if (toggle)
@@ -251,6 +312,7 @@ using namespace Inkeys::UI::UI3;
 			}
 			if (!intent.global && IsComputerInteractionMode(mode.state.StateModeSelect)) return;
 			chainSourceRevision = 0;
+			intent.modeRevision = mode.revision; // 已通过准入。清空后的选择要核对执行时的工具，不能沿用按键时的旧修订。
 			if (intent.command == Command::Custom)
 			{
 				if (intent.action == ShortcutBindings::Action::Navigate)
@@ -264,6 +326,7 @@ using namespace Inkeys::UI::UI3;
 					if (!binding.id || binding.action != intent.action || !binding.enabled ||
 						Keyboard::GetStatus().configGeneration != intent.configGeneration) return;
 					ShortcutBindings::Execute(binding.action, binding.target);
+					AcceptOwnChange(mode, binding.action);
 				}
 				return;
 			}
@@ -304,11 +367,12 @@ using namespace Inkeys::UI::UI3;
 			{
 				RefreshCanvas();
 				CompletePending();
-				if (pending.request || queue.empty()) break;
+				if (NextReady() == None) break;
 				RefreshCanvas();
 				// Selection 的 Host 交接尚未完成时保留后继 X，等同一作用域重新开放。
-				if (queue.empty()) break;
-				if (!context.available && chainSourceRevision && queue.front().command == Command::ToggleAnnotation)
+				const auto next = NextReady();
+				if (next == None) break;
+				if (!context.available && chainSourceRevision && queue[next].command == Command::ToggleAnnotation)
 				{
 					// 清空的回执已到，仍须等绘制线程接管选择模式。超时后不再补做相依的往返。
 					if (!handoffDeadline) handoffDeadline = Backend::Now() + RequestTimeout;
@@ -317,8 +381,8 @@ using namespace Inkeys::UI::UI3;
 					break;
 				}
 				handoffDeadline = 0;
-				intent = queue.front();
-				queue.pop_front();
+				intent = queue[next];
+				queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(next));
 				Dispatch(intent);
 			}
 			if (!pending.request && queue.empty()) chainSourceRevision = 0;
@@ -342,9 +406,7 @@ using namespace Inkeys::UI::UI3;
 			const auto status = Keyboard::GetStatus();
 			const auto mode = GetStateModeVersionedSnapshot();
 			const auto nextForeground = Backend::Foreground();
-			const HWND setting = Inkeys::Window::GetService().Handle(Inkeys::Window::WindowRole::Setting);
-			const HWND active = reinterpret_cast<HWND>(nextForeground);
-			const bool nextTextInput = setting && (active == setting || IsChild(setting, active));
+			const bool nextTextInput = ShortcutBindings::SettingsOwnKeys(nextForeground);
 			const bool hardModal = offSignal || Inkeys::UI::MessageBox::IsShowing();
 			const bool whiteboardMinimized = ::WhiteboardActive()
 				&& Inkeys::Window::GetService().WhiteboardWindowMinimized();
@@ -357,7 +419,10 @@ using namespace Inkeys::UI::UI3;
 			const bool externalMode = initialized && ownRevision != mode.revision;
 			if (changedScene || changedRoute || externalMode)
 			{
-				Retire();
+				if (changedScene || changedRoute) Retire();
+				// 离开批注后不能再撤销，留在批注内的切换只作废依赖旧工具的操作。
+				else if (IsComputerInteractionMode(mode.state.StateModeSelect)) Retire();
+				else RetireForTool();
 				if (changedScene) ++scene;
 				if (changedRoute) ++generation;
 			}
@@ -397,11 +462,12 @@ using namespace Inkeys::UI::UI3;
 				{
 					lastTrace = now;
 					Inkeys::Log::TryFormat(Inkeys::Log::Level::Info, Inkeys::Log::Module::Input,
-						"Shortcut hook={} last={} injected={} global={} accepted={} syncPending={} consumed={} paused={} submitted={} dropped={} retired={} unknown={} untrusted={} stale={} unavailable={} discard={} timeout={} late={} maxGap={} host={} canvas={}",
+						"Shortcut hook={} last={} injected={} global={} accepted={} syncPending={} consumed={} paused={} submitted={} dropped={} retired={} unknown={} untrusted={} stale={} unavailable={} discard={} timeout={} late={} maxGap={} host={} canvas={} holdStart={} holdPause={} holdResume={} holdEnd={} holdEndReason={} modifierFix={} hookMaxUs={}",
 						status.callbacks, status.lastCallback, status.injected, status.hotkeys, status.acceptedHotkeys, status.synchronizationPending,
 						status.consumed, status.paused, status.submitted, status.dropped, status.retired,
 						status.unknown, status.untrusted, status.stale, status.unavailable, discarded, timedOut,
-						context.lateCompletions, maxHeartbeatGap, context.blocked, context.controllerBlocked);
+						context.lateCompletions, maxHeartbeatGap, context.blocked, context.controllerBlocked,
+						status.holdStarts, status.holdPauses, status.holdResumes, status.holdEnds, static_cast<unsigned>(status.lastHoldEnd), status.releasedModifiers, status.longestCallback);
 				}
 			}
 			if ((status.dropped != reportedInputDrops || queueDropped != reportedOwnerDrops) &&
@@ -420,7 +486,7 @@ using namespace Inkeys::UI::UI3;
 				// 仍在控件手势中时，只能退休超时请求，不能在这里切换模式或发起下一步。
 				Timeout();
 			}
-			return !pending.request && !queue.empty() && (!handoffDeadline || context.available);
+			return NextReady() != None && (!handoffDeadline || context.available);
 		}
 		unsigned WaitMilliseconds() const
 		{
@@ -708,6 +774,89 @@ using namespace Inkeys::UI::UI3;
 				Backend::Finish(Result::Applied);
 				owner.Drain();
 				require(IsLaserToolActive() && !Backend::state.Lease(), "late-clear-does-not-select-new-page");
+			}
+			{
+				// 默认 Ctrl+E、Ctrl+Z、Ctrl+P 同批到达，再让画布迟迟不执行撤销。
+				BarKeyboardShortcutOwner owner;
+				seed(owner);
+				require(Keyboard::RunInputProbe([](bool (*send)(unsigned, bool), void* ptr)
+				{
+					auto& worker = *static_cast<BarKeyboardShortcutOwner*>(ptr);
+					const auto tap = [&](unsigned key)
+					{
+						(void)send(0xa2, true);
+						const bool owned = send(key, true) && send(key, false);
+						(void)send(0xa2, false);
+						return owned;
+					};
+					worker.Poll(true);
+					if (!tap('E') || !tap('Z') || !tap('P')) return false;
+					worker.Poll(true);
+					if (Backend::undos != 1 || !worker.pending.request ||
+						GetStateModeSnapshot().StateModeSelect != StateModeSelectEnum::IdtPen) return false;
+					// 等待期间再按两次，撤销保持顺序，工具先行。
+					if (!tap('Z') || !tap('E')) return false;
+					worker.Poll(true);
+					if (Backend::undos != 1 || worker.queue.size() != 1 ||
+						GetStateModeSnapshot().StateModeSelect != StateModeSelectEnum::IdtEraser) return false;
+					// 主栏按钮等外部切换不撤回页面历史操作。
+					ChangeStateModeToPen();
+					worker.Poll(true);
+					if (!worker.pending.request || worker.queue.size() != 1) return false;
+					Backend::Finish(Result::Applied);
+					worker.Poll(true);
+					if (Backend::undos != 2 || !worker.pending.request || !worker.queue.empty()) return false;
+					// 等待撤销超时，独立的清空仍保留。
+					(void)send(0xa2, true);
+					const bool cleared = send(0x2e, true) && send(0x2e, false);
+					(void)send(0xa2, false);
+					Backend::clock += RequestTimeout;
+					worker.Poll(true);
+					if (!cleared || Backend::clears != 1 || !worker.pending.request) return false;
+					Backend::Finish(Result::Applied);
+					worker.Poll(true);
+					// 定格与撤销无关，不能挡住后面的工具。
+					if (!tap('Z')) return false;
+					worker.Poll(true);
+					if (!tap('Q') || !tap('E')) return false;
+					worker.Poll(true);
+					if (Backend::undos != 3 || !worker.pending.request || !worker.queue.empty() ||
+						GetStateModeSnapshot().StateModeSelect != StateModeSelectEnum::IdtEraser) return false;
+					Backend::Finish(Result::Applied);
+					worker.Poll(true);
+					// 等待撤销时退出批注，撤销不再执行。
+					if (!tap('Z')) return false;
+					worker.Poll(true);
+					if (Backend::undos != 4 || !worker.pending.request) return false;
+					const auto abandoned = Backend::request;
+					(void)ChangeStateModeToSelectionFromButton();
+					worker.Poll(true);
+					ShortcutCanvas::Shortcuts::Request late{ abandoned, Backend::Capture().scope };
+					if (worker.pending.request || Backend::state.Authorize(late, Backend::Capture()) != Result::Stale) return false;
+					ChangeStateModeToPen();
+					worker.Poll(true);
+					// 空页上同批切工具和清空，仍可进入选择。
+					if (!tap('E')) return false;
+					(void)send(0xa2, true);
+					(void)send(0x2e, true);
+					(void)send(0x2e, false);
+					(void)send(0xa2, false);
+					worker.Poll(true);
+					Backend::Finish(Result::NoContent);
+					worker.Poll(true);
+					Backend::Finish(Result::NoContent);
+					worker.Poll(true);
+					if (GetStateModeSnapshot().StateModeSelect != StateModeSelectEnum::IdtSelection) return false;
+					ChangeStateModeToPen();
+					worker.Poll(true);
+					// 切页后旧撤销和其后的操作都不能执行。
+					if (!tap('Z')) return false;
+					auto changed = Backend::Capture();
+					++changed.scope.pageEpoch;
+					Backend::state.Publish(changed, changed.scope.intentEpoch);
+					worker.Poll(true);
+					return !worker.pending.request && worker.queue.empty() && Backend::undos == 4;
+				}, &owner), "rapid-shortcuts-keep-order-without-blocking-tools");
 			}
 			{
 				BarKeyboardShortcutOwner owner;

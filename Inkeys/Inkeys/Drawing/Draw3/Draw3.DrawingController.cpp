@@ -27141,6 +27141,13 @@ namespace Inkeys::Drawing::Draw3
 					selectedToolSupportsOverride && !window_.SelectionMode();
 				const DrawingTool tool = (invertedEraser || rightEraser || TemporaryTools::EraseContact(temporary, down.held))
 					? DrawingTool::Eraser : batchTool;
+				// 只在显式开启时记录按住状态怎样落到本次接触，不含键值。
+				static const bool traceHold = GetEnvironmentVariableW(L"INKEYS_SHORTCUT_TRACE", nullptr, 0) != 0;
+				if (traceHold)
+					Inkeys::Log::TryFormat(Inkeys::Log::Level::Info, Inkeys::Log::Module::Input,
+						"Shortcut contact device={} held={} releasedFor={} action={} inherited={} temporary={} selected={} tool={}",
+						InputDeviceTypeName(deviceType), down.held.active, down.held.releasedFor, static_cast<unsigned>(down.held.action),
+						previousBatch != nullptr, temporary.active, DrawingToolName(batchTool), DrawingToolName(tool));
 				// 临时激光和常驻激光一样阻断前一笔尚未落地的识别提案。
 				if (tool == DrawingTool::Laser) recognitionBlockingInteraction = canvasInteractionGeneration;
 				if (tool == DrawingTool::Laser && ((!temporary.Laser() && downTool != DrawingTool::Laser) ||
@@ -32653,50 +32660,7 @@ namespace Inkeys::Drawing::Draw3
 					acceptShapeAction(command.shapeAction,addShapeActionDirty);
 					continue;
 				}
-				{
-					// Host 为每条命令重复投递的同场景声明不改变编辑上下文，不打断预览合并。
-					const bool sceneDeclaration = (command.type == CanvasCommandType::SetWorkspace ||
-						command.type == CanvasCommandType::SetPresentationTarget) &&
-						!ShapeCommandChangesScene(command,activeWorkspace,currentPageIndex_,activePresentationTarget);
-					if (auto flush = shapePreviewSlot.BeforeCommand(nullptr,sceneDeclaration)) addShapeActionDirty(*flush);
-				}
-				if (command.type == CanvasCommandType::Undo && shapeUi.construction && shapeUi.construction->session.Status().active)
-				{
-					RECT dirty = {};
-					backShapeConstruction(dirty);
-					frameDirty.Add(dirty);
-					continue;
-				}
-				if (command.type == CanvasCommandType::Redo && shapeUi.construction && shapeUi.construction->session.Status().active)
-				{
-					RECT dirty = {};
-					forwardShapeConstruction(dirty);
-					frameDirty.Add(dirty);
-					continue;
-				}
-				const bool undoLaser = command.type == CanvasCommandType::Undo && undoTargetsLaser();
-				if (command.type == CanvasCommandType::Clear || (command.type == CanvasCommandType::Undo && !undoLaser) || command.type == CanvasCommandType::Redo ||
-					ShapeCommandChangesScene(command,activeWorkspace,currentPageIndex_,activePresentationTarget))
-				{
-					const auto focusReason = command.type == CanvasCommandType::Clear ? CanvasFocusEndReason::Clear :
-						command.type == CanvasCommandType::Undo ? CanvasFocusEndReason::Undo :
-						command.type == CanvasCommandType::Redo ? CanvasFocusEndReason::Redo :
-						CanvasFocusEndReason::SceneChange;
-					// 编辑中撤销焦点层项本身：只关闭编辑框，L1 交给撤销丢弃，L2 不动；其余一律先失焦落定。
-					RECT focusDirty = {};
-					if (command.type == CanvasCommandType::Undo && focusIsUndoTarget()) closeShapeEditor(focusDirty,std::nullopt,true);
-					else endCanvasFocus(focusReason,focusDirty);
-					frameDirty.Add(focusDirty);
-					++shapeUi.documentGeneration;
-					renderer_.ClearShapeRenderCache();
-				}
-
-				if (command.type == CanvasCommandType::RePresentWhiteboardPage)
-				{
-					ApplyWhiteboardPageRecoveryCommand(command, activeWorkspace, whiteboardLoadPending(),
-						currentLoadRetry.ExitPrepared(), whiteboardGeneration, currentPageIndex_, acknowledgeUnchangedScene);
-					continue;
-				}
+				// 先授权再改动画面，也早于预览合并。之后每个分支都由同一个对象回执，包括多步构造提前返回的撤销和重做。
 				struct ShortcutCompletionGuard
 				{
 					DrawingControllerRuntimeObserver& observer;
@@ -32720,6 +32684,54 @@ namespace Inkeys::Drawing::Draw3
 						continue;
 					}
 					shortcutResult.result = Shortcuts::Result::Failed;
+				}
+				{
+					// Host 为每条命令重复投递的同场景声明不改变编辑上下文，不打断预览合并。
+					const bool sceneDeclaration = (command.type == CanvasCommandType::SetWorkspace ||
+						command.type == CanvasCommandType::SetPresentationTarget) &&
+						!ShapeCommandChangesScene(command,activeWorkspace,currentPageIndex_,activePresentationTarget);
+					if (auto flush = shapePreviewSlot.BeforeCommand(nullptr,sceneDeclaration)) addShapeActionDirty(*flush);
+				}
+				if (command.type == CanvasCommandType::Undo && shapeUi.construction && shapeUi.construction->session.Status().active)
+				{
+					RECT dirty = {};
+					backShapeConstruction(dirty);
+					shortcutResult.result = Shortcuts::Result::Applied;
+					frameDirty.Add(dirty);
+					continue;
+				}
+				if (command.type == CanvasCommandType::Redo && shapeUi.construction && shapeUi.construction->session.Status().active)
+				{
+					RECT dirty = {};
+					forwardShapeConstruction(dirty);
+					shortcutResult.result = Shortcuts::Result::Applied;
+					frameDirty.Add(dirty);
+					continue;
+				}
+				const bool undoLaser = command.type == CanvasCommandType::Undo && undoTargetsLaser();
+				if (command.type == CanvasCommandType::Clear || (command.type == CanvasCommandType::Undo && !undoLaser) || command.type == CanvasCommandType::Redo ||
+					ShapeCommandChangesScene(command,activeWorkspace,currentPageIndex_,activePresentationTarget))
+				{
+					const auto focusReason = command.type == CanvasCommandType::Clear ? CanvasFocusEndReason::Clear :
+						command.type == CanvasCommandType::Undo ? CanvasFocusEndReason::Undo :
+						command.type == CanvasCommandType::Redo ? CanvasFocusEndReason::Redo :
+						CanvasFocusEndReason::SceneChange;
+					// 编辑中撤销焦点层项本身：只关闭编辑框，L1 交给撤销丢弃，L2 不动；其余一律先失焦落定。
+					RECT focusDirty = {};
+					if (command.type == CanvasCommandType::Undo && focusIsUndoTarget()) closeShapeEditor(focusDirty,std::nullopt,true);
+					else endCanvasFocus(focusReason,focusDirty);
+					frameDirty.Add(focusDirty);
+					++shapeUi.documentGeneration;
+					renderer_.ClearShapeRenderCache();
+					// 结束编辑可能改变本页内容，后面的空页判断和回执须使用新状态。
+					if (command.shortcut) refreshShortcutContext();
+				}
+
+				if (command.type == CanvasCommandType::RePresentWhiteboardPage)
+				{
+					ApplyWhiteboardPageRecoveryCommand(command, activeWorkspace, whiteboardLoadPending(),
+						currentLoadRetry.ExitPrepared(), whiteboardGeneration, currentPageIndex_, acknowledgeUnchangedScene);
+					continue;
 				}
 				if (metricsState_) metricsState_->frame.reasonFlags |= static_cast<uint32_t>(RuntimeMetricsFrameReason::Command);
 				if (!CanvasCommandAllowedAfterExitBarrier(currentLoadRetry,

@@ -6852,6 +6852,11 @@ SettingSessionCoroutine RunSettingSession()
 					Experimental.Inkeys3.AnimationEnable, Experimental.Inkeys3.AnimationSpeedRate, Design::IsDarkMode());
 			// 渲染
 			ImFluent::PopFluentStyle();
+			// 每帧给出设置是否正在使用键盘，供画布快捷键决定让出与否。
+			Inkeys::Input::Bindings::SetSettingsKeyInput((ImGui::GetIO().WantTextInput ||
+				(GImGui->ActiveId && GImGui->InputTextState.ID == GImGui->ActiveId) || shortcutDraft.editor.capturing ||
+				ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+				? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(setting_window)) : 0);
 			ImGui::EndFrame();
 			ImGui::Render();
             if (ImGuiFreeType::HasFontLoadFailure(io.Fonts))
@@ -7045,6 +7050,7 @@ namespace
 	void DrainSettingSessionOnRenderThread() noexcept
 	{
 		settingNavigationClockIdle = true; settingFrameSubmission.Reset();
+		Inkeys::Input::Bindings::SetSettingsKeyInput(0);
 		if (!settingSession.Done())
 		{
 			unique_lock imguiLock(settingImguiMutex);
@@ -7237,6 +7243,7 @@ namespace
 					message == WM_XBUTTONUP ? MAKEWPARAM(0, XBUTTON1) : 0, 0, io);
 			ImGui_ImplWin32_WndProcHandlerEx(setting_window, WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON2), 0, io);
 			ImGui::ClearActiveID();
+			Inkeys::Input::Bindings::SetSettingsKeyInput(0);
 			GImGui->MovingWindow = nullptr;
 			settingFrameSubmission.Reset();
 			lock_guard stateLock(settingStateMutex);

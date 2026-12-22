@@ -1,4 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
+﻿#define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 
@@ -33,7 +33,7 @@ namespace
 	std::atomic_bool mouseInstalled = false, penAvailable = false;
 	std::atomic_uint64_t captureEnded = 0;
 	std::atomic_uint64_t callbacks = 0, injectedCount = 0, hotkeys = 0, acceptedHotkeys = 0, retiredCount = 0;
-	std::atomic_uint32_t lastCallback = 0;
+	std::atomic_uint32_t lastCallback = 0, longestCallback = 0;
 	std::atomic_bool notifyRequested = false;
 	std::array<DWORD, 256> injectedDown{};
 
@@ -83,9 +83,12 @@ namespace
 		const ReadSettings snapshot;
 		const auto now = GetTickCount();
 		const bool alt = bridge.AltVisible(now);
+		const bool modifier = bridge.ModifierDown();
 		const bool consumed = bridge.HandleKey(event, Foreground(), now, Shortcuts::AllEnabled,
 			snapshot.value->version, lifecycle.load(), &snapshot.value->table);
 		if ((consumed || alt != bridge.AltVisible(now)) && !notifyRequested.exchange(true)) WakeService();
+		// 服务线程平时无限等待，有修饰键按下时须转为定时核对。
+		else if (!modifier && bridge.ModifierDown()) WakeService();
 		return consumed;
 	}
 
@@ -110,7 +113,15 @@ namespace
 		// WM_HOTKEY 自身没有注入标志，拒绝与已观察到的模拟按下同键同时间的消息。
 		if (event.down && event.virtualKey < injectedDown.size())
 			injectedDown[event.virtualKey] = event.injected ? event.time : event.time - 1;
-		if (HandleEvent(event)) return 1;
+		LARGE_INTEGER started{}, ended{};
+		(void)QueryPerformanceCounter(&started);
+		const bool consumed = HandleEvent(event);
+		(void)QueryPerformanceCounter(&ended);
+		static const auto frequency = [] { LARGE_INTEGER value{}; (void)QueryPerformanceFrequency(&value); return value.QuadPart; }();
+		if (frequency > 0)
+			if (const auto elapsed = static_cast<std::uint32_t>((ended.QuadPart - started.QuadPart) * 1000000 / frequency);
+				elapsed > longestCallback.load()) longestCallback.store(elapsed);
+		if (consumed) return 1;
 		return CallNextHookEx(hookHandle, code, message, lParam);
 	}
 
@@ -231,9 +242,9 @@ namespace
 		return same;
 	}
 
-	bool BootstrapKeys() noexcept
+	bool SampleKeys(std::array<bool, 256>& held) noexcept
 	{
-		// GetAsyncKeyState 仅用于启动校准；活跃桌面/访问权/前台完整性任一不可证实时，不把零当 Up。
+		// GetAsyncKeyState 只在回调外使用；活跃桌面/访问权/前台完整性任一不可证实时，不把零当 Up。
 		if (!SameInputDesktop()) return false;
 		const HWND foreground = GetForegroundWindow();
 		DWORD processId = 0;
@@ -245,12 +256,18 @@ namespace
 		const bool allowed = ReadIntegrity(process, foregroundIntegrity) && foregroundIntegrity <= ownIntegrity;
 		CloseHandle(process);
 		if (!allowed) return false;
-		std::array<bool, 256> held{};
 		for (const auto key : Shortcuts::Transport::BootstrapKeys) held[key] = GetAsyncKeyState(key) < 0;
 		DWORD afterProcessId = 0;
 		if (GetForegroundWindow() != foreground ||
 			!GetWindowThreadProcessId(foreground, &afterProcessId) || afterProcessId != processId ||
 			!SameInputDesktop()) return false;
+		return true;
+	}
+
+	bool BootstrapKeys() noexcept
+	{
+		std::array<bool, 256> held{};
+		if (!SampleKeys(held)) return false;
 		bridge.SeedInitialState(held);
 		return true;
 	}
@@ -290,6 +307,7 @@ namespace
 		ConfigureGlobalHotkeys(registered, appliedConfiguration, acceptAfter);
 		startup.set_value(); // 各输入来源独立初始化，按能力降级。
 		bool quit = false;
+		ULONGLONG modifierCheck = 0;
 		while (!stop.stop_requested() && !quit)
 		{
 			if (notifyRequested.exchange(false) && notify) notify();
@@ -300,7 +318,17 @@ namespace
 				lastBootstrapAttempt = now;
 				baselineCaptured = BootstrapKeys();
 			}
-			const auto wait = MsgWaitForMultipleObjectsEx(1, &localWake, baselineCaptured || bridge.Synchronized() ? INFINITE : 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+			const bool modifier = bridge.ModifierDown();
+			if (!modifier) modifierCheck = 0;
+			else if (const auto tick = GetTickCount64(); !modifierCheck) modifierCheck = tick + 500;
+			else if (tick >= modifierCheck)
+			{
+				std::array<bool, 256> held{};
+				if (SampleKeys(held)) bridge.ReconcileModifiers(held);
+				modifierCheck = tick + 500;
+			}
+			const auto wait = MsgWaitForMultipleObjectsEx(1, &localWake,
+				!modifier && (baselineCaptured || bridge.Synchronized()) ? INFINITE : 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 			if (wait == WAIT_OBJECT_0 || wait == WAIT_TIMEOUT) continue;
 			if (wait != WAIT_OBJECT_0 + 1) break;
 			while (!stop.stop_requested() && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
@@ -399,6 +427,7 @@ namespace Inkeys::Input::KeyboardShortcuts
 		status.lifecycleGeneration = lifecycle.load(std::memory_order_acquire);
 		status.callbacks = callbacks.load();
 		status.lastCallback = lastCallback.load();
+		status.longestCallback = longestCallback.load();
 		status.injected = injectedCount.load();
 		status.hotkeys = hotkeys.load();
 		status.acceptedHotkeys = acceptedHotkeys.load();

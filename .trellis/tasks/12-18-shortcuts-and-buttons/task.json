@@ -19,7 +19,8 @@
   "pr_url": null,
   "subtasks": [],
   "children": [
-    "12-18-shortcut-routing-repair"
+    "12-18-shortcut-routing-repair",
+    "12-22-shortcut-interaction-fix"
   ],
   "parent": null,
   "relatedFiles": [],

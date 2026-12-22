@@ -3464,6 +3464,9 @@ namespace Inkeys::Drawing::Draw3
 			if (!self) return Shortcuts::Result::Stale;
 			std::scoped_lock lock(self->presentationTargetMutex);
 			(void)self->ShortcutContextLocked();
+			// 主栏作废旧请求前，画布可能先处理抬笔，因此在授权处直接核对批注是否已离开过。
+			if (request.annotationEpoch && request.annotationEpoch != self->bridge.Snapshot().annotationEpoch)
+				return Shortcuts::Result::Stale;
 			return self->shortcuts.Authorize(request, actual);
 		}
 		void ReleaseShortcutLocked(std::uint64_t id) noexcept
@@ -6349,6 +6352,8 @@ namespace Inkeys::Drawing::Draw3
 		{
 			auto request = std::make_shared<Shortcuts::Request>();
 			*request = { id, expected, leaseId, expectedContentRevision };
+			if (type == Bridge::CommandType::Undo || type == Bridge::CommandType::Redo)
+				request->annotationEpoch = impl_->bridge.Snapshot().annotationEpoch;
 			result = impl_->bridge.PublishShortcut(type, std::move(request));
 		}
 		catch (...) {}

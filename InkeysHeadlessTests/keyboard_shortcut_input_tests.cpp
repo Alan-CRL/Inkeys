@@ -1,4 +1,4 @@
-#include "../Inkeys/Inkeys/Input/KeyboardShortcuts.Transport.h"
+﻿#include "../Inkeys/Inkeys/Input/KeyboardShortcuts.Transport.h"
 
 #include <algorithm>
 #include <atomic>
@@ -72,7 +72,7 @@ namespace
 		}
 		B::Held Held(std::uint8_t device)
 		{
-			return bridge.CurrentHold(device, route.heartbeatTick);
+			return bridge.CurrentHold(device, route.heartbeatTick + 150); // 越过笔的抬键宽限，路由仍有效。
 		}
 		void Publish() { bridge.PublishRoute(route); }
 	};
@@ -197,11 +197,136 @@ int RunKeyboardShortcutInputTests()
 		(void)f.Send(0xa2, true);
 		check(!f.Held(B::Mouse).active && f.Send('H', false), "modifier release ends hold until fresh key down");
 		(void)f.Send('H', true);
+		(void)f.Send(0xa2, false);
+		(void)f.Send(0xa2, true);
+		check(f.Send('H', true) && !f.Held(B::Mouse).active && f.Send('H', false), "repeat cannot revive a hold after its modifier was released");
+		(void)f.Send('H', true);
 		f.route.annotation = false;
 		f.Publish();
 		f.route.annotation = true;
 		f.Publish();
 		check(!f.Held(B::Mouse).active, "return to annotation never revives an earlier hold");
+		check(f.Send('H', true) && !f.Held(B::Mouse).active && f.Send('H', false),
+			"repeat after leaving annotation still needs a fresh press");
+	}
+	{
+		// 前台短暂变化不等于松键。真实重复按下可以恢复，注入和未重复的状态不可以。
+		Fixture f;
+		f.Configure({ true, {
+			{ 46, B::Action::HoldEraser, {}, { B::Source::Keyboard, 'B' }, true, false, B::Pen },
+			{ 47, B::Action::HoldLaser, {}, { B::Source::Keyboard, 'L' }, true, false, B::Pen }
+		} });
+		check(f.Send('B', true) && f.Held(B::Pen).active, "hold starts before foreground change");
+		f.route.foreground = 18;
+		f.Publish();
+		check(!f.Held(B::Pen).active, "foreground change suspends hold");
+		check(!f.Send('B', true, true) && !f.Held(B::Pen).active, "injected repeat cannot resume hold");
+		check(f.Send('B', true) && f.Held(B::Pen).active, "physical repeat resumes hold");
+		check(f.Send('L', true) && f.Held(B::Pen).action == B::Action::HoldLaser && f.Send('B', true) &&
+			f.Held(B::Pen).action == B::Action::HoldLaser, "active repeat never reorders holds");
+		f.route.foreground = 17;
+		f.Publish();
+		check(f.Send('L', true) && f.Send('B', true) && f.Held(B::Pen).action == B::Action::HoldLaser,
+			"resumed hold keeps its original press order");
+		check(f.Send('L', false) && f.Held(B::Pen).action == B::Action::HoldEraser && f.Send('B', false) &&
+			!f.Held(B::Pen).active, "resumed holds end on release");
+	}
+	{
+		Fixture f;
+		f.Configure({ true, { { 48, B::Action::HoldEraser, {}, { B::Source::Keyboard, 'B' }, true, false, B::Mouse } } });
+		const auto at = [&](std::uint32_t now) { return f.bridge.HandleKey(Key('B', true), f.route.foreground, now,
+			f.enabled, f.config, f.service, &f.table); };
+		check(at(400) && !f.Held(B::Mouse).active, "stale route owns the key without starting a hold");
+		f.route.heartbeatTick = 410;
+		f.Publish();
+		check(at(420) && f.Held(B::Mouse).active, "repeat after a fresh route starts the hold");
+		f.bridge.BeginCapture();
+		f.bridge.EndCapture();
+		check(at(430) && !f.Held(B::Mouse).active, "capture ends the hold for this press");
+	}
+	{
+		// 数位板驱动在笔尖落下时抬起映射键，只对笔保留短暂宽限。
+		Fixture f;
+		f.Configure({ true, { { 51, B::Action::HoldEraser, {}, { B::Source::Keyboard, 'B' }, true, false, 7 } } });
+		const auto held = [&](std::uint8_t device, std::uint32_t after) { return f.bridge.CurrentHold(device, f.route.heartbeatTick + after); };
+		(void)f.Send('B', true);
+		(void)f.Send('B', false);
+		check(held(B::Pen, 100).active && held(B::Pen, 20).releasedFor == 20, "pen contact accepts a key released on landing");
+		check(!held(B::Pen, 101).active && !held(B::Mouse, 0).active && !held(B::Touch, 0).active,
+			"grace expires and never applies to mouse or touch");
+		f.route.annotation = false;
+		f.Publish();
+		f.route.annotation = true;
+		f.Publish();
+		check(!held(B::Pen, 0).active, "leaving annotation also clears the grace");
+		(void)f.Send('B', true);
+		f.Configure({ true, {} });
+		(void)f.Send('B', false);
+		check(!held(B::Pen, 0).active, "a rebound key leaves no grace");
+	}
+	{
+		// 系统切到更高权限窗口或锁屏时可能收不到修饰键抬起。
+		Fixture f;
+		std::array<bool, 256> sampled{};
+		(void)f.Send(0xa4, true);
+		check(!f.Send('Z', true) && !f.Send('Z', false), "stuck modifier changes the chord");
+		sampled[0xa4] = true;
+		f.bridge.ReconcileModifiers(sampled);
+		check(f.bridge.AltVisible(100), "confirmed modifier stays down");
+		sampled[0xa4] = false;
+		f.bridge.ReconcileModifiers(sampled);
+		check(f.bridge.AltVisible(100), "one missing sample may race with a new press");
+		(void)f.Send(0xa4, true);
+		f.bridge.ReconcileModifiers(sampled);
+		check(f.bridge.AltVisible(100), "a real edge restarts confirmation");
+		f.bridge.ReconcileModifiers(sampled);
+		check(!f.bridge.AltVisible(100), "missed modifier release is cleared");
+		(void)f.Send(0xa2, true);
+		check(f.Send('Z', true) && f.Send('Z', false), "shortcuts match after the missed release");
+	}
+	{
+		T::Bridge bridge;
+		bridge.PublishRoute(Route());
+		std::array<bool, 256> held{};
+		held[0xa0] = true;
+		bridge.SeedInitialState(held);
+		held[0xa0] = false;
+		bridge.ReconcileModifiers(held);
+		bridge.ReconcileModifiers(held);
+		(void)bridge.HandleKey(Key(0xa2, true), 17, 100, K::AllEnabled, 5, 9);
+		check(bridge.HandleKey(Key('Z', true), 17, 100, K::AllEnabled, 5, 9), "startup modifier can also miss its release");
+	}
+	{
+		// 主栏尚未发布新路由，设置已开始接收文字。
+		Fixture f;
+		(void)f.Send(0xa2, true);
+		B::SetSettingsKeyInput(f.route.foreground);
+		check(!f.Send('Z', true) && !f.Send('Z', false), "settings text input wins before the next route");
+		B::SetSettingsKeyInput(f.route.foreground + 1);
+		check(f.Send('Z', true) && f.Send('Z', false), "input in another window does not block shortcuts");
+		B::SetSettingsKeyInput(0);
+		(void)f.Send(0xa2, false);
+		f.Configure({ true, { { 50, B::Action::HoldEraser, {}, { B::Source::Keyboard, 'B' }, true, false, B::Mouse } } });
+		check(f.Send('B', true) && f.Held(B::Mouse).active, "hold active before settings input");
+		B::SetSettingsKeyInput(f.route.foreground);
+		check(!f.Held(B::Mouse).active && f.Send('B', false), "settings input disables an existing hold at once");
+		B::SetSettingsKeyInput(0);
+	}
+	{
+		// 模拟按键线程读完旧代次后，主栏才换路由。
+		auto holds = std::make_unique<T::Holds>();
+		const T::Table table({ true, { { 49, B::Action::HoldEraser, {}, { B::Source::Keyboard, 'B' }, true, false, B::Mouse } } });
+		const auto* entry = table.Find({ B::Source::Keyboard, 'B' });
+		const auto before = holds->Now();
+		holds->Pause();
+		holds->Press('B', table, entry, before, 5, holds->NextOrder());
+		check(!holds->Current(B::Mouse, 5, 0).active, "press from the old foreground stays paused");
+		holds->Press('B', table, entry, holds->Now(), 5, holds->NextOrder());
+		check(holds->Current(B::Mouse, 5, 0).active, "current era activates the hold");
+		const auto stale = holds->Now();
+		holds->Cancel();
+		holds->Press('B', table, entry, stale, 5, holds->NextOrder());
+		check(!holds->Current(B::Mouse, 5, 0).active, "press from an ended route cannot enter the new era");
 	}
 	check(T::HotkeyAfterConfiguration(101, 100) && !T::HotkeyAfterConfiguration(100, 100)
 		&& !T::HotkeyAfterConfiguration(99, 100) && T::HotkeyAfterConfiguration(20, 0xfffffff0U),

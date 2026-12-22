@@ -388,6 +388,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		std::shared_ptr<const PresentationTarget> presentationTarget;
 		std::uint64_t revision = 0;
 		std::uint64_t shortcutIntentEpoch = 1; // 页/工作区意图独立于工具和内容修订。
+		std::uint64_t annotationEpoch = 1; // 每次离开批注推进，等待中的撤销和重做据此作废。
 		CacheBudget cacheBudget;
 	};
 
