@@ -34,12 +34,11 @@ export namespace Inkeys::UI::Bar
 	inline constexpr double BarStowTabWidthDip = 72.0;
 	inline constexpr double BarStowTabMinimumWidthDip = 36.0;
 	inline constexpr double BarStowTabHeightDip = 16.0;
-	inline constexpr double BarStowTabVisibleDip = 36.0; // 收起后为正半圆：半径即可见高度，等于宽度的一半
+	inline constexpr double BarStowTabVisibleDip = 24.0; // 收起后为正半圆：半径即可见高度，宽度收窄到它的两倍
 	inline constexpr double BarStowTabCapRadiusDip = 7.0;
 	inline constexpr double BarStowTabFootRadiusDip = 7.0;
 	inline constexpr double BarStowTabIconDip = 12.0;
-	inline constexpr double BarStowTabStowedIconDip = 15.0;
-	inline constexpr double BarStowTabStowedIconRiseDip = 16.0; // 收起后箭头中心高出收起线的距离
+	inline constexpr double BarStowTabStowedIconRiseDip = 11.0; // 收起后箭头中心高出收起线的距离
 	inline constexpr double BarStowTabHitExtensionDip = 6.0;
 	inline constexpr double BarStowTabButtonInsetDip = 2.0; // 悬停、按下底板让出凸起轮廓的距离
 	inline constexpr double BarStowTabGrowthWidthScale = 0.82;
@@ -1928,7 +1927,8 @@ export namespace Inkeys::UI::Bar
 		if (!std::isfinite(span)) return {};
 		growth *= std::clamp((span / (BarStowTabMinimumWidthDip * unit) - 1.0) * 2.0, 0.0, 1.0);
 		result.growth = growth;
-		result.widthDip = (std::max)(0.0, (std::min)(span, BarStowTabWidthDip * unit
+		// 展开时较宽，收起时两侧随进度收窄到半圆的直径。
+		result.widthDip = (std::max)(0.0, (std::min)(span, std::lerp(BarStowTabWidthDip, BarStowTabVisibleDip * 2.0, stow) * unit
 			* (BarStowTabGrowthWidthScale + (1.0 - BarStowTabGrowthWidthScale) * growth)));
 		// 顶部圆角随收起连续变大，两侧相接后成为半圆。
 		result.capRadiusDip = (std::min)(std::lerp(BarStowTabCapRadiusDip, BarStowTabVisibleDip, stow) * unit, result.widthDip / 2.0);

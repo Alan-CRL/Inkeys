@@ -2213,8 +2213,8 @@ bool UIRendering::PrepareTopTabDomeMask(ID2D1DeviceContext* deviceContext,
 	// 四周多留一倍外扩：上沿直线越过区域边界，边界处的模糊值才与主体一致。
 	const FLOAT margin = pad * 2.0F;
 	const auto fit = [&](FLOAT size) { return static_cast<UINT32>(ceilf(size + margin * 2.0F)) + 1U; };
-	// 高度在收展中变化而宽度基本不变，按较大边取正方形，整段动画只分配一次。
-	const UINT32 side = (std::max)(fit(width + tab.foot * 2.0F), fit(height));
+	// 宽高在收展中都会变化：按较大边取正方形并向上取整到 64，变大时也不会逐帧重新分配。
+	const UINT32 side = ((std::max)(fit(width + tab.foot * 2.0F), fit(height)) + 63U) / 64U * 64U;
 	HRESULT hr = S_OK;
 	if (!cache.domeMask || !cache.domeSource || cache.domeMask->GetPixelSize().width < side)
 	{

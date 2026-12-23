@@ -112,7 +112,7 @@ namespace
 			const auto stowed = ResolveBarStowTabGeometry(input);
 			Check(Near((stowed.heightDip - 12.0) * layoutZoom, BarStowTabVisibleDip) && Near(stowed.hitExtensionDip, 0.0),
 				"stowed tab leaves exactly the visible height above the edge and no extended hit area");
-			Check(Near(stowed.capRadiusDip * 2.0, stowed.widthDip) && Near(stowed.capRadiusDip * layoutZoom, BarStowTabVisibleDip)
+			Check(Near(stowed.capRadiusDip * 2.0, stowed.widthDip) && stowed.widthDip < tab.widthDip && Near(stowed.capRadiusDip * layoutZoom, BarStowTabVisibleDip)
 				&& Near(stowed.footLiftDip, 12.0), "stowed tab is a half circle whose foot stays on the clipping edge");
 			// 收起途中：主栏上沿逐渐沉到收起线以下，圆角始终容得下，根部小弧不越过收起线。
 			bool fits = true;

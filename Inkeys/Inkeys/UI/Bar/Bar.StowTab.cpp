@@ -87,7 +87,7 @@ bool BarStowTab::Advance(BarUISetClass& owner, UiShapeClass& body, const BarStow
 	b.button.x.SetDirect(left); b.button.y.SetDirect(top); b.button.w.SetDirect(width); b.button.h.SetDirect(height);
 	b.button.UpInh(UiInheritClass(left, top));
 	b.button.rw->SetDirect((std::min)(radius, height / 2.0)); b.button.rh->SetDirect((std::min)(radius, height / 2.0));
-	const double icon = std::lerp(BarStowTabIconDip, BarStowTabStowedIconDip, frame.stow) * frame.unit;
+	const double icon = BarStowTabIconDip * frame.unit;
 	// 展开时在底板正中；收起后底板中心就是收起线，箭头升到半圆的视觉中心。
 	b.icon.x.SetDirect(0); b.icon.y.SetDirect(-BarStowTabStowedIconRiseDip * frame.unit * frame.stow);
 	b.icon.w.SetDirect(icon); b.icon.h.SetDirect(icon);

@@ -3762,6 +3762,14 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
+	// 探针里的主栏外框包含展开时的收纳凸起（供图形编辑器避让）；扣掉凸起才是主栏本体。
+	static RECT ToolbarBodyWithoutStowTab(const WhiteboardControlsTestProbe& probe)
+	{
+		RECT body = probe.body;
+		body.top += std::lround(Inkeys::UI::Bar::BarStowTabHeightDip * probe.appearanceDpi);
+		return body;
+	}
+
 	static bool CheckControlsAppearance(WhiteboardControlsTestProbe& probe, int& failures, const auto& click,
 		const auto& buttonPoint, const auto& sendContact, const auto& injectContact, const auto& adoptStyle)
 	{
@@ -3871,7 +3879,7 @@ namespace Inkeys::Drawing::Draw3
 			const LONG gap = std::lround(5 * dpi), edge = std::lround(5 * scale);
 			const double height = compact ? 42.5 : 80.0;
 			const LONG top = size.cy-gap-static_cast<LONG>(std::ceil((height+0.5)*scale));
-			const RECT body = probe.body;
+			const RECT body = ToolbarBodyWithoutStowTab(probe);
 			if (!Check(body.bottom == size.cy-gap && body.top == static_cast<LONG>(std::floor(size.cy-gap-(height+1)*scale)),
 				"committed toolbar outline matches legacy dock pixels", failures)) return false;
 			std::array<RECT,3> areas{body,probe.appearancePageBodies[0],probe.appearancePageBodies[1]};
@@ -3899,8 +3907,11 @@ namespace Inkeys::Drawing::Draw3
 						outline.top += static_cast<LONG>(std::floor(-0.5*scale));
 					}
 					const LONG x = (outline.left+outline.right)/2, y = (outline.top+outline.bottom)/2;
+					// 主栏正中由凸起占据：本体上沿改在四分之一处取样，凸起上沿另查。
+					const LONG topX = i ? x : (outline.left*3+outline.right)/4;
 					const auto edges = [&](const ControlsImage& image) {
-						return image.HasEdge(x,outline.top,0,1,reach) && image.HasEdge(x,outline.bottom-1,0,-1,reach)
+						return image.HasEdge(topX,outline.top,0,1,reach) && image.HasEdge(x,outline.bottom-1,0,-1,reach)
+							&& (i || image.HasEdge(x,probe.body.top,0,1,reach))
 							&& image.HasEdge(outline.left,y,1,0,reach) && image.HasEdge(outline.right-1,y,-1,0,reach);
 					};
 					if (!Check(edges(settled) && (!first || edges(accepted)),
@@ -5048,7 +5059,7 @@ namespace Inkeys::Drawing::Draw3
 						!PtInRect(&c.barBounds,c.barButtons[12])) return false;
 					const auto redo = IW(I18nKey.UI.Bar.MainButtons.RedoLabel);
 					return !redo.empty() && std::any_of(c.appearanceLabels.begin(),c.appearanceLabels.end(),[&](const auto& label) {
-						return label.first == redo && label.second.bottom <= c.body.top;
+						return label.first == redo && label.second.bottom <= ToolbarBodyWithoutStowTab(c).top;
 					});
 				}); }), "Undo exposes the committed recall popup inside the toolbar tile", failures)) return 1;
 				// 每次都从同一页两笔撤回一次开始。以受理帧的撤回列和重做文字定位，避开退场浮窗。

@@ -374,7 +374,7 @@ namespace Inkeys::UI::Bar
 			{
 				BarUiDynamicEdgeLightingEnabled = true;
 				// 展开时落在左侧根部，收起时落在凸起上方。
-				BarGoldenTestAccess::CursorLight(owner, scene.content == Content::StowCursor ? POINT{ 906, 958 } : POINT{ 985, 990 });
+				BarGoldenTestAccess::CursorLight(owner, scene.content == Content::StowCursor ? POINT{ 906, 958 } : POINT{ 985, 1008 });
 			}
 			if (stowed) BarGoldenTestAccess::Taskbar(owner, 1032);
 			if (!advance(240)) return E_FAIL;
