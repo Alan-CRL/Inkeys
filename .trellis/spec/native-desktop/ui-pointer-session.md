@@ -93,7 +93,7 @@ Good：Raw 未到而原生 Down/Up 正常，按钮照常执行；越界拖动 Ra
 - 生产 MouseGesture/Session/MouseChannel 的无 HWND 回归：Raw 不可用/缺失/不匹配/超时下原生点击及实际拖动跨999/1000/1500/5000ms继续、候选 Raw Up 禁止提交、早到释放、双终态顺序、相邻代次、单一移动来源、迟绑定时间下限、终态不倒退、溢出前未消费 Raw Down、Touch/Pen 接管开始结束及旧 End、排队 Down 来源快照、绑定后静默接续、50ms事件边界、静止 Raw freshness/native 回放下限、迟 Raw 与恢复 Raw、DWORD时间回绕、native 接续期间 Raw Up。
 - 生产 Bar 抓取纯策略回归覆盖较大越界后回归、重复相同 zoom 的显示发布和真实 zoom 改变后的逻辑抓点保持；静态审查 Seek 实际调用该策略。它不能替代 HWND/设备输入验证。
 - PageControl 生产阈值与共享策略测试：候选点击、Raw 越界转拖动、原生 Up/Raw Up 顺序、旧终态；现有 pair、长按、触点 source/primary/fallback 继续通过。
-- 完整 InkeysRepo.sln Debug|ARM64、InkeysHeadlessTests --no-window 与适用的初始化前生产探针；保留编码/BOM/CRLF，Raw/Touch 局部任务须核对 hook 源码与安装/卸载未改变；单独授权的 hook 任务另遵守 [mouse-hook-and-autocollapse.md](mouse-hook-and-autocollapse.md)。
+- 完整 InkeysRepo.sln Debug|ARM64、python Tests/run.py --all 与适用的初始化前生产探针；保留编码/BOM/CRLF，Raw/Touch 局部任务须核对 hook 源码与安装/卸载未改变；单独授权的 hook 任务另遵守 [mouse-hook-and-autocollapse.md](mouse-hook-and-autocollapse.md)。
 - 管理员前台、真实 Win7 触摸越界、触摸板、笔、UAC/锁屏与跨窗口设备输入需单独验证。无窗口 PASS 不能证明实际 WM_INPUT 接收能力或全面绕过 UIPI。
 
 ## 7. Wrong vs Correct
@@ -151,7 +151,7 @@ Good：一组M6操作可沿raw→touch_select→lease→capture→queue→consum
 
 ### 6. Tests Required
 
-调用真实诊断helper验证关闭/LastError、固定容量/Move限频/终态释放与suppressed、格式/截断；保留既有UiPointer来源/session/lease回归。完整InkeysRepo.sln Debug|ARM64、--ui3-input-worker-test与适用早退探针、headless --no-window；确认BOM/CRLF与业务分支返回不变。真实M6现象仍需下一次用户日志，不能把新增日志或测试通过写作已修复。
+调用真实诊断helper验证关闭/LastError、固定容量/Move限频/终态释放与suppressed、格式/截断；保留既有UiPointer来源/session/lease回归。完整InkeysRepo.sln Debug|ARM64、app/bar-input-worker与适用早退探针、headless --no-window；确认BOM/CRLF与业务分支返回不变。真实M6现象仍需下一次用户日志，不能把新增日志或测试通过写作已修复。
 
 ### 7. Wrong vs Correct
 
@@ -295,7 +295,7 @@ Wrong：RegisterTouchWindow后输出GetLastError但不看BOOL；GetPointerInfo�
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests --ui-pointer-only`：原 `ui_pointer_tests`（`DecodePointer` 抽取零行为变化）+ `setting_pointer_input_tests`（裁决、容差、通道过滤、轨迹环、借 `Touch::Testing::SetPointerQuery` 的窗口消息端到端与 Legacy）。
+- `bar/ui-pointer`：原 `ui_pointer_tests`（`DecodePointer` 抽取零行为变化）+ `setting_pointer_input_tests`（裁决、容差、通道过滤、轨迹环、借 `Touch::Testing::SetPointerQuery` 的窗口消息端到端与 Legacy）。
 - 实机：Windows 11 ARM64 触屏/笔已通过（2026-11-26）；Win7 WM_TOUCH 回退待集成验证。
 
 ### 7. Wrong vs Correct
@@ -341,9 +341,9 @@ Wrong：为让设置支持触摸把 `TargetCount` 改成 6 并登记设置 HWND�
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`draw3_environment_tests.cpp` 的 `RoutedHoverAndWithdrawnContacts`、`RoutedControlAndCanvasContactsKeepTheirDownOwner`、`RoutedTouchCursorLifecycle`、`RoutedMailboxKeepsPublishedHitFrame`、`RoutedActionRequiresOriginalContact`。
-- `Inkeys.exe --ui3-host-offscreen-test`：`bar.routed.queued-down-keeps-presented-frame-after-later-fold`。
-- `Inkeys.exe --draw3-whiteboard-window-test`：`routed mouse Down captures the whiteboard and presses the slider`、`drawing cursor remains visible above a committed toolbar button` 等控件路由阶段。该自检开真实窗口并抢前台，不能在用户使用电脑时循环运行。
+- `python Tests/run.py --all`：`Tests/draw3/environment.test.cpp` 的 `RoutedHoverAndWithdrawnContacts`、`RoutedControlAndCanvasContactsKeepTheirDownOwner`、`RoutedTouchCursorLifecycle`、`RoutedMailboxKeepsPublishedHitFrame`、`RoutedActionRequiresOriginalContact`。
+- `app/bar-host-offscreen`：`bar.routed.queued-down-keeps-presented-frame-after-later-fold`。
+- `app/draw3-whiteboard-window`：`routed mouse Down captures the whiteboard and presses the slider`、`drawing cursor remains visible above a committed toolbar button` 等控件路由阶段。该自检开真实窗口并抢前台，不能在用户使用电脑时循环运行。
 - 实机：RTS 与 WM_POINTER 后端、红外屏、副屏边缘的控件路由未实机验证。
 
 ### 7. Wrong vs Correct

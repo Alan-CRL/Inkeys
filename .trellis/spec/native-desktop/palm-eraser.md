@@ -14,7 +14,7 @@
 - `PalmEraserPreferencesSnapshot()`、`SetPalmEraserPreference(Settings)->bool`为产品设置入口；默认请求保存。设置页滑块传 save=false 实时更新配置与 Host，释放、离页或隐藏时合并请求保存。
 - `PalmEraserDraft::{referenceAreaPixels,referenceAreaCm2}`都是100%参考面积；前者来自实际像素阈值，后者仅在可信物理标尺下由px²×mm/px×mm/px÷100得到，不写入配置。
 - `Design::RenderPalmEraser(PalmEraserDraft&)->PalmEraserEvents`；`RenderDrawingEraserEntries`提供现有笔速入口及其下方手掌入口。
-- `RunPalmEraserProductionProbe()`通过早期`--draw3-palm-eraser-test`运行生产共享CPU helper，不创建HWND。
+- `RunPalmEraserProductionProbe()`通过早期`app/draw3-palm-eraser`运行生产共享CPU helper，不创建HWND。
 
 ## 3. Contracts
 
@@ -86,12 +86,12 @@
 
 ## 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window --setting-eraser-only`：真实ImGui入口/控件、三语/主题/窄宽/DPI、Brush可编辑、窗口推荐、只重置倍率、预览顶点等面积与像素独立性、未满宽居中/超宽横滚、标准i尺寸提示的可信/估算/不可用分支与四种比例、1%下限、策略/现有橡皮回归。
+- `python Tests/run.py --all setting/design`：真实ImGui入口/控件、三语/主题/窄宽/DPI、Brush可编辑、窗口推荐、只重置倍率、预览顶点等面积与像素独立性、未满宽居中/超宽横滚、标准i尺寸提示的可信/估算/不可用分支与四种比例、1%下限、策略/现有橡皮回归。
 - 页面顺序断言用真实控件矩形/Warning背景DrawData，并结合标题与分组源码顺序；Design::TextAt直接AddText不进入ImGui日志，不能把日志缺项当作界面缺项。
-- `InkeysHeadlessTests.exe --no-window`全范围回归；纯策略单独可用`--palm-eraser-only`，覆盖2500mm²/10000DIP²、倍率、系统缩放、无面积/比例/时间边界、状态锁存及pool复用；另断言100×100→100、160×90→120、交换宽高/同比缩放、阈值等于/略低/略高，防止把识别面积也改成椭圆面积。
-- 产品早期`--draw3-palm-eraser-test`：生产CPU转换/失败回滚、各原工具、擦除旧点保留、观察only/邻域/单指、真实续接身份和模型失败、Laser强制收尾、四档model profile的长空档Move/Up。该probe不是完整Run或GPU像素/硬件证据。
-- `--palm-eraser-only`另覆盖12种方法×3宽高×3倍率与默认逐位一致；`--draw3-palm-eraser-test`覆盖三种粗细方式×全局自动粗细、笔速增长与回缩唤醒、当前尺寸屏蔽、矩形双轴边界、笔速手掌续接。
-- `--config-boundary-test`：真实Config ReadAll/ReadMini/写盘/赋值/Reset/NoUpload、非法类型/宽整数、冻结大屏与EDID失效下DIP识别；不增加Config复制构造绕过shared_mutex。
+- `python Tests/run.py --all`全范围回归；纯策略单独可用`draw3/palm-eraser`，覆盖2500mm²/10000DIP²、倍率、系统缩放、无面积/比例/时间边界、状态锁存及pool复用；另断言100×100→100、160×90→120、交换宽高/同比缩放、阈值等于/略低/略高，防止把识别面积也改成椭圆面积。
+- 产品早期`app/draw3-palm-eraser`：生产CPU转换/失败回滚、各原工具、擦除旧点保留、观察only/邻域/单指、真实续接身份和模型失败、Laser强制收尾、四档model profile的长空档Move/Up。该probe不是完整Run或GPU像素/硬件证据。
+- `draw3/palm-eraser`另覆盖12种方法×3宽高×3倍率与默认逐位一致；`app/draw3-palm-eraser`覆盖三种粗细方式×全局自动粗细、笔速增长与回缩唤醒、当前尺寸屏蔽、矩形双轴边界、笔速手掌续接。
+- `app/config-boundary`：真实Config ReadAll/ReadMini/写盘/赋值/Reset/NoUpload、非法类型/宽整数、冻结大屏与EDID失效下DIP识别；不增加Config复制构造绕过shared_mutex。
 - 三语i18n sync/check、完整InkeysRepo.sln Debug|ARM64、原生ARM64 MSBuild及编码/EOL/minimal diff检查；GUI/实机未测应明确说明。
 
 ## 7. Wrong vs Correct

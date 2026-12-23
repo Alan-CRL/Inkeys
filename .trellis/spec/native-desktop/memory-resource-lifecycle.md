@@ -45,7 +45,7 @@ PageControl仅在真实Hide、动画及捕获结束后退役，重显走原完�
 
 白板仅主栏块由 WhiteboardBarCapacity 持有已受理规格。Prepare 在批次内固定到期决定，Apply 将本批 capacityFloor 与当前需求分开，Accept 成功后才更换期限。独立等待期限采用同样的 5 秒与收益条件，不占用动画时钟。非动画时仅写 reserve 无效。空业务损伤时由容量差触发整块光栅，拒收重试保留已受理规格。手动合成按前后台纹理分别核算，DComp 另计预绘。翻页与调试块下限为零。
 
-验证用 --ui3-idle-capacity-test 检查首帧、反向、持续刷新、休眠和维护拒收。--ui3-host-offscreen-test 检查首帧预约及像素。--draw3-layers-test 与 --draw3-whiteboard-window-test 分别检查两种后端的实际创建、拒收和主栏静止唤醒。
+验证用 app/bar-idle-capacity 检查首帧、反向、持续刷新、休眠和维护拒收。app/bar-host-offscreen 检查首帧预约及像素。app/draw3-layers 与 app/draw3-whiteboard-window 分别检查两种后端的实际创建、拒收和主栏静止唤醒。
 
 PageControl的confirmed输入身份必须同时比较`inputLocked`；视觉/几何静止也不能沿用旧锁。锁变化先关闭nativeInputBarrier，沿正式candidate与Window owner ACK发布新输入快照，ACK前保留旧锁/nativePending，ACK后才收敛Idle；不能靠额外业务revision或直接写false替代。
 
@@ -76,12 +76,12 @@ Desktop保存终态把大snapshot搬入本轮局部，在下次等待前销毁�
 
 ## 6. Tests Required
 
-- `--setting-texture-recovery-test`：独立原转换参考、真实GPU读回、两epoch、11活跃/3空槽、必需/可选失败及清理，PNG常驻CPU像素为零。
-- `--draw3-laser-resources-test`：无主体启动、创建/解绑/退出/重入、普通笔和尺寸交集像素、第二device恢复及原子失败。
-- `--draw3-palm-eraser-test`：真实Coordinator路线，Laser退出后活动及已Up的掌擦仍Move/Up→CPU文档Eraser→Undo/Redo。
-- `--draw3-auxiliary-resource-lifecycle-test`：真实透明帧、精确隐藏票据、过期/非空拒绝、远端像素完整再入、resize及空闲提交数稳定。
-- `--ui3-idle-capacity-test`：WARP 大小目标及像素、重复开合、反向、指示器入场、同尺寸刷新、交互泵消费、到期缩容和恢复休眠（原 `--freeze-resource-lifecycle-test` 已随 Freeze 窗口删除）。
-- `--page-control-hidden-test`、`--draw3-hidden-test`与既有像素/故障回归：保持正式输入/ready/页/背景合同。fixture必须先发布Drawing并等真实Primary；模拟Whiteboard owner只回传精确匹配、已呈现的style token，再等Host恢复准入，不能为测试放宽产品门。
+- `app/setting-texture-recovery`：独立原转换参考、真实GPU读回、两epoch、11活跃/3空槽、必需/可选失败及清理，PNG常驻CPU像素为零。
+- `app/draw3-laser-resources`：无主体启动、创建/解绑/退出/重入、普通笔和尺寸交集像素、第二device恢复及原子失败。
+- `app/draw3-palm-eraser`：真实Coordinator路线，Laser退出后活动及已Up的掌擦仍Move/Up→CPU文档Eraser→Undo/Redo。
+- `app/draw3-auxiliary-resource-lifecycle`：真实透明帧、精确隐藏票据、过期/非空拒绝、远端像素完整再入、resize及空闲提交数稳定。
+- `app/bar-idle-capacity`：WARP 大小目标及像素、重复开合、反向、指示器入场、同尺寸刷新、交互泵消费、到期缩容和恢复休眠（原 `--freeze-resource-lifecycle-test` 已随 Freeze 窗口删除）。
+- `app/page-control-hidden`、`app/draw3-hidden`与既有像素/故障回归：保持正式输入/ready/页/背景合同。fixture必须先发布Drawing并等真实Primary；模拟Whiteboard owner只回传精确匹配、已呈现的style token，再等Host恢复准入，不能为测试放宽产品门。
 - 产品CLI先按argv识别，坏argc或harness关闭均早退2，不能落普通GUI启动。执行无窗口/离屏/隐藏测试时分别记录其范围。
 - `--save-snapshot-lifetime-only`：真实worker与独有临时目录；Desktop覆盖成功/写或索引失败/重试/停止，PPT覆盖成功/索引失败/异常/替换/停止，两者Load检查最后owner释放；白板地址探针仅成功/文件系统失败。登记points与外层缓冲的实际释放，对clear保留容量作负控；保持既有CPU保存/文件回归通过。共享测试坏argc沿测试入口错误码返回，不套用产品入口的2。
 

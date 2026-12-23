@@ -99,12 +99,12 @@ Base：40 DIP在35% UI缩放下高于面板，保持实际像素直径并裁上�
 Bad：把160做成第三个基础档、独立global bool遮盖五入口、用hover缩放真实圆、开合重置尺寸会话。
 
 ## 6. Tests Required
-`InkeysHeadlessTests.exe --no-window`包含模型/面积/会话基准、三档/三灵敏度、DPI×UI缩放几何、真实配置读写，以及橡皮属性Clear的最近笔类恢复映射。
-`Inkeys.exe --bar-eraser-offscreen-test`生成生产组件的离屏PNG并验证圆形命中角、外侧选中环渐变/按压、无悬停提示框、箭头展开/收起中间帧、菜单/关闭/idle；直拖覆盖松手零时间首帧坐标连续、父批次25%加入后在中点提交方向并共同截止、父批次75%后创建完整独立批次；另验证300×620窄区保持自然宽度公式中的槽间距和预览留白，裁剪溢出并输出`visuals/narrow-eraser-attribute.png`。这些不等同真实HWND窗口或硬件交互验收。
-橡皮离屏用例还覆盖同侧松手后连续零时间帧、菜单命中及换序落定时的重定目标，并在 Up 与派发之间插入换序（包含换侧中点）验证旧 Clear 不发布。`--ui3-host-offscreen-test` 对照两个宿主的面板与菜单像素，并覆盖预览操作隔离和小尺寸隐藏槽保留。
+`python Tests/run.py --all`包含模型/面积/会话基准、三档/三灵敏度、DPI×UI缩放几何、真实配置读写，以及橡皮属性Clear的最近笔类恢复映射。
+`app/bar-eraser-offscreen`生成生产组件的离屏PNG并验证圆形命中角、外侧选中环渐变/按压、无悬停提示框、箭头展开/收起中间帧、菜单/关闭/idle；直拖覆盖松手零时间首帧坐标连续、父批次25%加入后在中点提交方向并共同截止、父批次75%后创建完整独立批次；另验证300×620窄区保持自然宽度公式中的槽间距和预览留白，裁剪溢出并输出`visuals/narrow-eraser-attribute.png`。这些不等同真实HWND窗口或硬件交互验收。
+橡皮离屏用例还覆盖同侧松手后连续零时间帧、菜单命中及换序落定时的重定目标，并在 Up 与派发之间插入换序（包含换侧中点）验证旧 Clear 不发布。`app/bar-host-offscreen` 对照两个宿主的面板与菜单像素，并覆盖预览操作隔离和小尺寸隐藏槽保留。
 
-`Inkeys.exe --draw3-eraser-hidden-test`检查实际Host五入口/首点/活动锁存/Up和间隔。
-`Inkeys.exe --draw3-hidden-test`检查Clear、Up边界、Undo/Redo、跨页、白板和场景事务。
+`app/draw3-eraser-hidden`检查实际Host五入口/首点/活动锁存/Up和间隔。
+`app/draw3-hidden`检查Clear、Up边界、Undo/Redo、跨页、白板和场景事务。
 当前方案B结果以任务scheme-b-validation.md为准；旧validation.md仅代表上一轮设计，不能据此推断本轮通过。offscreen还保存真实帧PNG/CSV及A图标三态；组合GIF只重放这些帧。
 
 ## 7. Wrong vs Correct
@@ -129,7 +129,7 @@ Correct：按自然宽度公式保留正常槽间距、预览留白和实际控�
 - 提醒覆盖 DipOnly 与 ResolutionDpiHeuristic；真实可用的手动标定按解析器的旋转、监视器、尺寸和密度校验免于提示。鼠标/数位板及显式 IndirectDip 模型的正常 DIP 不作为退化原因。提示独立于总开关，复用 Warning Notice 的棕黄色背景和 i 图标，不改变算法或设备身份。
 - 2026-10-24 用户暂停演示图接入：本轮顶部仅按真实文本高度显示介绍，不放占位图片。后续素材方向为透明底手写笔迹，画布与实际擦除由离屏生产绘制处理；不能将本轮视为四张图已经交付。
 
-验证入口：`InkeysHeadlessTests.exe --no-window --setting-eraser-only` 使用真实生产控件及相关笔速/属性回归；多语言、浅深、窄宽、7个DPI，真实鼠标/键盘编辑与按下释放，门控/枚举/触摸面积显隐/Notice，以及独立子窗口滚动。CPU导航夹具复用生产子页helper和child ID，但不链接原生 Setting.cpp，不能据此声称实际HWND导航、触屏或Win7实机通过。
+验证入口：`python Tests/run.py --all setting/design` 使用真实生产控件及相关笔速/属性回归；多语言、浅深、窄宽、7个DPI，真实鼠标/键盘编辑与按下释放，门控/枚举/触摸面积显隐/Notice，以及独立子窗口滚动。CPU导航夹具复用生产子页helper和child ID，但不链接原生 Setting.cpp，不能据此声称实际HWND导航、触屏或Win7实机通过。
 
 ## 9. 设置页预计算擦除演示
 
@@ -144,7 +144,7 @@ Correct：按自然宽度公式保留正常槽间距、预览留白和实际控�
 - 帧表的x/y、cursorAlpha表示固定侧；speedX/speedY/speedCursorAlpha独立表示笔速侧。GPU仅增加位置/alpha常量，不计算路径；缓存比较分别忽略已抬起光标的不可见位置。每个场景的eraseProgress在该场景擦除结束时收敛，不能为了另一个更长场景而重复绘制静止结果。
 - 往返时间遮罩记录最早完成覆盖，不能被后续经过推迟。离线时间近似只限抗锯齿边缘的短过渡；测试须检查早期已擦区域、尚未到达区域，以及整幅几何中所有非辅助线墨迹，不能只用局部ROI掩盖误擦。
 
-验证入口：`InkeysHeadlessTests.exe --no-window --setting-eraser-demo-only` 使用真实ImGui布局与WARP播放shader，离屏读回/PNG检查擦除目标、相邻笔迹、主题、背景、光标和循环，检查停留、禁用、暂停、分档、30Hz、共享状态及设备重建。时间压力测试是模拟可见时间与离屏WARP耗时，不代表实机GUI帧率或硬件书写测试。
+验证入口：`python Tests/run.py --all setting/eraser-demo` 使用真实ImGui布局与WARP播放shader，离屏读回/PNG检查擦除目标、相邻笔迹、主题、背景、光标和循环，检查停留、禁用、暂停、分档、30Hz、共享状态及设备重建。时间压力测试是模拟可见时间与离屏WARP耗时，不代表实机GUI帧率或硬件书写测试。
 
 ## 界面尺寸模式（小尺寸）
 

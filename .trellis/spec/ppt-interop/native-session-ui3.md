@@ -233,7 +233,7 @@ PageControl 的页码/UI-ready 同时要求像素事务和 Window Service 当前
 ### 6. Tests Required
 
 - `PptCOM.Tests` 断言同场 fast/周期全量 Item=0、同 COM identity 的另存/首存及结束重放、身份 busy/失败/意外 COM 标量、迟到 generation、失效矩阵、非当前页重排、fast/full 释放账本及真实 service 对邮箱命令的观察→命令→维护顺序。
-- `InkeysHeadlessTests.exe --page-control-only` 覆盖等待生命周期、Complete→Publish、旧epoch/场次乱序、退出/shutdown后迟到发布、pagePreparing状态比较、命令Complete后Pending双点、BasicControl/recovery/白板隔离及ready/旧ACK不变；`--ppt-session-only`保留数值协议。真实`--bar-eraser-offscreen-test`覆盖四surface三倍率、同页3/N Pending持续双点、InkReady4/N同帧去点、BasicControl target0清除、partial=full与采样启停BGRA一致。完整`--no-window`另行回归。
+- `bar/page-control` 覆盖等待生命周期、Complete→Publish、旧epoch/场次乱序、退出/shutdown后迟到发布、pagePreparing状态比较、命令Complete后Pending双点、BasicControl/recovery/白板隔离及ready/旧ACK不变；`ppt/session`保留数值协议。真实`app/bar-eraser-offscreen`覆盖四surface三倍率、同页3/N Pending持续双点、InkReady4/N同帧去点、BasicControl target0清除、partial=full与采样启停BGRA一致。完整`--no-window`另行回归。
 - 完整 `InkeysRepo.sln Debug|ARM64`、同步同次 DLL/TLB 并核对 EXE 内嵌 DLL。真实 Office 冷/暖鼠标键盘进入/离开动态媒体页须记录 fast/full 与 QPC；未运行的 WPS/版本标 NOT VERIFIED。
 
 ### 7. Wrong vs Correct
@@ -313,7 +313,7 @@ content.navigationWaitingNext = !content.whiteboard
 
 ### 6. Tests Required
 
-Managed既有dynamic/释放账本、启用/禁用、writer异常、IErrorInfo、实际请求和维护、停止排空/取消/2秒超时晚完成；native `InkeysHeadlessTests.exe --ppt-session-only` 测生产诊断helper的禁用零调用、跨线程乱序、异常闭合、context恢复、精确入队和输出故障。分析器测试长队列/焦点、嵌套去重、精确邮箱、超时晚完成、乱序/重复/缺失、pid/clock/身份冲突、无控件及异线程维护排除。入口PrepareOnly和PS AST无GUI检查，完整Debug|ARM64、同次DLL/TLB与EXE资源哈希交接；Observe细分还须对照启用/禁用时的原操作序列、acquisition/release和场次状态，覆盖正常、Count0、missing/busy/断连、换窗/结束及迟到generation；分析树须测试getter/release嵌套、直接子项去重、旧无子项、部分/非法子项与未归属统计。具体Observe成员归因待用户细分版日志，不能由原聚合记录倒推。
+Managed既有dynamic/释放账本、启用/禁用、writer异常、IErrorInfo、实际请求和维护、停止排空/取消/2秒超时晚完成；native `ppt/session` 测生产诊断helper的禁用零调用、跨线程乱序、异常闭合、context恢复、精确入队和输出故障。分析器测试长队列/焦点、嵌套去重、精确邮箱、超时晚完成、乱序/重复/缺失、pid/clock/身份冲突、无控件及异线程维护排除。入口PrepareOnly和PS AST无GUI检查，完整Debug|ARM64、同次DLL/TLB与EXE资源哈希交接；Observe细分还须对照启用/禁用时的原操作序列、acquisition/release和场次状态，覆盖正常、Count0、missing/busy/断连、换窗/结束及迟到generation；分析树须测试getter/release嵌套、直接子项去重、旧无子项、部分/非法子项与未归属统计。具体Observe成员归因待用户细分版日志，不能由原聚合记录倒推。
 
 ### 7. Wrong vs Correct
 
@@ -379,7 +379,7 @@ Correct：保留control4+Pending，视觉override3+Page角标；只有实际read
 - 输入worker/发布线程只写原子信号；截止时间经`idleDeadlines`在`PageControlInputTick`唤醒渲染，生命周期结束清为max。
 
 ### 4. Tests Required
-`InkeysHeadlessTests --no-window`的`TestPptIdleFadePolicy`；侧栏条目数变化须同步`setting_design_tests`中的中段高度与按下标点击的行。
+`python Tests/run.py --all`的`TestPptIdleFadePolicy`；侧栏条目数变化须同步`setting_design_tests`中的中段高度与按下标点击的行。
 
 ### 5. Wrong vs Correct
 Wrong：在LL键盘钩子识别PgDn等键触发淡化，或在显隐分支外直接`SetOpacity(1)`覆盖淡化。
@@ -396,7 +396,7 @@ Correct：由页码外部变化统一覆盖翻页笔/键盘/滚轮，透明度�
 - 根因：宿主在交接时依次发布 `PublishExpandedLayoutTarget`、`PublishPageState(...,true)`、`PublishPageState(...,false)`；PPT 结束同时发布 page=-1。旧逻辑在淡入/淡出途中逐次重建内容，文字在页码/加载中间切换、按钮在启用/禁用间往返，表现为文字闪烁与背景渐变来回。
 
 ### 3. Tests Required
-`Inkeys.exe --bar-eraser-offscreen-test`（PageControl `RunOffscreenTests`）的分步工作区场景：白板进入/退出、PPT 开始/结束四段整体透明度单调，且淡出期间 `configuredContent` 文字/switching 与正文尺寸不变。
+`app/bar-eraser-offscreen`（PageControl `RunOffscreenTests`）的分步工作区场景：白板进入/退出、PPT 开始/结束四段整体透明度单调，且淡出期间 `configuredContent` 文字/switching 与正文尺寸不变。
 
 ### 4. Wrong vs Correct
 Wrong：隐藏后仍对每次发布 `ConfigurePagination`，或把交接期 switching 直接当作页面加载状态。
@@ -436,7 +436,7 @@ Correct：淡出冻结最后可见内容；交接期 switching 只作输入门�
   - `navigationEpoch` 在真正入队时才分配；前台上下文沿用这条请求自己捕获的值。
   - 单击、尚未进入连续模式的按压、旧 DLL 仍是“忙时丢弃”。
 - **锁序**：`pptContinuousMutex` → `pptUiBusinessMutex` → `pptSessionMutex` / `workspaceHandoffMutex`（后两者是叶子锁）。持 `pptUiBusinessMutex` 时不得再取 `pptContinuousMutex`，锁内也不写日志。
-- **长按数字**（2026-12-20）：同场连续翻页的 BasicControl 短暂出现 -1/-1 且未确认结束时，PagePresentationState::NumericPageOverride 仅用 StablePageNumbers 补显示。12/100 → 待定 → 13/100 应显示 12/100 → 12/100 → 13/100。首次无缓存、换场、确认结束均不借用旧数字。-1/N 立即显示 -/N，无总数的结束页清除先前数字。禁止把缓存写回控制页、结束标志、墨迹目标或 ACK。用 --page-control-only 的 TestContinuousNumericDisplay 覆盖。
+- **长按数字**（2026-12-20）：同场连续翻页的 BasicControl 短暂出现 -1/-1 且未确认结束时，PagePresentationState::NumericPageOverride 仅用 StablePageNumbers 补显示。12/100 → 待定 → 13/100 应显示 12/100 → 12/100 → 13/100。首次无缓存、换场、确认结束均不借用旧数字。-1/N 立即显示 -/N，无总数的结束页清除先前数字。禁止把缓存写回控制页、结束标志、墨迹目标或 ACK。用 bar/page-control 的 TestContinuousNumericDisplay 覆盖。
 - **读页节奏**：事件不可信时，native 用 `ShouldReadContinuousPptPage` 决定是否给 `readPage`（距上次准许读页至少 300 ms）。事件可信时，托管侧忽略这个标志。
 - **墨迹门**（用户裁定）：
   - 进入连续模式就关闭书写。`pptContinuousInkGate` 按 localSession、服务代次、放映代次和绑定匹配，不比较 HWND。
@@ -468,13 +468,13 @@ Correct：淡出冻结最后可见内容；交接期 switching 只作输入门�
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests --ppt-session-only`：
+- `ppt/session`：
   - `PptRepeatSlot` 的准入、覆盖、按 `pressId` 取消，以及会话或工作区失效；
   - `ShouldReadContinuousPptPage` 的 300 ms 边界；
   - 墨迹门匹配不含 HWND；
   - 状态 JSON 7 / 8 个字段。
-- `--page-control-only`：单击松手不发 End；第一个被派发的重复请求开始连续按压；过期 `pressId` 不能结束新按压，End 只发一次；结束页上的重复请求不派发 EndShow。
-- `Inkeys.exe --state-mode-production-test`：PPT 焦点业务派发（`RunPptFocusProductionTest` 直接弹出 `pptUiBusinessCommands`）。
+- `bar/page-control`：单击松手不发 End；第一个被派发的重复请求开始连续按压；过期 `pressId` 不能结束新按压，End 只发一次；结束页上的重复请求不派发 EndShow。
+- `app/bar-state-mode`：PPT 焦点业务派发（`RunPptFocusProductionTest` 直接弹出 `pptUiBusinessCommands`）。
 - 实机：动画页按住；停顿中松手不多翻；结束屏、末页、第一页回退、白板切换。
 
 ### 7. Wrong vs Correct

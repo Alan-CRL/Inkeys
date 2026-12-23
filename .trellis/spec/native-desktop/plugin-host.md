@@ -108,7 +108,7 @@
 | --- | --- |
 | `--plugin-dev-dir <目录>` | 开发加载：本次运行从该目录加载一个插件。要求总开关已开；不要求在启用列表里；不自动禁用；调试器附加时不施加启动与退出时限；日志同时送到调试器 |
 | `--plugin-safe-mode` | 本次运行不加载任何第三方插件（内置插件照常运行） |
-| `--plugin-host-test <目录>` | 产品自检，在自检分支里早退，必须是第一个参数且恰好带一个值。它不看总开关，所以与其他内部入口一样只在 `INKEYS_ENABLE_UI3_PRESENTATION_HARNESS` 开启的构建里可用，其余构建直接返回 2 |
+| `app.exe --tool plugin <目录>` | 人工工具，由场景测试程序 `app.exe` 提供，主程序不再带这个参数。它不看插件模块总开关 |
 
 - 这些参数用 `CommandLineToArgvW` 解析，不走按 `*` 分段的旧解析。
 - 总开关关闭时带 `--plugin-dev-dir` 启动：不加载，并同时写一条警告日志与一行调试器输出，否则开发者按 F5 后看不到任何原因。
@@ -148,7 +148,7 @@
 - **已接受的限制：内置插件的 SEH 异常会结束宿主**（用户 2026-12-14 裁定，不改代码）。内置插件的代码编在宿主模块内，第 3.5 节的过滤器按出错地址判断，不能把它与“宿主持锁时出错”区分开，所以它在回调里的访问冲突等 SEH 异常不拦、走宿主崩溃流程（与其他内置功能崩溃的后果相同），崩溃处理器按工作线程归因，下次启动照常加载（不自动禁用）。只有它抛出的 C++ 异常会在本次会话内被隔离。内置插件就是宿主自己的代码，按宿主代码的标准写。
 - **同名**：`Inkeys\Plugin\` 下与内置插件同 ID（不区分大小写）的目录标为 `Blocker::BuiltinConflict`、不加载（启动规划与插件页扫描都标，开发加载同样拒绝）；它的 `Data\settings.json` 就是内置插件的取值文件，原先的设置延续。该目录已有别的阻止原因（例如接口版本不兼容）时保留原来的原因，不改标。**设置归内置插件**（2026-12-14 复审修正）：“ID 被内置插件占用”用 `FindBuiltinPlugin`（不区分大小写）单独判断，与 `blocker` 无关——这样的第三方或开发目录一律不登记设置（启动与后台扫描都不），视图里 `ViewItem::builtinIdTaken` 为真，详情页“插件设置”页签只显示一行“此目录与内置插件同名，设置请在内置插件中修改”，不画可编辑的设置项。只有 `Data` 而没有 `plugin.json` 的同 ID 目录是内置插件自己按需建的数据目录，扫描时直接不列出（`CatalogEntry::manifestMissing`）。
 - **视图与设置页**：`ViewItem::builtin` 为真的条目总在视图最前（总开关关闭时也在）。插件页在三张内置卡片之后、第三方插件区之前画“内置插件”一节；第三方列表不列内置项。详情页的键：内置插件带 `builtin:` 前缀，与同 ID 的第三方目录区分；内置插件的详情页不显示启用开关与插件目录行。
-- **自检**：`--plugin-host-test` 断言内置插件表为空。以后再加入内置插件时，恢复对它的加载、组件注册与退出断言（见本文件的 Git 历史）。
+- **自检**：`app.exe --tool plugin` 断言内置插件表为空。以后再加入内置插件时，恢复对它的加载、组件注册与退出断言（见本文件的 Git 历史）。
 
 ### 3.9 策略开关（`inkeys.policy` v1）
 
@@ -227,7 +227,7 @@
   - 插件自建线程上的未处理异常不经过宿主的未处理异常过滤器；CoreCLR 启动后会替换顶层过滤器，但原生崩溃仍链回宿主的过滤器（调查实测）。
 - **与 PptCOM 并存**：.NET Framework（CLR 4）与 CoreCLR 10 可同进程（微软文档允许，调查里实测先后调用互不影响）；不能同时调试两者。
 - **构建**：引导程序集工程 `Inkeys/PluginBootstrap/Inkeys.PluginBootstrap.csproj`（`net10.0`、`EnableDynamicLoading`、`RollForward=LatestPatch`，输出固定在 `bin\`，`bin/`、`obj/` 已忽略）由 `Inkeys.vcxproj` 的 `BuildPluginBootstrap` 目标在 `ResourceCompile` 之前 `dotnet build -c Release`（有 Inputs/Outputs，未改动时跳过），产物由 `Inkeys.rc` 以 RCDATA 嵌入。**构建机需要 .NET SDK 10 或更高版本，`dotnet` 在 PATH 上**（本机 11.0.101）。nethost 静态库按平台链接 `Inkeys/additional/nethost/<arm64|x64|x86>/libnethost.lib`（`ItemDefinitionGroup` 追加，六个配置共用），定义 `NETHOST_USE_AS_STATIC`；来源与许可证见该目录的 `README.md`、`LICENSE.TXT`（MIT），`NOTICE` 已登记。
-- **自检**：`--plugin-host-test <托管插件目录>` 跑与 C++ 版相同的断言，另断言运行时已启动（原生插件目录则断言没有 `hostfxr.dll`、`coreclr.dll`）。示例 `Data` 里有 `fault-thread-throw.flag` 时只做线程异常一项（按普通安装加载：隔离、交给自动禁用、组件撤掉、事件被拒）；有 `fault-crash.flag` 时进程应被运行时结束（没结束则 FAIL）。每次自检开头把上次留下的会话记录按 `EvaluateGuard` 判定并打印 `previous session: abnormal=… disable=…`，用于“崩溃后下次启动”的验证。
+- **自检**：`app.exe --tool plugin <托管插件目录>` 跑与 C++ 版相同的断言，另断言运行时已启动（原生插件目录则断言没有 `hostfxr.dll`、`coreclr.dll`）。示例 `Data` 里有 `fault-thread-throw.flag` 时只做线程异常一项（按普通安装加载：隔离、交给自动禁用、组件撤掉、事件被拒）；有 `fault-crash.flag` 时进程应被运行时结束（没结束则 FAIL）。每次自检开头把上次留下的会话记录按 `EvaluateGuard` 判定并打印 `previous session: abnormal=… disable=…`，用于“崩溃后下次启动”的验证。
 
 ### 3.11 内置第三方插件
 
@@ -244,7 +244,7 @@
   - **复审修正（2026-12-14，Codex Sol）**：安装包先写进临时目录 `.staged-bundled`，写全后再改名为 `.staged`（中途退出不会留下会被合入的残包）；安装成功后再删掉残留的 `.uninstall`（这次安装取代它；安装失败时保留，原来的卸载请求不丢）；立即卸载删到一半失败时改写卸载标记，设置登记只在删成功后撤掉；卸载标记先删同名项再 `CREATE_NEW`，内容只有以 `remove-data` 开头才删数据，其余一律保留；重扫补删期间占住 `packageBusyIds`；“本次在用”也算同 ID 的开发加载实例；启动时卸载标记仍在的内置第三方插件目录不合入暂存，并在依赖规划之前从启用列表里拿掉（依赖它的插件按依赖缺失处理）；普通插件目录里的同名文件不理会。第二轮复审接受的遗留：删旧 `.staged` 删到一半（既有通用路径）、目录 ACL 禁止新建标记文件、`--plugin-dev-dir` 指向待卸载目录、开发图标只在启动时读、同 ID 开发与安装并存时详情页被开发版遮蔽。
   - **卸载标记**：`Host::Initialize` 在故障守卫之后、内置插件与暂存更新之前处理，**不看总开关**（只删文件）；读不出内容时按保留数据处理；删除失败写 Warn，标记留着。普通重启是提前交接（旧进程隐藏窗口后就拉起新进程），旧进程可能还没退出，托管程序集到进程结束才释放，这时删除会拒绝访问（2026-12-14 实机遇到）：所以每次插件页重扫（`RescanAndPublish`）先对本次运行中没加载过、没有操作在进行的插件再试一次，成功后撤掉取值表里的登记。
 - **设置页**：占位条目的“插件设置”只显示“安装后可以修改设置”。详情页控制块里在启用开关之后是版本说明（自带版本、本地版本、运行的是本地版本），然后是一行操作按钮：未安装时“安装”；已安装时同一位置换成“卸载”，版本不同时再加“升级”或“降级”；已请求卸载时不再给操作，只显示“将在下次启动时卸载”；有 `.staged` 时显示“更新将在下次启动时生效”；进行中时按钮置灰并注明“正在处理”。启用开关只在已安装、未请求卸载时显示。卸载入口只给内置第三方插件（用户 2026-12-14 裁定）。
-- **自检**：`--plugin-host-test` 对每个内置第三方插件，在临时目录里建一个只有 `Data` 的插件目录，经 `WriteBundledPackage` + `ApplyStagedUpdate` 安装，断言 `Data` 保留、目录检查通过、入口可用（原生入口 DLL 的 PE 架构与宿主一致；托管入口不读机器类型）、设置声明可解析。
+- **自检**：`app.exe --tool plugin` 对每个内置第三方插件，在临时目录里建一个只有 `Data` 的插件目录，经 `WriteBundledPackage` + `ApplyStagedUpdate` 安装，断言 `Data` 保留、目录检查通过、入口可用（原生入口 DLL 的 PE 架构与宿主一致；托管入口不读机器类型）、设置声明可解析。
 
 ## 4. Validation & Error Matrix
 
@@ -285,7 +285,7 @@
 | `Deny` 的功能点不认识（含非 ASCII、超长、组件 ID 格式不对） | `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`，不给凭据 |
 | `Deny` 的原因为空或只有空白 | `E_INVALIDARG` |
 | 插件停止（含出错隔离、启动失败）时仍持有凭据 | 宿主收回全部凭据，功能点随之恢复；之后句柄方法返回 `ERROR_INVALID_STATE`（退出等待结束后 `E_ABORT`） |
-| 新增顶层工具的写入点 | 必须调用 `AnnotationEntryDeniedLocked` 或在 3.9 的表里写明放行理由，并在 `--state-mode-production-test` 的 `plugin-annotation-entry-policy` 阶段补断言 |
+| 新增顶层工具的写入点 | 必须调用 `AnnotationEntryDeniedLocked` 或在 3.9 的表里写明放行理由，并在 `app/bar-state-mode` 的 `plugin-annotation-entry-policy` 阶段补断言 |
 | 改了会话记录的布局 | 只追加字段；必须改动已有字段时提升 `SessionVersion`（旧文件会被当作损坏而忽略） |
 
 ## 5. Good / Base / Bad Cases
@@ -298,9 +298,9 @@
 
 ## 6. Tests Required
 
-- 无界面：`InkeysHeadlessTests.exe --plugin-only`（清单、版本、ID、依赖顺序、目录表、暂存更新、故障守卫判定）。**先构建再跑**：不认识这个开关的旧测试程序会跑起整套默认用例。
-- 策略开关：`InkeysHeadlessTests.exe --plugin-only`（策略中心）；`Inkeys.exe --state-mode-production-test`（`plugin-annotation-entry-policy` 阶段，状态层各入口）；`--bar-eraser-offscreen-test`（P15：按钮外观与点击、白板实例）；`--plugin-host-test`（服务往返与停止后自动收回，示例的 `deny-annotation.flag`、`deny-button.flag`）。
-- 产品自检：`Inkeys.exe --plugin-host-test <示例插件的布局目录>`，示例在 SDK 仓库 `samples\cpp\Hello`，布局目录是 `out\Debug\example.hello`。输出用 `& exe … | Out-File` 或重定向取得。
+- 无界面：`platform/plugin`（清单、版本、ID、依赖顺序、目录表、暂存更新、故障守卫判定）。**先构建再跑**：不认识这个开关的旧测试程序会跑起整套默认用例。
+- 策略开关：`platform/plugin`（策略中心）；`app/bar-state-mode`（`plugin-annotation-entry-policy` 阶段，状态层各入口）；`app/bar-eraser-offscreen`（P15：按钮外观与点击、白板实例）；`app.exe --tool plugin`（服务往返与停止后自动收回，示例的 `deny-annotation.flag`、`deny-button.flag`）。
+- 产品自检：`Inkeys.exe app.exe --tool plugin <示例插件的布局目录>`，示例在 SDK 仓库 `samples\cpp\Hello`，布局目录是 `out\Debug\example.hello`。输出用 `& exe … | Out-File` 或重定向取得。
 - 托管插件：同一入口对 SDK 仓库 `samples\csharp\Hello` 的布局目录 `out\Debug\example.hello.csharp` 再跑一遍（复制到别处再测，目录里不放开关文件）；`fault-thread-throw.flag`、`fault-crash.flag` 各跑一次，后者之后不带开关再跑一次，看 `previous session` 一行把它列为禁用（见 3.10）。
 - 手工：故障隔离（数据目录里放 `fault-crash.flag`）、快速失败（`fault-failfast.flag`）、退出卡住（`fault-shutdown-hang.flag`）、启动回调抛异常（`fault-startup-throw.flag`）。
 - 改动新文案后：`pwsh -ExecutionPolicy Bypass -File Scripts/i18n.ps1 sync` 与 `check`，20 个语言。

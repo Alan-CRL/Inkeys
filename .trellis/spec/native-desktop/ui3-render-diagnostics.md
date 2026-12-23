@@ -78,7 +78,7 @@ std::optional<RawCaptureReport> TakeRawCapture() noexcept;
 - B01–B06 复用真实 Scheduler/Stamp/validator：缺失或失败 stamp 不完成、serial/epoch/逆时拒绝、Idle/generation 断链；B06 用真正非空旧 sink 且 raw 容量0，旧 Draw timer 有值而新增七 timer/stamp/clock-read 仍为0。原四红与 B06 独立红保留，Debug 严格无窗口绿只证明这些软件计量合同。实际 Bar/SVG 完整目标、owned fixture 与三轮整帧采样仍另行验收。
 - 帧计时测试：原始 dt 可见，Idle 首次回调动画 dt 为 0，后续活动帧的 clamp/负值回退与显式 Rebase 行为保持可测。
 - 绘制计数使用实际函数体探针或真实 renderer 验证正常分片、exact 单次和跳过分支；不能把计数验证称为完整 GPU/ULW 性能复现。
-- 完整 `InkeysRepo.sln Debug|ARM64` 与 `InkeysHeadlessTests --no-window`；主观流畅度和故障现场仍需独立运行证据。
+- 完整 `InkeysRepo.sln Debug|ARM64` 与 `python Tests/run.py --all`；主观流畅度和故障现场仍需独立运行证据。
 
 ## 7. Wrong vs Correct
 
@@ -96,12 +96,12 @@ failed = sample.presentFailed || result == FrameResult::DeviceLost;
 
 ## 公共 UI3 多目标无窗口基准
 
-`Inkeys.exe --ui3-multitarget-benchmark` 调用真实主栏 coordinator 与四个分页生产回调，使用同一 `Scheduler`、共享 WARP epoch、真实 D2D/GetDC/ReleaseDC/EndDraw；只替换最终 HWND 提交 sink。主栏单独、PPT 四目标、白板两个可见目标分别覆盖 100%/150%/200%，每组预热 120 帧、采样 600 活动帧、三轮，默认光效开启。隐藏目标不得持续回调，白板最后一轮额外观测收起后的 Idle。活动负载使用真实标准按钮的连续按压动画（与输入反馈使用不同按钮）和每帧变化的页码内容；每个可见目标必须实际成功提交全部 600 个采样帧，不能以强制 Continue 的空回调充当活动帧。生产首次启动放置可能改变fold；无窗口fixture应在该批完成后按正常状态展开，并逐采样帧核对MainBar与真实Draw/Geometry图标、文字尺寸和可见alpha，main_visible_frames必须600；注册身份或成功提交数不能单独证明展开主栏负载。
+`app/bar-multitarget-benchmark` 调用真实主栏 coordinator 与四个分页生产回调，使用同一 `Scheduler`、共享 WARP epoch、真实 D2D/GetDC/ReleaseDC/EndDraw；只替换最终 HWND 提交 sink。主栏单独、PPT 四目标、白板两个可见目标分别覆盖 100%/150%/200%，每组预热 120 帧、采样 600 活动帧、三轮，默认光效开启。隐藏目标不得持续回调，白板最后一轮额外观测收起后的 Idle。活动负载使用真实标准按钮的连续按压动画（与输入反馈使用不同按钮）和每帧变化的页码内容；每个可见目标必须实际成功提交全部 600 个采样帧，不能以强制 Continue 的空回调充当活动帧。生产首次启动放置可能改变fold；无窗口fixture应在该批完成后按正常状态展开，并逐采样帧核对MainBar与真实Draw/Geometry图标、文字尺寸和可见alpha，main_visible_frames必须600；注册身份或成功提交数不能单独证明展开主栏负载。
 
 - 基准输入经过生产 mailbox/dispatcher 和公共 `ButtonPointerState` 反馈；主栏输入使用无窗口标准按钮反馈适配器，分页使用真实已呈现命中与 `BarPageSurface::ApplyPointer`。这不是完整原生 WndProc、触摸驱动或主栏复杂属性手势的端到端延迟测量；相关取消/续接由独立生产 Pump 回归覆盖，原生链留人工验收。
 - 原始 `*-metadata.json`、`*-batches.csv`、`*-callbacks.csv` 和 `summary.csv` 写入忽略目录 `TestResults/ui3-shared-runtime/`。检查 sealed、零掉样、同 batch frameTime、成功提交及预期倍率/活动帧数；计算、Draw、GetDC 与 batch 分别报告，不能把包含性阶段重复相加。main_culled_draws 在真实主栏 coordinator 提交后采样，需为正以证明公共脏区剔除进入生产路径；它不替代像素正确性。
 - 热态目标为 batch P95≤16.67 ms、P99≤33.4 ms；同时报告主栏成功提交间隔、超过 50 ms 的异常来源和正常静置是否仍唤醒。资源计数按几何稳定的重复帧检查；回弹/改变几何产生合法新遮罩不能冒充缓存缺陷。
-- `--ui3-input-worker-test` 直接验证生产注册、mailbox、dispatcher/续接、跨目标公平、超限取消和卸载排空；`InkeysHeadlessTests --no-window` 验证纯策略/状态合同。绘制/像素/命中/设备重建/失败提交回归使用 `--bar-eraser-offscreen-test` 中的真实公共实现。
+- `app/bar-input-worker` 直接验证生产注册、mailbox、dispatcher/续接、跨目标公平、超限取消和卸载排空；`python Tests/run.py --all` 验证纯策略/状态合同。绘制/像素/命中/设备重建/失败提交回归使用 `app/bar-eraser-offscreen` 中的真实公共实现。
 - 基准通过也只证明此软件渲染事务和指定输入负载；不证明原生 ULW/DWM、真实 Office/WPS、触摸驱动或视觉帧率。未启动 GUI 时必须将原生转场与主观手感列为人工验收，不能由无窗口结果推断通过。
 
 ## 三态转场离屏采样与像素对照（2026-10-28）
@@ -112,7 +112,7 @@ failed = sample.presentFailed || result == FrameResult::DeviceLost;
 
 ### 2. Signatures
 
-- `Inkeys.exe --ui3-workspace-centering-test`：不设置以下性能变量时仍执行原几何/反向/失败正确性测试。
+- `app/bar-workspace-centering`：不设置以下性能变量时仍执行原几何/反向/失败正确性测试。
 - `INKEYS_UI3_TRANSITION_PERF=pilot`：100%、一轮、每方向两次；`full`运行三倍率三轮，默认每方向30次。
 - `INKEYS_UI3_TRANSITION_CYCLES=1..30`：完整模式的有界重复数，实际值必须随结果记录；不能将5次写成30次。
 - `INKEYS_UI3_TRANSITION_PIXELS`：在原确定时间几何模式下额外保存选定帧的实际ULW source/viewport BGRA，用于前后对照；还须核对该attempt的完整呈现事务成功；不能同时当性能采样。
@@ -157,7 +157,7 @@ Wrong：前一batch只画8ms，下一次开始31ms，仍因绘制小于16.67ms�
 
 ## 屏外原生窗口候选采样（2026-10-28）
 
-`INKEYS_PAGE_CONTROL_TRANSITION_PERF=1 Inkeys.exe --page-control-hidden-test` 使用生产 RenderSurface、屏外真实四 HWND、ULW 与 Window Service；保留原 `frames.csv/summary.csv/metadata.json` 字段。新增 native/pixel commit 计数、owner 完成时刻、candidate→receipt 延迟、队列深度及 coalesced/stale 计数必须区分回调工作量与成功提交，不将快速 Retry 或空 Idle 算作呈现。
+`INKEYS_PAGE_CONTROL_TRANSITION_PERF=1 app/page-control-hidden` 使用生产 RenderSurface、屏外真实四 HWND、ULW 与 Window Service；保留原 `frames.csv/summary.csv/metadata.json` 字段。新增 native/pixel commit 计数、owner 完成时刻、candidate→receipt 延迟、队列深度及 coalesced/stale 计数必须区分回调工作量与成功提交，不将快速 Retry 或空 Idle 算作呈现。
 
 候选计时仅在 `SetCandidateDiagnosticsEnabled(true)` 时采集；默认关闭不为诊断格式化/写盘。提交期限使用的生产时钟与诊断读钟分开。`completedTicks` 为 owner 实际完成的软件时刻，不是 UI 消费时刻、GPU完成或 DWM 光学显示。队列深度必须为实际固定邮箱占用，短锁争用不能伪造峰值。A/B 保存双方 EXE SHA-256、metadata、原始 CSV 和真实进程退出码；原基线缺少新增时刻列时明确缺口，不事后把 callback proxy 当作旧原生成功间隔。
 
@@ -204,7 +204,7 @@ Good：同一session/epoch追踪接受→model→scene→实际点调用→同at
 
 ### 6. Tests Required
 
-`InkeysHeadlessTests.exe --ppt-session-only` 验证defaultoff零采样、nested/null恢复、同attempt点/像素、固定槽溢出、四producer真实join、invalid分母和异常输出/LastError。既有 `Inkeys.exe --bar-eraser-offscreen-test` 的PageControl fixture覆盖四surface×100/150/200%×Previous/Next，同页等待对应按钮BGRA变化、另一方向与页码不变、partial=full、complete恢复；明确启用局部recorder且记录非空/单按钮三次点调用，验证on/off BGRA一致；通用准备还验证epoch0/direction0、单Page角标三次点调用、命令Complete后旧页Pending持续、InkReady新页/BasicControl target0清点与partial/full一致。读回失败/空bytes必须短路后续region读取。
+`ppt/session` 验证defaultoff零采样、nested/null恢复、同attempt点/像素、固定槽溢出、四producer真实join、invalid分母和异常输出/LastError。既有 `app/bar-eraser-offscreen` 的PageControl fixture覆盖四surface×100/150/200%×Previous/Next，同页等待对应按钮BGRA变化、另一方向与页码不变、partial=full、complete恢复；明确启用局部recorder且记录非空/单按钮三次点调用，验证on/off BGRA一致；通用准备还验证epoch0/direction0、单Page角标三次点调用、命令Complete后旧页Pending持续、InkReady新页/BasicControl target0清点与partial/full一致。读回失败/空bytes必须短路后续region读取。
 
 完整Debug|ARM64 Solution及上述无窗口测试验证软件合同；真实Office/Window receipt/光学可见性仍由用户新样本单列，不由离屏测试通过推导。PptCOM源/DLL/TLB此轮保持，核对EXE内嵌资源；PrepareOnly不启动GUI或改配置。
 
@@ -279,13 +279,13 @@ UI 调试显示开启时，红框表示本帧实际光栅化的块内容范围�
 
 ### Tests Required
 
-LayerFinalFrameRequiresAcceptance 覆盖几何、到期、拒收与恢复。`--draw3-layers-test` 在形状编辑和光标块上抽取红、绿、蓝像素，并读取手动合成的底图作对照。
+LayerFinalFrameRequiresAcceptance 覆盖几何、到期、拒收与恢复。`app/draw3-layers` 在形状编辑和光标块上抽取红、绿、蓝像素，并读取手动合成的底图作对照。
 
 ## Scenario: 绘制小对象创建计数（纹理尺寸 C，2026-12-05）
 
 - `InkRenderer::DrawObjects()` 返回单调累计的 `DrawObjectCounters{d2dTargetBitmaps, renderTargetViews}`，每次实际新建时加一（命中缓存不计）。
 - `[Draw3Diag][layers]` 行末输出 `d2dTargets=`、`rtvs=`，即上次报告以来的差值。基线在呈现器绑定渲染器时与诊断开启时重取；渲染器换绑导致计数回落时，基线归零。环境切换期间新旧会话共用同一渲染器，旧会话的末次报告可能计入候选会话首帧的创建，这只影响诊断口径。
-- 测试要求：`--draw3-layers-test` 断言对齐临时纹理预热后 RTV 保持同一对象；手动合成预热时新建位图数等于新建块纹理数（单位图），轮换备用纹理的连续重画中两项计数都不增长；原生光标块连续重画不新建 RTV；带 HWND 的 D2D 互操作（`--draw3-renderer-pixel-test`）断言 flip 交换链后备缓冲经 D2D 绘制后仍能 `Resize`；D2D 互操作自检断言后备缓冲位图同代次命中、`D2DERR_RECREATE_TARGET` 后恰好重建一次；状态指示器离屏自检（`--bar-eraser-offscreen-test`）断言布局不变的连续帧 `drawObjectsCreated_` 不增长，主按钮平移后沿用缓存的绘制与清空缓存重画逐像素一致。
+- 测试要求：`app/draw3-layers` 断言对齐临时纹理预热后 RTV 保持同一对象；手动合成预热时新建位图数等于新建块纹理数（单位图），轮换备用纹理的连续重画中两项计数都不增长；原生光标块连续重画不新建 RTV；带 HWND 的 D2D 互操作（`app/draw3-renderer-pixel`）断言 flip 交换链后备缓冲经 D2D 绘制后仍能 `Resize`；D2D 互操作自检断言后备缓冲位图同代次命中、`D2DERR_RECREATE_TARGET` 后恰好重建一次；状态指示器离屏自检（`app/bar-eraser-offscreen`）断言布局不变的连续帧 `drawObjectsCreated_` 不增长，主按钮平移后沿用缓存的绘制与清空缓存重画逐像素一致。
 - DComp 路径每次更新仍新建 1 张位图（光标图集分支为 1 个 RTV），这是接口约定所致的预期结果，不算回归。
 
 ## 白板控件帧节拍诊断
@@ -306,4 +306,4 @@ LayerFinalFrameRequiresAcceptance 覆盖几何、到期、拒收与恢复。`--d
 
 ### 验证与判读
 
-无窗口 `--composition-clock-only` 覆盖整批准备计时、空批次排除、接触边界、最慢接触内候选和有限分位桶。开启诊断时按同一输入对照画布与 UI；读取同一修订的阶段数据。候选失败或取消走原回收路径，阶段累计可进入当前窗口，失败或未受理的候选不进入可见 UI 间隔。接触内性能验收使用 `inkUiGap*` 与样本数，`maxUiGapMs` 仅作辅助排查，跨窗口相邻受理可能横跨空闲。准备耗时可结合 `inkBatchMaxTileRasterMs` 判断单块成本。
+无窗口 `draw3/composition-clock` 覆盖整批准备计时、空批次排除、接触边界、最慢接触内候选和有限分位桶。开启诊断时按同一输入对照画布与 UI；读取同一修订的阶段数据。候选失败或取消走原回收路径，阶段累计可进入当前窗口，失败或未受理的候选不进入可见 UI 间隔。接触内性能验收使用 `inkUiGap*` 与样本数，`maxUiGapMs` 仅作辅助排查，跨窗口相邻受理可能横跨空闲。准备耗时可结合 `inkBatchMaxTileRasterMs` 判断单块成本。

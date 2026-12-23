@@ -17,6 +17,27 @@ These guides help you **ask the right questions before coding**.
 
 ---
 
+## 运行测试（所有模块必读）
+
+主产品、笔迹模型、着色器和 PptCOM 的自动测试只有一个入口：`python Tests/run.py`。写法、标签、失败解读和批准规则见 [testing.md](../native-desktop/testing.md)，写测试或验证改动前必读。
+
+**每次运行测试前，先把看板地址发到聊天里**，让用户能实时看进度：
+
+1. 执行 `python Tests/run.py --board`，几秒内会启动或复用看板，并打印真实地址。端口可能顺延，不要凭记忆写死。
+2. 立即给用户发一条消息，写明地址、要跑什么、大概多久。要用能马上显示的方式发出，不能等测试跑完再写进总结。
+3. 再运行测试。日常用 `python Tests/run.py`，只跑受改动影响的用例；收尾用 `--all` 跑一次全量。
+
+其他底线：
+
+- 子 agent 不能直接和用户说话时，由主 agent 在派发前发出地址；子 agent 在结果里也附上。
+- 规划任务时，凡是会改代码的，都把 `.trellis/spec/native-desktop/testing.md` 写进 `implement.jsonl` 和 `check.jsonl`，这样子 agent 会自动读到。
+- 只有退出码 0 才能说“测试通过”。退出码 3 表示有用例没得出结论，要写明是哪些、为什么。
+- 失败时先读命令行给出的原因、位置和调用栈，不要靠反复重跑放过。
+- 抢前台的用例必须由用户同意，不得代为批准。画面变化由 agent 逐张看图后自己采用，拿不准的才用 `--ask-baseline` 请用户看。
+- 不直接启动测试程序，不另写测试脚本；CI 只构建，不跑测试。
+
+---
+
 ## Available Guides
 
 | Guide | Purpose | When to Use |

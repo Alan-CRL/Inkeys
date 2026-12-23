@@ -38,7 +38,7 @@
 
 - `【直接确认】` module 接口单元使用 `.cppm`，需要分离实现时可见同目录 `.cpp`；具体项目项由 `Inkeys/Inkeys.vcxproj` 登记。
 - `【直接确认】` **头文件判定标准**（2026-11-17 起，`Inkeys/Inkeys/` 下适用）：含类或函数定义的写成 `.cppm`（需要实现体时加 `.cpp`）；只起引用作用的（纯宏、纯前置包含）可以保留 `.h`。`.cppm` 的全局模块片段（`module;` 与 `export module` 之间）内可以 `#include` 传统头与第三方头。
-- `【直接确认】` **独立模块与分区的选用**：不依赖 D2D 设备运行时状态、不依赖 `IdtMain.h`、可能被测试工程或其他领域单独导入的叶子能力写成独立模块（`Inkeys.UI.UI3.<Name>`、`Inkeys.UI.Bar.<Name>`）；被 `InkeysHeadlessTests` 消费的东西必须是独立模块。彼此需要对方完整类型、只作为整体使用的重型运行时写成分区（`Inkeys.UI.UI3:<Name>`）：接口侧单向依赖，反向依赖放进实现单元；根模块 `export import` 全部分区。
+- `【直接确认】` **独立模块与分区的选用**：不依赖 D2D 设备运行时状态、不依赖 `IdtMain.h`、可能被测试工程或其他领域单独导入的叶子能力写成独立模块（`Inkeys.UI.UI3.<Name>`、`Inkeys.UI.Bar.<Name>`）；被基础层测试（`Tests/` 下除 `app` 外的程序）消费的东西必须是独立模块。彼此需要对方完整类型、只作为整体使用的重型运行时写成分区（`Inkeys.UI.UI3:<Name>`）：接口侧单向依赖，反向依赖放进实现单元；根模块 `export import` 全部分区。
 - `【直接确认】` 不得在一个模块里前置声明另一个模块拥有的类型；需要对方类型就 `import` 对方。同一模块的分区之间需要前置声明时，声明必须带与定义相同的导出身份（见上文「模块导出与独立纯接口」）。
 - `【直接确认】` 预处理效果不能导出：`NOMINMAX`、`min`/`max` 的保存恢复只在写它的翻译单元内有效，各消费者自行处理；模块内部统一写 `(std::min)` / `(std::max)`。
 - `【直接确认】` 「依赖模块符号的普通头，在 import 之后再 include」不可靠（同一头在接口与实现单元各包含一次会重复定义），这类头一律转成模块。导出分区的全局片段若带进含默认 `operator<=>` 的头，所有导入方都需要 `<compare>`：不需要对外的内容放进实现单元或内部分区。
@@ -84,7 +84,7 @@
 - publication 回调在 Display 内部锁外执行。回调只发布目标或请求 UI 客户端，不直接操作 HWND/D2D 资源，也不能要求调用方持有 Display 内部锁。
 - Shell/Win32 采样可能同步派发窗口消息。`Refresh` 在加锁前检测同线程重入，只合并请求并返回 `false`；完整拓扑刷新必须覆盖任务栏结构/可见性刷新。普通调用仍同步采样，最多两轮后一次性发布，离开重入作用域和内部锁后才 drain 订阅回调。
 - 末轮采样后到达的请求必须保留，由带 observer epoch 的合并消息处理；延后处理自身不无限自投递，持续溢出的请求由下一次外部刷新或现有 5 秒轮询消费。Shutdown 清空旧生命周期请求，旧 epoch 投递不得占住新 observer 的唤醒名额。
-- `INKEYS_DISPLAY_TESTING` 仅在 headless 目标开放采样替身；回归必须经过生产 `Refresh` 的加锁、请求合并和发布路径，不用复制合并算法代替崩溃路径验证。
+- `INKEYS_TESTING` 仅在开发构建开放采样替身，发布构建为 0；回归必须经过生产 `Refresh` 的加锁、请求合并和发布路径，不用复制合并算法代替崩溃路径验证。
 - `Subscription::Reset()` 与 `Shutdown()` 返回前必须等待该订阅者正在执行的回调退出；回调自行注销时不得等待自身。Shutdown 先禁止新刷新并清空发布状态，再在刷新锁外 drain 回调，避免回调重入 `Refresh()` 时死锁。
 - 后续枚举失败保留最后一个快照的几何、DPI和原始诊断数据，但必须发布 `TopologyUnknown` 物理失效状态；首次失败发布显式 `fallback`，其 EDID 仍为 unknown。不得用系统指标伪造物理尺寸。
 
@@ -177,9 +177,9 @@ Good：同锁获取 mode、Laser、penMode、宽色及 revision，帧/手势只�
 
 ### 6. Tests Required
 
-完整 InkeysRepo.sln Debug|ARM64 与适用 Release 构建，InkeysHeadlessTests --no-window；Headless 不直接编译执行 IdtState 入口。
+完整 InkeysRepo.sln Debug|ARM64 与适用 Release 构建，python Tests/run.py --all；基础层测试不链接 IdtState，它的入口由 `app/bar-state-mode` 等场景测试覆盖。
 
-显式 `Inkeys.exe --state-mode-production-test` 在配置、单实例和 HWND 初始化前执行真实 IdtState/bridge 与 BarInteractionSession，成功退出 0，额外参数退出 2。覆盖工具/PPT 等价投影、重复意图 revision+1 但 bridge 不重发、快速切换、旧 revision 的宽度/形状/Selection/PPT 请求拒绝，以及 FineDial 失效 tick、跨代惯性和取消提交。常规宽色 setter 使用 `setMemory=false`；工作区保存隔离回归只在独立临时目录调用真实 `SetMemory()`，退出恢复路径并清理本次创建的目录，不读写用户配置。Cancel 后先断言候选清理才调用空 Commit，失效 Commit 必须被真实版本门拒绝。禁止在未初始化路径的早期检查中执行会保存配置的成功 FineDial Commit。
+显式 `app/bar-state-mode` 在配置、单实例和 HWND 初始化前执行真实 IdtState/bridge 与 BarInteractionSession，成功退出 0，额外参数退出 2。覆盖工具/PPT 等价投影、重复意图 revision+1 但 bridge 不重发、快速切换、旧 revision 的宽度/形状/Selection/PPT 请求拒绝，以及 FineDial 失效 tick、跨代惯性和取消提交。常规宽色 setter 使用 `setMemory=false`；工作区保存隔离回归只在独立临时目录调用真实 `SetMemory()`，退出恢复路径并清理本次创建的目录，不读写用户配置。Cancel 后先断言候选清理才调用空 Commit，失效 Commit 必须被真实版本门拒绝。禁止在未初始化路径的早期检查中执行会保存配置的成功 FineDial Commit。
 
 该 CLI 不启动 Host/Window Service、设备、RTS 或保存 worker；不能证明实际 HWND owner、光标、真实 Office 回调、FineDial 成功保存或呈现尾延迟。获 GUI 授权后以私有配置自动操作分别验证这些边界，不把观察器帧交付次数称为产品可见帧率。
 

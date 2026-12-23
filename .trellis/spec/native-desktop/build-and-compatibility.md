@@ -4,10 +4,12 @@
 
 ## 主构建入口
 
-`【直接确认】` 仓库根 `AGENTS.md` 对自动化代理明确要求：
+日常验证用 `python Tests/run.py`（见 [testing.md](./testing.md)）：它构建优化过的 `Test | 当前设备原生架构`，只编受影响的测试；加 `--product` 时同时产出可直接运行的 `Build/<平台>/Test/Inkeys.exe`。
+
+`【直接确认】` 需要手动构建整个解决方案时：
 
 - 构建 `InkeysRepo.sln`，不要单独构建 `Inkeys/Inkeys.vcxproj`；
-- 使用 `Debug | 当前设备原生架构`；
+- 配置用 `Test`；`Debug` 供在 VS 里断点调试；
 - 使用当前设备原生架构对应的 host `MSBuild.exe`（例如 x64 设备用 x64 host，ARM64 设备用 ARM64 host）；
 - 构建超时至少 5 分钟；
 - 这是本机整体开发验证入口；本次发布流水线任务已明确授权独立构建。`PptCOM` 与 native 工程不再有项目依赖或自动复制，`PptCOM.cs` 等托管源码的实现或接口变化后，都必须另行手动同步新 DLL；TLB 变化时同步同次生成的 TLB，再验证 native。
@@ -15,10 +17,10 @@
 等价参数形式为：
 
 ~~~text
-MSBuild.exe InkeysRepo.sln /p:Configuration=Debug /p:Platform=<NativePlatform>
+MSBuild.exe InkeysRepo.sln /p:Configuration=Test /p:Platform=<NativePlatform>
 ~~~
 
-`MSBuild.exe` 的绝对路径取决于本机 Visual Studio 安装，不在 Spec 中硬编码。Release 或非当前原生架构（Win32/x64/ARM64 中未覆盖者）可以作为任务或风险要求下的额外平台证据，但不能替代当前 AGENTS 要求的 `Debug | 当前设备原生架构` 完整 Solution 验证。构建是否通过必须引用具体任务验证记录，不能由本规范的入口说明推出。
+`MSBuild.exe` 的绝对路径取决于本机 Visual Studio 安装，不在 Spec 中硬编码。Release 或非当前原生架构（Win32/x64/ARM64 中未覆盖者）可以作为任务或风险要求下的额外平台证据，但不能替代 `Test | 当前设备原生架构` 的验证。构建是否通过必须引用具体任务验证记录，不能由本规范的入口说明推出。
 
 `【直接确认】` 发布 CI 独立构建 `PptCOM/PptCOM.csproj` 和 `Inkeys/Inkeys.vcxproj`，以本次 artifact 交接 DLL/TLB。本机日常代理验证仍遵守上述 Solution 入口；独立 native 构建的 `SolutionDir` 默认回到仓库根，产物仍在 `Build/`。
 
@@ -26,7 +28,7 @@ MSBuild.exe InkeysRepo.sln /p:Configuration=Debug /p:Platform=<NativePlatform>
 
 | 证据 | `【直接确认】`的内容 | 不能据此推出 |
 | --- | --- | --- |
-| `InkeysRepo.sln` | 声明 `Debug/Release × Win32/x64/ARM64`；包含 `Inkeys`、`PptCOM` 和 `I18n` Solution Folder | 六种组合都已成功构建或运行 |
+| `InkeysRepo.sln` | 声明 `Debug/Release × Win32/x64/ARM64` 与 `Test × x64/ARM64`；包含 `Inkeys`、`InkeysBase`、`InkeysApp`、`PptCOM`、`Tests` 与 `I18n` | 六种组合都已成功构建或运行 |
 | `InkeysRepo.sln` / `Inkeys/Inkeys.vcxproj` | Inkeys 对 PptCOM 的 solution 依赖及两处 ProjectReference 已移除；测试工程保留，但三个 Release 配置均不默认构建测试 | native 构建会自动获得最新 DLL/TLB |
 | `Inkeys/Inkeys.vcxproj` | Windows/Unicode 可执行程序，v143、SDK `10.0.26100.0`、C++20、`/utf-8`、module dependency scan、静态 CRT | 这些设置构成完整运行兼容矩阵 |
 | `Inkeys/Inkeys.vcxproj` | 输出目录是 `Build/$(Platform)/$(Configuration)`；中间目录是 `Inkeys/Cache/...`；ARM64 定义 `IMGUI_DISABLE_SSE` | ARM64 已覆盖所有第三方库和 Office 组合 |
@@ -103,7 +105,7 @@ override 必须使用 `{"name":"opencv4","version":"4.10.0","port-version":3}`�
 ### 6. Tests Required
 
 - JSON 解析并断言 baseline、dependency features 和 override。
-- 使用 ARM64 host MSBuild 构建 `InkeysRepo.sln` 的 `Debug|ARM64`。
+- 按 [testing.md](testing.md) 运行 `python Tests/run.py --all --product`。
 - 检查 `VcpkgInstalled/Arm64/vcpkg/status` 中版本/四个 feature，并用 PE 导入表确认最终 EXE 无 OpenCV/FFmpeg 动态依赖。
 
 ### 7. Wrong vs Correct
@@ -134,7 +136,7 @@ MSBuild Inkeys/Inkeys.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:Pref
 
 ### 3. Contracts
 
-- `EnableUi3PresentationHarness` 使用统一 0/1 编译宏。关闭后移除 runner、授权测试实现及固定测试轨迹，保留无 fixture 时的产品输入/渲染连接；内部 Harness 参数必须在窗口初始化前非零退出，共用诊断与关闭监督不受影响。
+- `EnableUi3PresentationHarness` 决定编译宏 `INKEYS_TESTING` 的 0/1，所有测试代码共用这一个开关。关闭后移除 runner、授权测试实现及固定测试轨迹，保留无 fixture 时的产品输入/渲染连接；内部 Harness 参数必须在窗口初始化前非零退出，共用诊断与关闭监督不受影响。
 - CI 显式 x64 宿主与目标架构分离；工程默认保留 ARM64 本机原生宿主，其余 64 位宿主选择相应工具。不得把 PreferredToolArchitecture 当作目标 Platform。
 - `check → pptcom → build matrix → package → upload`。PptCOM 仅初始化 MSBuild、NuGet、.NET 4.0 引用程序集；native 仅初始化子模块/vcpkg，不做 .NET 安装或 solution NuGet restore。
 - DLL 与同次 TLB 独立传递。下载以本次 job 的 artifact ID 为准，不按同名跨运行搜索。
@@ -192,7 +194,7 @@ Correct: 独立构建 PptCOM → 选择本次 DLL/TLB ID → native 下载 ID �
 
 以下除第一项外是根据当前构建结构形成的 `【合理推断】` 审查清单，不是声称仓库已有完整发布政策：
 
-1. `【直接确认；AGENTS.md】` Codex 使用完整 Solution、`Debug | 当前设备原生架构`、对应架构 MSBuild host，超时至少 5 分钟。
+1. 日常构建与验证用 `python Tests/run.py`（`Test` 配置，自动选择对应架构的 MSBuild），见 [testing.md](testing.md)；确需直接构建 Solution 时，超时至少 15 分钟。
 2. 新增源码、module、资源或 manifest 时，核对 `Inkeys/Inkeys.vcxproj` 的 Item 类型和条件配置。
 3. 涉及平台宏、SIMD、指针宽度或 Win32 API 时，分别检查 Win32、x64、ARM64，而不是从单一配置外推。
 4. 兼容性结论必须记录实际运行过的 Windows、架构和 Office/WPS 组合；未运行的只写“配置存在”或“项目声明”。

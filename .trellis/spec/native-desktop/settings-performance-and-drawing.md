@@ -90,7 +90,7 @@
 ## 6. Tests Required
 
 - 配置真实磁盘 roundtrip、缺项、类型/整数宽度/白名单、激光子偏好保留。
-- `--config-boundary-test` 覆盖 Particles.Limit 默认值、四档往返与非法类型；`--draw3-parked-desktop-exit-test` 的 `RunLaserParticleOptionsProductionTest` 经 Host 生产路径验证四档往返且 `EffectiveLaserParticleEffects` 不受档位位影响。
+- `app/config-boundary` 覆盖 Particles.Limit 默认值、四档往返与非法类型；`app/draw3-parked-desktop-exit` 的 `RunLaserParticleOptionsProductionTest` 经 Host 生产路径验证四档往返且 `EffectiveLaserParticleEffects` 不受档位位影响。
 - 真实 Scheduler 30/60、运行时切档、多客户端同批、idle/Stop。
 - 真实模型/生产 probe 覆盖三预测模式、四帧率、尾修正开关、并发笔快照、候选接续、终态回收及池复用；不能只断言枚举或对末端 helper 手工赋值。
 - 初始化文本发布/合并、新代清理、停止标记和真实 owner 回退路径；无窗口结果不能宣称实体 GPU、RTS 或桌面视觉验收。
@@ -112,7 +112,7 @@ Correct：新笔锁存 mode/correction，Reset、全部 Predict 判断及 Finali
 
 - `Design::CopyButton(const char* id,const char* label,const char* text) -> bool`：标准按钮尺寸、块下右对齐、点击后ImGui::SetClipboardText，恢复原左侧cursor。
 - Diagnostics模块的 `FormatDiagnosticFeatureLevel/Format/SwapEffect/AlphaMode/Scaling/SwapChainFlags/SampleDesc/HResult/SwapChain/RtsAttempt`：纯值到字符串，无设备查询。
-- `RunDiagnosticFormattingProductionTest()`：由既有 `--draw3-device-policy-test` 调用，无GPU/HWND。
+- `RunDiagnosticFormattingProductionTest()`：由既有 `app/draw3-device-policy` 调用，无GPU/HWND。
 
 ### 3. Contracts
 
@@ -187,4 +187,4 @@ Correct：绘制与复制复用同一局部完整字符串；只在user点击标
 - 实测（Snapdragon X，GPU 压力工具占前台，waitable 链）：默认（均衡 + 关闭节流）p50 44 ms / max 90 ms；标准或均衡 + 节流默认：墨迹 1.5 s 内不上屏；高性能 60–78 ms。OBS 录屏 + 压力：默认掉帧 2.5%（改动前 4.4%），高性能 23.5%——高性能不作默认，说明提示录屏慎用。
 
 ### 6. Tests Required
-- `config_metadata_tests.cpp`：默认值（1、true）、档位映射 2/4/5、越界回退均衡；注入假 setter 覆盖三档回退路线、成功即停、全部失败，以及画布信息两行文本的各分支。
+- `Tests/platform/config_metadata.test.cpp`：默认值（1、true）、档位映射 2/4/5、越界回退均衡；注入假 setter 覆盖三档回退路线、成功即停、全部失败，以及画布信息两行文本的各分支。
