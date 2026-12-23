@@ -202,6 +202,7 @@ namespace Inkeys::Drawing::Draw3
 		std::array<std::optional<Press>,3> presses;
 		unsigned hoverClaim = 0;
 		std::optional<POINT> lightClient;
+		std::optional<POINT> mouseClient; // 鼠标真实位置；不随追光熄灭而清空
 		RECT committedBarBounds{}, committedTile{};
 		std::uint64_t lightSerial = 0;
 		// 主栏外部帧是否已收尾（三块的调试框与末帧由各自管线与已提交块给出，宿主不再自记）。
@@ -447,6 +448,8 @@ namespace Inkeys::Drawing::Draw3
 	{
 		auto& s = *state_;
 		// 落笔后熄灭的点光只有指针进入主栏或翻页才恢复跟随（与桌面主栏同一规则）。
+		s.mouseClient = client;
+		if (s.input && !s.retiringInput) s.input->NotifyMousePosition(client, true);
 		const bool wasOver = s.lightOver;
 		s.lightOver = client && s.InstanceHit(*client) != 0;
 		if (client && !s.lightGate.Sample(s.lightOver)) client.reset();
@@ -541,7 +544,11 @@ namespace Inkeys::Drawing::Draw3
 		if (!s.frozen && s.input) return observeReady(!s.settleAnimations || s.input->InitialSnapshotPublished());
 		if (s.frozen && s.input && !Freeze()) return false;
 		// 进入白板从展开状态开始。此时没有输入注册在写状态；会话中途换发注册不经过这里，收纳状态保留。
-		if (s.frozen) s.owner->barState.stowed = false;
+		if (s.frozen)
+		{
+			s.owner->barState.stowed = false;
+			s.owner->stowTab.automation.Forget(); // 上次白板中的展开记录不能延续到这次
+		}
 		s.input = BarUISetClass::RegisterRoutedInput(s.owner, {reinterpret_cast<std::uintptr_t>(this), 1}, s.wake, true);
 		s.frozen = false;
 		s.dirty = true;
@@ -1031,6 +1038,8 @@ namespace Inkeys::Drawing::Draw3
 			s.committedBody = {s.frame.body.right-s.frame.body.left,s.frame.body.bottom-s.frame.body.top};
 			s.owner->AcceptExternalHits(std::move(s.hits), s.frame.translation, s.clientOrigin, s.dpi);
 		}
+		// 主栏移动或收展后，静止的鼠标可能已不在（或进入了）命中范围。
+		if (s.input && !s.retiringInput && s.mouseClient) s.input->NotifyMousePosition(s.mouseClient, false);
 		s.frame.paint = {};
 		s.pages.Accept(0);
 		if (s.showRight) s.pages.Accept(1);

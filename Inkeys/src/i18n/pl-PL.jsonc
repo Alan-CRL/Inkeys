@@ -680,6 +680,18 @@
         "NonBottom": "Poza trybem dolnego paska",
         "Always": "Zawsze"
       },
+      "Stow":
+      {
+        "N": "Ukrywanie dolnego paska",
+        "Enable": "Zezwalaj na ukrywanie paska",
+        "EnableE": "W trybie dolnego paska i na tablicy nad paskiem pojawia się wypustka. Kliknij ją, aby ukryć pasek u dołu ekranu, i kliknij ponownie, aby go pokazać.",
+        "Hover": "Pokazuj po najechaniu myszą",
+        "HoverE": "Ukryty pasek pojawia się, gdy tylko kursor przejdzie nad półkolem u dołu.",
+        "HoverLeave": "Ukrywaj po odsunięciu kursora",
+        "HoverLeaveE": "Po pokazaniu przez najechanie pasek ukrywa się około 3 sekundy po opuszczeniu go i jego paneli przez kursor. Nie dotyczy paska pokazanego kliknięciem.",
+        "Stroke": "Ukrywaj podczas rysowania po pokazaniu",
+        "StrokeE": "Ukrywa pasek, jeśli zaczniesz pisać lub wymazywać w ciągu 1 minuty od jego pokazania. Po upływie minuty lub tuż po uruchomieniu pasek można ukryć tylko ręcznie."
+      },
       "StartUp":
       {
         "N": "Autostart i uruchamianie",

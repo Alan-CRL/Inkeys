@@ -680,6 +680,18 @@
         "NonBottom": "Saat bukan bilah bawah",
         "Always": "Selalu"
       },
+      "Stow":
+      {
+        "N": "Sembunyikan bilah bawah",
+        "Enable": "Izinkan menyembunyikan bilah",
+        "EnableE": "Dalam mode bilah bawah dan di papan tulis, sebuah tab muncul di atas bilah. Klik untuk menyembunyikan bilah di bagian bawah layar, lalu klik lagi untuk menampilkannya.",
+        "Hover": "Tampilkan saat mouse melintas",
+        "HoverE": "Saat disembunyikan, bilah langsung muncul ketika mouse melewati setengah lingkaran di bagian bawah.",
+        "HoverLeave": "Sembunyikan setelah mouse keluar",
+        "HoverLeaveE": "Setelah tampil karena mouse melintas, bilah disembunyikan sekitar 3 detik setelah mouse meninggalkan bilah dan panelnya. Tidak berlaku jika Anda menampilkannya dengan klik.",
+        "Stroke": "Sembunyikan saat menggambar setelah ditampilkan",
+        "StrokeE": "Menyembunyikan bilah jika Anda mulai menulis atau menghapus dalam 1 menit setelah ditampilkan. Setelah 1 menit atau baru dimulai, bilah hanya dapat disembunyikan secara manual."
+      },
       "StartUp":
       {
         "N": "Perilaku awal",

@@ -1,4 +1,5 @@
 ﻿#include <iostream>
+#include <optional>
 
 import Inkeys.UI.Bar.AutoCollapse;
 
@@ -10,6 +11,30 @@ int RunAutoCollapseInteractionTests()
 	{
 		if (!value) { ++failures; std::cerr << "[AutoCollapseInteraction] " << label << '\n'; }
 	};
+	{
+		BarStowAutomation stow;
+		stow.Sync(false);
+		check(!stow.StowsOnStroke(1000), "startup never stows on a stroke");
+		stow.Toggled(true, false, 1000);
+		check(stow.WaitingForOutside() && !stow.PointerEnters(10, 10, true), "tab sliding away under the cursor is not an entry");
+		check(!stow.PointerEnters(50, 50, false) && !stow.PointerEnters(50, 50, true), "tab sweeping over a parked cursor is not an entry");
+		check(stow.PointerEnters(51, 50, true), "a single sample inside the half circle expands");
+		stow.Toggled(false, true, 10000);
+		check(!stow.LeaveDeadline(10000, true, true), "no countdown while the cursor stays");
+		check(stow.LeaveDeadline(11000, true, false) == 14000u && stow.LeaveDeadline(13999, true, false) == 14000u, "three seconds outside");
+		check(!stow.LeaveDeadline(13999, true, true) && stow.LeaveDeadline(14500, true, false) == 17500u, "returning restarts the countdown");
+		check(!stow.LeaveDeadline(17500, false, false), "disabled option never counts down");
+		check(stow.StowsOnStroke(70000) && !stow.StowsOnStroke(70001), "strokes stow within one minute of a hover expansion");
+		check(!stow.StowsOnStroke(9999), "strokes accepted before the expansion are ignored");
+		check(!stow.ConfirmByPress(10501), "late press is an ordinary click");
+		stow.Toggled(true, false, 20000);
+		stow.Toggled(false, true, 21000);
+		check(stow.ConfirmByPress(21400) && !stow.LeaveDeadline(30000, true, false) && !stow.ConfirmByPress(21401),
+			"pressing right after a hover expansion pins it like a click");
+		check(stow.StowsOnStroke(81000), "a confirmed expansion still stows on strokes");
+		stow.Sync(true); stow.Sync(false);
+		check(!stow.StowsOnStroke(21500), "expansion by a scene change is not a user expansion");
+	}
 	OutsideCollapsePending pending;
 	check(!pending.Take(1000, 1, true), "idle does not collapse");
 	pending.Arm(1000, 1);

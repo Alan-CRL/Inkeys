@@ -551,6 +551,13 @@ GROUP(UI, \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, Dragging, 0) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<int>, OutsideClick, 0) \
 				) \
+				/* 底栏收起：桌面与白板主栏共用；离开收起只作用于悬停展开。 */ \
+				GROUP(Stow, \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, Enable, true) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, HoverExpand, false) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, HoverLeaveStow, true) \
+					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, StrokeStow, false) \
+				) \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, FixedButtonsA1, MakeDefaultFixedButtonsA1()) \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarExtensionButtonLayoutEntry>, ExtensionButtons, MakeDefaultExtensionButtons()) \
 				X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<BarFixedButtonLayoutEntry>, FixedButtonsA2, MakeDefaultFixedButtonsA2()) \

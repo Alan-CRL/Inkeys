@@ -680,6 +680,18 @@
         "NonBottom": "Wenn nicht unten angedockt",
         "Always": "Immer"
       },
+      "Stow":
+      {
+        "N": "Untere Leiste ausblenden",
+        "Enable": "Ausblenden der Leiste erlauben",
+        "EnableE": "Im Modus „Untere Leiste“ und auf dem Whiteboard erscheint über der Leiste eine Lasche. Ein Klick blendet die Leiste am unteren Bildschirmrand aus, ein weiterer Klick blendet sie wieder ein.",
+        "Hover": "Beim Überfahren mit der Maus einblenden",
+        "HoverE": "Die ausgeblendete Leiste erscheint, sobald die Maus den Halbkreis am unteren Rand berührt.",
+        "HoverLeave": "Nach dem Verlassen ausblenden",
+        "HoverLeaveE": "Nach dem Einblenden durch Überfahren wird die Leiste etwa 3 Sekunden nach dem Verlassen der Leiste und ihrer Bereiche wieder ausgeblendet. Gilt nicht nach dem Einblenden per Klick.",
+        "Stroke": "Beim Zeichnen nach dem Einblenden ausblenden",
+        "StrokeE": "Blendet die Leiste aus, wenn Sie innerhalb von 1 Minute nach dem Einblenden schreiben oder radieren. Nach 1 Minute oder direkt nach dem Start ist das Ausblenden nur manuell möglich."
+      },
       "StartUp":
       {
         "N": "Start",

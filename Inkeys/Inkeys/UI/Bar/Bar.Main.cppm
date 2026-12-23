@@ -63,6 +63,7 @@ import Inkeys.Display;
 export import Inkeys.UI.UI3.FrameRing;
 export import Inkeys.UI.UI3.PresentationProbe;
 export import Inkeys.UI.Bar.BottomDock;
+export import Inkeys.UI.Bar.AutoCollapse;
 export import Inkeys.UI.StartupPlacement;
 export import Inkeys.UI.Bar.StatusIndicatorModel;
 import Inkeys.UI.Bar.LogoAppearance;
@@ -758,12 +759,14 @@ public:
 	// 仅渲染侧：收纳时第一光源的位置（布局 DIP）；空表示沿用工具锚点。
 	std::optional<D2D1_POINT_2F> lightAnchor;
 	IdtAtomic<int> hovered_ = -1, pressed_ = -1;
+	Inkeys::UI::Bar::BarStowAutomation automation; // 仅交互 worker
 private:
 	void Initialize();
 	Inkeys::UI::Bar::BarStowTabGeometry geometry_;
 	double zoom_ = 1.0, growth_ = 0.0, hitRadius_ = 0.0;
 	std::optional<double> clipBottomDip_;
 	bool initialized_ = false, interactive_ = false, blocksBar_ = false, stowed_ = false;
+	bool confirming_ = false; // 仅交互 worker：本次按下只确认已发生的悬停展开
 	Inkeys::UI::UI3::HoverTargetReconciler<int> hoverVisual_{-1};
 	BarButtonClass button_;
 	unsigned long long deviceGeneration_ = 0;
@@ -1280,6 +1283,9 @@ export namespace Inkeys::UI::Bar
 		virtual bool PageMenuReady(std::uint64_t request) const = 0;
 		virtual void NotifyCanvasContactStarted() noexcept = 0;
 		virtual void NotifyHistoryChanged() noexcept = 0;
+		// 宿主上报鼠标的真实客户区位置（空为离开窗口），不受是否命中主栏限制。
+		// moved 为假表示鼠标没动、只是画面换了位置：只更新范围，不算移入凸起。
+		virtual void NotifyMousePosition(std::optional<POINT> client, bool moved) noexcept = 0;
 		virtual bool InitialSnapshotPublished() const = 0;
 		virtual bool AwaitCancels(std::chrono::milliseconds timeout) = 0;
 		// T5 可以逐轮查询。只有 worker 确认 Cancel 且旧业务排空才完成注销。
@@ -1306,7 +1312,7 @@ export class BarUISetClass
 	using ExternalHits = Inkeys::UI::Bar::BarExternalHitSnapshot;
 	std::shared_ptr<const ExternalHits> CaptureExternalHits(std::uint64_t version, std::uint64_t layoutGeneration, const RECT& clip, double zoom,
 		const Inkeys::UI::Bar::BarBottomDockHorizontalMapping&, const Inkeys::UI::Bar::BarBottomDockVerticalMapping&);
-	static Inkeys::UI::Bar::BarHit HitTestExternal(const ExternalHits&, POINT, bool* auxiliary = nullptr);
+	static Inkeys::UI::Bar::BarHit HitTestExternal(const ExternalHits&, POINT, bool* auxiliary = nullptr, bool* stowTab = nullptr);
 	std::shared_ptr<const ExternalHits> pendingExternalHits_, presentedExternalHits_;
 	POINT presentedExternalTranslation_{}, presentedExternalOrigin_{};
 	double presentedExternalDpi_ = 1;
@@ -1376,7 +1382,7 @@ public:
 		std::shared_ptr<BarUISetClass> owner, MainContentKey key, std::function<void()> wakeHost, bool publishFrames = false);
 	unsigned TestExternalSliderState() const;
 	bool TestExternalButtonPoint(unsigned id, POINT& client) const;
-	Inkeys::UI::Bar::BarHit HitTestInstance(POINT layoutPoint, bool* auxiliary = nullptr) const;
+	Inkeys::UI::Bar::BarHit HitTestInstance(POINT layoutPoint, bool* auxiliary = nullptr, bool* stowTab = nullptr) const; // stowTab：仅外部呈现的实例报告是否落在收纳凸起上
 	std::function<bool(POINT)> ExternalNavigationHit() const;
 	Inkeys::UI::Bar::BarExternalInputFrame CaptureInputFrame() const;
 	void BindInputFrame(const Inkeys::UI::Bar::BarExternalInputFrame&);
@@ -1391,6 +1397,7 @@ public:
 	{
 		return toggleClickCoalescer.TryBegin(channel);
 	}
+	void RestartToggle(Inkeys::UI::Bar::BarToggleChannel channel) { toggleClickCoalescer.Restart(channel); }
 	void RequestBottomDockCenterAfterExpand() noexcept
 	{
 		bottomDockCenterAutoCaptureRequested.store(true, memory_order_release);
@@ -1459,7 +1466,7 @@ public:
 	BarStowTab stowTab;
 	// 已呈现的收纳命中与门控；点击后画面尚未跟上时同样拦住主栏。
 	[[nodiscard]] Inkeys::UI::Bar::BarStowHit PresentedStowHit() const;
-	void ToggleStow();
+	void ToggleStow(bool byHover = false);
 	BarEraserAttributePanel eraserAttribute;
 	BarStatusIndicatorPanel statusIndicator;
 	// 小尺寸悬停提示的输入来源：输入线程写 hoverHintRequest，渲染帧首按序号应用到这里，仅渲染线程读写。

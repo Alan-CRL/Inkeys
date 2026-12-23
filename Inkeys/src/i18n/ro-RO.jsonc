@@ -680,6 +680,18 @@
         "NonBottom": "În afara modului inferior",
         "Always": "Întotdeauna"
       },
+      "Stow":
+      {
+        "N": "Ascunderea barei de jos",
+        "Enable": "Permite ascunderea barei",
+        "EnableE": "În modul barei de jos și pe tablă, deasupra barei apare o proeminență. Faceți clic pe ea pentru a ascunde bara în partea de jos a ecranului și faceți clic din nou pentru a o afișa.",
+        "Hover": "Afișează la trecerea mouse-ului",
+        "HoverE": "Când este ascunsă, bara apare imediat ce mouse-ul trece peste semicercul de jos.",
+        "HoverLeave": "Ascunde după îndepărtarea mouse-ului",
+        "HoverLeaveE": "După afișarea la trecerea mouse-ului, bara se ascunde la aproximativ 3 secunde după ce mouse-ul părăsește bara și panourile ei. Nu se aplică dacă o afișați printr-un clic.",
+        "Stroke": "Ascunde la desenare după afișare",
+        "StrokeE": "Ascunde bara dacă începeți să scrieți sau să ștergeți în decurs de 1 minut de la afișare. După 1 minut sau imediat după pornire, bara poate fi ascunsă doar manual."
+      },
       "StartUp":
       {
         "N": "Pornire și comportament inițial",

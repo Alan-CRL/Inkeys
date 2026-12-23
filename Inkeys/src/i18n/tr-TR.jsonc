@@ -680,6 +680,18 @@
         "NonBottom": "Alta sabitlenmediğinde",
         "Always": "Her zaman"
       },
+      "Stow":
+      {
+        "N": "Alt çubuğu gizleme",
+        "Enable": "Çubuğu gizlemeye izin ver",
+        "EnableE": "Alt çubuk modunda ve beyaz tahtada çubuğun üstünde bir çıkıntı görünür. Çubuğu ekranın altına gizlemek için tıklayın, geri getirmek için yeniden tıklayın.",
+        "Hover": "Fare üzerine gelince göster",
+        "HoverE": "Gizliyken fare alttaki yarım dairenin üzerinden geçtiği anda çubuk görünür.",
+        "HoverLeave": "Fare ayrılınca gizle",
+        "HoverLeaveE": "Fare ile gösterildikten sonra çubuk, fare çubuktan ve panellerinden ayrıldıktan yaklaşık 3 saniye sonra yeniden gizlenir. Tıklayarak gösterdiğinizde geçerli değildir.",
+        "Stroke": "Gösterildikten sonra çizerken gizle",
+        "StrokeE": "Gösterildikten sonraki 1 dakika içinde yazmaya veya silmeye başlarsanız çubuğu gizler. 1 dakika geçtikten sonra veya başlangıçta yalnızca elle gizlenebilir."
+      },
       "StartUp":
       {
         "N": "Başlangıç davranışı",

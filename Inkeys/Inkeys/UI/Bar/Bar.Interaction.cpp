@@ -341,6 +341,7 @@ struct BarInteractionState
 	Pointer::Touch::Identity barProducerRoute;
 	std::atomic_uint64_t barPointerCancelSerial{ 0 };
 	std::uint64_t barPointerNextOrdinal = 0;
+	std::uint64_t barStowSeenOrdinal = 0, barStowSeenNativeDown = 0; // 离开计时上次看到的按下序号：已消费的与刚入队的
 	std::uint64_t barTouchGeneration = 0;
 	// 原生鼠标代次由窗口线程生成，迟到的 Up 不能结束下一次按下。
 	std::uint64_t barNativeMouseGeneration = 0;
@@ -372,6 +373,7 @@ struct BarInteractionState
 	std::atomic_uint64_t pendingMainNativeReleaseTicket = 0;
 	std::mutex barAcceptedStrokeMutex;
 	std::array<AcceptedStrokeBegin, 32> barAcceptedStrokes{};
+	std::array<std::uint64_t, 32> barAcceptedStrokeTicks{}; // 与上面同下标的受理时刻
 	std::size_t barAcceptedStrokeRead = 0, barAcceptedStrokeCount = 0;
 	Inkeys::UI::Bar::OutsideCollapsePending barOutsideCollapse;
 	BarAutoCollapseContext barAutoCollapseContext;
@@ -1242,6 +1244,48 @@ namespace
 			|| draw.thicknessOverflowPinned || draw.thicknessOverflowClosePress;
 	}
 
+	// 自动展开与收起的唯一推进入口，桌面与白板各自的 worker 轮次调用。strokeAt 为本轮起笔的受理时刻；
+	// inside 为鼠标当前是否在主栏及其面板范围内，visited 表示上一轮之后曾经回到范围内。
+	// 返回离开计时的截止点；没有等待时返回最远时刻。
+	InteractionClock::time_point AdvanceBarStowAutomation(BarUISetClass& owner,
+		std::optional<std::uint64_t> strokeAt, bool inside, bool visited)
+	{
+		const auto& options = Inkeys::config.UI.Bar.Stow;
+		auto& automation = owner.stowTab.automation;
+		// 渲染侧只清自己的状态；白板的渲染副本与输入侧分离，必须在这里同步撤销，否则重新开启时会突然收起。
+		if (!options.Enable && owner.barState.stowed) owner.barState.stowed = false;
+		automation.Sync(owner.barState.stowed);
+		if (!options.Enable) automation.Forget();
+		const bool stroke = strokeAt && automation.StowsOnStroke(*strokeAt);
+		if (!automation.HoverExpanded() && !stroke) return Inkeys::UI::UI3::UiNoDeadline;
+		if (!owner.PresentedStowHit().tab.visible) { automation.Forget(); return Inkeys::UI::UI3::UiNoDeadline; }
+		const bool active = BarPointerSessionActive(owner);
+		// 短触的按下与抬起可能在同一轮内消费完，按序号变化认定操作过主栏。
+		visited |= std::exchange(owner.interaction->barStowSeenOrdinal, owner.interaction->barPointerNextOrdinal)
+			!= owner.interaction->barPointerNextOrdinal;
+		// 桌面先推进计时再消费输入，已入队尚未处理的栏内按下也算操作。
+		const auto nativeDown = owner.interaction->BarAutoCollapseNativeDownSerial.load(std::memory_order_acquire);
+		visited |= std::exchange(owner.interaction->barStowSeenNativeDown, nativeDown) != nativeDown;
+		const auto stow = [&]
+		{
+			owner.ToggleStow();
+			owner.UpdateRendering(false);
+			return Inkeys::UI::UI3::UiNoDeadline;
+		};
+		// 另一指仍按住主栏时不收起，避免把画布落笔变成主栏手势的取消。
+		if (stroke && !active && options.StrokeStow) return stow();
+		const bool enabled = options.HoverExpand && options.HoverLeaveStow;
+		const std::uint64_t now = GetTickCount64();
+		if (visited) (void)automation.LeaveDeadline(now, enabled, true);
+		const auto deadline = automation.LeaveDeadline(now, enabled, inside || active);
+		if (!deadline) return Inkeys::UI::UI3::UiNoDeadline;
+		if (now >= *deadline) return stow();
+		return InteractionClock::now() + std::chrono::milliseconds(*deadline - now);
+	}
+
+	// 白板注册定义在后面；起笔通知只有桌面一个入口，由它转交。
+	void NotifyRoutedBarStroke(std::uint64_t acceptedAt);
+
 	// 接受起笔后的唯一策略入口；通知锁存首笔构造资格，快照补充已发布的会话状态。
 	void ApplyAcceptedStrokeAutoCollapsePolicy(BarUISetClass& barOwner, const AcceptedStrokeBegin& notice, Inkeys::UI::Bar::BarBottomDockMode dockMode)
 	{
@@ -1361,15 +1405,37 @@ void BarUISetClass::DesktopInputHost::PollGlobalMouseInput(BarUISetClass& owner)
 		FoldBarAutomatically(owner);
 
 	std::array<AcceptedStrokeBegin, 16> notices{};
+	std::array<std::uint64_t, 16> noticeTicks{};
 	std::size_t count = 0;
 	{
 		std::lock_guard lock(interaction->barAcceptedStrokeMutex);
 		while (count < notices.size() && interaction->barAcceptedStrokeCount != 0)
 		{
+			noticeTicks[count] = interaction->barAcceptedStrokeTicks[interaction->barAcceptedStrokeRead];
 			notices[count++] = interaction->barAcceptedStrokes[interaction->barAcceptedStrokeRead];
 			interaction->barAcceptedStrokeRead = (interaction->barAcceptedStrokeRead + 1) % interaction->barAcceptedStrokes.size();
 			--interaction->barAcceptedStrokeCount;
 		}
+	}
+	std::optional<std::uint64_t> desktopStroke;
+	owner.stowTab.automation.Sync(owner.barState.stowed);
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		if (!Inkeys::Drawing::Draw3::ProductHost().IsAcceptedStrokeCurrent(notices[i])) continue;
+		if (notices[i].workspace == Inkeys::Drawing::Draw3::Bridge::Workspace::Whiteboard) NotifyRoutedBarStroke(noticeTicks[i]);
+		else if (owner.stowTab.automation.StowsOnStroke(noticeTicks[i])) desktopStroke = noticeTicks[i]; // 同批任一笔在期限内即可
+	}
+	{
+		// 只在有判断要做时读取真实光标；窗口收不到范围外的移动，必须主动确认已经离开。
+		auto& automation = owner.stowTab.automation;
+		automation.Sync(owner.barState.stowed);
+		POINT point{};
+		const bool watch = automation.HoverExpanded()
+			|| (Inkeys::config.UI.Bar.Stow.HoverExpand && automation.WaitingForOutside());
+		const bool inside = !watch || !GetCursorPos(&point) || owner.IsAutoCollapsePointerHit(point);
+		if (!inside) (void)automation.PointerEnters(point.x, point.y, false);
+		// 先收起再判断折叠：已收纳的主栏不会再被折叠。
+		(void)AdvanceBarStowAutomation(owner, desktopStroke, inside, inside);
 	}
 	for (std::size_t i = 0; i < count; ++i)
 	{
@@ -9234,6 +9300,21 @@ public:
 				const bool captured = !down && !IsBarPointerCancelMessage(msg) && !barUISet.PresentedStowHit().blocksBar
 					&& (barUISet.geometryAttribute.PointerCaptured() || barUISet.eraserAttribute.PointerCaptured()
 						|| barUISet.recallAttribute.PointerCaptured());
+				// 白板的进出由宿主直接上报（RoutedBarRegistration::DrainMouse），不走会互相覆盖的悬停消息。
+				if (desktop && !captured && msg.message == WM_MOUSEMOVE && !IsBarTouchPointerMessage(msg) && barState.stowed
+					&& Inkeys::config.UI.Bar.Stow.HoverExpand)
+				{
+					const auto stow = barUISet.PresentedStowHit();
+					const double zoom = max(0.000001, barUISet.BottomDockPresentedSnapshot().zoom);
+					POINT point{};
+					barUISet.stowTab.automation.Sync(true);
+					if (ReadBarPointerPosition(&point) && barUISet.stowTab.automation.PointerEnters(point.x, point.y,
+						HitTestStowTab(stow, body.x / zoom, body.y / zoom)))
+					{
+						barUISet.ToggleStow(true);
+						UpdateRendering(false);
+					}
+				}
 				bool stowAccepted = false;
 				if (!captured && barUISet.stowTab.Pointer(barUISet, body, IsBarPointerCancelMessage(msg), IsBarTouchPointerMessage(msg),
 					msg.message == WM_MOUSEMOVE && HoverStillSuppressed(), &stowAccepted))
@@ -9551,11 +9632,18 @@ namespace
 			const bool trackingHold = owner_->colorPicker.colorPickerPointerPressed || owner_->barState.drawAttributeBar.thicknessSliderCapture;
 			const auto demandBefore = owner_->frameSignals.wait.CurrentGeneration();
 			bool consumedInput = false;
+			// 进出记录早于本轮点击，先处理；否则点击收起后会把之前的移入误认为再次移入。
+			const bool wasStowed = owner_->barState.stowed;
+			const bool mouseVisited = DrainMouse();
 			unsigned n = 0;
 			for (; n < 32 && !routine_.Done() && ResumeMainInteraction(*owner_, context_, now, &consumedInput); ++n) {}
 			const bool inputChanged = n && (!trackingHold || consumedInput || routine_.Done() ||
 				owner_->frameSignals.wait.CurrentGeneration() != demandBefore);
 			const bool canvasContactStarted = canvasContactStarted_.exchange(false);
+			std::optional<std::uint64_t> strokeAt;
+			if (const auto tick = std::exchange(strokeAcceptedAt_, 0)) strokeAt = tick;
+			const auto stowDeadline = AdvanceBarStowAutomation(*owner_, strokeAt, drainedMouse_ && drainedMouse_->inside, mouseVisited);
+			const bool stowChanged = wasStowed != static_cast<bool>(owner_->barState.stowed);
 			const auto& state = owner_->barState;
 			// 另一指落笔时允许已捕获的控件手势完成，避免把画布接触变成滑块的取消。
 			const bool closePanels = canvasContactStarted && !trackingHold &&
@@ -9583,7 +9671,7 @@ namespace
 				owner_->CollapseAuxiliaryPanels(true);
 			}
 			const bool recallSettled = publishFrames_ && owner_->AdvanceRecallChromeIdle(0.0);
-			if (publishFrames_ && (yieldToPage || historyChanged || drawingChanged || recallSettled || inputChanged || closePanels || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
+			if (publishFrames_ && (stowChanged || yieldToPage || historyChanged || drawingChanged || recallSettled || inputChanged || closePanels || firstFrame_ || revision != sharedRevision_ || panelRequest_.load() >= 0))
 			{
 				if (revision != sharedRevision_)
 				{
@@ -9620,7 +9708,7 @@ namespace
 				owner_->PublishExternalRenderSnapshot();
 				mailbox_->wakeHost();
 			}
-			auto deadline = (std::min)(context_.deadline, tickDeadline);
+			auto deadline = (std::min)({ context_.deadline, tickDeadline, stowDeadline });
 			if (publishFrames_)
 			{
 				std::scoped_lock lock(owner_->recallChromeMutex);
@@ -9646,6 +9734,99 @@ namespace
 		std::uint64_t sharedRevision_ = 0;
 		std::atomic_bool canvasContactStarted_{false};
 		std::atomic_bool historyChanged_{false};
+		std::uint64_t strokeAcceptedAt_ = 0; // 仅 worker：桌面轮询在同一线程转交
+	public:
+		void NotifyStrokeAccepted(std::uint64_t acceptedAt) noexcept
+		{
+			// 只登记会导致收起的起笔，普通书写不额外唤醒。
+			if (!publishFrames_ || !Inkeys::config.UI.Bar.Stow.StrokeStow || !owner_->stowTab.automation.StowsOnStroke(acceptedAt)) return;
+			strokeAcceptedAt_ = acceptedAt;
+			WakeInteractionWorker();
+		}
+	private:
+		// inside 为主栏及面板范围，用于离开计时；onTab 仅凸起，用于展开，正在下沉的主栏本体不算。
+		struct MouseState { POINT point{}; bool inside = false, onTab = false, moved = false; };
+		static constexpr POINT OutsideWindow{ LONG_MIN, LONG_MIN }; // 与任何真实坐标都不同
+		std::mutex mouseMutex_;
+		std::optional<MouseState> mouse_;          // 宿主最近上报的位置
+		std::array<MouseState, 8> mouseEvents_{};  // worker 尚未处理的进出；同侧移动合并，换侧必留一条
+		std::size_t mouseEventCount_ = 0;
+		std::optional<MouseState> drainedMouse_;   // 仅 worker
+		// 由绘制线程在鼠标移动和控件画面受理后调用：主栏自己移开时，静止的鼠标也要重新判断。
+		void NotifyMousePosition(std::optional<POINT> client, bool moved) noexcept override
+		{
+			if (!publishFrames_) return;
+			if (!Inkeys::config.UI.Bar.Stow.HoverExpand)
+			{
+				std::lock_guard lock(mouseMutex_);
+				mouse_.reset(); mouseEventCount_ = 0;
+				return;
+			}
+			MouseState next{ client.value_or(OutsideWindow) };
+			next.moved = moved;
+			next.inside = client && owner_->HitTestInstance(next.point, nullptr, &next.onTab) != Inkeys::UI::Bar::BarHit::None;
+			bool edge = false;
+			{
+				std::lock_guard lock(mouseMutex_);
+				const bool same = mouse_ && mouse_->inside == next.inside && mouse_->onTab == next.onTab;
+				if (same && mouse_->point.x == next.point.x && mouse_->point.y == next.point.y) return;
+				edge = !same;
+				mouse_ = next;
+				if (!edge && mouseEventCount_) mouseEvents_[mouseEventCount_ - 1] = next;
+				else
+				{
+					if (mouseEventCount_ == mouseEvents_.size())
+					{
+						std::move(mouseEvents_.begin() + 1, mouseEvents_.end(), mouseEvents_.begin());
+						--mouseEventCount_;
+					}
+					mouseEvents_[mouseEventCount_++] = next;
+				}
+			}
+			// 停在凸起上的鼠标可能尚未算移入（画面自己移过来），之后在凸起内的移动也要及时处理。
+			if (edge || next.onTab) WakeInteractionWorker();
+		}
+		// 返回上一轮之后鼠标是否到过主栏范围内；移入半圆在这里展开。
+		bool DrainMouse()
+		{
+			std::array<MouseState, 8> events;
+			std::size_t count = 0;
+			{
+				std::lock_guard lock(mouseMutex_);
+				count = std::exchange(mouseEventCount_, 0);
+				std::copy_n(mouseEvents_.begin(), count, events.begin());
+				if (!mouse_) drainedMouse_.reset();
+			}
+			auto& automation = owner_->stowTab.automation;
+			automation.Sync(owner_->barState.stowed);
+			if (!Inkeys::config.UI.Bar.Stow.HoverExpand)
+			{
+				// 关闭选项时宿主可能尚未重画，已排队的移入同样作废。
+				drainedMouse_.reset();
+				return false;
+			}
+			// 自动收起时鼠标已在画布上：以最后一次已知的外部位置为起点，下一次移入立即有效。
+			// 从未收到过鼠标位置（例如一直用触摸）说明它不在窗口内。
+			if (automation.WaitingForOutside() && (!drainedMouse_ || !drainedMouse_->onTab))
+			{
+				const POINT from = drainedMouse_ ? drainedMouse_->point : OutsideWindow;
+				(void)automation.PointerEnters(from.x, from.y, false);
+			}
+			bool visited = false;
+			for (std::size_t i = 0; i < count; ++i)
+			{
+				const auto& event = events[i];
+				visited |= event.inside;
+				if ((event.moved || !event.onTab)
+					&& automation.PointerEnters(event.point.x, event.point.y, event.onTab) && Inkeys::config.UI.Bar.Stow.Enable)
+				{
+					owner_->ToggleStow(true);
+					owner_->UpdateRendering(false);
+				}
+				drainedMouse_ = event;
+			}
+			return visited;
+		}
 		void NotifyHistoryChanged() noexcept override
 		{
 			if (publishFrames_ && !historyChanged_.exchange(true)) WakeInteractionWorker();
@@ -9683,6 +9864,13 @@ namespace
 	};
 	std::mutex hostedRegistrationMutex;
 	std::vector<std::weak_ptr<RoutedBarRegistration>> hostedRegistrations;
+
+	void NotifyRoutedBarStroke(std::uint64_t acceptedAt)
+	{
+		std::lock_guard lock(hostedRegistrationMutex);
+		for (const auto& item : hostedRegistrations)
+			if (const auto registration = item.lock()) registration->NotifyStrokeAccepted(acceptedAt);
+	}
 }
 
 std::shared_ptr<Inkeys::UI::Bar::BarInputRegistration> BarUISetClass::RegisterRoutedInput(
@@ -11385,8 +11573,10 @@ namespace Inkeys::UI::Bar
 				inputState.barAcceptedStrokeRead = (inputState.barAcceptedStrokeRead + 1) % inputState.barAcceptedStrokes.size();
 				--inputState.barAcceptedStrokeCount;
 			}
-			inputState.barAcceptedStrokes[(inputState.barAcceptedStrokeRead + inputState.barAcceptedStrokeCount)
-				% inputState.barAcceptedStrokes.size()] = notice;
+			const auto index = (inputState.barAcceptedStrokeRead + inputState.barAcceptedStrokeCount)
+				% inputState.barAcceptedStrokes.size();
+			inputState.barAcceptedStrokes[index] = notice;
+			inputState.barAcceptedStrokeTicks[index] = GetTickCount64();
 			++inputState.barAcceptedStrokeCount;
 		}
 		WakeInteractionWorker();

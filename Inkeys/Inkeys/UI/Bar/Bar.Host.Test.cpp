@@ -4817,9 +4817,12 @@ namespace Inkeys::UI::Bar
 			{
 				double zoom = config.UI.Bar.Zoom2.load();
 				int base = config.UI.Bar.UseTaskbarHeightAsScaleBase.load(), size = DesktopBarInstance().barStyle.requestedSizeMode.load();
-				~Restore() { config.UI.Bar.Zoom2 = zoom; config.UI.Bar.UseTaskbarHeightAsScaleBase = base; SetSizeMode(size); }
+				bool enable = config.UI.Bar.Stow.Enable, hover = config.UI.Bar.Stow.HoverExpand, leave = config.UI.Bar.Stow.HoverLeaveStow;
+				~Restore() { config.UI.Bar.Stow.Enable = enable; config.UI.Bar.Stow.HoverExpand = hover; config.UI.Bar.Stow.HoverLeaveStow = leave; config.UI.Bar.Zoom2 = zoom; config.UI.Bar.UseTaskbarHeightAsScaleBase = base; SetSizeMode(size); }
 			} restore;
 			config.UI.Bar.Zoom2 = 1;
+			config.UI.Bar.Stow.Enable = config.UI.Bar.Stow.HoverLeaveStow = true;
+			config.UI.Bar.Stow.HoverExpand = false;
 			const auto epoch = Pipeline::GetDeviceEpoch();
 			auto worker = CreateOffscreenInteractionWorker();
 			if (!worker) { report.Check(false, "bar.hosted.stow.worker"); return; }
@@ -4948,6 +4951,70 @@ namespace Inkeys::UI::Bar
 				const bool again = click(17) && settleTo(true) && host.UnregisterInput(&scene,&input)
 					&& await([&] { return host.Freeze(); }) && await([&] { return host.Resume(); }) && run(60);
 				report.Check(again && EqualRect(&displayed.tiles.front().mainBarBody,&docked.mainBarBody), name + ".reenter-expanded");
+				// 悬停展开：移入半圆立即展开；离开主栏约 3 秒后收起，期间停在主栏上不计时。
+				host.RegisterInput(&scene);
+				const auto hover = [&](POINT p) { host.UpdateMouseLighting(p); };
+				const POINT away{ 10, 10 };
+				std::this_thread::sleep_for(BarToggleMergeWindow + std::chrono::milliseconds(20));
+				config.UI.Bar.Stow.HoverExpand = true;
+				report.Check(run(4) && click(17) && settleTo(true) && host.TestBarPoint(17,tab), name + ".hover-stow");
+				hover(tab); hover(away);
+				report.Check(settleTo(false), name + ".hover-expands");
+				hover(draw);
+				std::this_thread::sleep_for(std::chrono::milliseconds(BarStowLeaveMs + 200));
+				report.Check(run(20) && displayed.tiles.front().mainBarBody.bottom < sample.client.cy, name + ".hover-stays-inside");
+				hover(away);
+				const auto left = Clock::now();
+				std::this_thread::sleep_for(std::chrono::milliseconds(BarStowLeaveMs - 1000));
+				{
+					// 只画一帧就检查；机器繁忙、画完已满 3 秒时收起是正确的，按实际时间区分。
+					const bool drawn = run(1), expanded = displayed.tiles.front().mainBarBody.bottom < sample.client.cy;
+					const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - left).count();
+					report.Check(drawn && (expanded || elapsed >= static_cast<long long>(BarStowLeaveMs)), name + ".leave-waits",
+						std::format("expanded={} elapsed={}", expanded, elapsed));
+				}
+				std::this_thread::sleep_until(left + std::chrono::milliseconds(BarStowLeaveMs + 200));
+				report.Check(settleTo(true), name + ".leave-stows");
+				// 鼠标一直在画布上：自动收起后的第一次移入就要展开。
+				hover(tab);
+				report.Check(settleTo(false) && run(30), name + ".first-entry-expands");
+				// 确认窗口过后单击照常收起，凸起扫过停放的鼠标不会再展开。
+				std::this_thread::sleep_for(std::chrono::milliseconds(BarStowConfirmMs + 50));
+				report.Check(click(17) && settleTo(true) && run(60) && displayed.tiles.front().mainBarBody.bottom >= sample.client.cy,
+					name + ".parked-mouse-keeps-stowed");
+				// 收起动画中移入仍可见的主栏本体不算移入半圆。先回到展开状态并让鼠标停在画布。
+				hover(away); hover(tab);
+				report.Check(settleTo(false), name + ".reentry-expands");
+				hover(away);
+				std::this_thread::sleep_for(std::chrono::milliseconds(BarStowConfirmMs + 50));
+				const bool sinking = click(17) && await([&] { return run(1) && displayed.tiles.front().mainBarBody.bottom >= sample.client.cy; });
+				const auto& moving = displayed.tiles.front().mainBarBody;
+				const POINT body{ moving.left + 24, sample.client.cy - 6 };
+				const bool onBody = host.InstanceHit(body) == 1; // 注入点此刻确实还是可见的主栏本体
+				hover(body);
+				report.Check(sinking && onBody && settleTo(true) && run(60) && displayed.tiles.front().mainBarBody.bottom >= sample.client.cy,
+					name + ".sinking-body-is-not-entry");
+				hover(away);
+				// 收纳中关闭功能：主栏展开、凸起消失；重新开启后不会突然收起。
+				config.UI.Bar.Stow.Enable = false;
+				NotifyHostedBarInputsChanged();
+				report.Check(settleTo(false) && run(60) && !host.TestBarPoint(17,tab), name + ".disabled-removes-tab");
+				config.UI.Bar.Stow.Enable = true;
+				NotifyHostedBarInputsChanged();
+				report.Check(await([&] { return run(4) && host.TestBarPoint(17,tab); }) && run(30)
+					&& EqualRect(&displayed.tiles.front().mainBarBody,&docked.mainBarBody), name + ".enabled-stays-expanded");
+				// 重新开启悬停展开时，停在半圆上没动的鼠标不算移入；真正移动后才展开。
+				config.UI.Bar.Stow.HoverExpand = false;
+				std::this_thread::sleep_for(BarToggleMergeWindow + std::chrono::milliseconds(20));
+				const bool again2 = click(17) && settleTo(true) && host.TestBarPoint(17,tab);
+				hover(tab);
+				config.UI.Bar.Stow.HoverExpand = true;
+				NotifyHostedBarInputsChanged();
+				report.Check(again2 && run(60) && displayed.tiles.front().mainBarBody.bottom >= sample.client.cy, name + ".reenabled-parked-mouse");
+				hover({ tab.x + 2, tab.y });
+				report.Check(settleTo(false), name + ".reenabled-moved-mouse");
+				config.UI.Bar.Stow.HoverExpand = false;
+				(void)host.UnregisterInput(&scene,&input);
 				(void)await([&] { return host.Freeze(); });
 			}
 		}

@@ -60,11 +60,13 @@ namespace
 	{
 		using namespace Inkeys::UI::Bar;
 		using Mode = BarBottomDockMode;
-		Check(IsBarStowAvailable(true, false, Mode::BottomDocked, false)
-			&& !IsBarStowAvailable(true, false, Mode::Floating, false)
-			&& !IsBarStowAvailable(true, false, Mode::BottomDocked, true)
-			&& !IsBarStowAvailable(false, false, Mode::BottomDocked, false)
-			&& IsBarStowAvailable(false, true, Mode::Floating, true),
+		Check(IsBarStowAvailable(true, true, false, Mode::BottomDocked, false)
+			&& !IsBarStowAvailable(true, true, false, Mode::Floating, false)
+			&& !IsBarStowAvailable(true, true, false, Mode::BottomDocked, true)
+			&& !IsBarStowAvailable(true, false, false, Mode::BottomDocked, false)
+			&& IsBarStowAvailable(true, false, true, Mode::Floating, true)
+			&& !IsBarStowAvailable(false, true, false, Mode::BottomDocked, false)
+			&& !IsBarStowAvailable(false, false, true, Mode::Floating, false),
 			"stow is available only on an expanded docked bar or the whiteboard bar");
 		Check(!ResolveBarStowTabTarget(true, false, true, false) && ResolveBarStowTabTarget(false, false, true, true)
 			&& ResolveBarStowTabTarget(true, false, false, false) && !ResolveBarStowTabTarget(false, false, false, true)

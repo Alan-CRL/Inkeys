@@ -680,6 +680,18 @@
         "NonBottom": "Quando non è ancorata in basso",
         "Always": "Sempre"
       },
+      "Stow":
+      {
+        "N": "Nascondere la barra inferiore",
+        "Enable": "Consenti di nascondere la barra",
+        "EnableE": "In modalità barra inferiore e sulla lavagna compare una linguetta sopra la barra. Fai clic per nascondere la barra nella parte inferiore dello schermo e fai di nuovo clic per mostrarla.",
+        "Hover": "Mostra al passaggio del mouse",
+        "HoverE": "Quando è nascosta, la barra compare appena il mouse passa sul semicerchio in basso.",
+        "HoverLeave": "Nascondi quando il mouse esce",
+        "HoverLeaveE": "Dopo la comparsa al passaggio del mouse, la barra si nasconde circa 3 secondi dopo che il mouse ha lasciato la barra e i suoi pannelli. Non si applica se la mostri con un clic.",
+        "Stroke": "Nascondi mentre disegni dopo averla mostrata",
+        "StrokeE": "Nasconde la barra se inizi a scrivere o cancellare entro 1 minuto dalla comparsa. Dopo 1 minuto o subito dopo l’avvio, puoi nasconderla solo manualmente."
+      },
       "StartUp":
       {
         "N": "Avvio automatico e comportamento all'avvio",

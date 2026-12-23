@@ -131,6 +131,8 @@ namespace Inkeys::UI::Setting::Search
 		{
 			if (parent == "edge-lighting") return !c.edgeLighting;
 			if (parent == "status-indicator") return !c.statusIndicator;
+			if (parent == "bar-stow-enable") return !c.barStow;
+			if (parent == "bar-stow-hover") return !c.barStow || !c.barStowHover;
 			if (parent == "startup-preview") return !c.startupPreview;
 			if (parent == "##eraser-automatic") return !c.eraserAutomatic;
 			if (parent == "##palm-eraser-size-mode") return !c.palmDynamic;
@@ -152,6 +154,8 @@ namespace Inkeys::UI::Setting::Search
 					parent = "##eraser-devices";
 				else return nullptr;
 			}
+			// 总开关关闭时，悬停展开这一行本身也不显示，改指向总开关。
+			if (parent == "bar-stow-hover" && !conditions.barStow) parent = "bar-stow-enable";
 			for (const auto& item : items)
 				if (parent == item.id) return &item;
 			return nullptr;

@@ -5049,6 +5049,7 @@ namespace
 				&& !events.pptDockMaskChanged && !events.pptDockDirectionChanged
 				&& !events.selectModeChanged && !events.iconOrderChanged && !events.expansionDirectionChanged
 				&& std::none_of(events.autoCollapseChanged.begin(), events.autoCollapseChanged.end(), [](bool value) { return value; })
+				&& std::none_of(events.barStowChanged.begin(), events.barStowChanged.end(), [](bool value) { return value; })
 				&& std::none_of(events.shortcutsChanged.begin(), events.shortcutsChanged.end(), [](bool value) { return value; })
 				&& !events.statusIndicatorChanged
 				&& std::none_of(events.statusIndicatorTypesChanged.begin(), events.statusIndicatorTypesChanged.end(), [](bool value) { return value; })

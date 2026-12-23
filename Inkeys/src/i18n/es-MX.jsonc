@@ -680,6 +680,18 @@
         "NonBottom": "Si no está anclada abajo",
         "Always": "Siempre"
       },
+      "Stow":
+      {
+        "N": "Ocultar la barra inferior",
+        "Enable": "Permitir ocultar la barra",
+        "EnableE": "En el modo de barra inferior y en el pizarrón aparece una pestaña sobre la barra. Haz clic en ella para ocultar la barra en la parte inferior de la pantalla y vuelve a hacer clic para mostrarla.",
+        "Hover": "Mostrar al pasar el mouse",
+        "HoverE": "Con la barra oculta, se muestra en cuanto el mouse pasa por el semicírculo inferior.",
+        "HoverLeave": "Ocultar al salir",
+        "HoverLeaveE": "Tras mostrarse al pasar el mouse, la barra se oculta unos 3 segundos después de que el mouse salga de ella y de sus paneles. No se aplica si la muestras con un clic.",
+        "Stroke": "Ocultar al dibujar después de mostrarla",
+        "StrokeE": "Oculta la barra si empiezas a escribir o borrar durante el minuto posterior a mostrarla. Después de 1 minuto o justo al iniciar, solo se puede ocultar manualmente."
+      },
       "StartUp":
       {
         "N": "Inicio",

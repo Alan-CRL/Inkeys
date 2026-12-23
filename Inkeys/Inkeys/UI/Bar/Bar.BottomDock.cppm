@@ -1855,10 +1855,10 @@ export namespace Inkeys::UI::Bar
 
 	// —— 底栏收纳 ——
 	// 桌面底栏展开时可用；白板主栏固定贴底，始终可用。
-	[[nodiscard]] constexpr bool IsBarStowAvailable(bool dockable, bool fixedBottom,
+	[[nodiscard]] constexpr bool IsBarStowAvailable(bool enabled, bool dockable, bool fixedBottom,
 		BarBottomDockMode mode, bool folded) noexcept
 	{
-		return fixedBottom || (dockable && mode == BarBottomDockMode::BottomDocked && !folded);
+		return enabled && (fixedBottom || (dockable && mode == BarBottomDockMode::BottomDocked && !folded));
 	}
 	// 拖动期间锁存上一次显隐，松手后再按最终结果求值；折叠会移除依附的主栏，不受锁存限制。
 	[[nodiscard]] constexpr bool ResolveBarStowTabTarget(bool available, bool folded,

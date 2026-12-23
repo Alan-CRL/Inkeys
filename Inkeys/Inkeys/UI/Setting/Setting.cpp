@@ -3890,6 +3890,8 @@ SettingSessionCoroutine RunSettingSession()
 								&& ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F, ImGuiInputFlags_RouteGlobal);
 							search.conditions.edgeLighting = Experimental.Inkeys3.EdgeLightingEnable;
 							search.conditions.animation = Experimental.Inkeys3.AnimationEnable;
+							search.conditions.barStow = Inkeys::config.UI.Bar.Stow.Enable;
+							search.conditions.barStowHover = Inkeys::config.UI.Bar.Stow.HoverExpand;
 							search.conditions.statusIndicator = Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator.Enable;
 							search.conditions.startupPreview = Experimental.Inkeys3.StartupPreviewPreferenceState.ConfiguredEnabled();
 							Design::BindTextFonts(ImFontDesignMain, ImFontDesignStrong);
@@ -4580,6 +4582,9 @@ SettingSessionCoroutine RunSettingSession()
 						const int stored = collapsePreferences[item]->load();
 						draft.autoCollapse[item] = stored >= 0 && stored <= 2 ? stored : (item == 0 ? 1 : 0);
 					}
+					auto& stow = Inkeys::config.UI.Bar.Stow;
+					IdtAtomic<bool>* stowPreferences[]{ &stow.Enable, &stow.HoverExpand, &stow.HoverLeaveStow, &stow.StrokeStow };
+					for (int item = 0; item < 4; ++item) draft.barStow[item] = stowPreferences[item]->load();
 					auto& shortcuts = Inkeys::config.Input.Shortcuts;
 					IdtAtomic<bool>* shortcutPreferences[]{ &shortcuts.ToggleAnnotation, &shortcuts.Undo, &shortcuts.RedoY,
 						&shortcuts.RedoShiftZ, &shortcuts.Clear, &shortcuts.Freeze };
@@ -5125,6 +5130,15 @@ SettingSessionCoroutine RunSettingSession()
 							*collapsePreferences[item] = draft.autoCollapse[item];
 							QueueConfigWrite();
 						}
+					if (std::ranges::any_of(events.barStowChanged, std::identity{}))
+					{
+						for (int item = 0; item < 4; ++item)
+							if (events.barStowChanged[item]) *stowPreferences[item] = draft.barStow[item];
+						// 总开关立即影响凸起显隐；桌面与白板主栏各自唤醒一次。
+						DesktopBarInstance().UpdateRendering(false);
+						Inkeys::UI::Bar::NotifyHostedBarInputsChanged();
+						QueueConfigWrite();
+					}
 					bool shortcutsChanged = false;
 					for (int item = 0; item < 6; ++item)
 						if (events.shortcutsChanged[item])

@@ -683,6 +683,18 @@ inline constexpr struct I18nKeyRoot
                 const char* NonBottom = "SettingsUI/Regular/AutoCollapse/NonBottom";
                 const char* Always = "SettingsUI/Regular/AutoCollapse/Always";
             } AutoCollapse{};
+            struct Node__SettingsUI__Regular__Stow
+            {
+                const char* N = "SettingsUI/Regular/Stow/N";
+                const char* Enable = "SettingsUI/Regular/Stow/Enable";
+                const char* EnableE = "SettingsUI/Regular/Stow/EnableE";
+                const char* Hover = "SettingsUI/Regular/Stow/Hover";
+                const char* HoverE = "SettingsUI/Regular/Stow/HoverE";
+                const char* HoverLeave = "SettingsUI/Regular/Stow/HoverLeave";
+                const char* HoverLeaveE = "SettingsUI/Regular/Stow/HoverLeaveE";
+                const char* Stroke = "SettingsUI/Regular/Stow/Stroke";
+                const char* StrokeE = "SettingsUI/Regular/Stow/StrokeE";
+            } Stow{};
             struct Node__SettingsUI__Regular__StartUp
             {
                 const char* N = "SettingsUI/Regular/StartUp/N";

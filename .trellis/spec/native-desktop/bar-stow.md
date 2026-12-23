@@ -10,6 +10,8 @@
 - 外形：`UiShapeClass::topTab`（`UiTopTab`，`UI3.Primitive.cppm`），高度接近 0 时图元走原圆角矩形路径。
 - 控件：`BarStowTab`（`Bar.StowTab.cpp`），`BarUISetClass::{ToggleStow, PresentedStowHit}`，目标状态 `BarContentState::stowed`。
 - 推进：`AdvanceBarStow`、`BarStowTabReserveDip`（`Bar.RenderLoop.cpp`），桌面与白板共用。
+- 自动展开与收起：判据 `BarStowAutomation`（`Bar.AutoCollapse.cppm`，挂在 `BarStowTab::automation`），推进 `AdvanceBarStowAutomation`（`Bar.Interaction.cpp`）。
+- 配置：`config.UI.Bar.Stow.{Enable,HoverExpand,HoverLeaveStow,StrokeStow}`，默认 `true/false/true/false`；设置位于“窗口 → 窗口行为 → 底栏收起”。
 
 ## 3. Contracts
 
@@ -27,6 +29,11 @@
 - **显隐时机**：拖动期间锁存起拖时的状态，松手后按最终模式求值；折叠立即撤销。`FoldBarAutomatically` 在收纳时不折叠。
 - **步骤提示条继承主栏**：`left_`、`top_` 只保存相对锚点的偏移，锚点取本帧主栏与凸起位置，合成后的实际位置再夹回工作区。不得恢复为对绝对坐标 `SetTar`。
 - **主光**：收纳时锚点为凸起中心与收起线，锚点编号 `Stow`；共享光照订阅者随之变化。
+- **自动展开与收起**：`BarStowAutomation` 只由交互 worker 读写，每个主栏实例一份。用户的收展一律走 `ToggleStow(byHover)`；直接改写 `barState.stowed`（场景切换、折叠、关闭功能）不算用户展开，`Sync` 会作废旧记录，因此不会触发 1 分钟内的落笔收起。
+- **悬停展开**：必须先在半圆外出现过，再以不同的屏幕坐标进入。不得只看“当前在半圆内”：点击收起时凸起从光标下滑走，触摸落笔收起时凸起会扫过停放的光标，都会误展开。悬停展开后 500 ms 内的按下是确认展开，按点击展开处理，不能反向收起，并占用 `Stow` 的双击合并窗口。触摸不算悬停。
+- **离开收起**：桌面按真实光标与 `IsAutoCollapsePointerHit` 判断；白板由宿主经 `NotifyMousePosition` 上报真实鼠标位置，鼠标移动和控件画面受理后各报一次（主栏移开时静止的鼠标也要重判），进出边沿不得合并。上报须区分凸起与主栏范围：前者用于悬停展开，后者用于离开计时，否则移入正在下沉的主栏本体也会展开。不得改用路由悬停消息判断：它只在命中主栏时投递，且后一条会覆盖前一条。按住主栏期间视为仍在范围内。
+- **落笔收起**：只认 `AcceptedStrokeBegin`，按 `workspace` 分给桌面或白板；1 分钟按受理时刻计算，不按 worker 处理时刻，早于本次展开的笔迹不算；先于折叠策略执行，已收纳的主栏不会再被折叠。另一指按住主栏时不收起。
+- **关闭功能**：`IsBarStowAvailable` 返回假，凸起缩回并展开。白板的渲染副本与输入侧分离，输入侧也必须同步清除 `stowed`，否则重新开启时会突然收起。旧画面残留的凸起命中不得再提交收起。
 - 白板每次进入都从展开状态开始（`WhiteboardControlsHost::Resume`），会话中途换发输入注册不重置；与桌面状态互不影响。`HostedBarFrame::visibleBody` 供图形编辑器避让，必须随收纳位移，主体完全沉入后只取凸起宽度。
 
 ## 4. Validation & Error Matrix
@@ -36,6 +43,7 @@
 | 任务栏在收展中途升降 | 位置连续，窗口底边不越过收起线 |
 | 收展中途再次点击 | 从当前值反向；300 ms 内的第二击按双击合并 |
 | 悬浮、折叠、离开底栏 | 清除收纳目标，凸起缩回 |
+| 收纳中关闭“允许收起” | 主栏展开、凸起缩回；重新开启后保持展开 |
 | 主栏过窄 | 凸起先收窄，再平滑缩没 |
 | 柔光遮罩创建失败 | 退回主体遮罩，外形与硬光不受影响 |
 
@@ -47,7 +55,7 @@
 
 ## 6. Tests Required
 
-- `InkeysHeadlessTests --no-window` 中的 `TestStowGeometry`。
+- `InkeysHeadlessTests --no-window` 中的 `TestStowGeometry`，以及 `auto_collapse_interaction_tests.cpp` 中的 `BarStowAutomation`。
 - `--ui3-bottom-dock-transition-test`；只跑收纳时设环境变量 `INKEYS_UI3_BOTTOM_DOCK_CASE=stow`。
 - `--ui3-host-offscreen-test` 的 `bar.hosted.stow.*`，`--ui3-idle-capacity-test`（首帧之后不增长）。
 - `--ui3-golden-dump <目录>` 中的 `bar-stow*` 场景需要看图，自检通过不代表外观正确。

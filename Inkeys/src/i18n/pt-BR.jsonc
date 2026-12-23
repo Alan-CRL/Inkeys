@@ -680,6 +680,18 @@
         "NonBottom": "Fora do modo de barra inferior",
         "Always": "Sempre"
       },
+      "Stow":
+      {
+        "N": "Ocultar a barra inferior",
+        "Enable": "Permitir ocultar a barra",
+        "EnableE": "No modo de barra inferior e no quadro branco, uma aba aparece acima da barra. Clique nela para ocultar a barra na parte inferior da tela e clique novamente para exibi-la.",
+        "Hover": "Exibir ao passar o mouse",
+        "HoverE": "Com a barra oculta, ela aparece assim que o mouse passa pelo semicírculo inferior.",
+        "HoverLeave": "Ocultar ao sair",
+        "HoverLeaveE": "Depois de exibida ao passar o mouse, a barra é ocultada cerca de 3 segundos após o mouse sair dela e de seus painéis. Não se aplica quando você a exibe com um clique.",
+        "Stroke": "Ocultar ao desenhar depois de exibir",
+        "StrokeE": "Oculta a barra se você começar a escrever ou apagar em até 1 minuto depois de exibi-la. Após 1 minuto ou logo após iniciar, só é possível ocultá-la manualmente."
+      },
       "StartUp":
       {
         "N": "Inicialização automática e comportamento ao iniciar",

@@ -680,6 +680,18 @@
         "NonBottom": "Hors ancrage inférieur",
         "Always": "Toujours"
       },
+      "Stow":
+      {
+        "N": "Masquage de la barre inférieure",
+        "Enable": "Autoriser le masquage de la barre",
+        "EnableE": "En mode barre inférieure et sur le tableau blanc, une languette apparaît au-dessus de la barre. Cliquez dessus pour masquer la barre en bas de l’écran, puis cliquez à nouveau pour l’afficher.",
+        "Hover": "Afficher au survol de la souris",
+        "HoverE": "Lorsque la barre est masquée, elle réapparaît dès que la souris passe sur le demi-cercle en bas.",
+        "HoverLeave": "Masquer après le départ de la souris",
+        "HoverLeaveE": "Après un affichage au survol, la barre se masque environ 3 secondes après que la souris a quitté la barre et ses panneaux. Sans effet si vous l’affichez par un clic.",
+        "Stroke": "Masquer en dessinant après l’affichage",
+        "StrokeE": "Masque la barre si vous commencez à écrire ou à effacer dans la minute qui suit son affichage. Au-delà d’une minute ou juste après le démarrage, le masquage est uniquement manuel."
+      },
       "StartUp":
       {
         "N": "Démarrage",

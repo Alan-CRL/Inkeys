@@ -2573,7 +2573,7 @@ namespace
 	}
 }
 
-Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits, POINT point, bool* auxiliary)
+Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits, POINT point, bool* auxiliary, bool* stowTab)
 {
 	using namespace Inkeys::UI::Bar;
 	if (!PtInRect(&hits.clip, point)) return BarHit::None;
@@ -2587,7 +2587,11 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestExternal(const ExternalHits& hits,
 		// 步骤提示条在凸起之上；其余面板与按钮都让位给凸起及其扩展点击区。
 		const auto& prompt = hits.panels[static_cast<PanelId>(BarPanelId::ConstructionPrompt)];
 		if (!prompt.OwnsPoint(rigid.x / zoom, rigid.y / zoom)
-			&& HitTestStowTab(hits.stow, body.x / zoom, body.y / zoom)) return BarHit::Button;
+			&& HitTestStowTab(hits.stow, body.x / zoom, body.y / zoom))
+		{
+			if (stowTab) *stowTab = true;
+			return BarHit::Button;
+		}
 	}
 	if (BarStatusIndicatorPanel::HitTestEntries(hits.indicators, grip, hits.indicatorZoom))
 		return BarHit::Button;
@@ -2642,10 +2646,11 @@ std::function<bool(POINT)> BarUISetClass::ExternalNavigationHit() const
 	};
 }
 
-Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint, bool* auxiliary) const
+Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint, bool* auxiliary, bool* stowTab) const
 {
 	using Inkeys::UI::Bar::BarHit;
 	if (auxiliary) *auxiliary = false;
+	if (stowTab) *stowTab = false;
 	if (!committedPresentationAlpha.load(std::memory_order_acquire)) return BarHit::None;
 	if (specTarget.Kind() == FrameTargetKind::ExternalContext)
 	{
@@ -2656,7 +2661,7 @@ Inkeys::UI::Bar::BarHit BarUISetClass::HitTestInstance(POINT layoutPoint, bool* 
 			layoutPoint.x -= presentedExternalTranslation_.x;
 			layoutPoint.y -= presentedExternalTranslation_.y;
 		}
-		if (hits) return HitTestExternal(*hits, layoutPoint, auxiliary);
+		if (hits) return HitTestExternal(*hits, layoutPoint, auxiliary, stowTab);
 	}
 	for (;;)
 	{

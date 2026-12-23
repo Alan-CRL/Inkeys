@@ -2,14 +2,18 @@
 #include "../../../IdtMain.h"
 #include <d2d1_1helper.h>
 #include "../../../IdtState.h"
+#include "../../../IdtConfiguration.h"
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <utility>
 
 // 主栏收纳凸起：外形并入主栏轮廓（UiShapeClass::topTab），本文件只负责箭头、命中与点击。
 module Inkeys.UI.Bar;
 import :Main;
 import :Theme;
+import Inkeys.UI.Bar.AutoCollapse;
+import Inkeys.Other.Config;
 
 using namespace Inkeys::UI::UI3;
 using namespace Inkeys::UI::Bar;
@@ -158,13 +162,15 @@ bool BarStowTab::Pointer(BarUISetClass& owner, const ExMessage& body, bool cance
 	if (accepted) *accepted = false;
 	if (cancelled)
 	{
+		confirming_ = false;
 		const bool owned = ResetPointerFeedback();
 		if (owned) owner.UpdateRendering(false);
 		return owned;
 	}
 	const auto presented = owner.PresentedStowHit();
 	const double zoom = (std::max)(0.000001, owner.BottomDockPresentedSnapshot().zoom);
-	const bool inside = HitTestStowTab(presented, body.x / zoom, body.y / zoom);
+	// 关闭功能后旧画面仍留有凸起命中，不能再提交收起。
+	const bool inside = Inkeys::config.UI.Bar.Stow.Enable && HitTestStowTab(presented, body.x / zoom, body.y / zoom);
 	// 收展期间主栏其余部分不接受输入，被截断或移动中的按钮不能被误点。
 	const bool consume = inside || presented.blocksBar;
 	const int hit = inside ? 0 : -1;
@@ -181,6 +187,13 @@ bool BarStowTab::Pointer(BarUISetClass& owner, const ExMessage& body, bool cance
 	}
 	if (body.message == WM_LBUTTONDOWN || body.message == WM_LBUTTONDBLCLK)
 	{
+		if (consume && automation.ConfirmByPress(GetTickCount64()))
+		{
+			confirming_ = true;
+			pressed_ = -1;
+			return true;
+		}
+		confirming_ = false;
 		pressed_ = hovered_ = hit;
 		if (inside) owner.UpdateRendering(false);
 		return consume;
@@ -188,6 +201,8 @@ bool BarStowTab::Pointer(BarUISetClass& owner, const ExMessage& body, bool cance
 	if (body.message == WM_LBUTTONUP)
 	{
 		const bool pressed = pressed_ == 0;
+		// 占用同一合并窗口，与普通切换一样从抬起计时：双击的第二下不能把刚展开的主栏收回去。
+		if (std::exchange(confirming_, false)) owner.RestartToggle(BarToggleChannel::Stow);
 		// 抬起后不立即重播悬停，等下一次移动。
 		pressed_ = hovered_ = -1;
 		if (pressed && inside)
@@ -212,9 +227,10 @@ BarStowHit BarUISetClass::PresentedStowHit() const
 	return hit;
 }
 
-void BarUISetClass::ToggleStow()
+void BarUISetClass::ToggleStow(bool byHover)
 {
 	const bool next = !barState.stowed;
 	if (next) CollapseAuxiliaryPanels(true);
 	barState.stowed = next;
+	stowTab.automation.Toggled(next, byHover, GetTickCount64());
 }

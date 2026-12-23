@@ -680,6 +680,18 @@
         "NonBottom": "When not bottom-docked",
         "Always": "Always"
       },
+      "Stow":
+      {
+        "N": "Bottom bar stowing",
+        "Enable": "Allow stowing the toolbar",
+        "EnableE": "In bottom bar mode and on the whiteboard, a tab appears above the toolbar. Click it to stow the toolbar at the bottom of the screen, and click again to bring it back.",
+        "Hover": "Expand on mouse hover",
+        "HoverE": "When stowed, the toolbar expands as soon as the mouse passes over the half circle at the bottom.",
+        "HoverLeave": "Stow again after leaving",
+        "HoverLeaveE": "After expanding on hover, the toolbar stows about 3 seconds after the mouse leaves it and its panels. This does not apply when you expand it by clicking.",
+        "Stroke": "Stow when drawing after expanding",
+        "StrokeE": "Stows the toolbar if you start writing or erasing within 1 minute of expanding it. After 1 minute, or right after startup, you can only stow it manually."
+      },
       "StartUp":
       {
         "N": "Startup",

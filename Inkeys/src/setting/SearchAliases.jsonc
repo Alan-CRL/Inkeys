@@ -1773,6 +1773,34 @@
     "zh-HK": ["按空白位置收起工具列"],
     "en-GB": ["collapse when clicking away"]
   },
+  "SettingsUI/Regular/Stow/Enable": {
+    "en-US": ["hide toolbar at the bottom", "toolbar tab", "dock tab"],
+    "zh-CN": ["主栏凸起", "隐藏主栏", "收纳主栏", "底栏隐藏"],
+    "zh-TW": ["主欄凸起", "隱藏主欄"],
+    "zh-HK": ["主欄凸起", "隱藏主欄"],
+    "en-GB": ["hide toolbar at the bottom", "toolbar tab"]
+  },
+  "SettingsUI/Regular/Stow/Hover": {
+    "en-US": ["show toolbar on hover"],
+    "zh-CN": ["鼠标经过自动展开", "移入自动展开", "悬停展开"],
+    "zh-TW": ["滑鼠經過自動展開"],
+    "zh-HK": ["滑鼠經過自動展開"],
+    "en-GB": ["show toolbar on hover"]
+  },
+  "SettingsUI/Regular/Stow/HoverLeave": {
+    "en-US": ["hide toolbar when mouse leaves"],
+    "zh-CN": ["鼠标移开自动收起", "离开窗口自动收起"],
+    "zh-TW": ["滑鼠移開自動收起"],
+    "zh-HK": ["滑鼠移開自動收起"],
+    "en-GB": ["hide toolbar when mouse leaves"]
+  },
+  "SettingsUI/Regular/Stow/Stroke": {
+    "en-US": ["hide toolbar while writing"],
+    "zh-CN": ["书写时自动收起", "擦除时自动收起", "落笔自动收起"],
+    "zh-TW": ["書寫時自動收起"],
+    "zh-HK": ["書寫時自動收起"],
+    "en-GB": ["hide toolbar while writing"]
+  },
   "SettingsUI/Preset/StartupPlacement/N": {
     "en-US": ["default toolbar position", "dock on startup", "Main bar position"],
     "zh-CN": ["主栏初始位置", "启动停靠", "开机位置", "默认位置", "主栏位置"],

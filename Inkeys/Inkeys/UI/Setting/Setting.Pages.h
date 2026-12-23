@@ -435,6 +435,8 @@ namespace Inkeys::UI::Setting::Design
 		LogLimitDraft logRetention, logMaxSize;
 		// 教学安全模式：崩溃重启后自动恢复墨迹。放在末尾，避免打乱上方字段的位置初始化。
 		bool crashRecoverInk = true;
+		// 底栏收起：允许收起、悬停展开、悬停展开后离开收起、展开后绘制时收起。
+		std::array<bool, 4> barStow{ true, false, true, false };
 	};
 
 	enum class RelatedSetting { None, Layout, SuperTop, Device, Performance, Position, Collapse, Cache, Animation };
@@ -475,6 +477,7 @@ namespace Inkeys::UI::Setting::Design
 		bool selectModeChanged = false, iconOrderChanged = false, expansionDirectionChanged = false;
 		bool paintDeviceChanged = false;
 		std::array<bool, 4> autoCollapseChanged{};
+		std::array<bool, 4> barStowChanged{};
 		std::array<bool, 6> shortcutsChanged{};
 		bool statusIndicatorChanged = false;
 		std::array<bool, 3> statusIndicatorTypesChanged{};

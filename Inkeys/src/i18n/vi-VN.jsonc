@@ -680,6 +680,18 @@
         "NonBottom": "Khi không ghim dưới",
         "Always": "Luôn luôn"
       },
+      "Stow":
+      {
+        "N": "Ẩn thanh dưới",
+        "Enable": "Cho phép ẩn thanh công cụ",
+        "EnableE": "Trong chế độ thanh dưới và trên bảng trắng, một mấu xuất hiện phía trên thanh. Nhấp vào đó để ẩn thanh xuống cuối màn hình, nhấp lần nữa để hiện lại.",
+        "Hover": "Tự động hiện khi di chuột qua",
+        "HoverE": "Khi đang ẩn, thanh hiện ngay khi chuột đi qua hình bán nguyệt ở cuối màn hình.",
+        "HoverLeave": "Tự động ẩn khi chuột rời đi",
+        "HoverLeaveE": "Sau khi hiện do di chuột qua, thanh sẽ ẩn lại khoảng 3 giây sau khi chuột rời khỏi thanh và các bảng của nó. Không áp dụng khi bạn nhấp để hiện.",
+        "Stroke": "Tự động ẩn khi vẽ sau khi hiện",
+        "StrokeE": "Ẩn thanh nếu bạn bắt đầu viết hoặc xóa trong vòng 1 phút sau khi hiện. Sau 1 phút hoặc khi vừa khởi động, bạn chỉ có thể ẩn thủ công."
+      },
       "StartUp":
       {
         "N": "Khởi động",

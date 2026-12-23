@@ -3614,7 +3614,8 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 			currentZoom) - state.monitorOrigin.y);
 	}
 	{
-		const bool available = state.initialBottomDockPlacementApplied && IsBarStowAvailable(owner_.policy.dockable, false,
+		const bool available = state.initialBottomDockPlacementApplied && IsBarStowAvailable(
+			Inkeys::config.UI.Bar.Stow.Enable, owner_.policy.dockable, false,
 			frame.bottomDockMode, state.barState.fold);
 		// 首次放置前不清除也不显示；折叠与悬浮则立即撤销收纳目标。
 		AdvanceBarStow(state, available, state.barState.fold, dragging, animationContext);
@@ -8152,7 +8153,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
 		// 白板主栏固定贴底：收纳只叠加下移量，停靠本体（hosted->body）与翻页布局不变，客户区底边自然截断。
 		const auto stowContext = UiAnimationAdvanceContextClass::ForFrame(
 			frame.animationDtSeconds, frame.animationSpeedRate, frame.settleAnimations);
-		AdvanceBarStow(state, true, false, false, stowContext);
+		AdvanceBarStow(state, IsBarStowAvailable(Inkeys::config.UI.Bar.Stow.Enable, false, true,
+			BarBottomDockMode::Floating, false), false, false, stowContext);
 		state.stowEdgeScreenY.SetDirect(static_cast<double>(block.bottom));
 		state.stowSinkDip = ResolveBarStowSinkDip(ResolveBarStowUnit(hosted->dpiScale, state.barStyle.configZoom, frame.zoom),
 			ButtonFrameThicknessDip);

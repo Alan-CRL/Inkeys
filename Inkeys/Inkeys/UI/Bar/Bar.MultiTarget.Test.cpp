@@ -2046,7 +2046,9 @@ namespace Inkeys::UI::Bar
 						}
 					}
 					const auto hit = bar.PresentedStowHit();
-					if (snapshot.stowOffsetPx != 0.0 && (!hit.blocksBar || !hit.tab.visible)) return Fail("moving bar lost its only entry or accepts bar input");
+					// 关闭功能时主栏自行展开，凸起随之撤销，但移动中仍不接受主栏输入。
+					if (snapshot.stowOffsetPx != 0.0 && (!hit.blocksBar
+						|| (Inkeys::config.UI.Bar.Stow.Enable && !hit.tab.visible))) return Fail("moving bar lost its only entry or accepts bar input");
 					return true;
 				};
 				const auto settle = [&](const char* phase, double edgeLimit)
@@ -2129,6 +2131,20 @@ namespace Inkeys::UI::Bar
 					toggle();
 					publish(taskbarTop);
 					if (!settle("UnstowTaskbar", monitor_.bounds.bottom + overshoot) || !checkDocked(dockedY)) return failures_;
+				}
+				// 收纳中关闭功能：展开回原位且凸起消失，重新开启后仍保持展开。
+				{
+					struct RestoreStow { ~RestoreStow() { Inkeys::config.UI.Bar.Stow.Enable = true; } } restoreStow;
+					toggle();
+					if (!settle("StowBeforeDisable", edgeCurrent) || !checkStowed(edgeCurrent)) return failures_;
+					Inkeys::config.UI.Bar.Stow.Enable = false;
+					bar.UpdateRendering(false);
+					if (!settle("StowDisabled", edgeCurrent) || !checkDocked(dockedY)) return failures_;
+					if (bar.barState.stowed || bar.PresentedStowHit().tab.visible) { (void)Fail("disabled stow keeps its tab"); return failures_; }
+					Inkeys::config.UI.Bar.Stow.Enable = true;
+					bar.UpdateRendering(false);
+					if (!settle("StowEnabled", edgeCurrent) || !checkDocked(dockedY)) return failures_;
+					if (!bar.PresentedStowHit().tab.visible) { (void)Fail("enabled stow did not regain its tab"); return failures_; }
 				}
 				// 放映不接管时进出都保持收纳：停靠基线换场景的那一帧，凸起也不能离开原位。
 				{

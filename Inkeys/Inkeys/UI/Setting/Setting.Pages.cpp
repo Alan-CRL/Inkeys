@@ -2550,6 +2550,25 @@ namespace Inkeys::UI::Setting::Design
 		for (int item = 0; item < 4; ++item)
 			events.autoCollapseChanged[item] = ComboRow(collapseRows[item].id, collapseRows[item].Title().c_str(),
 				nullptr, "\uf2a3", draft.autoCollapse[item], collapseOptions);
+
+		SectionHeader(IA(I18nKey.SettingsUI.Regular.Stow.N).c_str());
+		events.barStowChanged[0] = ToggleRow(SearchRows::StowEnable.id, SearchRows::StowEnable.Title().c_str(),
+			SearchRows::StowEnable.Description().c_str(), "\uf2a3", draft.barStow[0]);
+		// 依赖项随总开关显隐，隐藏时保留各自的值。
+		if (ConditionalBlock block{ "##bar-stow-visibility", draft.barStow[0] }; block)
+		{
+			const std::string leaveTitle = SearchRows::StowHoverLeave.Title(), leaveDescription = SearchRows::StowHoverLeave.Description();
+			auto leave = InlineToggle(SearchRows::StowHoverLeave.id, leaveTitle.c_str(), leaveDescription.c_str(), nullptr,
+				draft.barStow[2], events.barStowChanged[2], "##bar-stow-hover-visibility", draft.barStow[1]);
+			leave.render = [render = std::move(leave.render)](const LayoutRect& bounds) {
+				render(bounds);
+				LocateRow(SearchRows::StowHoverLeave.id, { bounds.left, bounds.top }, { bounds.right, bounds.bottom });
+			};
+			events.barStowChanged[1] = ToggleRow(SearchRows::StowHover.id, SearchRows::StowHover.Title().c_str(),
+				SearchRows::StowHover.Description().c_str(), "\ue443", draft.barStow[1], nullptr, &leave);
+			events.barStowChanged[3] = ToggleRow(SearchRows::StowStroke.id, SearchRows::StowStroke.Title().c_str(),
+				SearchRows::StowStroke.Description().c_str(), "\ue8d7", draft.barStow[3]);
+		}
 	}
 
 	static void RenderStatusIndicator(GeneralDraft& draft, GeneralEvents& events)

@@ -113,6 +113,12 @@ export namespace Inkeys::UI::Bar
 			entry.active = true;
 			return true;
 		}
+		// 点击只确认了已经发生的展开、没有触发切换：仍以这次点击为起点重新计合并窗口。
+		void Restart(BarToggleChannel channel, Clock::time_point now = Clock::now()) noexcept
+		{
+			const auto index = static_cast<std::size_t>(channel);
+			if (index < entries_.size()) entries_[index] = { now, true };
+		}
 
 	private:
 		struct Entry
