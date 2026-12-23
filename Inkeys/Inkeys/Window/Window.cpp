@@ -1274,6 +1274,7 @@ namespace Inkeys::Window
 			}
 			rootRaiseEdges_ = {};
 			lastRootRaise_ = {};
+			lastRejoinedMembers_ = 0;
 			for (auto& commandFailures : commandFailureActive_)
 				commandFailures.fill(false);
 			{
@@ -2670,6 +2671,31 @@ namespace Inkeys::Window
 			return snapshot;
 		}
 
+		// 把缺少目标带标志的成员逐个补进目标带，返回补过的成员（位号为 WindowRole），链完整时什么都不改。
+		// owner 链断开后，只要本线程不是前台线程（覆盖层不激活，几乎一直如此），系统就会把掉队成员
+		// 插回它原来的前一个窗口之后；那里若是普通窗口（例如放映窗口），对根重复置顶永远无效，且每次都返回成功。
+		// 这里只读自己窗口的标志，不看 Z 序，也不据此判定成败；顺序由随后的根调用规整。
+		[[nodiscard]] std::uint32_t RejoinStrayedMembers(HWND root, HWND band) noexcept
+		{
+			constexpr std::array members{ WindowRole::MagnifierHost, WindowRole::DrawpadPresentation, WindowRole::Drawpad,
+				WindowRole::PptBottomLeft, WindowRole::PptBottomRight, WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight,
+				WindowRole::Bar, WindowRole::Setting };
+			std::uint32_t rejoined = 0;
+			for (const auto role : members)
+			{
+				const HWND hwnd = Handle(role);
+				// 设置窗口可能无 owner 或挂在白板上，只处理当前根下的成员。
+				// GA_ROOTOWNER 不认非 WS_POPUP 窗口的 owner，会漏掉设置窗口，这里沿 GW_OWNER 查。
+				HWND ancestor = hwnd;
+				while (ancestor && ancestor != root) ancestor = GetWindow(ancestor, GW_OWNER);
+				if (!ancestor) continue;
+				if (((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) == (band == HWND_TOPMOST)) continue;
+				rejoined |= 1u << RoleIndex(role);
+				(void)SetWindowPos(hwnd, band, 0, 0, 0, 0, Detail::RootRaiseFlags | SWP_NOOWNERZORDER);
+			}
+			return rejoined;
+		}
+
 		[[nodiscard]] Detail::RootRaiseOutcome RaiseEnvironmentRoot(
 			Detail::RootRaiseEnvironment environment, RootRaiseTrigger trigger,
 			std::optional<std::uint64_t> txId = {}, const Command* command = nullptr)
@@ -2691,22 +2717,27 @@ namespace Inkeys::Window
 				outcome.state = RootRaiseState::Stale;
 			else
 			{
+				const std::uint32_t rejoined = RejoinStrayedMembers(root, band);
 				// 只抬根，保留 Win32 对 owned 窗口的联动。错误码在窗口线程立即锁存。
-				const bool bandChanged = ((GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
-					!= (band == HWND_TOPMOST);
 				SetLastError(0);
 				BOOL executed = SetWindowPos(root, band,
 					0, 0, 0, 0, RootRaiseFlags);
 				DWORD error = GetLastError();
-				// 带切换或 Setting 刚改挂时对根补一次相同调用，让系统规整 owned 窗口顺序；
-				// 仍只作用于根，不逐窗抬升、不读回层级（原因见 RootRaiseNeedsSettle）。
-				if (executed && RootRaiseNeedsSettle(bandChanged, trigger == RootRaiseTrigger::Setting))
+				// 有成员切换过带或 Setting 刚改挂时，对根补一次相同调用，让系统规整 owned 窗口顺序；
+				// 不读回层级（原因见 RootRaiseNeedsSettle）。
+				if (executed && RootRaiseNeedsSettle(rejoined != 0, trigger == RootRaiseTrigger::Setting))
 				{
 					SetLastError(0);
 					executed = SetWindowPos(root, band, 0, 0, 0, 0, RootRaiseFlags);
 					error = GetLastError();
 				}
 				if (!executed) outcome = {RootRaiseState::Failed, error, root};
+				// 每次断链只记一条；标志若始终补不上也不会随周期刷新刷屏。
+				if (rejoined && rejoined != lastRejoinedMembers_)
+					Log::TryFormat(Log::Level::Info, Log::Module::Window,
+						"[WindowTopmost] result=rejoined members=0x{:X} rootRole={} trigger={} after={}",
+						rejoined, RoleIndex(role), static_cast<std::size_t>(trigger), band == HWND_TOPMOST ? "TOPMOST" : "NOTOPMOST");
+				lastRejoinedMembers_ = rejoined;
 			}
 			RecordRootRaise(role, environment, trigger, generation, band, txId, outcome);
 			return outcome;
@@ -4874,6 +4905,7 @@ namespace Inkeys::Window
 		std::atomic_bool running_ = false;
 		std::atomic_bool shutdownRequested_ = false;
 		WindowDiagnosticSnapshot::RootRaise lastRootRaise_;
+		std::uint32_t lastRejoinedMembers_ = 0;
 		std::array<std::array<std::optional<Detail::RootRaiseOutcome>,
 			static_cast<std::size_t>(RootRaiseTrigger::Count)>, RoleCount + 1> rootRaiseEdges_{};
 		std::atomic_bool topmostRefreshSuspended_ = false; // 崩溃提示期间不再抬升程序窗口（见 SuspendTopmostRefresh）

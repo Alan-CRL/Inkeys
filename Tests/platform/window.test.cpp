@@ -2240,6 +2240,22 @@ int RunWindowTests()
 	if (competingTopmost)
 		check(IsAbove(magnifierHost, competingTopmost) && HasConsistentOwnerBand(overlayOwnerTree, true),
 			"topmost restore raises the root above its competitor and preserves owner ordering");
+	{
+		// 断链后夹入一个拿过前台的普通窗口（Setting 前面已激活过）：只对根调用永远救不回，必须补掉队成员。
+		constexpr UINT single = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+		for (const std::size_t strayed : { std::size_t{ 1 }, std::size_t{ 3 }, overlayOwnerTree.size() })
+		{
+			for (std::size_t i = 0; i < strayed; ++i)
+				(void)SetWindowPos(overlayOwnerTree[i], HWND_NOTOPMOST, 0, 0, 0, 0, single);
+			for (std::size_t i = strayed; i-- > 0;)
+				(void)SetWindowPos(overlayOwnerTree[i], setting, 0, 0, 0, 0, single);
+			check(!(GetWindowLongPtrW(magnifierHost, GWL_EXSTYLE) & WS_EX_TOPMOST)
+				&& IsAbove(setting, magnifierHost), "strayed owner chain is sandwiched below a normal window");
+			check(service.RequestTopmostRefresh(RootRaiseTrigger::Periodic)
+				&& HasConsistentOwnerBand(overlayOwnerTree, true) && IsAbove(magnifierHost, setting),
+				"one refresh rejoins strayed members and restores owner order");
+		}
+	}
 	const HWND focusBeforePromote = Service::LastFocusWindow();
 	check(service.PromotePptWindow(WindowRole::PptMiddleRight), "promote ppt below bar");
 	check(GetWindow(bar, GW_HWNDNEXT) == pptMiddleRight
