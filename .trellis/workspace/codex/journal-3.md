@@ -1416,3 +1416,44 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 - Win10 22H2 实机验证白板往返与双指手势
 - CheckPenDwellAndResume 既有抬笔断言失败另行处理
 - 未来：运行期从 WM_POINTER 回退 RTS（Win10 及以下放弃触控板）
+
+
+## Session 223: 测试架构重建：验收、收尾与归档
+<!-- trellis-session: v=2 fp=9cd021388a4a70df -->
+
+**Date**: 2026-12-23
+**Task**: 测试架构重建：验收、收尾与归档
+**Branch**: `feature/test`
+
+### Summary
+
+测试平台重建经用户验收通过并归档；更正已登记的产品问题，窗口置顶转新任务
+
+### Main Changes
+
+- 统一测试入口、看板、分层测试程序与 Test 配置（877d9f5a）
+- 抬笔点数与隐藏桌面白板超时的测试预期更新，--board 增加发地址提醒（f7fdd8dc）
+- Inkeys 构建规则与 PATH 冲突处理移入 build-and-compatibility.md
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `877d9f5a` | refactor(tests): rebuild the test platform behind a single parallel runner |
+| `17ef1283` | docs(trellis): document the test workflow and record the rebuild tasks |
+| `f7fdd8dc` | test: update pen-lift and whiteboard timeout expectations |
+| `357ffbc7` | docs(trellis): record test rebuild acceptance and move local build notes into specs |
+
+### Testing
+
+- [OK] python Tests/run.py --all：254 通过、2 失败（modeler/contact、platform/window）、2 不稳定（launch 计时敏感，当时处理器 100%）
+- [OK] app/draw3-hidden 通过；platform/window 连跑 8 次 2 次失败，均为窗口归属与层级
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 用 platform/window 与 platform/window-foreground 定位窗口置顶未生效（12-23-overlay-topmost-not-applied）
+- 集成时：推送后 CI 三架构、Win7 实机、x64 内存检查、锁屏补跑全流程
