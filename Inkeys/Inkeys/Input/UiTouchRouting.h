@@ -93,7 +93,7 @@ namespace Inkeys::Input::UiPointer::Touch
         Sample sample{};
     };
     PointerDecode DecodePointer(UINT message, WPARAM wParam, DecodedPointer& out) noexcept;
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
     namespace Testing
     {
         using Candidate = HWND(*)(POINT);

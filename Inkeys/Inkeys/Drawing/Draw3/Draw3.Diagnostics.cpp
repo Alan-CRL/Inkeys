@@ -5,6 +5,7 @@
 #endif
 
 #include "Draw3.DiagnosticOutput.h"
+#include "../../../../Tests/support/Record.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -420,8 +421,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunDiagnosticFormattingProductionTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr,"[Draw3DiagnosticFormatting] FAIL: %s\n",label); }
 		};
 		check(FormatDiagnosticFeatureLevel(D3D_FEATURE_LEVEL_11_1) == "D3D_FEATURE_LEVEL_11_1 (0x0000B100)","feature level has full SDK name and real value");

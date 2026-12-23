@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 一次并行构建若干测试程序：msbuild Tests\All.proj /p:Programs=bar+ui3。运行器只传需要的几个。 -->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <InkeysRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</InkeysRoot>
+    <InkeysProperties>Configuration=$(Configuration);Platform=$(Platform);SolutionDir=$(InkeysRoot);InkeysAsan=$(InkeysAsan);InkeysCoverage=$(InkeysCoverage)</InkeysProperties>
+  </PropertyGroup>
+  <ItemGroup>
+    <TestProgram Include="$([MSBuild]::Unescape($(Programs.Replace('+', '%3B'))))" />
+  </ItemGroup>
+  <Target Name="Build">
+    <ItemGroup>
+      <!-- 笔迹模型与 PptCOM 是独立工程，配置名和输出位置与其他测试不同。 -->
+      <ModelerProgram Include="@(TestProgram)" Condition="'%(Identity)'=='modeler'" />
+      <PptComProgram Include="@(TestProgram)" Condition="'%(Identity)'=='pptcom'" />
+      <TestProgram Remove="modeler;pptcom" />
+      <TestProject Include="@(TestProgram->'$(MSBuildThisFileDirectory)%(Identity)\%(Identity).vcxproj')" />
+      <!-- 需要时同时产出可以直接运行的主程序。 -->
+      <TestProject Include="$(InkeysRoot)Inkeys\Inkeys.vcxproj" Condition="'$(WithProduct)'=='true'" />
+    </ItemGroup>
+    <MSBuild Condition="'@(TestProject)'!=''" Projects="@(TestProject)" Targets="Build" BuildInParallel="true" Properties="$(InkeysProperties)" />
+    <MSBuild Condition="'@(ModelerProgram)'!=''" Projects="$(InkeysRoot)inkStrokeModelerTestTests\inkStrokeModelerTestTests.vcxproj" Targets="Build"
+             Properties="Configuration=Release;Platform=$(Platform);SolutionDir=$(InkeysRoot);WholeProgramOptimization=false;OutDir=$(InkeysRoot)Build\$(Platform)\$(Configuration)\Tests\modeler\;IntDir=$(InkeysRoot)Tests\Cache\$(Platform)\$(Configuration)\modeler\" />
+    <MSBuild Condition="'@(PptComProgram)'!=''" Projects="$(InkeysRoot)PptCOM.Tests\PptCOM.Tests.csproj" Targets="Build"
+             Properties="Configuration=Release;Platform=AnyCPU;SolutionDir=$(InkeysRoot)" />
+  </Target>
+</Project>

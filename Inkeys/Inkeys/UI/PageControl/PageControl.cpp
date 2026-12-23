@@ -5,6 +5,7 @@
 #endif
 
 #include <windows.h>
+#include "../../../../Tests/support/Record.h"
 #include <windowsx.h>
 #include <d2d1_1.h>
 #include <d3d11.h>
@@ -4462,7 +4463,7 @@ namespace Inkeys::UI::PageControl
 		// 本函数内独立构造的场景都由测试自持帧目标；SurfaceState 仍使用自己的宿主帧目标。
 		using Scene=HostedScene;
 		int failures=0;
-		const auto Check=[&](bool valid,const char* why){if(!valid){++failures;std::fprintf(stderr,"[PageControlUI3] FAIL %s\n",why);}};
+		const auto Check=[&](bool valid,const char* why, std::source_location where = std::source_location::current()){ (void)Inkeys::Testing::Record(valid, why, where); if(!valid){++failures;std::fprintf(stderr,"[PageControlUI3] FAIL %s\n",why);}};
 		// 从 Draw3 的真实状态组合投影，避免只手填 pagePreparing 而漏掉恢复门禁。
 		const auto projectPreparation=[](const PptState& frame,bool retrying=false){
 			using namespace Inkeys::Drawing::Draw3;
@@ -6642,8 +6643,9 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 	{
 		using namespace Inkeys::Window;
 		int failures = 0;
-		auto Check = [&](bool valid, const char* why)
+		auto Check = [&](bool valid, const char* why, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(valid, why, where);
 			if (!valid) { ++failures; std::fprintf(stderr, "[WindowCandidateNative] FAIL %s\n", why); }
 		};
 		auto& service = GetService();
@@ -6748,7 +6750,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 	int RunHiddenPageDirectMoveTests(const std::function<bool()>& gateOwner,
 		const std::function<void()>& releaseOwner)
 	{
-		int failures=0;auto Check=[&](bool value,const char* why){if(!value){++failures;std::fprintf(stderr,"[PageDirectNative] FAIL %s\n",why);}};
+		int failures=0;auto Check=[&](bool value,const char* why, std::source_location where = std::source_location::current()){ (void)Inkeys::Testing::Record(value, why, where); if(!value){++failures;std::fprintf(stderr,"[PageDirectNative] FAIL %s\n",why);}};
 		auto& service=Inkeys::Window::GetService();
 		auto Step=[&]{const FrameContext context{Inkeys::UI::RenderPipeline::GetDeviceEpoch(),Inkeys::UI::RenderPipeline::GetSharedAssets(),std::chrono::steady_clock::now()};
 			for(std::size_t i=0;i<Clients.size();++i)(void)RenderSurface(i,context);};
@@ -6857,8 +6859,9 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 	{
 		using namespace Inkeys::Window;
 		int failures = 0;
-		auto Check = [&](bool value, const char* why)
+		auto Check = [&](bool value, const char* why, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(value, why, where);
 			if (!value) { ++failures; std::fprintf(stderr, "[WorkspaceWindowNative] FAIL %s\n", why); }
 		};
 		auto WaitFor = [&](auto&& predicate)
@@ -7017,8 +7020,9 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 	{
 		SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 		int failures = 0;
-		auto Check = [&](bool valid, const char* why)
+		auto Check = [&](bool valid, const char* why, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(valid, why, where);
 			if (!valid)
 			{
 				++failures;

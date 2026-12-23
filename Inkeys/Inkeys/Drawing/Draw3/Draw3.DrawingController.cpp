@@ -1,5 +1,6 @@
 ﻿module;
 #include "Draw3.DiagnosticOutput.h"
+#include "../../../../Tests/support/Record.h"
 #include "Draw3.CompositionClock.h"
 #include "Draw3.LoopStallTrace.h"
 #include "../../Helper/Helper.Fatal.h"
@@ -9968,8 +9969,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunPenWidthProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3PenWidth] FAIL: %s\n", name);
@@ -10205,8 +10207,9 @@ namespace Inkeys::Drawing::Draw3
 		LARGE_INTEGER costFrequency = {};
 		QueryPerformanceFrequency(&costFrequency);
 		int failures = 0;
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3LaserRaster] FAIL: %s\n", name);
@@ -10906,7 +10909,7 @@ namespace Inkeys::Drawing::Draw3
 				clearRenderer.ReleaseResources();
 			}
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 			{
 				renderer.ResetLaserParticles();
 				renderer.ReleaseIdleLaserDriftPool();
@@ -11495,7 +11498,7 @@ namespace Inkeys::Drawing::Draw3
 				CompleteCanvasClearParticles(renderer, pending, offscreen, true);
 				check(IsEmptyRect(offscreenRequest.pixelRect) && pending.empty() && !renderer.HasCanvasClearSnapshot(),
 					"offscreen ink queues no clear particles and captures no snapshot");
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 				check(!renderer.LaserDriftPoolResourcesCreatedForTest(), "offscreen ink does not create the drift pool");
 #endif
 
@@ -11521,7 +11524,7 @@ namespace Inkeys::Drawing::Draw3
 					check(!clippedHistory.VisibleContentBounds(pageRegion) && IsEmptyRect(flankingRequest.pixelRect) &&
 						pending.empty() && !renderer.HasCanvasClearSnapshot(),
 						"strokes beyond both sides queue no clear particles and capture no snapshot");
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 					check(!renderer.LaserDriftPoolResourcesCreatedForTest(), "strokes beyond both sides do not create the drift pool");
 #endif
 
@@ -11585,7 +11588,7 @@ namespace Inkeys::Drawing::Draw3
 				const auto positive = tracker.Snapshot(firstClearQpc);
 				check(positive.hasActive && !IsEmptyRect(gpuDirty) && EqualRect(&positive.activeBounds, &gpuDirty) &&
 					IsEmptyRect(revokedDirty), "nonzero GPU clear keeps its conservative dirty region");
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 				const uint32_t maximumSeeds = renderer.LaserParticleMaximumSeeds();
 #endif
 
@@ -11612,7 +11615,7 @@ namespace Inkeys::Drawing::Draw3
 				const bool stillVisible = tracker.Snapshot(until).hasActive || renderer.HasActiveLaserParticles();
 				check(!LaserTrailVisible(LaserTrailPhase::Inactive, stillVisible),
 					"revoked zero-particle batch cannot keep particles visible past the preceding batch");
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 				const auto cpuReference = [](void* user, const uint32_t* pixels, size_t pitch, uint32_t width, uint32_t height)
 				{
 					const auto& source = *static_cast<std::pair<const LaserClearSpawnRequest*, std::vector<LaserDriftParticle>*>*>(user);
@@ -11679,7 +11682,7 @@ namespace Inkeys::Drawing::Draw3
 			renderer.ClearRTV(renderer.layerL2RTV.Get(), kTransparentLayerClearColor);
 			renderer.ClearOperatorLayer(l1);
 		}
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		{
 			// 让本探针的最后一个用例独占故障锁存，前面的真实绘制仍走正常路径。
 			renderer.ResetLaserParticles();
@@ -11715,8 +11718,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunEraserIdleWakeProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool condition, const char* name)
+		const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3EraserIdleWake] FAIL: %s\n", name);
@@ -11915,8 +11919,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunIndependentTouchDiscardIdentityProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3TouchDiscardIdentity] FAIL: %s\n", label); }
 		};
 		for (bool cancelled : { false, true })
@@ -11971,8 +11976,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunSingleTouchReconnectAdmissionProductionProbe() noexcept
 	{
 		int failures = RunIndependentTouchDiscardIdentityProductionProbe();
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3SingleTouchReconnect] FAIL: %s\n", label); }
 		};
 		// A/B 已准入，A 真实 Up 后待续接；关闭多指不能将 A 的新物理接触误判成第三笔。
@@ -12074,8 +12080,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunReconnectContactIdentityProductionProbe() noexcept
 	{
 		int failures = RunSingleTouchReconnectAdmissionProductionProbe();
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3ReconnectIdentity] FAIL: %s\n", name);
@@ -12249,8 +12256,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunPalmEraserProductionProbe() noexcept
 	{
 		int failures = RunSingleTouchReconnectAdmissionProductionProbe();
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3Palm] FAIL: %s\n", label); }
 		};
 		try
@@ -13127,8 +13135,8 @@ namespace Inkeys::Drawing::Draw3
 	int RunCanvasPanScaleProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool value, const char* name)
-		{ if (!value) { ++failures; std::fprintf(stderr, "[Draw3PanScale] FAIL=%s\n", name); } };
+		const auto check = [&](bool value, const char* name, std::source_location where = std::source_location::current())
+		{ (void)Inkeys::Testing::Record(value, name, where);  if (!value) { ++failures; std::fprintf(stderr, "[Draw3PanScale] FAIL=%s\n", name); } };
 		try
 		{
 			using Rig = CanvasPanProbeRig;
@@ -13459,8 +13467,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunCanvasPanAdapterOrderingProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool condition, const char* name)
+		const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (!condition) { ++failures; std::fprintf(stderr, "[Draw3PanFeel] scenario=adapter-order FAIL=%s\n", name); }
 		};
 		try
@@ -13505,8 +13514,8 @@ namespace Inkeys::Drawing::Draw3
 	int RunCanvasPanStreamProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool value, const char* name)
-		{ if (!value) { ++failures; std::fprintf(stderr, "[Draw3PanStream] FAIL=%s\n", name); } };
+		const auto check = [&](bool value, const char* name, std::source_location where = std::source_location::current())
+		{ (void)Inkeys::Testing::Record(value, name, where);  if (!value) { ++failures; std::fprintf(stderr, "[Draw3PanStream] FAIL=%s\n", name); } };
 		try
 		{
 			using Rig = CanvasPanProbeRig;
@@ -13675,8 +13684,9 @@ namespace Inkeys::Drawing::Draw3
 			Check(rig.Canvas(0) != nullptr, "canvas-created");
 			Tick(now);
 		}
-		void Check(bool value, const char* bound)
+		void Check(bool value, const char* bound, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(value, bound, where);
 			if (value) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3PanFeel] scenario=%s fps=%d scale=%.6f,%.6f delivery=%s FAIL=%s t_ms=%.3f\n",
@@ -14264,8 +14274,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunCanvasPanProductionProbe() noexcept
 	{
 		int failures = RunCanvasPanScaleProductionProbe() + RunCanvasPanAdapterOrderingProbe();
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3CanvasPan] FAIL: %s\n", name);
@@ -15414,8 +15425,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunDraw3ControlFenceProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3ControlFence] FAIL: %s\n", name);
@@ -15642,8 +15654,9 @@ namespace Inkeys::Drawing::Draw3
 		stable.slideIds = { 202, 101 };
 		stable.slideId = 202;
 		int failures = 0;
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3FallbackStable] FAIL: %s\n", name);
@@ -15666,7 +15679,8 @@ namespace Inkeys::Drawing::Draw3
 	{
 		using namespace draw3::shapes;
 		int failures = 0;
-		const auto check = [&](bool ok, const char* label) {
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current()) {
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Shape.Create] FAIL %s\n", label); }
 		};
 		ContactInputCoordinator input;
@@ -15891,8 +15905,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunShapeEditHistoryProductionTest()
 	{
 		int failures = 0;
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr,"[Shape.EditHistory] FAIL %s\n",label); }
 		};
 		using namespace draw3::shapes;
@@ -15995,7 +16010,7 @@ namespace Inkeys::Drawing::Draw3
 			legacyCanvas->Strokes()[0].Style().inkType == StoredInkType::OutlineRectangle &&
 			legacyCanvas->Strokes()[0].Shape()->revision > promoted.revision,"first edit promotes legacy and undo restores legacy representation with fresh revision");
 		const auto unchanged = legacyCanvas->Strokes()[0].Shape();
-		auto wrongId = promoted; wrongId.id[1] = 99;
+		auto wrongId = promoted; wrongId.id[1] ^= 0xFF; // 标识是随机值，写死一个数有 1/256 的机会等于原值
 		check(!legacyCanvas->ReplaceStroke(0,InkStroke({StoredInkType::Shape,0,1,0},{},std::nullopt,wrongId)) &&
 			legacyCanvas->Strokes()[0].Shape() == unchanged,"same layer replacement rejects changed stable identity");
 		std::fprintf(stderr,"[Shape.EditHistory] failures=%d\n",failures);
@@ -16119,7 +16134,8 @@ namespace Inkeys::Drawing::Draw3
 	int RunShapeEditorNativeInputTests() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool ok,const char* name) {
+		const auto check = [&](bool ok,const char* name, std::source_location where = std::source_location::current()) {
+			(void)Inkeys::Testing::Record(ok, name, where);
 			if (!ok) { ++failures; std::fprintf(stderr,"[ShapeNative] FAIL %s\n",name); }
 		};
 		ShapeContactGroup group;
@@ -16175,7 +16191,8 @@ namespace Inkeys::Drawing::Draw3
 	int RunShapeDocumentProductionTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool ok, const char* label) {
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current()) {
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Shape.Document] FAIL %s\n", label); }
 		};
 		try
@@ -16427,8 +16444,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunHistoryRasterEquivalenceTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3.HistoryRasterTest] FAIL %s\n", label); }
 		};
 		try
@@ -16745,8 +16763,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunPageOverviewValidationTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3.PageOverviewTest] FAIL %s\n", label); }
 		};
 		try
@@ -17051,8 +17070,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunTileReadinessCombinationTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3.TileReadinessTest] FAIL %s\n", label); }
 		};
 		try
@@ -17469,8 +17489,9 @@ namespace Inkeys::Drawing::Draw3
 		try
 		{
 			using Microsoft::WRL::ComPtr;
-			const auto require = [](bool ok, const char* reason)
+			const auto require = [](bool ok, const char* reason, std::source_location where = std::source_location::current())
 			{
+				(void)Inkeys::Testing::Record(ok, reason, where);
 				if (!ok) throw std::runtime_error(reason);
 			};
 			int width = 575, height = 435;
@@ -19200,7 +19221,7 @@ namespace Inkeys::Drawing::Draw3
 	int RunWhiteboardThemePreferenceProductionTest(WhiteboardTheme initial) noexcept
 	{
 		int failures=0;
-		const auto check=[&](bool ok,const char* label){if(!ok){++failures;std::fprintf(stderr,"[Whiteboard.ThemeTest] FAIL %s\n",label);}};
+		const auto check=[&](bool ok,const char* label, std::source_location where = std::source_location::current()){ (void)Inkeys::Testing::Record(ok, label, where); if(!ok){++failures;std::fprintf(stderr,"[Whiteboard.ThemeTest] FAIL %s\n",label);}};
 		try
 		{
 			struct Capture { unsigned count=0; WhiteboardTheme last; } capture;
@@ -19246,12 +19267,14 @@ namespace Inkeys::Drawing::Draw3
 	{
 		using namespace draw3::uink;
 		int failures = RunWhiteboardThemePreferenceProductionTest({});
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Whiteboard.StorageTest] FAIL %s\n", label); }
 		};
-		const auto require = [](bool ok, const char* label)
+		const auto require = [](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) throw std::runtime_error(label);
 		};
 		try
@@ -21164,8 +21187,9 @@ namespace Inkeys::Drawing::Draw3
 				std::fputs("[Whiteboard.LoadBenchmark] FAIL temporary root cleanup\n", stderr);
 			}
 		} root;
-		const auto require = [](bool ok, const char* reason)
+		const auto require = [](bool ok, const char* reason, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, reason, where);
 			if (!ok) throw std::runtime_error(reason);
 		};
 		constexpr std::array<size_t, 2> strokeCounts{98, 246};
@@ -21409,8 +21433,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunGeneralDrawingOptionsProductionTest() noexcept
 	{
 		int failures = RunLaserParticleOptionsProductionTest();
-		const auto check = [&](bool ok, const char* label)
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3GeneralOptions] FAIL: %s\n", label); }
 		};
 		{
@@ -21570,8 +21595,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunIgnoredLaserTouchProductionTest() noexcept
 	{
 		int failures = RunGeneralDrawingOptionsProductionTest();
-		const auto check = [&](bool condition, const char* label)
+		const auto check = [&](bool condition, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, label, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3LaserIgnoredTouch] FAIL: %s\n", label);
@@ -21760,8 +21786,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunRejectedStrokeInitializationProductionTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool condition, const char* label)
+		const auto check = [&](bool condition, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, label, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3InitRejection] FAIL: %s\n", label);
@@ -21943,8 +21970,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunRuntimeMetricsSessionProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3Metrics] FAIL: %s\n", name);
@@ -22417,8 +22445,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunDraw3ContentProofProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3ContentProof] FAIL: %s\n", name);
@@ -23279,8 +23308,9 @@ namespace Inkeys::Drawing::Draw3
 	static int RunDesktopInkSnapshotRecoveryTest() noexcept
 	{
 		using namespace draw3::uink;
-		const auto require = [](bool ok, const char* label)
+		const auto require = [](bool ok, const char* label, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, label, where);
 			if (!ok) throw std::runtime_error(label);
 		};
 		try
@@ -23618,8 +23648,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunParkedDesktopExitAutoSaveTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3DesktopExit] FAIL: %s\n", name);

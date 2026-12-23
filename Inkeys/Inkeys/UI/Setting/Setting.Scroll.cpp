@@ -377,7 +377,7 @@ namespace Inkeys::UI::Setting::Scroll
 		if (inertiaWindow == window->ID) StopInertia();
 	}
 
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
 	void Testing::Reset() noexcept
 	{
 		gesture = {};

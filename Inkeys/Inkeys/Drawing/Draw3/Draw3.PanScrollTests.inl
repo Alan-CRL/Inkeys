@@ -33,8 +33,9 @@
 		try
 		{
 			using Microsoft::WRL::ComPtr;
-			const auto require = [](bool condition, const char* message)
+			const auto require = [](bool condition, const char* message, std::source_location where = std::source_location::current())
 			{
+				(void)Inkeys::Testing::Record(condition, message, where);
 				if (!condition) throw std::runtime_error(message);
 			};
 			require(CheckDCompScrollReceiptRules(), "presenter receipt transitions");

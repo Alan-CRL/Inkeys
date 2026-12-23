@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "Draw3.EnvironmentTarget.h"
+#include "../../../../Tests/support/Record.h"
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dwrite.h>
@@ -38,8 +39,9 @@ namespace Inkeys::Drawing::Draw3
 		constexpr UINT extent = 128;
 		using Pixels = std::vector<std::uint32_t>;
 
-		bool Expect(bool passed, const char* stage)
+		bool Expect(bool passed, const char* stage, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(passed, stage, where);
 			if (!passed) std::fprintf(stderr, "[Draw3D2D] FAIL %s\n", stage);
 			return passed;
 		}

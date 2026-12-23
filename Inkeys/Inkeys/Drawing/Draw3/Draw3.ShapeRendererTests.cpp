@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "Draw3.ShapeRendererTests.h"
+#include "../../../../Tests/support/Record.h"
 #include "../../../../inkStrokeModelerTest/draw3/shape_core.h"
 #include "../../../../inkStrokeModelerTest/draw3/shape_interaction.h"
 #include <algorithm>
@@ -28,8 +29,9 @@ namespace Inkeys::Drawing::Draw3
 			using namespace ::draw3::shapes;
 			using Microsoft::WRL::ComPtr;
 			int failures = 0, cases = 0;
-			const auto check = [&](bool passed, const char* name)
+			const auto check = [&](bool passed, const char* name, std::source_location where = std::source_location::current())
 			{
+				(void)Inkeys::Testing::Record(passed, name, where);
 				++cases;
 				if (!passed) ++failures;
 				std::fprintf(stderr, "[ShapeRenderer] %s %s\n", passed ? "PASS" : "FAIL", name);

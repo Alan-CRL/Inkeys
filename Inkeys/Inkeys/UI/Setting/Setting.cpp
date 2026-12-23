@@ -1,6 +1,7 @@
 ﻿module;
 
 #include "Setting.Wrap.h"
+#include "../../../../Tests/support/Record.h"
 
 // ImFluent 使用 imgui_internal.h，升级 Dear ImGui 时必须同步验证固定快照。
 #if IMGUI_VERSION_NUM != 19270
@@ -7789,11 +7790,12 @@ namespace Inkeys::UI::Setting
 
 	int RunTextureRecoveryProductionTest() noexcept
 	{
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		if (settingInitialized.load() || g_pd3dDevice || Inkeys::Window::GetService().Running()) return 2;
 		int failures = 0;
-		const auto check = [&](bool passed, const char* message)
+		const auto check = [&](bool passed, const char* message, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(passed, message, where);
 			if (passed) return;
 			++failures;
 			std::fprintf(stderr, "[setting-texture-recovery] %s\n", message);
@@ -7941,7 +7943,7 @@ namespace Inkeys::UI::Setting
     int RunFontLifecycleProductionTest() noexcept
     {
         int failures = 0;
-        auto check = [&](bool value, const char* label) { if (!value) { ++failures; std::fprintf(stderr, "[font-lifecycle] %s\n", label); } };
+        auto check = [&](bool value, const char* label, std::source_location where = std::source_location::current()) { (void)Inkeys::Testing::Record(value, label, where);  if (!value) { ++failures; std::fprintf(stderr, "[font-lifecycle] %s\n", label); } };
         ID3D11Device* device = nullptr; ID3D11DeviceContext* context = nullptr;
         ID3D11Texture2D* target = nullptr; ID3D11RenderTargetView* view = nullptr;
         const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
@@ -8032,7 +8034,7 @@ namespace Inkeys::UI::Setting
                             && persistent->StateStorage.GetInt(17)==1234,"context/window storage retained");
                         check(GImGui->FontAtlases.Size==1,"single registered active atlas after retirement");
                     }
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
                 I18n::PreparedLanguage uploadFailure;
                 check(I18n::prepare(1,L"JSON",L"ja-JP",uploadFailure),"prepare upload failure");
                 auto* retainedAtlas=ImGui::GetIO().Fonts;

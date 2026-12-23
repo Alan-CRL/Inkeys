@@ -4,6 +4,8 @@
 // 与测试新建的内容绘制器，再与现有 GDI 兼容路径（主栏帧目标 + 帧事务 + 测试提交端读回）逐字节比较。
 // 场景搭建与确定性处理复用像素基线入口（Bar.Golden.Test.cpp）；全程不创建任何窗口。
 #include "../../../IdtMain.h"
+#include "../../../../Tests/support/Shard.h"
+#include "../../../../Tests/support/Record.h"
 #include "../../../IdtState.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
@@ -138,8 +140,9 @@ namespace Inkeys::UI::Bar
 		{
 			std::ostringstream text;
 			unsigned checks = 0, failures = 0;
-			void Check(bool ok, const std::string& name, const std::string& why = {})
+			void Check(bool ok, const std::string& name, const std::string& why = {}, std::source_location where = std::source_location::current())
 			{
+				(void)Inkeys::Testing::Record(ok, name, where);
 				++checks;
 				if (ok) { text << "OK " << name << '\n'; return; }
 				++failures;
@@ -1429,7 +1432,7 @@ namespace Inkeys::UI::Bar
 			} restore;
 			UiAnimationEnabled = false;
 			SetThemeStyleSource(&theme);
-			const auto check = [&](bool pass, const std::string& name) { report.Check(pass, "preview.draw." + name); };
+			const auto check = [&](bool pass, const std::string& name, std::source_location where = std::source_location::current()) { report.Check(pass, "preview.draw." + name, {}, where); };
 			const auto size = BarSizeMode::Large;
 			const auto model = Reset(size);
 			auto values = DefaultPanelValues();
@@ -1761,7 +1764,7 @@ namespace Inkeys::UI::Bar
 			{
 				const bool compact = size == BarSizeMode::Compact;
 				const std::string name = compact ? "preview.geometry.compact." : "preview.geometry.large.";
-				const auto check = [&](bool ok, std::string suffix) { report.Check(ok, name + suffix); };
+				const auto check = [&](bool ok, std::string suffix, std::source_location where = std::source_location::current()) { report.Check(ok, name + suffix, {}, where); };
 				auto values = DefaultPanelValues();
 				const auto current = buttons.ReadPanelLayout();
 				if (!current || (*current != values
@@ -2142,7 +2145,7 @@ namespace Inkeys::UI::Bar
 			{
 				const bool compact = size == BarSizeMode::Compact;
 				const std::string name = compact ? "preview.eraser.compact." : "preview.eraser.large.";
-				const auto check = [&](bool ok, const char* scenario) { report.Check(ok, name + scenario); };
+				const auto check = [&](bool ok, const char* scenario, std::source_location where = std::source_location::current()) { report.Check(ok, name + scenario, {}, where); };
 				auto values = DefaultPanelValues();
 				if (compact) values[PanelListId::EraserActions] = {"Automatic","Clear","Palm"};
 				const auto current = buttons.ReadPanelLayout();
@@ -2468,7 +2471,7 @@ namespace Inkeys::UI::Bar
 		void CheckPreviewUnknownButtons(Report& report)
 		{
 			using namespace Inkeys::Plugin;
-			const auto check = [&](bool ok, const char* scenario) { report.Check(ok, std::string("preview.unknown.") + scenario); };
+			const auto check = [&](bool ok, const char* scenario, std::source_location where = std::source_location::current()) { report.Check(ok, std::string("preview.unknown.") + scenario, {}, where); };
 			const bool animate = UiAnimationEnabled;
 			struct RestoreAnimation { bool animate; ~RestoreAnimation() { UiAnimationEnabled = animate; } } restore{animate};
 			UiAnimationEnabled = false;
@@ -3219,8 +3222,8 @@ namespace Inkeys::UI::Bar
 			for (const auto mode : {BarSizeMode::Large, BarSizeMode::Compact})
 			{
 				const std::string tag = mode == BarSizeMode::Large ? "large" : "compact";
-				auto check = [&](bool ok, const char* label, const std::string& why = {})
-				{ report.Check(ok, "preview.replica." + tag + "." + label, why); };
+				auto check = [&](bool ok, const char* label, const std::string& why = {}, std::source_location where = std::source_location::current())
+				{ report.Check(ok, "preview.replica." + tag + "." + label, why, where); };
 				input.sizeMode = mode;
 				{
 					// 单独的预览实例只测 More，让其他面板的目标包络和历史预留不掩盖行数变化。
@@ -3981,7 +3984,7 @@ namespace Inkeys::UI::Bar
 			CheckPreviewReplica(input,report);
 			const auto catalog = DesktopBarInstance().barButtonSet.GetLayoutCatalog();
 			const auto point = [](D2D1_RECT_F r){ return D2D1::Point2F((r.left+r.right)/2,(r.top+r.bottom)/2); };
-			auto check = [&](bool ok,const char* label){report.Check(ok,std::string(scene.name)+".preview."+label);};
+			auto check = [&](bool ok,const char* label, std::source_location where = std::source_location::current()){report.Check(ok,std::string(scene.name)+".preview."+label, {}, where);};
 			for (const auto mode : {BarSizeMode::Large,BarSizeMode::Compact})
 			{
 				auto model = Reset(mode);
@@ -6686,8 +6689,8 @@ namespace Inkeys::UI::Bar
 		{
 			auto& owner = DesktopBarInstance();
 			const std::string prefix = std::string(scene.name) + '.';
-			const auto check = [&](bool ok, const char* name, const std::string& why = {})
-			{ report.Check(ok, prefix + name, why); };
+			const auto check = [&](bool ok, const char* name, const std::string& why = {}, std::source_location where = std::source_location::current())
+			{ report.Check(ok, prefix + name, why, where); };
 			const auto dump = [&](const char* name, const Frame& frame) { Dump(directory, prefix + name, frame); };
 			unsigned windowViolations = floating_window != nullptr ? 1u : 0u;
 			const unsigned windowsBefore = CountThreadWindows();
@@ -7124,7 +7127,9 @@ namespace Inkeys::UI::Bar
 					IdtFontCollectionLoader::GetLoader(), fonts));
 				report.Check(assets, "font-collection", "font collection initialization failed");
 				std::array<Frame,2> lightSamples;
-				if (assets)
+				// 两个场景要互相比较，外部帧检查又依赖它们建好的桌面主栏，三者放在同一个分片。
+				const bool desktopScenes = Inkeys::Testing::TakeShard();
+				if (assets && desktopScenes)
 					for (const auto& scene : HostScenes)
 					{
 						try { RunScene(scene, report, directory, lightSamples); }
@@ -7132,50 +7137,50 @@ namespace Inkeys::UI::Bar
 					}
 				if (assets)
 				{
-					CheckExternalFrames(report);
-					CheckHostedFrameHandoff(report);
-					CheckHostedMoreCapacity(report);
-					CheckHostedRecallYield(report);
-					CheckHostedDrawCapacity(report);
-					CheckHostedPartialDamage(report);
-					CheckHostedRepublish(report);
-					try { CheckHostedHoverFeedback(report); }
+					if (desktopScenes) CheckExternalFrames(report);
+					if (Inkeys::Testing::TakeShard()) CheckHostedFrameHandoff(report);
+					if (Inkeys::Testing::TakeShard()) CheckHostedMoreCapacity(report);
+					if (Inkeys::Testing::TakeShard()) CheckHostedRecallYield(report);
+					if (Inkeys::Testing::TakeShard()) CheckHostedDrawCapacity(report);
+					if (Inkeys::Testing::TakeShard()) CheckHostedPartialDamage(report);
+					if (Inkeys::Testing::TakeShard()) CheckHostedRepublish(report);
+					if (Inkeys::Testing::TakeShard()) try { CheckHostedHoverFeedback(report); }
 					catch (...) { report.Check(false, "bar.hosted.hover.exception", "unexpected exception"); }
-					CheckMinimalUi3Surface(report);
-					CheckPreviewSurfacePartial(report);
-					CheckWhiteboardStateDeadlines(report);
-					CheckWhiteboardPagerIndependence(report);
+					if (Inkeys::Testing::TakeShard()) CheckMinimalUi3Surface(report);
+					if (Inkeys::Testing::TakeShard()) CheckPreviewSurfacePartial(report);
+					if (Inkeys::Testing::TakeShard()) CheckWhiteboardStateDeadlines(report);
+					if (Inkeys::Testing::TakeShard()) CheckWhiteboardPagerIndependence(report);
 					report.Check(I18n::load(1, L"JSON", L"zh-CN"), "whiteboard.pixels.language");
 					for (const int mode : {ThemeModeLight, ThemeModeDark})
 					{
-						CheckWhiteboardDevicePixels(report, true, mode);
-						CheckWhiteboardDevicePixels(report, false, mode);
+						if (Inkeys::Testing::TakeShard()) CheckWhiteboardDevicePixels(report, true, mode);
+						if (Inkeys::Testing::TakeShard()) CheckWhiteboardDevicePixels(report, false, mode);
 					}
 					SetThemeStyleSource(nullptr);
-					CheckFrozenPageHitLayout(report);
-					try { CheckMatchingDrawPanel(report); }
+					if (Inkeys::Testing::TakeShard()) CheckFrozenPageHitLayout(report);
+					if (Inkeys::Testing::TakeShard()) try { CheckMatchingDrawPanel(report); }
 					catch (...) { report.Check(false, "preview.match.panel.draw.exception", "unexpected exception"); }
-					try { CheckRuntimeDrawPanelOrder(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckRuntimeDrawPanelOrder(report); }
 					catch (...) { report.Check(false, "real.draw-panel.runtime-order.exception", "unexpected exception"); }
-					try { CheckPreviewDrawEnvelope(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckPreviewDrawEnvelope(report); }
 				catch (...) { report.Check(false, "preview.draw.envelope.exception", "unexpected exception"); }
-				try { CheckPreviewDrawInput(report); }
+				if (Inkeys::Testing::TakeShard()) try { CheckPreviewDrawInput(report); }
 					catch (...) { report.Check(false, "preview.draw.input.exception", "unexpected exception"); }
-					try { CheckMatchingEraserPanel(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckMatchingEraserPanel(report); }
 					catch (...) { report.Check(false, "preview.match.panel.eraser.exception", "unexpected exception"); }
-					try { CheckPreviewEraserInput(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckPreviewEraserInput(report); }
 					catch (...) { report.Check(false, "preview.eraser.input.exception", "unexpected exception"); }
-					try { CheckPreviewEraserEnvelope(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckPreviewEraserEnvelope(report); }
 					catch (...) { report.Check(false, "preview.eraser.envelope.exception", "unexpected exception"); }
-					try { CheckMatchingGeometryPanel(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckMatchingGeometryPanel(report); }
 					catch (...) { report.Check(false, "preview.match.panel.geometry.exception", "unexpected exception"); }
-					try { CheckPreviewGeometryInput(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckPreviewGeometryInput(report); }
 					catch (...) { report.Check(false, "preview.geometry.input.exception", "unexpected exception"); }
-					try { CheckPreviewGeometryEnvelope(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckPreviewGeometryEnvelope(report); }
 					catch (...) { report.Check(false, "preview.geometry.envelope.exception", "unexpected exception"); }
-					try { CheckPreviewUnknownButtons(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckPreviewUnknownButtons(report); }
 					catch (...) { report.Check(false, "preview.unknown.exception", "unexpected exception"); }
-					try { CheckTransactionUnwind(report); }
+					if (Inkeys::Testing::TakeShard()) try { CheckTransactionUnwind(report); }
 					catch (...) { report.Check(false, "transaction-unwind.exception", "unexpected exception"); }
 					try { CheckLifecycleLog(report, logDirectory, logStarted); }
 					catch (...) { report.Check(false, "log.exception", "unexpected exception"); }

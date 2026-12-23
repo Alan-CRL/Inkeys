@@ -1,4 +1,5 @@
 ﻿#include "Inkeys/Drawing/Draw3/Draw3.ShapeInteraction.h"
+#include "../Tests/support/Record.h"
 #include "IdtState.h"
 
 #include "IdtConfiguration.h"
@@ -3194,7 +3195,8 @@ int RunShapeToolStateProductionTest() noexcept
 	using Inkeys::Drawing::Draw3::Bridge::Tool;
 	if (Inkeys::Drawing::Draw3::ProductRunning() || Inkeys::Window::GetService().Running()) return 2;
 	int failures = 0;
-	const auto check = [&](bool ok, const char* name) {
+	const auto check = [&](bool ok, const char* name, std::source_location where = std::source_location::current()) {
+		(void)Inkeys::Testing::Record(ok, name, where);
 		if (!ok) { ++failures; std::fprintf(stderr, "[ShapeToolState] FAIL %s\n", name); }
 	};
 	try
@@ -3487,8 +3489,9 @@ int RunStateModeProductionTest() noexcept
 		// 此入口只属于独立的早期测试进程；未启动的 owner 自然拒绝 HWND 副作用。
 		if (ProductRunning() || Inkeys::Window::GetService().Running()) return 2;
 		auto& bridge = ProductHost().ProductBridge();
-		const auto require = [](bool passed, const char* check)
+		const auto require = [](bool passed, const char* check, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(passed, check, where);
 			if (!passed) throw check;
 		};
 		const auto setProbePhase = [](WhiteboardPhase phase)

@@ -30,6 +30,7 @@
 /Package/
 /Inkeys/Cache/
 /InkeysHeadlessTests/Cache/
+/Tests/Cache/
 /PptCOM/Cache/
 
 # Trellis machine-local state

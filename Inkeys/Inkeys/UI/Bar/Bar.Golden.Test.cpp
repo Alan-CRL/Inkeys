@@ -10,6 +10,7 @@
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "../../Log/Log.h"
 #include "../../Window/Window.Legacy.hpp"
+#include "../../../../Tests/support/Shard.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -101,6 +102,19 @@ namespace Inkeys::UI::Bar
 			{"bar-expanded-dark-100", Content::Expanded, true},
 			{"bar-expanded-light-150", Content::Expanded, false, 1.5},
 			{"bar-expanded-dark-150", Content::Expanded, true, 1.5},
+			{"bar-expanded-light-200", Content::Expanded, false, 2.0},
+			{"bar-expanded-dark-200", Content::Expanded, true, 2.0},
+			{"bar-folded-dark-100", Content::Folded, true},
+			{"bar-folded-light-150", Content::Folded, false, 1.5},
+			{"bar-folded-light-200", Content::Folded, false, 2.0},
+			{"bar-draw-attr-light-150", Content::Draw, false, 1.5},
+			{"bar-draw-attr-light-200", Content::Draw, false, 2.0},
+			{"bar-geometry-attr-dark-100", Content::Geometry, true},
+			{"bar-geometry-attr-light-150", Content::Geometry, false, 1.5},
+			{"bar-geometry-attr-light-200", Content::Geometry, false, 2.0},
+			{"bar-eraser-attr-dark-100", Content::Eraser, true},
+			{"bar-eraser-attr-light-150", Content::Eraser, false, 1.5},
+			{"bar-eraser-attr-light-200", Content::Eraser, false, 2.0},
 			{"bar-button-pressed-light-100", Content::Pressed},
 			{"bar-button-pressed-dark-100", Content::Pressed, true},
 			{"bar-button-disabled-light-100", Content::Disabled},
@@ -828,9 +842,10 @@ namespace Inkeys::UI::Bar
 		_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE); _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 		unsigned ok = 0, skipped = 0, failed = 0;
 		unsigned processed = 0;
-		std::array<Scene, std::size(Scenes)> ordered;
-		std::copy(std::begin(Scenes), std::end(Scenes), ordered.begin());
+		std::vector<Scene> ordered(std::begin(Scenes), std::end(Scenes));
 		std::sort(ordered.begin(), ordered.end(), [](const Scene& a, const Scene& b) { return std::strcmp(a.name, b.name) < 0; });
+		// 分片运行时只渲染分给本进程的场景；不分片时为全部。
+		std::erase_if(ordered, [](const Scene&) { return !Inkeys::Testing::TakeShard(); });
 		std::ostringstream report;
 		std::ofstream results, manifest;
 		struct RuntimeScope
@@ -911,7 +926,8 @@ namespace Inkeys::UI::Bar
 					Inkeys::Log::TryFormat(Inkeys::Log::Level::Error, Inkeys::Log::Module::Bar,
 						"Golden scene {}: {}", scene.name, failure);
 				}
-				else if (skip) { ++skipped; report << "SKIP " << scene.name << ' ' << skip << '\n'; }
+				// 场景表里登记过原因的才是 SKIP；其余是这次意外没有稳定下来，自动对比要当作失败。
+				else if (skip) { ++skipped; report << (scene.skip ? "SKIP " : "UNSTABLE ") << scene.name << ' ' << skip << '\n'; }
 				else
 				{
 					++ok; report << "OK " << scene.name << '\n';
@@ -939,19 +955,19 @@ namespace Inkeys::UI::Bar
 		if (!manifest || !results)
 		{
 			// 索引写失败时整批不能作为基线；内存中的结果统一转成 FAIL，汇总仍与场景数一致。
-			ok = skipped = 0; failed = static_cast<unsigned>(std::size(Scenes));
+			ok = skipped = 0; failed = static_cast<unsigned>(ordered.size());
 			report.str(std::string{}); report.clear();
 			for (const auto& scene : ordered) report << "FAIL " << scene.name << " manifest or results output failed\n";
 		}
-		report << "scenes=" << std::size(Scenes) << " ok=" << ok << " skipped=" << skipped << " failed=" << failed << '\n';
+		report << "scenes=" << ordered.size() << " ok=" << ok << " skipped=" << skipped << " failed=" << failed << '\n';
 		results << report.str(); results.close();
 		if (!results)
 		{
-			ok = skipped = 0; failed = static_cast<unsigned>(std::size(Scenes));
+			ok = skipped = 0; failed = static_cast<unsigned>(ordered.size());
 			Inkeys::Log::TryWrite(Inkeys::Log::Level::Error, Inkeys::Log::Module::Bar, std::nullopt,
 				"Golden dump could not finish results.log");
 		}
-		std::fprintf(stderr, "scenes=%zu ok=%u skipped=%u failed=%u\n", std::size(Scenes), ok, skipped, failed);
+		std::fprintf(stderr, "scenes=%zu ok=%u skipped=%u failed=%u\n", ordered.size(), ok, skipped, failed);
 		return exitCode ? exitCode : failed ? 1 : 0;
 	}
 }
