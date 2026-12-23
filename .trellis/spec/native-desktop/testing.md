@@ -33,7 +33,7 @@
 
 **发地址的时机**：每一轮测试前发一次。同一轮里连续跑几条命令、或派出的子 agent 自己多次运行，不用重复发；隔了 30 分钟以上，或地址变了，要重新发。“马上能看到”是指直接发一条消息，或用当前环境的即时消息工具（例如 T3 Code 的 `send_to_user`），不要只写在思考或工具说明里。
 
-**本来就失败的用例**：失败摘要写着“与上一次运行的失败相同”的，是改动前就有的问题。报告时单独列出，不算本次改动造成，但也不能说“全部通过”；新出现的失败必须处理。目前已知的有 `modeler/contact`（独立演示工程）、`platform/window`（失败在哪几条随桌面状态变化）和 `platform/window-foreground`。
+**本来就失败的用例**：失败摘要写着“与上一次运行的失败相同”的，是改动前就有的问题。报告时单独列出，不算本次改动造成，但也不能说“全部通过”；新出现的失败必须处理。目前已知的有 `modeler/contact`（独立演示工程）和 `platform/window` 的 `setting detaches from whiteboard before it closes` 及其连带四条（隐藏桌面偶发超时，约 2%）。`platform/window` 与 `platform/window-foreground` 的层级断言已于 2026-12-23 修复，再失败就是新问题。
 
 规划会改代码的任务时，把本文件写进任务的 `implement.jsonl` 和 `check.jsonl`，实施与检查的子 agent 才会自动读到：
 

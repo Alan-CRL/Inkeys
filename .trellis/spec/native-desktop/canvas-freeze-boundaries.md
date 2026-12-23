@@ -269,10 +269,12 @@ Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态�
 ### 3. Contracts
 
 - `OverlayRootRole()` 选择当前可用角色，依次尝试 MagnifierHost、DrawpadPresentation、Drawpad、Bar（2026-12-03 起 Freeze 角色已删除）。带区由环境和 `overlayTopmost_` 决定：桌面／PPT 按策略使用 `HWND_TOPMOST` 或 `HWND_NOTOPMOST`。独立白板显示期间环境判定为白板，`RootRaiseBand` 对白板与不活动环境返回空，`RaiseEnvironmentRoot` 不调用 `SetWindowPos`，结果为 `EnvironmentInactive` 并按成功返回；白板窗口无 owner、非 TOPMOST，不在根置顶候选里，失去前台也不抬桌面根。
-- owner 线程每次原生根刷新只对根调用 `SetWindowPos`，flags 为 `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`，由 Win32 带动 owned 窗口。稳定状态下调用一次；根的置顶带发生切换（调用前根的 `WS_EX_TOPMOST` 与目标带不同），或触发原因为 Setting 改挂（`RootRaiseTrigger::Setting`）时，对根再补一次相同调用（`Detail::RootRaiseNeedsSettle`）。用户 2026-12-04 确认允许在需要时对根置顶两次，程序内不检查 Z 序；这与桌面画布早先的约束同源：窗口链建好后先置顶一次，RTS 初始化后再置顶一次。依据是 2026-12-02 在 Win11 26300 上的最小实验（可见与隐藏窗口结果一致）：带切换或新窗口刚改挂进 owner 链时，第一次调用只完成带的切换，owned 窗口可能暂时排在各自 owner 之下（主栏落到画布下方），第二次根调用后系统才把它们规整到 owner 之上；已在置顶带内时一次调用即保持兄弟顺序并越过竞争窗；在已置顶 owner 下新建的 owned 窗口自动进入置顶带并位于 owner 之上。补调用仍只作用于根，不逐窗抬升，不读回层级。owner 在创建、重建和 Setting 改挂时建立。外窗可以穿插，刷新结果无需全局排序、兄弟顺序或带区读回。
+- 每次根刷新先由 `RejoinStrayedMembers` 看一遍根下各成员的 `WS_EX_TOPMOST` 标志（用户 2026-12-23 批准的唯一例外）。标志与目标带一致时什么都不做；不一致的成员逐个用 `SetWindowPos(成员, 目标带, …, RootRaiseFlags | SWP_NOOWNERZORDER)` 补进目标带，再照常对根调用两次规整顺序。只读自己窗口的标志，不读 Z 序，也不据此判定刷新成败，因此不影响 Wine 与 Win7。成员归属沿 `GW_OWNER` 查到根为止，不能用 `GA_ROOTOWNER`：它不认非 `WS_POPUP` 窗口的 owner，会漏掉设置窗口。补过成员时记一条 `[WindowTopmost] result=rejoined members=0x…`，位号为 `WindowRole`；同一状态不重复记。
+- 必须这样做的原因：owner 链断开后（对根调用期间置顶层最上面的窗口恰好消失、设置窗口刚改挂、或中间窗口被单独置顶），只要调用线程不是前台线程，系统就把掉队成员插回它原来的前一个窗口之后。那里若是普通窗口，对根重复调用永远无效且每次都返回成功，表现为主栏在上、画布在下、中间夹着放映窗口。覆盖层不激活，所以几乎一直处于这种情况。证据见任务 `12-23-overlay-topmost-not-applied` 的 `research/root-cause.md`。
+- 除上一条外，owner 线程每次原生根刷新只对根调用 `SetWindowPos`，flags 为 `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`，由 Win32 带动 owned 窗口。稳定状态下调用一次；有成员切换过带，或触发原因为 Setting 改挂（`RootRaiseTrigger::Setting`）时，对根再补一次相同调用（`Detail::RootRaiseNeedsSettle`）。用户 2026-12-04 确认允许在需要时对根置顶两次，程序内不检查 Z 序；这与桌面画布早先的约束同源：窗口链建好后先置顶一次，RTS 初始化后再置顶一次。依据是 2026-12-02 在 Win11 26300 上的最小实验（可见与隐藏窗口结果一致）：带切换或新窗口刚改挂进 owner 链时，第一次调用只完成带的切换，owned 窗口可能暂时排在各自 owner 之下（主栏落到画布下方），第二次根调用后系统才把它们规整到 owner 之上（该实验没有覆盖断链后夹入普通窗口的情况）；已在置顶带内时一次调用即保持兄弟顺序并越过竞争窗；在已置顶 owner 下新建的 owned 窗口自动进入置顶带并位于 owner 之上。补调用仍只作用于根，不逐窗抬升，不读回层级。owner 在创建、重建和 Setting 改挂时建立。外窗可以穿插，刷新结果无需全局排序、兄弟顺序或带区读回。
 - 普通刷新只执行根调用，不附带 Shell 全屏标记（全屏标记只属于独立白板窗口，由白板窗口自己发布）。PPT 提升只对目标窗做一次相对 Bar 的 `SetWindowPos`，带 `SWP_NOOWNERZORDER`，不激活窗口。PPT 分页窗首次显示也会相对 Bar 放置。
 - 离开白板时活动环境尚未提交，`RequestWorkspaceRootRaise` 使用事务明确指定的目的环境（桌面或 PPT）抬根，触发源为 `Workspace` 并带事务 ID；它是尽力操作，失败只记日志，不使事务失败。
-- 窗口层级强制规则——只对根调用、不逐窗调整、不读回 Z 序——同样适用于环境切换事务里的设置窗口改挂（进入白板、离开白板、白板窗口重建）：改挂之后不得读取其他窗口的层级位置，也不得把设置窗口插到某个窗口的相邻位置。
+- 窗口层级强制规则——平时只对根调用、只补缺少标志的成员、不读回 Z 序——同样适用于环境切换事务里的设置窗口改挂（进入白板、离开白板、白板窗口重建）：改挂之后不得读取其他窗口的层级位置，也不得把设置窗口插到某个窗口的相邻位置。
 - 启动前保留 `PrepareDraw3WindowTopmost` 的 HWND/代次身份校验，根置顶结果不影响其返回值。首帧同步刷新成功立即报 `InitialTopmostRefresh`。失败记录日志并继续启动，设置补报标记后由首次成功刷新补报一次。该里程碑权重为 0。
 - 普通根刷新与 PPT 提升无需恢复兄弟顺序。需要回滚的 Set 策略恢复保存的带区或全屏标志，再按 `Recovery` 抬当前根。工作区回滚继续处理它实际改动的窗口状态。
 
@@ -291,11 +293,11 @@ Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态�
 
 - Good：桌面刷新只抬根，即使竞争窗穿插，仍可完成原生刷新。
 - Base：Win32 继承带区与 owner 顺序。绘制态 Setting 保持 Drawpad owner；白板环境下 Setting 挂在白板窗口上，随它处于普通窗口带。
-- Bad：对覆盖层逐窗执行 `HWND_TOP`、对外窗穿插返回策略失败、用根置顶结果阻止 Draw3 Host 启动，或在设置窗口改挂后读取别的窗口的 Z 序位置再把设置窗口插到相邻位置。
+- Bad：链完整时仍对覆盖层逐窗调用、对覆盖层逐窗执行 `HWND_TOP`、对外窗穿插返回策略失败、用根置顶结果阻止 Draw3 Host 启动，或在设置窗口改挂后读取别的窗口的 Z 序位置再把设置窗口插到相邻位置。
 
 ### 6. Tests Required
 
-无窗口测试覆盖 band、owner 联动 flags、失败／恢复／未执行边沿以及根刷新失败不阻止启动身份判定。真实 HWND 合同验证根带区、owned 窗高于 owner、根越过竞争窗、外窗穿插不导致刷新失败、PPT 相对 Bar 放置及 Setting attach/show。用 `platform/window` 执行窗口合同。设置可点击、Wine 启动和外窗穿插的场景仍需实机验收。
+无窗口测试覆盖 band、owner 联动 flags、失败／恢复／未执行边沿以及根刷新失败不阻止启动身份判定。真实 HWND 合同验证根带区、owned 窗高于 owner、根越过竞争窗、外窗穿插不导致刷新失败、PPT 相对 Bar 放置及 Setting attach/show。用 `platform/window` 执行窗口合同，其中包含断链后夹入普通窗口的必定复现检查；`platform/window-foreground` 覆盖真实前台下的设置窗口。在其他系统上用任务 `12-23-overlay-topmost-not-applied` 的 `research/field-test/TopmostCheck.exe` 验证，它会主动弄断正在运行的 Inkeys 的窗口链并计时恢复。设置可点击、Wine 启动和外窗穿插的场景仍需实机验收。
 
 ### 7. Wrong vs Correct
 
