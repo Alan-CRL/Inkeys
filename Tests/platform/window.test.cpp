@@ -2302,7 +2302,15 @@ int RunWindowTests()
 	const HWND boardHwnd = board->hwnd;
 	using Action = WhiteboardTransitionAction;
 	const auto applyBoard = [&](std::uint64_t id, Action action)
-	{ return waitCommand(service.RequestWhiteboardTransition(*board, id, action)); };
+	{
+		const auto request = [&] { return service.RequestWhiteboardTransition(*board, id, action); };
+		const auto receipt = request();
+		if (waitCommand(receipt)) return true;
+		// 隐藏桌面没有前台窗口，SetForegroundWindow 会固定卡约 2 秒，超过命令的 1.5 秒时限；动作本身已生效。
+		// 只对这种过期重发一次：已生效的 Apply 会直接确认，没生效的仍会失败。真实桌面不放宽。
+		return !OnInputDesktop() && action == Action::Apply &&
+			receipt.Phase() == CommandPhase::Expired && waitCommand(request());
+	};
 	// 设置自有任务栏按钮，单独统计本进程其余可见 APPWINDOW，能抓到重复代次泄漏。
 	const auto canvasTaskbarButtons = [&]
 	{

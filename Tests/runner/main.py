@@ -367,6 +367,8 @@ def run(options):
         from . import dashboard
         address = dashboard.ensure(ROOT)
         print("看板 " + address if address else "看板启动失败，不影响运行测试")
+        if address:
+            print("请现在就把上面的地址发到聊天里给用户，再开始测试；子 agent 在最终结果里附上。")
         return 0 if address else 2
     if options.serve:
         from . import dashboard

@@ -830,11 +830,28 @@ namespace Inkeys::Drawing::Draw3
 				return pen.strokeId == strokeId && !pen.active;
 			}, 2s), "drawing thread publishes completed pen geometry", failures);
 			const auto completed = ProductHost().RuntimeSnapshot().pen;
-			succeeded &= Check(completed.endpointError <= 0.05f &&
-				std::abs(completed.tipRadius - beforeUp.tipRadius) <= 0.02f &&
-				std::abs(completed.baseRadius - beforeUp.baseRadius) <= 0.02f &&
-				completed.realPointCount == beforeUp.realPointCount,
-				"same-position Up preserves settled endpoint, radius and point count", failures);
+			// 四项分别检查，并把抬笔前后的实际值写进说明；%.9g 足以区分任意两个 float，也能完整显示点数。
+			const auto checkUp = [&](bool condition, const char* name, double before, double after,
+				std::source_location where = std::source_location::current())
+			{
+				char message[192]{};
+				std::snprintf(message, sizeof(message), "%s (before Up=%.9g, after Up=%.9g)", name, before, after);
+				return Check(condition, message, failures, where);
+			};
+			succeeded &= checkUp(completed.endpointError <= 0.05f,
+				"same-position Up keeps endpoint error within 0.05",
+				beforeUp.endpointError, completed.endpointError);
+			succeeded &= checkUp(std::abs(completed.tipRadius - beforeUp.tipRadius) <= 0.02f,
+				"same-position Up preserves tip radius within 0.02",
+				beforeUp.tipRadius, completed.tipRadius);
+			succeeded &= checkUp(std::abs(completed.baseRadius - beforeUp.baseRadius) <= 0.02f,
+				"same-position Up preserves base radius within 0.02",
+				beforeUp.baseRadius, completed.baseRadius);
+			// C2.4 起停稳后抬笔会在原地继续收敛再钉到抬笔点，实测多 11–12 个重合点；只防止丢点或异常增长。
+			succeeded &= checkUp(completed.realPointCount >= beforeUp.realPointCount &&
+				completed.realPointCount <= beforeUp.realPointCount + 32,
+				"same-position Up keeps real points and appends at most 32 settling points",
+				static_cast<double>(beforeUp.realPointCount), static_cast<double>(completed.realPointCount));
 			std::fprintf(stderr, "[PenDwell] stroke=%llu updates=%llu real=%zu L0=%zu L1=%zu endpoint=%g tip=%g base=%g\n",
 				static_cast<unsigned long long>(completed.strokeId),
 				static_cast<unsigned long long>(completed.modelUpdateCount), completed.realPointCount,
