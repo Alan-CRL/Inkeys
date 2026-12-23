@@ -1,6 +1,6 @@
 # 交接：重建 Inkeys 测试架构（父任务 + S1–S7）
 
-更新：2026-12-23。状态：**代码与文档完成，两轮 Codex 复审均已处理；提交已获授权、未推送（是否已提交以 `git log` 为准）；等用户按 `acceptance-checklist.md` 验收，验收前不归档**。分支 `feature/test`，基线 `72f31250`，工作树 `D:\Project\Inkeys\Repo\Inkeys-draw`。
+更新：2026-12-23。状态：**用户验收通过，已提交并归档，未推送**。提交：`877d9f5a`、`17ef1283`、`f7fdd8dc` 及其后的文档与归档提交。分支 `feature/test`，工作树 `D:\Project\Inkeys\Repo\Inkeys-draw`。
 
 ## 1. 接手第一步
 
@@ -10,7 +10,7 @@
 
 ## 2. 还差什么
 
-全部列在 `acceptance-checklist.md`。用户验收通过后：勾选清单，归档 S1–S7 与父任务，记录 journal；没做的 E 类项目移到待办。
+没有未完成的开发。清单 E 类四项已移到 `11-16-inkeys3-midterm-refactor/prd.md` 的任务地图；窗口置顶问题转 `12-23-overlay-topmost-not-applied`。
 
 ## 3. 提交划分
 

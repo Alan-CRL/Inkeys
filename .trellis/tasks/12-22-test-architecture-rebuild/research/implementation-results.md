@@ -58,6 +58,19 @@
 3. `platform/window`：约两成概率失败。根窗口调用 `SetWindowPos(HWND_TOPMOST)` 返回成功，拥有的窗口全部变成置顶，根窗口自己没有，重复调用也不恢复；改用带 `SWP_NOOWNERZORDER` 的调用一次就恢复（6 次中 6 次）。隐藏桌面与普通桌面都能出现；最小 Win32 程序 1700 次没有复现，说明与窗口建立后的操作顺序有关。同一用例偶尔还有“设置窗口没有升到画布上方”“解除归属未生效”，未单独定位。**在真实桌面上可稳定复现**：无人操作时 `platform/window-foreground` 连续 4 次、迁移前的旧测试程序连续 4 次，每次都是同样 5 条断言失败，与迁移无关。现象是设置窗口归属到已置顶的画布后，升层调用返回成功（`lastRaise=Executed band=HWND_TOPMOST`），设置窗口却没有置顶，仍在普通窗口层（第 94 位，画布在第 12 位）。定位时从这里入手比偶发的 `platform/window` 容易。 `platform/window` 失败在哪几条会随桌面状态变化：12-23 中午锁屏时，新旧程序各连续 4 次都失败在“恢复白板保留原窗口”“最小化后关闭”“关闭最小化白板移除任务栏按钮”这一组。
 4. 画文字时 DWrite 每次都查询显示器信息（`DisplayConfigGetDeviceInfo`），采样中占界面渲染时间两成到四成。每次约 0.02–0.06 毫秒，但并行时会互相等待。`UIRendering::Word` 使用默认文字渲染参数触发；缓存参数可能消除。只在锁屏状态下测过。
 
+### 2026-12-23 验收时的更正与补充
+
+以下为重新测量的结果，与上文不一致时以此为准。
+
+- 第 1 项：抬笔前后终点误差都是 0，笔尖与线宽半径逐位相同，只有真实点数多 11–12 个（例如 656→668）。代码上走 `AppendPenTerminalMovePoints` 的“已停住”分支（原地收敛后钉到抬笔点），与 C2.4 的设计一致，断言写的是 C2.4 之前的预期。看不见的差异，建议只改预期。检查已拆成四条并带数值。
+- 第 2 项：失败的是普通笔，不是荧光笔（测试文件名叫 highlighter）。被测的 `inkStrokeModelerTest/draw3/stroke_geometry.cpp` 不编进产品；产品用自己的 `Draw3.StrokeGeometry.cpp`，且已去掉演示工程里的定稿重算。对用户没有影响。
+- 第 3 项的 `new and old windows are both visible before entering T5a`：窗口实际已正确显示；隐藏桌面没有前台窗口，`SetForegroundWindow` 固定卡约 2 秒，超过命令的 1.5 秒时限而报超时。让主线程处理消息也不改善。未锁屏时今天 8 点后稳定出现，之前没有，触发条件未查明。目前没有真实桌面上出现的证据。
+- 第 3 项的根窗口未置顶（`overlay root receives topmost style` 等三条）与 `platform/window-foreground` 仍未定位，可能影响真实使用。
+- 处理结果：抬笔后的点数改为“不减少、最多多 32 个”；隐藏桌面上白板 `Apply` 过期时重发一次（真实桌面不放宽）。改后 `app/draw3-hidden` 通过，超时那条在全量 1 次、连跑 8 次中未再出现。
+- `platform/window` 仍不稳定：连跑 8 次有 2 次失败，一次是根窗口未置顶的三条，一次从 `setting detaches from whiteboard before it closes` 起连带五条；全量那次是 `visible selection setting immediately rises above both canvases on attach`。都属窗口归属与层级，未定位。
+- 同日全量：254 通过、2 失败（`modeler/contact`、`platform/window`）、2 不稳定。不稳定的是 `launch/shutdown-supervisor-11` 与 `launch/shutdown-cleanup-5`，首次失败时处理器 100%、可用内存约 1 GB，复跑通过；二者计时敏感，按机器过载处理，未深查。
+- 新见一次：`app/draw3-hidden` 的 `resize rebuilt and presented real Draw3 resources`，复跑未再出现，原因未查。
+
 ## 6. 验收实测
 
 ### 受影响分析漏选抽查（AC7）

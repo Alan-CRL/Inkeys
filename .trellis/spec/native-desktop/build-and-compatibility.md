@@ -9,15 +9,17 @@
 `【直接确认】` 需要手动构建整个解决方案时：
 
 - 构建 `InkeysRepo.sln`，不要单独构建 `Inkeys/Inkeys.vcxproj`；
-- 配置用 `Test`；`Debug` 供在 VS 里断点调试；
+- 默认配置为 `Debug | ARM64`（用户 2026-12-23 裁定保留）；自动测试不受此影响，由 `Tests/run.py` 自行选用 `Test`；
+- 当前主要开发机为 Windows 11 ARM64；
 - 使用当前设备原生架构对应的 host `MSBuild.exe`（例如 x64 设备用 x64 host，ARM64 设备用 ARM64 host）；
-- 构建超时至少 5 分钟；
+- 构建超时至少 15 分钟：公共头文件或公共编译设置改动后全量重编约 8 分钟，中途一两分钟没有输出不代表卡死；
+- 不涉及工程依赖的改动可以只做较小范围的静态检查；要确认产品能编译时，用上述 Solution 或 `python Tests/run.py --product --build-only`；
 - 这是本机整体开发验证入口；本次发布流水线任务已明确授权独立构建。`PptCOM` 与 native 工程不再有项目依赖或自动复制，`PptCOM.cs` 等托管源码的实现或接口变化后，都必须另行手动同步新 DLL；TLB 变化时同步同次生成的 TLB，再验证 native。
 
 等价参数形式为：
 
 ~~~text
-MSBuild.exe InkeysRepo.sln /p:Configuration=Test /p:Platform=<NativePlatform>
+MSBuild.exe InkeysRepo.sln /p:Configuration=Debug /p:Platform=<NativePlatform>
 ~~~
 
 `MSBuild.exe` 的绝对路径取决于本机 Visual Studio 安装，不在 Spec 中硬编码。Release 或非当前原生架构（Win32/x64/ARM64 中未覆盖者）可以作为任务或风险要求下的额外平台证据，但不能替代 `Test | 当前设备原生架构` 的验证。构建是否通过必须引用具体任务验证记录，不能由本规范的入口说明推出。
@@ -218,3 +220,10 @@ Correct: 独立构建 PptCOM → 选择本次 DLL/TLB ID → native 下载 ID �
 - ARM64 开发机上用 arm64 版 MSBuild 主机整体构建：`<VS>\MSBuild\Current\Bin\arm64\MSBuild.exe InkeysRepo.sln -p:Configuration=Debug -p:Platform=ARM64 -m`。
 - 增量链接偶发 `LNK1000` 崩溃，重跑即可，不视为代码问题。
 - 新增 `.cppm` 必须同步 `Inkeys.vcxproj` 与 `.filters`（测试工程同理）。
+
+## 本机构建的环境问题（2026-12-23 自用户全局说明移入）
+
+以下都是执行环境问题，不要改工程或源码绕过。
+
+- **`Path` 与 `PATH` 并存**：部分 Codex Windows 运行环境会同时带上两者，MSBuild 报 `MSB6001`、`MSB3883` 或 `System.ArgumentException`（`Key in dictionary: 'Path', Key being added: 'PATH'`）。`Tests/run.py` 已自动合并；只有直接调用 MSBuild 时才需要自己处理：在同一次 PowerShell 调用里先保存原值，执行 `Remove-Item Env:PATH -ErrorAction SilentlyContinue`，确认 `$env:Path` 仍完整（丢了就用保存的值恢复），设置 `$env:MSBUILDDISABLENODEREUSE = '1'`，再构建。
+- **`Tests/run.py` 报“找不到 MSBuild”，但本机装有 Visual Studio**：先看是否正在更新。更新期间 `vswhere` 把安装标为不完整，默认不返回它；用 `vswhere -all -prerelease` 看 `isComplete`，或看有没有 `setup` 进程。等更新完成再构建，不要改用其他路径下的 MSBuild，以免混用新旧工具。
