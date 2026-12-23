@@ -55,7 +55,12 @@
 | 新建一个测试 | `python Tests/run.py --new bar/我的用例` |
 | 只列出 | `python Tests/run.py --list bar` |
 | 同时产出可直接运行的主程序 | `python Tests/run.py --product --build-only` |
+| 构建 Release 主程序（可换 `Win32`、`ARM64`） | `python Tests/run.py --product --build-only --config Release --platform x64` |
 | 连续跑多次查不稳定 | `python Tests/run.py ui3/input --repeat 20` |
+
+`--repeat` 的各轮合成一条记录：有一轮没通过就不算通过，有过有不过记为“不稳定”，并写明是第几轮；报告、看板和 `--failed` 都按全部轮次算。
+
+测试程序只有 `Debug` 与 `Test` 配置。`Release` 只能构建主程序，要求在 `Release` 下跑测试会立即提示并以 2 退出。
 
 退出码：0 全部通过；1 有失败、崩溃、超时或不稳定；2 构建或用法错误；3 没有失败，但有用例没得出结论（环境不满足、画面等待批准、用例自己跳过，或点名的前台用例未获批准）。只有 0 能报告为“测试通过”；3 要写明是哪些、为什么。全量默认不含抢前台的用例，它们没跑不影响退出码，但会列出来。
 

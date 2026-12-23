@@ -14,7 +14,7 @@ from unittest import mock
 
 from . import affected, baseline, build, clean, execute, main, schedule, store
 from .catalog import Case
-from .store import CRASHED, FAILED, PASSED, SKIPPED, TIMEOUT, WAITING
+from .store import CRASHED, ENVIRONMENT, FAILED, FLAKY, PASSED, SKIPPED, TIMEOUT, WAITING
 
 
 def case(name, *tags, program="ui3"):
@@ -219,6 +219,100 @@ class Baselines(Folder):
         with self.assertRaises(ValueError):
             baseline.revert(self.folder, self.database, rows[0], "用户")
         baseline.revert(self.folder, self.database, rows[1], "用户")
+
+
+class Repeat(Folder):
+    """--repeat：每一轮的结果都要留下，失败不能被后面的通过盖掉。"""
+
+    def repeat(self, *states, kill_in=0):
+        """按 states 逐轮给出结果；返回（退出码, 事件库里的记录, 报告里的记录）。kill_in 表示第几轮途中被强行终止。"""
+        options = types.SimpleNamespace(repeat=len(states), jobs=1, coverage=False, all=False, keep=False, wait_env=0)
+        database = store.Store(os.path.join(self.folder, "tests.db"))
+        self.addCleanup(database.close)
+        context = main.Context.__new__(main.Context)
+        context.options, context.store, context.id, context.folder = options, database, "r", self.folder
+        context.lock, context._cancel, context._polled, context._printed = threading.Lock(), threading.Event(), 0.0, 0.0
+        context.history, context.errors, context.uncovered, context.caught_up, context.rounds = {}, [], [], set(), {}
+        context.active, context.settled, context.starved = {}, set(), False
+        context.sensor = types.SimpleNamespace(snapshot=lambda quick=False: {}, missing=lambda level: "锁屏")
+        context.foreground = types.SimpleNamespace(events=[])
+        program = types.SimpleNamespace(name="ui3", batch=False, reproduce=lambda c: "")
+        context.programs = {"ui3": program}
+        database.save("runs", {"id": "r", "config": "Test"})
+
+        class Killed(Exception):
+            pass
+
+        class Scheduler:
+            def __init__(self, *arguments):
+                pass
+
+            def run(self):
+                context.begin([case("a")], self_folder)
+                if context.turn == kill_in:
+                    raise Killed()
+                state = states[context.turn - 1]
+                context.finish(execute.Result(case("a"), state, 1.0, reason="" if state == PASSED else "原因%d" % context.turn))
+        self_folder = self.folder
+        with mock.patch.object(main.schedule, "Scheduler", Scheduler), mock.patch.object(main.win32, "Slots", lambda *a: types.SimpleNamespace(count=1)), \
+                mock.patch.object(main.report, "failure_block", lambda *a: ""), mock.patch("builtins.print"):
+            try:
+                code = main._rounds(options, database, context, context.programs, [case("a")], [], True)
+            except Killed:
+                code = None
+        path = os.path.join(self.folder, "report.json")
+        shown = json.load(open(path, encoding="utf-8"))["results"][0] if os.path.exists(path) else None
+        return code, database.rows("SELECT * FROM results")[0], shown
+
+    def test_one_failure_among_passes_is_kept(self):
+        code, row, shown = self.repeat(PASSED, FAILED, PASSED)
+        self.assertEqual((code, row["state"], shown["state"]), (1, FLAKY, FLAKY))
+        self.assertIn("3 轮中 1 轮未通过（第 2 轮）", row["reason"])
+        self.assertIn("原因2", row["reason"])
+        self.assertEqual([r["state"] for r in json.loads(row["detail"])["rounds"]], [PASSED, FAILED, PASSED])
+
+    def test_failure_outranks_an_inconclusive_round(self):
+        self.assertEqual(self.repeat(FAILED, ENVIRONMENT)[0], 1)
+
+    def test_inconclusive_round_is_not_a_pass(self):
+        code, row, _ = self.repeat(ENVIRONMENT, PASSED)
+        self.assertEqual((code, row["state"]), (3, ENVIRONMENT))
+
+    def test_same_failure_every_round_stays_recognisable(self):
+        code, row, _ = self.repeat(FAILED, FAILED)
+        self.assertEqual((code, row["state"], row["reason"]), (1, FAILED, "原因2"))
+
+    def test_all_passing(self):
+        code, row, _ = self.repeat(PASSED, PASSED)
+        self.assertEqual((code, row["state"], len(json.loads(row["detail"])["rounds"])), (0, PASSED, 2))
+
+    def test_single_round_is_unchanged(self):
+        code, row, shown = self.repeat(PASSED)
+        self.assertEqual((code, row["state"], row["detail"], "rounds" in shown), (0, PASSED, None, False))
+
+    def test_killed_run_keeps_the_earlier_failure(self):
+        self.assertEqual(self.repeat(FAILED, PASSED, kill_in=2)[1]["state"], FAILED)
+
+
+class Configurations(unittest.TestCase):
+    """测试程序没有的配置：只要主程序时照常构建，要跑测试时立刻说明。"""
+
+    def check(self, config, platform, **more):
+        options = types.SimpleNamespace(**{**dict(config=config, platform=platform, product=False, build_only=False, words=[], all=False, failed=False,
+                                                  since=None, flavor=""), **more})
+        only, problem = main.product_only(options, main.ROOT)
+        return "refused" if problem else "product" if only else "normal"
+
+    def test_release(self):
+        for platform in ("x64", "Win32", "ARM64"):
+            self.assertEqual(self.check("Release", platform, product=True, build_only=True), "product")
+        self.assertEqual(self.check("Release", "x64"), "refused")
+        self.assertEqual(self.check("Release", "x64", product=True), "refused")
+        self.assertEqual(self.check("Release", "x64", product=True, build_only=True, words=["ui3"]), "refused")
+
+    def test_usual_configurations(self):
+        self.assertEqual([self.check("Test", "ARM64"), self.check("Debug", "x64"), self.check("Test", "ARM64", product=True, build_only=True)], ["normal"] * 3)
+        self.assertEqual(self.check("Test", "Win32", product=True, build_only=True), "refused")
 
 
 class SharedFiles(Folder):

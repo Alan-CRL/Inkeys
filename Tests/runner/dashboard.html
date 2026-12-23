@@ -329,6 +329,7 @@ function failure(r){
   ${[d.note,d.retry,d.covered&&"遮挡窗口："+d.covered.join("、")].filter(Boolean).map(t=>`<p>${esc(t)}</p>`).join("")}
   ${r.images.length?`<h3>图像</h3><div class="images">${r.images.map(p=>`<figure><a href="${file(detail.tree,p)}" target="_blank"><img loading="lazy" src="${file(detail.tree,p)}" alt=""></a><figcaption>${esc(p.split("\\").pop())}</figcaption></figure>`).join("")}</div>`:""}
   ${env?`<h3>当时环境</h3><p class="muted">${esc(env)}</p>`:""}
+  ${d.rounds?`<h3>本次共 ${d.rounds.length} 轮</h3><div class="history">${d.rounds.map(x=>`<i class="h-${esc(x.state)}" title="第 ${x.round} 轮　${esc(LABEL[x.state]||x.state)}　${span(x.seconds)}"></i>`).join("")}</div>`:""}
   <h3>历次结果</h3><div class="history" data-history="${esc(r.case_id)}"></div>
   <p>${out?`<a href="${file(detail.tree,out)}" target="_blank">完整输出</a>　`:""}<button data-act="rerun" data-tree="${esc(detail.tree)}" data-run="${esc(detail.id)}" data-case="${esc(r.case_id)}">重跑这一项</button></p></div>`;
 }

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import platform as host
+import re
 import subprocess
 import sys
 import threading
@@ -67,6 +68,7 @@ class Context:
         self.lock = threading.Lock()
         self.index, self.caught_up = 0, set()
         self.active, self.uncovered, self.programs, self.settled, self.narrowing = {}, [], {}, set(), None
+        self.turn, self.rounds = 1, {}  # 当前轮次；rounds[用例编号][轮次] = Result
         self.sensor.running = lambda: sorted(self.active)
 
     # -- 调度器回调 --
@@ -125,11 +127,20 @@ class Context:
         slow = "bench" in case.tags or self.options.config == "Debug" or self.options.asan or self.options.coverage
         return max(case.timeout or schedule.DEFAULT_TIMEOUT, usual * 5) * (6 if slow else 1)
 
+    def _failed_before(self, case):
+        """前面几轮已经失败过。这时记录一直保持失败，不再被后面几轮的进行状态覆盖，中途被终止也不会丢。"""
+        return any(r.state in BAD for r in self.rounds.get(case.id, {}).values())
+
+    def queue(self, case):
+        if not self._failed_before(case):
+            self.store.save("results", {"run": self.id, "case_id": case.id, "title": case.title, "tags": sorted(case.tags), "state": "queued"})
+
     def begin(self, cases, folder, batch=False):
         """一批用例开始。能逐个报告进度的程序由 live() 标记谁真正在跑。"""
         for case in cases:
-            self.store.save("results", {"run": self.id, "case_id": case.id, "title": case.title, "tags": sorted(case.tags),
-                                        "state": "queued" if batch else "running", "started": time.time(), "dir": folder})
+            if not self._failed_before(case):
+                self.store.save("results", {"run": self.id, "case_id": case.id, "title": case.title, "tags": sorted(case.tags),
+                                            "state": "queued" if batch else "running", "started": time.time(), "dir": folder})
             if not batch:
                 with self.lock:
                     self.active[case.id] = time.time()
@@ -142,23 +153,26 @@ class Context:
             else:
                 self.active.pop(case.id, None)
                 self.settled.add(case.id)
-        self.store.update("results", "run=? AND case_id=?", (self.id, case.id), **(
-            {"state": "running", "started": time.time()} if state is None else {"state": state, "seconds": seconds}))
+        if not self._failed_before(case):
+            self.store.update("results", "run=? AND case_id=?", (self.id, case.id), **(
+                {"state": "running", "started": time.time()} if state is None else {"state": state, "seconds": seconds}))
 
     def finish(self, result):
         with self.lock:
             self.active.pop(result.case.id, None)
             self.results.append(result)
+            self.rounds.setdefault(result.case.id, {})[self.turn] = result
+            merged = execute.merge(self.rounds[result.case.id])
         # 与基准不同时用例是失败，同样要登记，用户才能在看板上比较并批准。崩溃或中途退出的没有完整清单，
         # 不能据此认为旧差异已经消失；复跑又通过的画面本身不稳定，也不登记。
         if "visual" in result.case.tags and result.detail.get("complete") and result.state in (PASSED, store.WAITING, store.FAILED):
             baseline.register(ROOT, self.store, self.id, result.case.id, initiator(), result.detail.get("visuals") or [])
-        row = report.as_dict(result)
+        row = report.as_dict(merged)
         self.store.save("results", {
-            "run": self.id, "case_id": result.case.id, "title": result.case.title, "tags": sorted(result.case.tags), "state": result.state,
-            "started": result.started, "seconds": round(result.seconds, 3), "attempt": result.attempt, "step": result.step, "reason": result.reason,
-            "detail": row if result.state != PASSED else None, "dir": result.detail.get("folder", ""), "memory": round(result.memory),
-            "cpu": round(result.cpu, 2), "environment": result.detail.get("environment") or self.sensor.snapshot(quick=True), "checks": result.checks})
+            "run": self.id, "case_id": merged.case.id, "title": merged.case.title, "tags": sorted(merged.case.tags), "state": merged.state,
+            "started": merged.started, "seconds": round(merged.seconds, 3), "attempt": merged.attempt, "step": merged.step, "reason": merged.reason,
+            "detail": row if merged.state != PASSED or "rounds" in row else None, "dir": merged.detail.get("folder", ""), "memory": round(merged.memory),
+            "cpu": round(merged.cpu, 2), "environment": merged.detail.get("environment") or self.sensor.snapshot(quick=True), "checks": merged.checks})
         if result.state in BAD:
             # 首次失败时已经输出过完整摘要，复跑后只补结论。
             if result.attempt > 1:
@@ -170,7 +184,8 @@ class Context:
         """失败立即告知，不等复跑；复跑只用来区分稳定失败与不稳定。"""
         with self.lock:
             self.active.pop(result.case.id, None)
-        self.store.update("results", "run=? AND case_id=?", (self.id, result.case.id), state="queued", reason="首次未通过，等待复跑：" + result.reason)
+        if not self._failed_before(result.case):
+            self.store.update("results", "run=? AND case_id=?", (self.id, result.case.id), state="queued", reason="首次未通过，等待复跑：" + result.reason)
         print("\n" + self.block(result) + "\n")
 
     def block(self, result):
@@ -206,6 +221,10 @@ def live_runs(database, phase=None):
     return alive
 
 
+def product_path(options):
+    return os.path.join(ROOT, "Build", options.platform, options.config, "Inkeys.exe")
+
+
 def prepare(context, names):
     """核对新旧并在需要时构建。同一工作树的构建与运行互斥，否则链接器无法覆盖正在运行的程序。"""
     options = context.options
@@ -220,7 +239,7 @@ def prepare(context, names):
             fresh = build.fingerprint(ROOT, INPUTS)
             stamp = build.read_stamp(stamp_path)
             stale = [n for n in names if stamp.get(n) != fresh or not os.path.exists(context.programs[n].executable)]
-            if stale or (product and stamp.get("Inkeys.exe") != fresh):
+            if stale or (product and (stamp.get("Inkeys.exe") != fresh or not os.path.exists(product_path(options)))):
                 waited = False
                 while [r for r in live_runs(context.store, "running") if r != context.id]:
                     if not waited:
@@ -249,6 +268,24 @@ def prepare(context, names):
         return True
     finally:
         tree.release()
+
+
+def configurations(root, project):
+    """工程文件里声明的「配置|平台」。"""
+    with open(os.path.join(root, project), encoding="utf-8-sig") as stream:
+        return {name.lower() for name in re.findall(r'<ProjectConfiguration Include="([^"]+)"', stream.read())}
+
+
+def product_only(options, root):
+    """返回（是否只构建主程序, 不能执行的原因）。测试程序没有 Release 配置，混在一起编译要等很久才失败，所以先核对。"""
+    wanted = "%s|%s" % (options.config, options.platform)
+    if wanted.lower() not in configurations(root, os.path.join("Inkeys", "Inkeys.vcxproj")):
+        return False, "工程没有 %s 这个配置。" % wanted
+    if wanted.lower() in configurations(root, os.path.join("Tests", "support", "TestSupport.vcxproj")):
+        return False, ""
+    if options.product and options.build_only and not (options.words or options.all or options.failed or options.since or options.flavor):
+        return True, ""
+    return False, "测试程序没有 %s 这个配置，不能构建或运行测试。只要主程序时用：--product --build-only --config %s --platform %s" % (wanted, options.config, options.platform)
 
 
 RESOURCE_PROGRAMS = {"app", "setting", "platform"}  # 编入产品资源的测试程序
@@ -402,11 +439,15 @@ def run(options):
         return scaffold.create(ROOT, options.new, sorted(programs))
     if options.request or options.approve or options.deny:
         return decide(database, options, [c for p in programs.values() if os.path.exists(p.executable) for c in p.cases()])
+    options.product_only, problem = product_only(options, ROOT)
+    if problem:
+        print(problem)
+        return 2
     context = Context(options, database)
     started = time.time()
     database.save("runs", {"id": context.id, "started": started, "state": "preparing", "tree": ROOT, "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
                            "revision": git("rev-parse", "--short", "HEAD"), "dirty": int(bool(git("status", "--porcelain", "-uno"))), "config": options.config + options.flavor,
-                           "initiator": options.initiator or initiator(), "selection": " ".join(options.words) or ("全量" if options.all else "受影响"), "pid": os.getpid(),
+                           "initiator": options.initiator or initiator(), "selection": "仅主程序" if options.product_only else " ".join(options.words) or ("全量" if options.all else "受影响"), "pid": os.getpid(),
                            "created": win32.process_created(), "dir": context.folder})
     state, code = "error", 2  # 运行器自身异常退出时保持这个状态，不与用例失败混淆
     try:
@@ -461,7 +502,7 @@ def _run(options, database, context, programs, started):
         if not options.words:
             print("没有上次未通过的用例。")
             return 0
-    names, selected = scope(options, context, programs)
+    names, selected = ([], None) if options.product_only else scope(options, context, programs)
     if selected is not None:
         left = _unfinished(database, programs)
         if left:
@@ -471,6 +512,8 @@ def _run(options, database, context, programs, started):
         return 0
     if not prepare(context, names):
         return 2
+    if options.product:
+        print("主程序：" + report.relative(product_path(options), ROOT))
     if options.build_only:
         return 0
     cases = [case for name in names for case in programs[name].cases()]
@@ -490,18 +533,32 @@ def _run(options, database, context, programs, started):
         print("没有匹配的用例。用 --list 查看全部。")
         return 2
     database.update("runs", "id=?", (context.id,), task=current_task(), environment=context.sensor.snapshot())
-    code = 0
-    for turn in range(options.repeat):
+    return _rounds(options, database, context, programs, chosen, blocked, named)
+
+
+def _rounds(options, database, context, programs, chosen, blocked, named):
+    """运行 --repeat 指定的轮数，返回退出码。"""
+    elapsed = 0.0
+    for turn in range(1, options.repeat + 1):
         if options.repeat > 1:
-            print("第 %d/%d 轮" % (turn + 1, options.repeat))
-        context.results, context.settled = [], set()
-        code = max(code, _round(options, database, context, programs, chosen, blocked, named))
-        if context.cancelled():
+            print("第 %d/%d 轮" % (turn, options.repeat))
+        context.turn, context.results, context.settled = turn, [], set()
+        took = _round(options, database, context, programs, chosen, blocked)
+        if took is None:
             return 2
-    return code
+        elapsed += took
+        if options.repeat > 1:
+            print("本轮 " + _figures(context.results, took))
+        if context.cancelled():
+            break
+    # 结论、报告与退出码都按全部轮次算，不能只看最后一轮。
+    context.results = [execute.merge(rounds) for rounds in context.rounds.values()]
+    code = _summary(options, context, elapsed, named)
+    return 2 if context.cancelled() else code
 
 
-def _round(options, database, context, programs, chosen, blocked, named):
+def _round(options, database, context, programs, chosen, blocked):
+    """运行一轮；返回用时，运行器自身出错时返回 None。"""
     jobs = schedule.plan(programs, chosen, context.history)
     slots = win32.Slots(schedule.slot_count(), schedule.WAITING_SLOTS)
     slots_used = min(options.jobs or slots.count, slots.count)
@@ -510,7 +567,7 @@ def _round(options, database, context, programs, chosen, blocked, named):
     database.update("runs", "id=?", (context.id,), total=len(chosen) + len(blocked), estimate=round(estimate, 1))
     print("运行 %d 项，%d 个进程，最多同时 %d 个，预计 %s。编号 %s" % (len(chosen), len(jobs), slots_used, report.seconds(estimate), context.id))
     for case in chosen:
-        database.save("results", {"run": context.id, "case_id": case.id, "title": case.title, "tags": sorted(case.tags), "state": "queued"})
+        context.queue(case)
     for case in blocked:
         context.finish(execute.Result(case, WAITING, reason="需要抢占前台，默认不跑。需要时用 --request %s 申请，用户同意后再跑" % case.id))
     begun = time.time()
@@ -521,8 +578,8 @@ def _round(options, database, context, programs, chosen, blocked, named):
     elapsed = time.time() - begun
     if context.errors:
         print("运行器内部错误：\n" + "\n".join(context.errors))
-        return 2
-    return _summary(options, context, elapsed, named)
+        return None
+    return elapsed
 
 
 def _await_environment(options, context, programs, slots, limit):
@@ -544,10 +601,15 @@ def _await_environment(options, context, programs, slots, limit):
         time.sleep(1)
 
 
+def _figures(results, elapsed):
+    counts = collections.Counter(r.state for r in results)
+    return "%s，用时 %s" % ("，".join("%s %d" % (LABELS[s], counts[s]) for s in LABELS if counts[s]), report.seconds(elapsed))
+
+
 def _summary(options, context, elapsed, named):
     results = context.results
     counts = collections.Counter(r.state for r in results)
-    print("\n%s，用时 %s" % ("，".join("%s %d" % (LABELS[s], counts[s]) for s in LABELS if counts[s]), report.seconds(elapsed)))
+    print("\n%s%s" % ("共 %d 轮：" % context.turn if options.repeat > 1 else "", _figures(results, elapsed)))
     for state in (ENVIRONMENT, WAITING, store.SKIPPED):
         for result in results:
             if result.state == state:
@@ -560,7 +622,7 @@ def _summary(options, context, elapsed, named):
         print("测试窗口抢过前台 %d 次：%s" % (len(stolen), "、".join(dict.fromkeys(case for _, case, _ in stolen))))
     bad = [r for r in results if r.state in BAD]
     if bad:
-        print("未通过：" + "、".join("%s（%s）" % (r.case.id, LABELS[r.state]) for r in bad))
+        print("未通过：" + "、".join("%s（%s）" % (r.case.id, "，".join(filter(None, (LABELS[r.state], execute.tally(r))))) for r in bad))
     execute.dump_json(os.path.join(context.folder, "report.json"), {
         "run": context.id, "seconds": round(elapsed, 1), "counts": counts, "foreground": [list(e) for e in stolen],
         "environment": context.sensor.snapshot(), "uncovered": context.uncovered, "results": [report.as_dict(r) for r in results]})

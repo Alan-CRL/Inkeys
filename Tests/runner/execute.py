@@ -1,11 +1,12 @@
 """执行一批用例：启动进程、看护超时与崩溃、收集结果。"""
+import copy
 import json
 import os
 import shutil
 import time
 
 from . import diagnose, stacks, win32
-from .store import CRASHED, ENVIRONMENT, FAILED, PASSED, SKIPPED, TIMEOUT, WAITING
+from .store import BAD, CRASHED, ENVIRONMENT, FAILED, FLAKY, PASSED, SKIPPED, TIMEOUT, WAITING
 
 CRASH_WAIT = 20
 MISSING_REASON = "失败原因缺失"
@@ -21,6 +22,35 @@ class Result:
         self.started = more.pop("started", time.time())
         self.attempt = 1
         self.memory = self.cpu = 0.0
+
+
+def merge(rounds):
+    """把同一用例各轮的结果合成一条记录；rounds 是 {轮次: Result}。任何一轮失败都不会被其他轮的通过盖掉。"""
+    turns = sorted(rounds)
+    if len(turns) == 1:
+        return rounds[turns[0]]
+    bad = [t for t in turns if rounds[t].state in BAD]
+    unsettled = [t for t in turns if rounds[t].state not in (PASSED, *BAD)]
+    last = (bad or unsettled or turns)[-1]
+    merged = copy.copy(rounds[last])
+    merged.detail = dict(merged.detail, rounds=[{"round": t, "state": rounds[t].state, "seconds": round(rounds[t].seconds, 3), "reason": rounds[t].reason,
+                                                 "folder": rounds[t].detail.get("folder", "")} for t in turns])
+    # 每一轮都失败时保留原来的状态与原因，下次才能认出是同一个失败。
+    if bad and any(rounds[t].state in (PASSED, FLAKY) for t in turns):
+        merged.state = FLAKY
+        merged.reason = "%s，结果不稳定；第 %d 轮原因：%s" % (tally(merged), last, merged.reason)
+    return merged
+
+
+def tally(result):
+    """多轮运行的一句话统计；只有一轮时为空。"""
+    rounds = result.detail.get("rounds") or []
+    bad = [str(r["round"]) for r in rounds if r["state"] in BAD]
+    if not bad:
+        return ""
+    if len(bad) == len(rounds):
+        return "%d 轮全部未通过" % len(rounds)
+    return "%d 轮中 %d 轮未通过（第 %s 轮%s）" % (len(rounds), len(bad), "、".join(bad[:10]), "等" if len(bad) > 10 else "")
 
 
 def folder_name(index, case):
