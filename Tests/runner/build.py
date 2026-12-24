@@ -11,8 +11,10 @@ import time
 from . import win32
 
 SOURCES = (".cpp", ".cppm", ".h", ".hpp", ".inl", ".c", ".rc", ".hlsl", ".hlsli", ".vcxproj", ".props", ".targets",
-           ".jsonc", ".json", ".cs", ".csproj", ".manifest", ".ttf", ".png", ".svg", ".ico", ".sln", ".dll", ".tlb")
+           ".jsonc", ".json", ".cs", ".csproj", ".manifest", ".ttf", ".png", ".svg", ".ico", ".sln", ".dll", ".tlb",
+           ".def", ".inc", ".cc", ".cur", ".lib", ".exe", ".proj")
 SKIPPED = {"cache", "build", "bin", "obj", ".vs", "vcpkg", "visual", "runner"}
+BUNDLED = os.path.join("src", "plugin", "builtin") + os.sep  # 内置插件的 bin 是随仓库提供、嵌入资源的成品，不是构建输出
 
 
 def _files(root, names):
@@ -31,7 +33,7 @@ def _files(root, names):
                 continue
             for entry in entries:
                 if entry.is_dir(follow_symlinks=False):
-                    if entry.name.lower() not in SKIPPED:
+                    if entry.name.lower() not in SKIPPED or BUNDLED in entry.path:
                         stack.append(entry.path)
                 elif entry.name.lower().endswith(SOURCES):
                     yield entry.path

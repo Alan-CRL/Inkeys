@@ -66,3 +66,6 @@
 /.trellis/tasks/archive/**/validation/before-bin/
 /.trellis/tasks/archive/**/validation/after-bin/
 /.trellis/tasks/archive/**/validation/**/source-before/
+
+# Python bytecode caches
+__pycache__/
