@@ -1145,6 +1145,97 @@ namespace Inkeys::Window
 			return IsValidRole(role) ? &records_[RoleIndex(role)] : nullptr;
 		}
 
+		// 与 EnsureCanvasPolicy 同一口径：两张画布的几何、显示器与全屏意图都已按当前值应用。
+		[[nodiscard]] bool CanvasPolicyUnchanged() const noexcept
+		{
+			for (const auto role : { WindowRole::DrawpadPresentation, WindowRole::Drawpad })
+			{
+				const auto& policy = records_[RoleIndex(role)].canvasPolicy;
+				const HWND hwnd = Handle(role);
+				if (!hwnd) continue;
+				if (!policy.initialized || policy.recoveryVisible) return false;
+				Detail::CanvasPolicyKey key{ .hwnd = hwnd, .whiteboard = false,
+					.keepNonFullscreen = Detail::ResolveCanvasKeepNonFullscreen(false,
+						role == WindowRole::DrawpadPresentation, drawpadNonFullscreen_.load(std::memory_order_acquire)
+						|| drawpadSelectionNonFullscreen_.load(std::memory_order_acquire)) };
+				MONITORINFO monitor{ sizeof(monitor) };
+				if (!GetWindowRect(hwnd, &key.bounds)
+					|| !GetMonitorInfoW(MonitorFromRect(&key.bounds, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+				key.monitor = monitor.rcMonitor;
+				if (Detail::CanvasPolicyNeedsUpdate(policy.applied, key)) return false;
+			}
+			return true;
+		}
+
+		// 候选只针对翻页栏与主栏；它们的显隐和位置是判断候选是否仍然成立的事实。
+		[[nodiscard]] std::array<WindowSurfaceState, 5> ReadPopupSurfaces() const noexcept
+		{
+			return { ReadNativeSurface(WindowRole::PptBottomLeft), ReadNativeSurface(WindowRole::PptBottomRight),
+				ReadNativeSurface(WindowRole::PptMiddleLeft), ReadNativeSurface(WindowRole::PptMiddleRight), ReadNativeSurface(WindowRole::Bar) };
+		}
+
+		// 只在窗口 owner 线程调用。画布显隐、穿透已是目标状态时，重复确认不改变任何窗口事实，不得作废翻页栏与主栏的在途候选。
+		[[nodiscard]] bool CanvasCommandChangesNothing(const Command& command) const noexcept
+		{
+			if (canvasPolicyDirty_ || canvasPolicyRetry_ || commandRecovery_[0] || safetyCleanupRetry_[0]
+				|| shutdownRequested_.load(std::memory_order_acquire) || WhiteboardWindowMode()) return false;
+			if (command.type == CommandType::SetClickThrough)
+			{
+				const auto* record = Record(command.role);
+				const HWND hwnd = Handle(command.role);
+				return IsCanvas(command.role) && hwnd && !record->clickThroughFramePending && !record->clickThroughApplying
+					&& ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) == command.enabled;
+			}
+			if (command.type != CommandType::SetDrawpadSurfaceVisibility || command.drawpadHandoff || !CanvasPolicyUnchanged()) return false;
+			const HWND primary = Handle(WindowRole::Drawpad), presentation = Handle(WindowRole::DrawpadPresentation);
+			return primary && presentation
+				&& (IsWindowVisible(primary) != FALSE) == (command.drawpadVisibility == DrawpadSurfaceVisibility::Primary)
+				&& (IsWindowVisible(presentation) != FALSE) == (command.drawpadVisibility == DrawpadSurfaceVisibility::Presentation);
+		}
+
+		// 归属失败的首次明细。系统只给出错误码，双方样式、owner 链与窗口层是判断来源的依据。
+		void LogSettingOwnerFailure(HWND setting, HWND owner, DWORD error) const noexcept
+		{
+			using WindowBand = BOOL(WINAPI*)(HWND, DWORD*);
+			using DpiContext = HANDLE(WINAPI*)(HWND);
+			using DpiAwareness = int(WINAPI*)(HANDLE);
+			const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+			// 仅诊断：旧系统没有这些入口时记 -1。
+			const auto windowBand = reinterpret_cast<WindowBand>(user32 ? GetProcAddress(user32, "GetWindowBand") : nullptr);
+			const auto dpiContext = reinterpret_cast<DpiContext>(user32 ? GetProcAddress(user32, "GetWindowDpiAwarenessContext") : nullptr);
+			const auto dpiAwareness = reinterpret_cast<DpiAwareness>(user32 ? GetProcAddress(user32, "GetAwarenessFromDpiAwarenessContext") : nullptr);
+			const auto describe = [&](HWND hwnd, char (&text)[192]) noexcept
+			{
+				DWORD band = 0, process = 0;
+				const DWORD thread = hwnd ? GetWindowThreadProcessId(hwnd, &process) : 0;
+				const bool bandRead = windowBand && hwnd && windowBand(hwnd, &band);
+				sprintf_s(text, "{hwnd=0x%llX valid=%d visible=%d iconic=%d style=0x%llX exStyle=0x%llX tid=%lu ownProcess=%d band=%d dpi=%d}",
+					static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(hwnd)), IsWindow(hwnd) != FALSE, IsWindowVisible(hwnd) != FALSE,
+					IsIconic(hwnd) != FALSE, static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)),
+					static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)), thread, process == GetCurrentProcessId(),
+					bandRead ? static_cast<int>(band) : -1, dpiContext && dpiAwareness && hwnd ? dpiAwareness(dpiContext(hwnd)) : -1);
+			};
+			char settingText[192]{}, ownerText[192]{}, chain[192]{};
+			describe(setting, settingText);
+			describe(owner, ownerText);
+			std::size_t used = 0;
+			int depth = 0;
+			bool cycle = false;
+			for (HWND next = owner; next && depth < 64; next = GetWindow(next, GW_OWNER), ++depth)
+			{
+				cycle |= next == setting;
+				if (used + 24 < sizeof(chain))
+				{
+					const int written = sprintf_s(chain + used, sizeof(chain) - used, "%s0x%llX", depth ? ">" : "",
+						static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(next)));
+					if (written > 0) used += static_cast<std::size_t>(written);
+				}
+			}
+			Log::TryFormat(Log::Level::Warn, Log::Module::Window,
+				"[SettingOwner] result=failed error={} setting={} owner={} ownerChain={} depth={} cycle={}",
+				error, settingText, ownerText, chain, depth, cycle);
+		}
+
 		[[nodiscard]] static bool ShouldReportCommandFailure(
 			CommandType type) noexcept
 		{
@@ -3783,10 +3874,13 @@ namespace Inkeys::Window
 					return false; // 同 owner 重入不能等待 UI 的 ULW 租约。
 				}
 			}
+			// 重复确认不作废候选，也不把无关窗口的快照标为未知。
+			const bool repeated = CanvasCommandChangesNothing(command);
+			const auto popupsBefore = repeated ? ReadPopupSurfaces() : std::array<WindowSurfaceState, 5>{};
 			if (!command.candidate && command.type != CommandType::RefreshTopmost && command.type != CommandType::PromotePpt
 				&& command.type != CommandType::SetOverlayTopmost && command.type != CommandType::SetOverlayFullscreen
 				&& command.type != CommandType::BindMessages && command.type != CommandType::UnbindMessages
-				&& command.type != CommandType::CancelPointerCapture)
+				&& command.type != CommandType::CancelPointerCapture && !repeated)
 			{
 				const bool group = command.type == CommandType::HideAll || command.type == CommandType::PrepareWorkspacePolicy
 					|| command.type == CommandType::CompleteWorkspacePolicy || command.type == CommandType::DesktopGroupVisibility
@@ -3797,9 +3891,18 @@ namespace Inkeys::Window
 			}
 			if (TouchesWorkspaceTruth(command)) workspaceNativeRevision_->fetch_add(1, std::memory_order_acq_rel);
 			if (command.candidate) PublishCandidateSnapshots(command.candidate->candidate.value, true);
-			else InvalidateNativeSnapshots(IsSetting(command.role));
+			else if (!repeated) InvalidateNativeSnapshots(IsSetting(command.role));
 			bool snapshotPublished = false;
 			const bool result = ExecuteTrackedNative(command, snapshotPublished, std::move(lease));
+			if (repeated)
+			{
+				// 事先判断为无变化，执行中仍可能因失败、重入或安全清理改动窗口；此时照常作废。
+				const auto after = ReadPopupSurfaces();
+				const bool same = std::equal(after.begin(), after.end(), popupsBefore.begin(), [](const auto& left, const auto& right)
+					{ return left.hwnd == right.hwnd && left.generation == right.generation && left.visible == right.visible
+						&& left.iconic == right.iconic && EqualRect(&left.bounds, &right.bounds); });
+				if (!result || !same) candidateMailbox_.InvalidateRoles((std::uint64_t{1} << RoleCount) - 1);
+			}
 			// 失败可能在早先读回后又进行了回滚；成功路径已在终态唤醒前发布，无须重复扫描。
 			if (!result || !snapshotPublished)
 			{
@@ -4482,6 +4585,8 @@ namespace Inkeys::Window
 						error = rollbackError == ERROR_SUCCESS
 							? ERROR_GEN_FAILURE : rollbackError;
 				}
+				if (!succeeded && !commandFailureActive_[static_cast<std::size_t>(command.type)][RoleIndex(command.role)])
+					LogSettingOwnerFailure(hwnd, desiredOwner, error);
 				ReportCommandResult(command, succeeded, error, hwnd);
 				return succeeded;
 			}

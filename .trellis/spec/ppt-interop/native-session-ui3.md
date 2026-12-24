@@ -181,7 +181,7 @@ if (ExitPptSlideShowAnnotationTool(server) && SameSession() && SameModeRevision(
 
 ## 分页异步原生确认（2026-10-28）
 
-PageControl 的页码/UI-ready 同时要求像素事务和 Window Service 当前 candidate 的完整真实回执。固定帧命中与 damage revision 随候选捕获；旧 session/target/pageAckEpoch、workspace/publication、设备或 HWND generation 的完成不得提交后来帧。新几何/身份 native pending 期间禁止对应新输入；保留合法已准入手势不等于提前确认新页。普通 Show 不作为 promote，显式 Pointer Down 提升与可见性分开。具体 candidate/receipt 与失败矩阵见 [窗口候选合同](../native-desktop/rendering-and-ui.md#ui3-原生窗口候选与真实回执2026-10-28)。
+PageControl 的页码/UI-ready 同时要求像素事务和 Window Service 当前 candidate 的完整真实回执。固定帧命中与 damage revision 随候选捕获；旧 session/target/pageAckEpoch、workspace/publication、设备或 HWND generation 的完成不得提交后来帧。新几何/身份 native pending 期间禁止对应新输入（2026-12-24 起，仅页码、目标或例行准备变化不算新身份，见下方链接的候选合同）；保留合法已准入手势不等于提前确认新页。普通 Show 不作为 promote，显式 Pointer Down 提升与可见性分开。具体 candidate/receipt 与失败矩阵见 [窗口候选合同](../native-desktop/rendering-and-ui.md#ui3-原生窗口候选与真实回执2026-10-28)。
 
 成对拖动只在当前 mask=3 的真实回执后提交；owner 与 ULW 通过 role lease/presentationRevision 互斥。最后 Move+Up 无后续消息也保留 pending 并收敛；旧像素/旧 session/旧 pair 回执不能覆盖新位置。Pointer Down 的 RequestPromotePptWindow 是独立异步事件，不受逐帧 candidate latest-wins 覆盖。
 

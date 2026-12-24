@@ -2986,6 +2986,10 @@ fontSize = currentSize * coefficient;
 - 普通相同 bounds/Show/Hide 幂等；普通 Show 不隐式整组 Refresh 或 promote。明确 Pointer Down、workspace/topology/band/owner 改变及真实恢复才进入相应层级策略。
 - 像素在完整 GetDC/ULW/ReleaseDC/EndDraw 成功时已由场景内表面帧管线受理（任务 12-06 D Q-D1）；只有当前精确 native 回执也成功，才提交捕获的命中、几何及页码 UI-ready。回执不得提交后来计算的命中；回执失败时整窗重画，捕获后的新损伤留在管线里。
 - 新几何或业务身份正在等待 ACK 时不接纳对应新输入；已有合法手势及相同几何/身份的旧成功快照不因每个反馈像素刷新而取消。旧快照的保留不授予新身份权限。
+- （2026-12-24）只改变页码、目标或例行换页准备的发布不算新身份，点击保持开放：`SamePptClickMeaning` 判定，`inputPublicationRevision` 只在点击含义变化时推进。结束页切换、场次、布局、可见性、遮挡、真实故障仍须等 ACK。页码 UI-ready 与墨迹开放始终要求完整回执，不受此放宽影响。
+- （2026-12-24）翻页栏等待回执或锁定时，已确认轮廓内返回 `HTCLIENT` 吃掉点击，不得让点击落到画布；隐藏、透明圆角和阴影边距返回 `HTTRANSPARENT`。首次显现回执之前、淡出期间，以及新几何比已确认轮廓多出的部分仍会穿透。
+- （2026-12-24）画布显隐、穿透命令已是目标状态且画布策略也无变化时（`CanvasCommandChangesNothing`）不作废候选，也不把其他窗口的快照标为未知；执行后若失败，或翻页栏、主栏的显隐与位置有变，照常作废。状态循环每次唤醒都会提交这些命令，若重复确认也作废候选，唤醒频率超过约 60 次/秒翻页栏就永远等不到回执。
+- 输入屏障仍关闭时不得进入 Idle，须重新提交候选。等待超过 1 秒由 `[PagerInput] result=stalled` 记录。
 - 桌面覆盖层组因白板而整体隐藏期间，显示型候选（`visibility=Show`）不被接纳，调用方保留请求并 Retry；Hide 与保持显隐的候选不受影响。
 - pair 必须完整 mask 与两个实际身份都匹配；第二窗失败回滚第一窗，未完成的恢复继续持有原责任。停机/安全 Hide 的 generation 检查必须在安全覆盖锁存之前完成。
 
@@ -3005,7 +3009,7 @@ Good：ULW 四步成功即由表面帧管线受理像素，owner 精确核验后
 
 ### 6. Tests Required
 
-`app/page-control-hidden` 覆盖真实生产 mailbox 红绿、owner 延迟时其他客户端推进、普通 Show 零整组提升、幂等显隐、过期/取消/代际、pair 第二窗失败回滚、完整 ACK 前命中/UI-ready 门禁。完整 Debug|ARM64 solution 与相关 no-window/hidden/offscreen/state 回归；性能使用屏外真实四 HWND 的生产 RenderSurface。实际结果及未覆盖项以任务 verification 为准，不能由本合同宣称已通过。
+`app/page-control-canvas-interference` 覆盖画布命令高频干扰、窗口线程繁忙、普通翻页不关闭点击、等待期间遮挡与自行恢复。`app/page-control-hidden` 覆盖真实生产 mailbox 红绿、owner 延迟时其他客户端推进、普通 Show 零整组提升、幂等显隐、过期/取消/代际、pair 第二窗失败回滚、完整 ACK 前命中/UI-ready 门禁。完整 Debug|ARM64 solution 与相关 no-window/hidden/offscreen/state 回归；性能使用屏外真实四 HWND 的生产 RenderSurface。实际结果及未覆盖项以任务 verification 为准，不能由本合同宣称已通过。
 
 ### 7. Wrong vs Correct
 

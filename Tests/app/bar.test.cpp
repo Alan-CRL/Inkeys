@@ -28,6 +28,11 @@ INKEYS_SUITE("bar-state-mode", "[pure][bar][alone]", [] { return RunConstruction
 INKEYS_SUITE("bar-pen-width", "[pure][bar][alone]", [] { return RunPenWidthPreferencesProductionTest() + RunPenWidthStateProductionTest(); });
 INKEYS_SUITE("bar-shape-tool-state", "[pure][bar][shape][alone]", [] { return RunShapeToolStateProductionTest(); });
 INKEYS_SUITE("page-control-hidden", "[window][bar][page][alone]", [] { return Inkeys::UI::PageControl::RunHiddenWindowTests(); });
+INKEYS_SHARDED_SUITE("page-control-canvas-interference", "[window][bar][page][ppt][alone]", 2, [] { return Inkeys::UI::PageControl::RunHiddenPagerCanvasInterferenceTests(); });
+
+// 定义在 IdtState.cpp；只供本用例使用，不进公共头文件。
+int RunSettingOwnerRetryTest();
+INKEYS_SUITE("setting-owner-retry", "[window][ppt][alone]", RunSettingOwnerRetryTest);
 
 // 导出主栏各场景的像素与逐帧轨迹，供人工比对：app.exe --tool ui3-golden <目录>。
 INKEYS_TOOL("ui3-golden", [](int argc, char** argv) { return argc < 1 ? 2 : RunUi3GoldenDump(std::filesystem::path(argv[0]).c_str()); });

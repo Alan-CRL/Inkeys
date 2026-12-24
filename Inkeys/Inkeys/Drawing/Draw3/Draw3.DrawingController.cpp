@@ -28346,6 +28346,7 @@ namespace Inkeys::Drawing::Draw3
 					accepted.kind = CompletedStrokeKindForTool(runtime->tool);
 					// beginShapeContact 已创建或续接会话；通知先于本帧 UI 快照发布。
 					accepted.shapeConstruction = runtime->shape.construction && runtime->shape.construction->session.Status().active;
+					accepted.clientDown = std::array{ down.position.x, down.position.y };
 					observer_.acceptedStrokeBegan(observer_.context, accepted);
 				}
 				return true;

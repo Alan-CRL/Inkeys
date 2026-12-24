@@ -215,9 +215,8 @@ export namespace Inkeys::UI::PageControl
 		bool inputLocked = false, bool menuOpen = false) noexcept
 	{
 		if (!backgroundHit) return false;
-		// 锁定的是操作，不是可见面板的遮挡；过渡帧点击不能穿透落笔。
-		if (mode == WorkspaceMode::WhiteboardExpanded && (inputLocked || menuOpen)) return true;
-		if (inputLocked) return false;
+		// 锁定的是操作，不是可见面板的遮挡；过渡帧或等待回执时点击不能穿透落笔。
+		if (mode != WorkspaceMode::Hidden && (inputLocked || menuOpen)) return true;
 		const auto policy = ResolveWorkspaceInputPolicy(mode);
 		return policy.drag || (policy.click && widgetHit);
 	}
@@ -633,6 +632,27 @@ export namespace Inkeys::UI::PageControl
 	[[nodiscard]] constexpr bool IsPptEndPage(const PptState& ppt) noexcept
 	{
 		return ppt.endScreen || IsPptEndPage(ppt.currentPage, ppt.totalPage);
+	}
+
+	// 例行换页准备会在呈现后自行清除，不改变点击含义；真实故障保留原身份。
+	[[nodiscard]] constexpr PptRecovery::State PptPressRecovery(const PptRecovery::State& value) noexcept
+	{
+		return value.kind == PptRecovery::Kind::None
+			|| (value.kind == PptRecovery::Kind::Recovering && value.ordinaryPreparation) ? PptRecovery::State{} : value;
+	}
+
+	// 两次发布之间点击含义是否不变。页码、目标与准备进度变化不算；结束页会把“下一页”变成退出，按变化处理。
+	[[nodiscard]] constexpr bool SamePptClickMeaning(const PptState& left, const PptState& right) noexcept
+	{
+		return left.layout.session == right.layout.session && left.layout.epoch == right.layout.epoch
+			&& left.layout.pairVersions == right.layout.pairVersions
+			&& left.layout.showBottomPair == right.layout.showBottomPair && left.layout.showMiddlePair == right.layout.showMiddlePair
+			&& left.layout.bottomPairWidth == right.layout.bottomPairWidth && left.layout.bottomPairHeight == right.layout.bottomPairHeight
+			&& left.layout.middlePairWidth == right.layout.middlePairWidth && left.layout.middlePairHeight == right.layout.middlePairHeight
+			&& left.layout.bottomPairScale == right.layout.bottomPairScale && left.layout.middlePairScale == right.layout.middlePairScale
+			&& left.presentationActive == right.presentationActive && left.presentationVisible == right.presentationVisible
+			&& left.whiteboardCovered == right.whiteboardCovered && IsPptEndPage(left) == IsPptEndPage(right)
+			&& PptPressRecovery(left.recovery) == PptPressRecovery(right.recovery);
 	}
 
 	[[nodiscard]] constexpr PptDirectionAction ResolvePptDirectionAction(
@@ -1709,6 +1729,9 @@ export namespace Inkeys::UI::PageControl
 	int RunOffscreenTests();
 	// 独立命令入口：屏外真实四 HWND、ULW 与 Window Service 提交回归。
 	int RunHiddenWindowTests();
+#if INKEYS_TESTING
+	int RunHiddenPagerCanvasInterferenceTests();
+#endif
 	bool Acquire();
 	void Release() noexcept;
 	[[nodiscard]] WNDPROC WindowProc() noexcept;

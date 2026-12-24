@@ -2875,6 +2875,31 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			[](void*, const Inkeys::Drawing::Draw3::Bridge::AcceptedStrokeBegin& accepted) noexcept
 			{
 				Inkeys::UI::Bar::NotifyCanvasStrokeAccepted(accepted);
+				if (accepted.workspace != Inkeys::Drawing::Draw3::Bridge::Workspace::Presentation || !accepted.clientDown) return;
+				// 翻页栏可见时会吃掉自己的点击；笔迹从它里面开始，说明它被画布盖住或命中异常。
+				static std::atomic<ULONGLONG> lastReport = 0;
+				auto& windows = Inkeys::Window::GetService();
+				const auto canvas = windows.SurfaceSnapshot(Inkeys::Window::WindowRole::Drawpad);
+				if (!canvas || !canvas->known) return;
+				const POINT point{ canvas->bounds.left + static_cast<LONG>((*accepted.clientDown)[0]),
+					canvas->bounds.top + static_cast<LONG>((*accepted.clientDown)[1]) };
+				for (const auto role : { Inkeys::Window::WindowRole::PptBottomLeft, Inkeys::Window::WindowRole::PptBottomRight,
+					Inkeys::Window::WindowRole::PptMiddleLeft, Inkeys::Window::WindowRole::PptMiddleRight })
+				{
+					const auto surface = windows.SurfaceSnapshot(role);
+					if (!surface || !surface->known || !surface->visible) continue;
+					// 四周是会穿透的阴影边距，只看中间一半。
+					RECT inner = surface->bounds;
+					InflateRect(&inner, -(inner.right - inner.left) / 4, -(inner.bottom - inner.top) / 4);
+					if (!PtInRect(&inner, point)) continue;
+					const auto now = GetTickCount64();
+					auto last = lastReport.load();
+					if ((last && now - last < 10000) || !lastReport.compare_exchange_strong(last, now)) return;
+					Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::PageControl,
+						"[PagerInput] result=stroke-over-pager role={} point=({},{}) bounds=({},{},{},{})", static_cast<int>(role),
+						point.x, point.y, surface->bounds.left, surface->bounds.top, surface->bounds.right, surface->bounds.bottom);
+					return;
+				}
 			},
 			[](void*, Inkeys::Drawing::Draw3::WhiteboardTheme theme) noexcept
 			{

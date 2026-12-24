@@ -344,8 +344,10 @@ namespace
 		Check(ShouldAcceptPageControlClientHit(WorkspaceMode::WhiteboardExpanded, true, false, true)
 			&& ShouldAcceptPageControlClientHit(WorkspaceMode::WhiteboardExpanded, true, false, false, true)
 			&& !ShouldAcceptPageControlClientHit(WorkspaceMode::WhiteboardExpanded, false, false, true, true)
-			&& !ShouldAcceptPageControlClientHit(WorkspaceMode::PptCompact, true, true, true),
-			"locked whiteboard panel consumes clicks without accepting transparent corners or PPT input");
+			&& ShouldAcceptPageControlClientHit(WorkspaceMode::PptCompact, true, true, true)
+			&& !ShouldAcceptPageControlClientHit(WorkspaceMode::PptCompact, false, true, true)
+			&& !ShouldAcceptPageControlClientHit(WorkspaceMode::Hidden, true, true, true),
+			"locked visible panels consume clicks while transparent corners and hidden panels pass through");
 		constexpr POINT dragStart{ 100, 100 };
 		Check(!HasExceededPptDragThreshold(
 			dragStart, POINT{ 103, 102 }, 8, 6)

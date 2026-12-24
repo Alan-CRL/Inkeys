@@ -1,5 +1,6 @@
 ﻿#include "Inkeys/Drawing/Draw3/Draw3.ShapeInteraction.h"
 #include "../Tests/support/Record.h"
+#include "../Tests/support/SessionLog.h"
 #include "IdtState.h"
 
 #include "IdtConfiguration.h"
@@ -161,11 +162,43 @@ namespace
 	std::optional<SettingOwnerIntent> appliedSettingOwner, submittedSettingOwner;
 	std::optional<Inkeys::Window::CommandReceipt> toolOwnerReceipt;
 	bool raiseRootAfterOwnerAttach = false;
+	// 归属失败会经进展通知立即唤醒状态循环；没有退避就会空转，并不断作废翻页栏的在途候选。
+	struct SettingOwnerBackoff
+	{
+		SettingOwnerIntent failed;
+		unsigned attempts = 0;
+		std::chrono::steady_clock::time_point since{}, retryAt{};
+	};
+	std::optional<SettingOwnerBackoff> settingOwnerBackoff;
 
 	void PublishSettingOwnerDesiredState(bool drawing) noexcept
 	{
 		std::scoped_lock lock(settingOwnerMutex);
 		settingOwnerPolicy.PublishTool(drawing);
+	}
+
+	// 调用者持有协调锁。
+	void EndSettingOwnerBackoff(const char* result)
+	{
+		if (!settingOwnerBackoff) return;
+		Inkeys::Log::Info(Inkeys::Log::Module::Window, "[SettingOwner] result={} attempts={} elapsedMs={}",
+			result, settingOwnerBackoff->attempts, std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now() - settingOwnerBackoff->since).count());
+		settingOwnerBackoff.reset();
+	}
+
+	// 调用者持有协调锁。同一目标连续失败按 250 ms 起倍增、封顶 2 s；目标变化不受限制。
+	void NoteSettingOwnerFailure(const SettingOwnerIntent& intent)
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (!settingOwnerBackoff || settingOwnerBackoff->failed != intent)
+		{
+			EndSettingOwnerBackoff("abandoned");
+			settingOwnerBackoff = SettingOwnerBackoff{ intent, 0, now, now };
+		}
+		auto& backoff = *settingOwnerBackoff;
+		backoff.retryAt = now + std::chrono::milliseconds(250u << (std::min)(backoff.attempts, 3u));
+		++backoff.attempts;
 	}
 
 	// 调用者持有协调锁。只有 Settings 线程的终态回执才允许覆盖已应用记录。
@@ -178,10 +211,15 @@ namespace
 		if (phase == CommandPhase::Committed)
 		{
 			appliedSettingOwner = submittedSettingOwner;
+			EndSettingOwnerBackoff("recovered");
 			if (raiseRootAfterOwnerAttach)
 				(void)Inkeys::Window::GetService().RequestTopmostRefreshAsync(Inkeys::Window::RootRaiseTrigger::Setting);
 		}
-		else appliedSettingOwner.reset();
+		else
+		{
+			appliedSettingOwner.reset();
+			if (submittedSettingOwner) NoteSettingOwnerFailure(*submittedSettingOwner);
+		}
 		toolOwnerReceipt.reset();
 		return true;
 	}
@@ -239,7 +277,9 @@ namespace
 		if (scene.environment != SettingOwnerEnvironment::Whiteboard)
 			scene.generation = service.WindowGeneration(WindowRole::Drawpad);
 		const auto desired = settingOwnerPolicy.Resolve(scene);
+		if (settingOwnerBackoff && settingOwnerBackoff->failed != desired) EndSettingOwnerBackoff("abandoned");
 		if (appliedSettingOwner == desired) return;
+		if (settingOwnerBackoff && std::chrono::steady_clock::now() < settingOwnerBackoff->retryAt) return;
 		const HWND setting = service.Handle(WindowRole::Setting);
 		if (!setting) return;
 		raiseRootAfterOwnerAttach = desired.target == SettingOwnerTarget::Drawpad
@@ -5479,8 +5519,32 @@ void StateMonitoring()
 	std::size_t requestedPageIndex = 0;
 	std::uint64_t pageCommandCountBeforeRequest = 0;
 	bool tickNow = false; // 刚开始白板事务时立即推进第一步，不等一轮唤醒。
+	// 空转诊断：每次唤醒都会提交画布窗口命令，持续高频会拖住翻页栏等依赖窗口回执的界面。
+	auto wakeWindow = std::chrono::steady_clock::now();
+	unsigned wakes = 0;
+	bool busyLogged = false;
 	while (!offSignal)
 	{
+		++wakes;
+		if (const auto elapsed = std::chrono::steady_clock::now() - wakeWindow; elapsed >= std::chrono::seconds(1))
+		{
+			const double rate = wakes / std::chrono::duration<double>(elapsed).count();
+			if (busyLogged ? rate < 100 : rate > 200)
+			{
+				busyLogged = !busyLogged;
+				unsigned ownerAttempts = 0;
+				{
+					std::scoped_lock lock(settingOwnerMutex);
+					if (settingOwnerBackoff) ownerAttempts = settingOwnerBackoff->attempts;
+				}
+				Inkeys::Log::TryFormat(busyLogged ? Inkeys::Log::Level::Warn : Inkeys::Log::Level::Info, Inkeys::Log::Module::Draw3,
+					"[StateLoop] result={} wakesPerSecond={:.0f} runtimeRevision={} presentationRetry={} settingOwnerAttempts={}",
+					busyLogged ? "busy" : "normal", rate, runtimeRevision,
+					draw3PresentationRetryPending.load(std::memory_order_acquire), ownerAttempts);
+			}
+			wakes = 0;
+			wakeWindow = std::chrono::steady_clock::now();
+		}
 		// 同一通知版本覆盖 Host、背景与原生回执，停止态安全退场也能被真实完成即时唤醒。
 		if (!std::exchange(tickNow, false)) (void)WaitForProductRuntimeRevision(runtimeRevision, 250, true);
 		if (offSignal) break;
@@ -5924,3 +5988,89 @@ int RunPenWidthStateProductionTest() noexcept
     }
     catch (...) { std::puts("pen-width-state-production-test: FAIL"); return 1; }
 }
+
+#if INKEYS_TESTING
+// 设置窗口归属持续失败时，状态循环不得空转：每一轮都会顺带提交画布显隐命令并作废翻页栏的在途候选。
+int RunSettingOwnerRetryTest()
+{
+	using namespace Inkeys::Window;
+	int failures = 0;
+	const auto check = [&](bool ok, const char* name, std::source_location where = std::source_location::current())
+	{
+		(void)Inkeys::Testing::Record(ok, name, where);
+		if (!ok) { ++failures; std::fprintf(stderr, "[SettingOwnerRetry] FAIL %s\n", name); }
+	};
+	Inkeys::Testing::StartSessionLog();
+	auto& service = GetService();
+	const std::wstring suffix = L".SettingOwnerRetry." + std::to_wstring(GetCurrentProcessId());
+	std::vector<WindowSpec> specs;
+	for (const auto role : { WindowRole::MagnifierHost, WindowRole::DrawpadPresentation, WindowRole::Drawpad,
+		WindowRole::Bar, WindowRole::Setting })
+	{
+		WindowSpec spec;
+		spec.role = role;
+		spec.className = L"Inkeys.Role" + std::to_wstring(static_cast<int>(role)) + suffix;
+		spec.title = L"Inkeys setting owner retry test";
+		spec.x = spec.y = -30000;
+		spec.width = spec.height = 64;
+		spec.windowProc = DefWindowProcW;
+		spec.visible = false;
+		spec.bindMessages = false;
+		specs.push_back(std::move(spec));
+	}
+	if (!service.Start(std::move(specs))) return 2;
+	const HWND setting = service.Handle(WindowRole::Setting), drawpad = service.Handle(WindowRole::Drawpad);
+	const HWND root = service.Handle(WindowRole::MagnifierHost);
+	offSignal = 0;
+	std::jthread loop([] { StateMonitoring(); });
+	const auto rate = [](std::chrono::milliseconds span)
+	{
+		const auto before = Inkeys::Drawing::Draw3::ProductRuntimeSnapshot().runtimeRevision;
+		std::this_thread::sleep_for(span);
+		return (Inkeys::Drawing::Draw3::ProductRuntimeSnapshot().runtimeRevision - before) * 1000.0 / span.count();
+	};
+	const auto tool = [](bool drawing)
+	{
+		PublishSettingOwnerDesiredState(drawing);
+		Inkeys::Drawing::Draw3::NotifyProductWorkspaceProgress();
+	};
+	tool(true);
+	std::this_thread::sleep_for(500ms);
+	const double healthy = rate(1000ms);
+	check(GetWindow(setting, GW_OWNER) == drawpad, "draw mode attaches setting to the canvas");
+	check(healthy < 20, "state loop is quiet after a successful attach");
+	tool(false);
+	std::this_thread::sleep_for(500ms);
+	check(!GetWindow(setting, GW_OWNER), "selection mode detaches setting");
+
+	// 让画布的根反过来归设置窗口所有，再挂到画布就会成环，系统拒绝并返回错误码，与现场一致。
+	SetWindowLongPtrW(root, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(setting));
+	SetLastError(ERROR_SUCCESS);
+	const LONG_PTR previous = SetWindowLongPtrW(setting, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(drawpad));
+	const DWORD error = GetLastError();
+	check(!previous && error == ERROR_INVALID_PARAMETER, "a cyclic owner is rejected with ERROR_INVALID_PARAMETER");
+	tool(true);
+	std::this_thread::sleep_for(500ms);
+	const double failing = rate(2000ms);
+	check(failing < 20, "a persistent attach failure must not spin the state loop");
+	check(failing > 0, "a persistent attach failure keeps being retried");
+	tool(false);
+	std::this_thread::sleep_for(500ms);
+	const double recovered = rate(1000ms);
+	check(recovered < 20, "leaving draw mode stops the retries");
+	std::fprintf(stderr, "[SettingOwnerRetry] native_error=%lu wakes_per_second healthy=%.0f failing=%.0f after_selection=%.0f\n",
+		error, healthy, failing, recovered);
+
+	SetWindowLongPtrW(root, GWLP_HWNDPARENT, 0);
+	offSignal = 1;
+	Inkeys::Drawing::Draw3::NotifyProductWorkspaceProgress();
+	loop.join();
+	service.StopAndJoin();
+	const auto log = Inkeys::Testing::StopSessionLog();
+	const auto failed = log.find("[SettingOwner] result=failed error=87");
+	check(failed != std::string::npos && log.find("cycle=true", failed) != std::string::npos
+		&& log.find("[SettingOwner] result=failed", failed + 1) == std::string::npos, "one detailed log line explains the attach failure");
+	check(log.find("[SettingOwner] result=abandoned attempts=") != std::string::npos, "leaving draw mode logs how long the attach kept failing");
+	return failures ? 1 : 0;
+}
+#endif

@@ -6,6 +6,8 @@
 
 #include <windows.h>
 #include "../../../../Tests/support/Record.h"
+#include "../../../../Tests/support/Shard.h"
+#include "../../../../Tests/support/SessionLog.h"
 #include <windowsx.h>
 #include <d2d1_1.h>
 #include <d3d11.h>
@@ -498,6 +500,15 @@ namespace Inkeys::UI::PageControl
 			bool endScreen = false;
 		};
 		std::atomic_uint64_t publishedRevision = 1;
+		// 最近一次改变点击含义的发布。只有页码等内容变化时不推进，翻页期间已确认的按钮继续可用。
+		std::atomic_uint64_t inputPublicationRevision = 1;
+		// 调用者持有 snapshotMutex；先登记输入版本，读者不会看到新发布配旧输入身份。
+		void AdvancePublicationLocked(bool changesInput) noexcept
+		{
+			const auto next = publishedRevision.load(std::memory_order_relaxed) + 1;
+			if (changesInput) inputPublicationRevision.store(next, std::memory_order_release);
+			publishedRevision.store(next, std::memory_order_release);
+		}
 		std::array<std::atomic_bool, 4> nativeInputBarrier{};
 		std::mutex inputSnapshotMutex;
 		std::array<InputPresentation,4> inputPresentations;
@@ -521,10 +532,7 @@ namespace Inkeys::UI::PageControl
 		std::uint64_t inputPressRevision=0;
 		// 同会话换页的例行恢复在呈现后清除，按压身份只保留真实故障。
 		[[nodiscard]] constexpr PptRecovery::State PressRecoveryIdentity(const PptRecovery::State& value) noexcept
-		{
-			return value.kind == PptRecovery::Kind::None || (value.kind == PptRecovery::Kind::Recovering && value.ordinaryPreparation)
-				? PptRecovery::State{} : value;
-		}
+		{ return PptPressRecovery(value); }
 		void CommitInputPresentationLocked(std::size_t index,WorkspaceMode mode,
 			const PageControlSurfaceBudget& budget,bool visible,bool locked,std::uint64_t pptSession,std::uint64_t pptLayoutEpoch=0,PptRecovery::State pptRecovery={},std::uint64_t nativePublicationRevision=0,bool endScreen=false)
 		{
@@ -542,12 +550,12 @@ namespace Inkeys::UI::PageControl
 		InputPresentation InputSnapshot(std::size_t index)
 		{std::scoped_lock lock(inputSnapshotMutex);auto input=inputPresentations[index];
 			input.nativePending=nativeInputBarrier[index].load(std::memory_order_acquire)
-				||(input.nativePublicationRevision&&input.nativePublicationRevision!=publishedRevision.load(std::memory_order_acquire));return input;}
+				||(input.nativePublicationRevision&&input.nativePublicationRevision<inputPublicationRevision.load(std::memory_order_acquire));return input;}
 		std::pair<InputPresentation,Inkeys::UI::Bar::BarSurfaceInputSample> CaptureInputSnapshot(std::size_t index,POINT local)
 		{
 			std::scoped_lock lock(inputSnapshotMutex);auto input=inputPresentations[index];
 			input.nativePending=nativeInputBarrier[index].load(std::memory_order_acquire)
-				||(input.nativePublicationRevision&&input.nativePublicationRevision!=publishedRevision.load(std::memory_order_acquire));
+				||(input.nativePublicationRevision&&input.nativePublicationRevision<inputPublicationRevision.load(std::memory_order_acquire));
 			return {input,input.visible?surfaces[index].scene.SamplePointer(local):Inkeys::UI::Bar::BarSurfaceInputSample{}};
 		}
 
@@ -927,7 +935,7 @@ namespace Inkeys::UI::PageControl
 			bool retired=false;
 			{ std::scoped_lock lock(snapshotMutex);
 			  if(debugNavigationDelay.Pending()&&debugNavigationDelay.surface==index){
-				debugNavigationDelay={};publishedRevision.fetch_add(1,std::memory_order_release);retired=true;
+				debugNavigationDelay={};AdvancePublicationLocked(true);retired=true;
 			  } }
 			if(retired){RequestAll();Inkeys::UI::UI3::WakeInteractionWorker();}
 		}
@@ -1057,7 +1065,7 @@ namespace Inkeys::UI::PageControl
 				  debugNavigationDelay = {std::chrono::steady_clock::now()+std::chrono::seconds(10),
 					surfaceIndex,next,false,ppt.layout.session,
 					ppt.layout.epoch,ppt.currentPage,pressId,token,workspace};
-				  publishedRevision.fetch_add(1,std::memory_order_release); }
+				  AdvancePublicationLocked(true); }
 				RequestAll(); Inkeys::UI::UI3::WakeInteractionWorker();
 				return;
 			}
@@ -2484,6 +2492,68 @@ namespace Inkeys::UI::PageControl
 				&& SameRect(frame.monitor, monitor) && frame.dpiScale == dpiScale && frame.uiScale == uiScale;
 		}
 
+		// 除内容版本外身份不变，且之后没有改变点击含义的发布：旧的已确认输入仍然有效。
+		bool NativeInputIdentityCurrent(const NativeSurfaceFrame& frame,
+			const RenderSnapshot& snapshot, const FrameContext& context,
+			const Inkeys::Window::WindowSurfaceState& native, const RECT& monitor,
+			float dpiScale, float uiScale, std::uint64_t directRevision) noexcept
+		{
+			auto sameContent = snapshot;
+			sameContent.revision = frame.snapshot.revision;
+			return frame.snapshot.revision >= inputPublicationRevision.load(std::memory_order_acquire)
+				&& NativeFrameIdentityCurrent(frame, sameContent, context, native, monitor, dpiScale, uiScale, directRevision);
+		}
+
+		// 点击未开放或内容未确认超过 1 秒的诊断，只由渲染线程访问；每次卡住记一条，恢复再记一条。
+		// 内容未确认时点击仍可用，但画布收不到页码确认，表现为换页后不能书写。
+		struct InputStall
+		{
+			std::chrono::steady_clock::time_point since{};
+			unsigned stale = 0, rejected = 0;
+			std::uint32_t mismatch = 0;
+			DWORD error = 0;
+			unsigned phase = 0;
+			std::uint64_t confirmed = 0;
+			bool logged = false;
+		};
+		std::array<InputStall, 4> inputStalls;
+
+		void ObserveInputStall(std::size_t index, std::uint64_t published) noexcept
+		{
+			auto& stall = inputStalls[index];
+			const auto input = InputSnapshot(index);
+			const auto now = std::chrono::steady_clock::now();
+			const bool waiting = nativeFrames[index].revision != 0;
+			const bool contentPending = confirmedNativeFrames[index].snapshot.revision != published;
+			const auto confirmed = confirmedNativeFrames[index].snapshot.revision;
+			// 连续换页时版本一直前进，只要仍有新确认就重新计时；已记录的卡住必须等条件真正解除才算恢复。
+			if (!stall.logged && stall.confirmed != confirmed)
+			{
+				stall = {};
+				stall.confirmed = confirmed;
+			}
+			if ((!input.nativePending && !contentPending) || !surfaces[index].targetVisible)
+			{
+				if (stall.logged)
+					Inkeys::Log::TryFormat(Inkeys::Log::Level::Info, Inkeys::Log::Module::PageControl,
+						"[PagerInput] result=recovered surface={} elapsedMs={} stale={} rejected={} visible={}", SurfaceName(index),
+						std::chrono::duration_cast<std::chrono::milliseconds>(now - stall.since).count(), stall.stale, stall.rejected, input.visible);
+				stall = {};
+				stall.confirmed = confirmed;
+				return;
+			}
+			if (stall.since.time_since_epoch().count() == 0) stall.since = now;
+			if (stall.logged || now - stall.since < 1s) return;
+			stall.logged = true;
+			const auto native = Inkeys::Window::GetService().SurfaceSnapshot(Roles[index]);
+			Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::PageControl,
+				"[PagerInput] result=stalled surface={} clickClosed={} barrier={} confirmed={} inputPublication={} published={} candidate={} "
+				"stale={} rejected={} lastPhase={} lastError={} mismatch=0x{:X} nativeKnown={} nativeVisible={} locked={}",
+				SurfaceName(index), input.nativePending, nativeInputBarrier[index].load(std::memory_order_acquire), stall.confirmed,
+				inputPublicationRevision.load(std::memory_order_acquire), published, waiting, stall.stale, stall.rejected, stall.phase,
+				stall.error, stall.mismatch, native && native->known, native && native->visible, input.locked);
+		}
+
 		void CancelNativeSurfaceFrame(std::size_t index) noexcept
 		{
 			auto& pending = nativeFrames[index];
@@ -2520,6 +2590,7 @@ namespace Inkeys::UI::PageControl
 			if (!NativeFrameIdentityCurrent(pending, snapshot, context, native, monitor, dpiScale, uiScale, directRevision))
 			{
 				receiptTrace(WaitTrace::Result::CandidateStale);
+				++inputStalls[index].stale;
 				CancelNativeSurfaceFrame(index);
 				requireFullPresentation();
 				return false;
@@ -2528,13 +2599,13 @@ namespace Inkeys::UI::PageControl
 			if (!receipt)
 			{
 				if (!Inkeys::Window::GetService().CandidateCurrent(Roles[index], pending.revision))
-				{ receiptTrace(WaitTrace::Result::CandidateStale);CancelNativeSurfaceFrame(index); requireFullPresentation(); }
+				{ receiptTrace(WaitTrace::Result::CandidateStale);++inputStalls[index].stale;CancelNativeSurfaceFrame(index); requireFullPresentation(); }
 				return false;
 			}
 			auto receiptLease = Inkeys::Window::GetService().TryAcquirePresentationLease(Roles[index]);
 			if (!receiptLease) return false;
 			const auto latestNative = Inkeys::Window::GetService().SurfaceSnapshot(Roles[index]);
-			if (!latestNative) return false;
+			if (!latestNative || !latestNative->known) return false; // 快照正在更新，保留回执下一帧再读。
 			const auto& actual = receipt->actual[0];
 			const bool accepted = actual.known && receipt->phase == Inkeys::Window::CommandPhase::Committed
 				&& receipt->revision == pending.revision && receipt->frameSerial == pending.candidate.frameSerial
@@ -2552,6 +2623,16 @@ namespace Inkeys::UI::PageControl
 				state.windowCommitFailureActive = true;
 				if (auto* diagnostics = Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics()) diagnostics->presentFailed = true;
 				receiptTrace(WaitTrace::Result::ReceiptRejected);
+				{
+					auto& stall = inputStalls[index];
+					++stall.rejected; stall.phase = static_cast<unsigned>(receipt->phase); stall.error = receipt->error;
+					// 位序：窗口身份、可见性、最小化、位置、像素版本、最新快照。
+					stall.mismatch = (actual.hwnd != pending.candidate.targets[0].hwnd || actual.generation != pending.candidate.targets[0].generation ? 1u : 0u)
+						| (actual.visible != pending.shouldShow ? 2u : 0u) | (actual.iconic ? 4u : 0u)
+						| (!SameRect(actual.bounds, pending.presentation) ? 8u : 0u)
+						| (actual.presentationRevision != receiptLease.Revision(Roles[index]) ? 16u : 0u)
+						| (!latestNative->known || latestNative->visible != pending.shouldShow || !SameRect(latestNative->bounds, pending.presentation) ? 32u : 0u);
+				}
 				TraceSurfaceStage(index, "window-receipt", E_FAIL, receipt->error,
 					pending.snapshot, monitor, dpiScale, pending.budget, pending.target, pending.presentation);
 				CancelNativeSurfaceFrame(index);
@@ -2715,6 +2796,7 @@ namespace Inkeys::UI::PageControl
 			auto* diagnostics = Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics();
 			if (!initialized.load(std::memory_order_acquire))
 				return FrameResult::Idle;
+			ObserveInputStall(index, publishedRevision.load(std::memory_order_acquire)); // 先于各提前返回，等待期间也要计时。
 			auto& service = Inkeys::Window::GetService();
 			const auto pairProgress = ConsumeNativePairMove(index, frameContext);
 			if (pairProgress == PairMoveProgress::Pending) return FrameResult::Retry;
@@ -2863,7 +2945,7 @@ namespace Inkeys::UI::PageControl
 				pptFrame = shouldShow && state.configuredMode == WorkspaceMode::PptCompact;
 				const auto& inputFrame = confirmedNativeFrames[index];
 				// 已接纳的按压继续保留；新位置/页面真实 ACK 前只关新业务准入，不取消整段手势。
-				const bool inputChanged = !NativeFrameIdentityCurrent(inputFrame, renderSnapshot, frameContext,
+				const bool inputChanged = !NativeInputIdentityCurrent(inputFrame, renderSnapshot, frameContext,
 					*native, monitor, dpiScale, uiScale, frameDirectMoveRevision)
 					|| inputFrame.mode != state.configuredMode || inputFrame.shouldShow != shouldShow
 					|| inputFrame.inputLocked != state.inputLocked
@@ -2943,7 +3025,9 @@ namespace Inkeys::UI::PageControl
 				renderLock.unlock(); FlushCommittedDrag(DragPairIndex(index)); return FrameResult::Retry;
 			}
 			const auto& confirmed = confirmedNativeFrames[index];
+			// 输入仍关闭时不得休眠：重新提交候选，由新的回执打开。
 			if (!pixelsSubmitted && !nativeFrames[index].revision
+				&& (!shouldShow || !nativeInputBarrier[index].load(std::memory_order_acquire))
 				&& NativeFrameIdentityCurrent(confirmed, renderSnapshot, frameContext, *native,
 					monitor, dpiScale, uiScale, frameDirectMoveRevision)
 				&& confirmed.shouldShow == shouldShow && native->visible == shouldShow
@@ -3014,7 +3098,7 @@ namespace Inkeys::UI::PageControl
               const bool valid=pending.Matches(publishedPpt,{})&&input.visible
                   && input.mode==(pending.whiteboard?WorkspaceMode::WhiteboardExpanded:WorkspaceMode::PptCompact);
               if(valid&&now<pending.deadline)return pending.deadline;
-              dispatch=valid;debugNavigationDelay={};publishedRevision.fetch_add(1,std::memory_order_release);
+              dispatch=valid;debugNavigationDelay={};AdvancePublicationLocked(true);
             }
             RequestAll();
             // 退休观察状态后重新走原准入检查；旧页、旧场次和隐藏控件不得迟到翻页。
@@ -3152,7 +3236,10 @@ namespace Inkeys::UI::PageControl
 				const auto livePpt = Snapshot();
 				if (committed.mode != WorkspaceMode::PptCompact || ResolvePptWindowMode(SurfaceFor(index), livePpt) != committed.mode
 					|| committed.pptSession != livePpt.layout.session || committed.pptLayoutEpoch != livePpt.layout.epoch
-					|| committed.pptRecovery != livePpt.recovery) return;
+					|| PressRecoveryIdentity(committed.pptRecovery) != PressRecoveryIdentity(livePpt.recovery)
+					// 取得实时状态后再核对一次：两次读取之间进入结束页或换布局，必须先等画面确认。
+					// 反向不拦：已从结束页退回时，按旧结束图标也只前进一页。
+					|| (!committed.endScreen && IsPptEndPage(livePpt)) || InputSnapshot(index).nativePending) return;
 				bool promotePpt = false;
 				bool invokeDirectionOnDown = false;
 				bool invokeNext = false;
@@ -3319,7 +3406,7 @@ namespace Inkeys::UI::PageControl
 						&& native.dragRevision == dragRelease.revision && native.layout.session == livePpt.layout.session
 						&& native.layout.epoch == livePpt.layout.epoch)
 						native.publicationRevision = previous + 1;
-					publishedRevision.store(previous + 1, std::memory_order_release);
+					AdvancePublicationLocked(true);
 				}
 				if (shouldInvokeClick && releasedMode == WorkspaceMode::PptCompact
 					&& clicked == PageWidget)
@@ -5826,11 +5913,13 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				pointerClients[0].pressRevision=savedPresentation.pressRevision;
 				const PptRecovery::State recovering{PptRecovery::Kind::Recovering,publishedPpt.layout.session,publishedPpt.targetRevision,1,false,true};
 				publishedPpt.recovery=recovering;
-				// 未提交新帧时，旧按压仍有效，新 Down 仍受原始恢复状态约束。
+				// 未提交新帧时，旧按压仍有效；真实故障拒绝新 Down，例行换页准备不拒绝（见后文 fresh Down）。
 				Check(NativePointerCurrent(0),"PPT press survives live recovery before the frame commits");
+				publishedPpt.recovery.ordinaryPreparation=false;
 				PageControlInputEvent(queuedDown,context);
 				Check(pptNext==pressedPptNext&&state.pressStarted==pressStarted,
-					"new PPT Down is rejected when recovery changes before the frame commits");
+					"new PPT Down is rejected when a real recovery starts before the frame commits");
+				publishedPpt.recovery=recovering;
 				commitScene(origin+3s);
 				commitInput();
 				const auto recoveringInput=InputSnapshot(0);
@@ -5952,6 +6041,11 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				PageControlInputEvent(freshDown,context);
 				Check(pptNext==beforeStaleDown+1&&state.pointerActive&&state.pressStarted.time_since_epoch().count()!=0,
 					"fresh Next Down establishes an active press after recovery");
+				PageControlInputEvent(cancel,context);
+				publishedPpt.recovery=recovering;
+				PageControlInputEvent(freshDown,context);
+				Check(pptNext==beforeStaleDown+2&&state.pointerActive,
+					"ordinary page preparation accepts a new Next Down before its frame commits");
 				const auto faultRepeat=state.pressStarted+state.repeatTiming.initialDelay;
 				const auto beforeFault=pptNext;
 				publishedPpt.recovery=recovering;publishedPpt.recovery.ordinaryPreparation=false;
@@ -6711,6 +6805,22 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 		const auto afterShow = service.CandidateDiagnostics();
 		Check(afterShow.visibilityChanges == beforeShow.visibilityChanges && afterShow.promotes == beforeShow.promotes,
 			"ordinary repeat show neither writes visibility nor promotes");
+		{
+			// 不靠时序：已有回执时，重复的画布命令保留它，真正的显隐变化使它失效。
+			const auto canvas = [&](DrawpadSurfaceVisibility visibility)
+			{
+				return service.SetClickThrough(WindowRole::DrawpadPresentation, true, {})
+					&& service.SetClickThrough(WindowRole::Drawpad, false, {})
+					&& service.SetDrawpadSurfaceVisibility(visibility);
+			};
+			Check(canvas(DrawpadSurfaceVisibility::Primary), "canvas enters draw mode");
+			shown.targets[0] = Target(0); shown.targets[0].applyBounds = false; shown.targets[0].visibility = WindowCandidateVisibility::Show;
+			const auto held = Submit(shown);
+			Check(held.phase == CommandPhase::Committed && canvas(DrawpadSurfaceVisibility::Primary)
+				&& service.CandidateCurrent(Roles[0], held.revision), "repeated canvas commands keep an unread pager receipt");
+			Check(canvas(DrawpadSurfaceVisibility::Hidden) && !service.CandidateCurrent(Roles[0], held.revision),
+				"a real canvas visibility change still retires the receipt");
+		}
 		WindowCandidate promoted; promoted.targets[0] = Target(3); promoted.targets[0].applyBounds = false;
 		promoted.targets[0].visibility = WindowCandidateVisibility::Show; promoted.targets[0].promote = true;
 		Check(Submit(promoted).phase == CommandPhase::Committed
@@ -7387,6 +7497,245 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 		return failures ? 1 : 0;
 	}
 
+#if INKEYS_TESTING
+	// 画布显隐命令会作废全部窗口的在途候选。即使画布可见性没有变化，翻页栏换页后也必须很快重新接受点击。
+	constexpr UINT InterferenceStallMessage = WM_APP + 0x3A1;
+	LRESULT CALLBACK InterferenceDrawpadProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+	{
+		// 模拟窗口线程正在处理耗时的画布消息。
+		if (message == InterferenceStallMessage) { std::this_thread::sleep_for(std::chrono::milliseconds(wParam)); return 0; }
+		return DefWindowProcW(hwnd, message, wParam, lParam);
+	}
+
+	int RunHiddenPagerCanvasInterferenceTests()
+	{
+		SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+		int failures = 0;
+		auto Check = [&](bool valid, const char* why, std::source_location where = std::source_location::current())
+		{
+			(void)Inkeys::Testing::Record(valid, why, where);
+			if (!valid) { ++failures; std::fprintf(stderr, "[PagerInterference] FAIL %s\n", why); }
+		};
+		if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
+		if (FAILED(Inkeys::UI::RenderPipeline::Initialize())) { CoUninitialize(); return 3; }
+		auto& service = Inkeys::Window::GetService();
+		const std::wstring suffix = L".PagerInterference." + std::to_wstring(GetCurrentProcessId());
+		auto Make = [&](WindowRole role, const wchar_t* name, WNDPROC proc)
+		{
+			Inkeys::Window::WindowSpec spec;
+			spec.role = role;
+			spec.className = std::wstring(L"Inkeys") + name + suffix;
+			spec.title = L"Inkeys pager interference test";
+			spec.x = spec.y = -30000;
+			spec.width = spec.height = 64;
+			spec.style = WS_POPUP | WS_CLIPCHILDREN;
+			spec.exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+			spec.windowProc = proc;
+			spec.visible = false;
+			spec.bindMessages = false;
+			return spec;
+		};
+		std::vector<Inkeys::Window::WindowSpec> specs;
+		specs.push_back(Make(WindowRole::MagnifierHost, L"Magnifier", DefWindowProcW));
+		specs.push_back(Make(WindowRole::DrawpadPresentation, L"Presentation", DefWindowProcW));
+		specs.push_back(Make(WindowRole::Drawpad, L"Drawpad", InterferenceDrawpadProc));
+		constexpr const wchar_t* names[]{ L"BottomLeft", L"BottomRight", L"MiddleLeft", L"MiddleRight" };
+		for (std::size_t index = 0; index < Roles.size(); ++index)
+			specs.push_back(Make(Roles[index], names[index], PageControlWindowProc));
+		specs.push_back(Make(WindowRole::Bar, L"Bar", DefWindowProcW));
+		if (!service.Start(std::move(specs))) { Inkeys::UI::RenderPipeline::Shutdown(); CoUninitialize(); return 4; }
+		hiddenTestMonitorEnabled.store(true, std::memory_order_release);
+		Inkeys::Testing::StartSessionLog();
+		const bool acquired = Acquire();
+		Check(acquired, "four production render clients register");
+		if (acquired)
+		{
+			using Clock = std::chrono::steady_clock;
+			const auto Open = [&]
+			{
+				for (const std::size_t index : { 0u, 1u })
+				{
+					const auto input = InputSnapshot(index);
+					if (!input.visible || input.locked || input.nativePending) return false;
+				}
+				return true;
+			};
+			// 返回重新接受点击所用毫秒数；超过上限返回 -1。
+			const auto WaitOpen = [&](std::chrono::milliseconds limit)
+			{
+				const auto begin = Clock::now();
+				while (Clock::now() - begin < limit)
+				{
+					if (Open()) return std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+					std::this_thread::sleep_for(1ms);
+				}
+				return -1.0;
+			};
+			// 页码确认决定画布能否书写，与能否点击分开测。
+			std::atomic_uint64_t acknowledged = 0;
+			SetPptCallbacks({ .pagePresented = [&](std::uint64_t, std::uint64_t target, int, int, std::uint64_t) { acknowledged.store(target); } });
+			const auto WaitAck = [&](std::uint64_t target, std::chrono::milliseconds limit)
+			{
+				const auto begin = Clock::now();
+				while (Clock::now() - begin < limit)
+				{
+					if (acknowledged.load() == target) return std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+					std::this_thread::sleep_for(1ms);
+				}
+				return -1.0;
+			};
+			const auto HitNext = [&]
+			{
+				RECT next{}; LONG outset = 0;
+				{
+					std::scoped_lock renderLock(renderTransactionMutex); // 场景由渲染线程改写。
+					next = surfaces[1].scene.Layout().buttons[NextWidget - 1].localPixels;
+					outset = surfaces[1].scene.PresentationOutsetPixels();
+				}
+				RECT window{}; const HWND hwnd = service.Handle(Roles[1]); GetWindowRect(hwnd, &window);
+				return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(window.left + outset + (next.left + next.right) / 2,
+					window.top + outset + (next.top + next.bottom) / 2));
+			};
+			PptState ppt;
+			ppt.layout.session = 1; ppt.layout.epoch = 1; ppt.layout.showBottomPair = true; ppt.layout.showMiddlePair = false;
+			ppt.publicationRevision = 1; ppt.targetRevision = 1;
+			ppt.presentationActive = true; ppt.presentationVisible = true;
+			ppt.currentPage = 1; ppt.totalPage = 200;
+			PublishPptState(ppt);
+			Check(WaitOpen(5s) >= 0, "bottom pair becomes interactive");
+			Check(service.SetDrawpadSurfaceVisibility(Inkeys::Window::DrawpadSurfaceVisibility::Primary), "canvas is visible in draw mode");
+
+			std::atomic_int intervalUs = -1; // 负数表示不干扰。
+			std::atomic_uint commands = 0;
+			std::jthread interference([&](std::stop_token stop)
+			{
+				while (!stop.stop_requested())
+				{
+					const int wait = intervalUs.load(std::memory_order_acquire);
+					if (wait < 0) { std::this_thread::sleep_for(1ms); continue; }
+					// 与状态循环每轮提交的画布命令相同。
+					(void)service.SetClickThrough(WindowRole::DrawpadPresentation, true, {});
+					(void)service.SetClickThrough(WindowRole::Drawpad, false, {});
+					(void)service.SetDrawpadSurfaceVisibility(Inkeys::Window::DrawpadSurfaceVisibility::Primary);
+					commands.fetch_add(1);
+					const auto until = Clock::now() + std::chrono::microseconds(wait);
+					while (Clock::now() < until) std::this_thread::yield(); // 休眠会被系统计时粒度限制在约 64 Hz。
+				}
+			});
+			if (Inkeys::Testing::TakeShard())
+			for (const int interval : { -1, 100000, 33000, 16000, 8000, 4000, 2000 })
+			{
+				intervalUs.store(interval, std::memory_order_release);
+				const auto rateBegin = Clock::now(); const auto commandBegin = commands.load();
+				double worst = 0, total = 0, ackWorst = 0; int opened = 0, stuck = 0, closed = 0, ackMissing = 0;
+				for (int turn = 0; turn < 12 && stuck < 2 && ackMissing < 2; ++turn)
+				{
+					++ppt.currentPage; ++ppt.targetRevision; ++ppt.publicationRevision;
+					// 偶数轮只换页；奇数轮连布局身份一起换，必须等到真实回执才能重新开放。
+					const bool contentOnly = turn % 2 == 0;
+					if (!contentOnly) ++ppt.layout.epoch;
+					PublishPptState(ppt);
+					if (contentOnly)
+					{
+						for (const auto until = Clock::now() + 60ms; Clock::now() < until; std::this_thread::sleep_for(1ms))
+							if (!Open()) { ++closed; break; }
+					}
+					else if (const double elapsed = WaitOpen(1000ms); elapsed >= 0) { ++opened; total += elapsed; worst = (std::max)(worst, elapsed); }
+					else ++stuck;
+					if (const double ack = WaitAck(ppt.targetRevision, 1000ms); ack >= 0) ackWorst = (std::max)(ackWorst, ack);
+					else ++ackMissing;
+				}
+				const double seconds = std::chrono::duration<double>(Clock::now() - rateBegin).count();
+				const double rate = (commands.load() - commandBegin) / seconds;
+				intervalUs.store(-1, std::memory_order_release);
+				const double recovery = WaitOpen(2s);
+				std::fprintf(stderr, "[PagerInterference] interval_us=%d actual_hz=%.0f reopened=%d stuck=%d avg_ms=%.0f worst_ms=%.0f closed_by_page_turn=%d ack_missing=%d ack_worst_ms=%.0f recovery_ms=%.0f\n",
+					interval, rate, opened, stuck, opened ? total / opened : -1.0, worst, closed, ackMissing, ackWorst, recovery);
+				// 干扰没有达到会造成饿死的频率时，本轮证明不了什么。
+				if (interval > 0 && interval <= 2000) Check(rate > 100, "interference reaches the starving rate");
+				Check(closed == 0, "an ordinary page turn keeps pager input open");
+				Check(ackMissing == 0 && ackWorst < 500, "page acknowledgement still reaches the canvas");
+				if (interval < 0) Check(stuck == 0 && worst < 500, "page turns reopen pager input without interference");
+				else Check(stuck == 0, "unchanged canvas visibility commands must not keep pager input closed");
+				Check(recovery >= 0, "pager input reopens after interference stops");
+			}
+			// 窗口线程持续繁忙，翻页栏静止或带加载动画；不发画布命令。
+			if (Inkeys::Testing::TakeShard())
+				for (const bool preparing : { false, true })
+					for (const unsigned stall : { 0u, 10u, 25u, 50u })
+					{
+						std::jthread busy([&](std::stop_token stop)
+						{
+							const HWND drawpad = service.Handle(WindowRole::Drawpad);
+							while (stall && !stop.stop_requested()) (void)SendMessageW(drawpad, InterferenceStallMessage, stall, 0);
+						});
+						double worst = 0, total = 0; int opened = 0, stuck = 0;
+						for (int turn = 0; turn < 8 && stuck < 2; ++turn)
+						{
+							++ppt.currentPage; ++ppt.targetRevision; ++ppt.publicationRevision;
+							++ppt.layout.epoch; // 换布局身份才需要等待真实回执。
+							ppt.pagePreparing = preparing;
+							PublishPptState(ppt);
+							const double elapsed = WaitOpen(1000ms);
+							if (elapsed < 0) ++stuck;
+							else { ++opened; total += elapsed; worst = (std::max)(worst, elapsed); }
+						}
+						busy.request_stop(); busy.join();
+						const double recovery = WaitOpen(2s);
+						std::fprintf(stderr, "[PagerInterference] owner_stall_ms=%u preparing=%d opened=%d stuck=%d avg_ms=%.0f worst_ms=%.0f recovery_ms=%.0f\n",
+							stall, preparing ? 1 : 0, opened, stuck, opened ? total / opened : -1.0, worst, recovery);
+						Check(stuck == 0, "a busy window thread must not keep pager input closed");
+						Check(recovery >= 0, "pager input reopens after the window thread is free");
+						ppt.pagePreparing = false;
+					}
+			// 屏障遗留为关闭且画面静止：期间点击被挡住而不是落到画布，并能自行重新开放。
+			const auto idle = Clock::now() + 5s;
+			const auto Settled = [&] { std::scoped_lock renderLock(renderTransactionMutex);
+				return !nativeFrames[1].revision && !surfaces[1].scene.AnimationActive(); };
+			while (!Settled() && Clock::now() < idle) std::this_thread::sleep_for(5ms);
+			std::this_thread::sleep_for(100ms);
+			nativeInputBarrier[1].store(true, std::memory_order_release);
+			Check(!Open() && HitNext() == HTCLIENT, "a visible pager blocks clicks while it waits for confirmation");
+			RequestAll();
+			Check(WaitOpen(1000ms) >= 0, "an idle pager resubmits until its input reopens");
+			{
+				// 窗口线程停住超过 1 秒：点击保持关闭并留下诊断，放行后自行恢复。
+				HANDLE entered = CreateEventW(nullptr, TRUE, FALSE, nullptr), release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+				hiddenTestOwnerEntered.store(entered); hiddenTestOwnerRelease.store(release);
+				Check(PostMessageW(service.Handle(Roles[0]), HiddenTestOwnerGateMessage, 0, 0)
+					&& WaitForSingleObject(entered, 2000) == WAIT_OBJECT_0, "window thread is held");
+				++ppt.layout.epoch; ++ppt.publicationRevision;
+				PublishPptState(ppt);
+				std::this_thread::sleep_for(1300ms);
+				Check(!Open(), "a held window thread keeps a changed layout closed");
+				SetEvent(release);
+				Check(WaitOpen(2s) >= 0, "pager reopens once the window thread resumes");
+				hiddenTestOwnerEntered.store(nullptr); hiddenTestOwnerRelease.store(nullptr);
+				std::this_thread::sleep_for(200ms);
+				CloseHandle(entered); CloseHandle(release);
+			}
+			ppt.layout.showBottomPair = false; ++ppt.publicationRevision;
+			PublishPptState(ppt);
+			const auto hidden = Clock::now() + 3s;
+			while (IsWindowVisible(service.Handle(Roles[1])) && Clock::now() < hidden) std::this_thread::sleep_for(5ms);
+			Check(!IsWindowVisible(service.Handle(Roles[1])) && HitNext() == HTTRANSPARENT, "a hidden pager never blocks the canvas");
+			interference.request_stop(); interference.join();
+			SetPptCallbacks({});
+			Release();
+		}
+		hiddenTestMonitorEnabled.store(false, std::memory_order_release);
+		service.StopAndJoin();
+		Inkeys::UI::RenderPipeline::Shutdown();
+		CoUninitialize();
+		const auto log = Inkeys::Testing::StopSessionLog();
+		const auto stalled = log.find("[PagerInput] result=stalled");
+		Check(stalled != std::string::npos && log.find("[PagerInput] result=recovered", stalled) != std::string::npos,
+			"a long wait leaves one stalled and one recovered log line");
+		std::fprintf(stderr, "[PagerInterference] failures=%d\n", failures);
+		return failures ? 1 : 0;
+	}
+#endif
+
 	bool Acquire()
 	{
 		std::scoped_lock lifecycleLock(lifecycleMutex);
@@ -7589,9 +7938,12 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 				|| publishedPpt.idleFadeSeconds != merged.idleFadeSeconds
 				|| publishedPpt.idleFadeMainBar != merged.idleFadeMainBar;
 			changed = !ArePptStatesEquivalent(publishedPpt, merged);
+			bool changesInput = changed && !SamePptClickMeaning(publishedPpt, merged);
 			publishedPpt = merged;
+			const bool debugWaiting = debugNavigationDelay.Pending();
 			RetireStaleDebugNavigationLocked();
-			if (changed) publishedRevision.fetch_add(1, std::memory_order_release);
+			changesInput |= changed && debugWaiting && !debugNavigationDelay.Pending();
+			if (changed) AdvancePublicationLocked(changesInput);
 			if(changed)waitFields.flags|=WaitTrace::Changed;
 			waitFields.revision=publishedRevision.load(std::memory_order_relaxed);
 			WaitTrace::Capture(WaitTrace::Stage::Model,waitFields,changed?WaitTrace::Result::Accepted:WaitTrace::Result::Unchanged);
@@ -7685,7 +8037,7 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 		Bar::NotifyHostedBarInputsChanged();
 		{
 			std::scoped_lock lock(snapshotMutex);
-			publishedRevision.fetch_add(1, std::memory_order_relaxed);
+			AdvancePublicationLocked(true);
 		}
 		RequestAll();
 	}
