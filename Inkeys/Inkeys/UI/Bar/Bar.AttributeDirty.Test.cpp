@@ -1,4 +1,6 @@
 ﻿#include "../../../IdtMain.h"
+#include "../../../../Tests/support/Record.h"
+#include "../../../../Tests/support/Shard.h"
 #include "../../../IdtState.h"
 #include "../../../resource.h"
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
@@ -17,6 +19,7 @@
 #include <initializer_list>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include <wincodec.h>
 
@@ -168,6 +171,9 @@ namespace Inkeys::UI::Bar
 			return 5;
 
 		auto& owner = DesktopBarInstance();
+		// 分片运行时每个进程只核对一部分阶段：动画阶段，或自然帧与悬停对照阶段。负责后者的进程仍按原顺序执行
+		// 前一阶段的全部动作，但关闭动画、只画几帧、不核对。悬停对照依赖自然帧阶段留下的状态，两者不能再拆开。
+		const bool checkAnimated = Inkeys::Testing::TakeShard(), checkNatural = Inkeys::Testing::TakeShard();
 		Capture current, previous;
 		BarVisualShadowFrame shadow{};
 		unsigned shadowFrames = 0, captures = 0;
@@ -266,9 +272,20 @@ namespace Inkeys::UI::Bar
 						}
 						return true;
 					};
+				auto passThrough = [&](const std::function<void()>& action) -> bool
+					{
+						const bool animation = std::exchange(UiAnimationEnabled, false);
+						action();
+						owner.UpdateRendering(false);
+						bool drawn = true;
+						for (int i = 0; i < 4 && drawn; ++i) drawn = renderFrame();
+						UiAnimationEnabled = animation;
+						return drawn;
+					};
 				auto run = [&](const char* name, const std::function<void()>& action, int frames = 40,
 					const std::function<void()>& afterFrame = {}) -> bool
 					{
+						if (!checkAnimated) return passThrough(action);
 						steps.push_back({});
 						step = &steps.back();
 						step->name = name;
@@ -322,7 +339,7 @@ namespace Inkeys::UI::Bar
 				bool moreOuterFrame = false;
 				ok = ok && run("more.expand", [&] { owner.barState.moreExpanded = true; }, 60, [&] {
 					moreOuterFrame |= (owner.AnimationActivityMask() & static_cast<std::uint32_t>(UiActivityTag::OuterFrame)) != 0; });
-				if (ok && !moreOuterFrame) { report << "MORE-ACTIVITY more.expand never marked the outer frame\n"; ok = false; }
+				if (ok && checkAnimated && !moreOuterFrame) { report << "MORE-ACTIVITY more.expand never marked the outer frame\n"; ok = false; }
 				ok = ok && run("more.collapse", [&] { owner.barState.moreExpanded = false; }, 60);
 
 				// —— 属性面板：经面板自己的 Pointer 入口注入真实悬停/按下/抬起（布局坐标 = 呈现快照矩形中心 × zoom）。
@@ -401,7 +418,7 @@ namespace Inkeys::UI::Bar
 					ok = ok && run((base + ".leave").c_str(), [&] { (void)owner.geometryAttribute.ResetPointerFeedback(); });
 				}
 				ok = ok && run("geometry.close", [&] { owner.barState.geometryAttribute = false; }, 120);
-				if (!ok || !naturalFrameRef) return ok;
+				if (!ok || !naturalFrameRef || !checkNatural) return ok;
 
 				// —— 自然帧对照阶段：关闭动画，每个交互一帧到位。
 				const bool savedAnimation = UiAnimationEnabled;
@@ -722,7 +739,13 @@ namespace Inkeys::UI::Bar
 					{
 						(void)ChangeStateModeToShape(); owner.barState.geometryAttribute = true; owner.barButtonSet.StateUpdate();
 					}, 240);
-				for (int item : { 0, GeometryStyleBegin + 1 })
+				// 按压当前已选中的图形类别与填充方式：短按不换图形、不改面板尺寸，按下与抬起都只应局部重绘。
+				// 若按未选中的类别，结果取决于 120 帧的真实耗时是否超过长按环的 200 ms（长按环出现后抬起不算点击）。
+				int selectedCategory = -1;
+				for (int item = 0; item < GeometryCategoryCount; ++item)
+					if (ShapeCategoryCatalog()[item].preset == GetShapeToolSpec(GetStateModeVersionedSnapshot().state).preset) selectedCategory = item;
+				if (selectedCategory < 0) { report << "GEOMETRY-CATEGORY no selected category\n"; return false; }
+				for (int item : { selectedCategory, GeometryStyleBegin + 1 })
 				{
 					const std::string base = "n.anim.geometry.item" + std::to_string(item);
 					const auto [x, y] = geometryCenter(item);
@@ -734,8 +757,9 @@ namespace Inkeys::UI::Bar
 				auto reorderedDraw = [&]() -> bool
 				{
 					using Shape = BarUISetShapeEnum;
-					auto check = [&](bool ok, const char* what)
+					auto check = [&](bool ok, const char* what, std::source_location where = std::source_location::current())
 					{
+						(void)Inkeys::Testing::Record(ok, what, where);
 						if (!ok) report << "DRAW-LAYOUT-FAIL " << what << '\n';
 						return ok;
 					};
@@ -1326,18 +1350,25 @@ namespace Inkeys::UI::Bar
 			<< " natural=" << naturalChecks << " naturalMismatches=" << naturalMismatches << " naturalMissed=" << naturalMissed
 			<< " hoverEqPasses=" << hoverEqPasses << " hoverEqFrames=" << hoverEqFrames << " hoverEqPresented=" << hoverEqPresented
 			<< " hoverEqDiffs=" << hoverEqDiffs << std::endl;
+		// 失败项写到 stderr：只返回退出码时，运行者无从得知是哪一项。
+		const auto verdict = [&](int code, const char* why)
+			{
+				(void)Inkeys::Testing::Record(false, why);
+				std::cerr << "[AttributeDirty] FAIL " << why << "; detail=" << (directory / L"results.log").string() << std::endl;
+				return code;
+			};
 		// V3 影子模式只诊断：基础设施失败（场景未搭起、没有影子帧）才返回非 0。
-		if (hr != S_OK || shadowFrames == 0 || totalCompared == 0) return 1;
+		if (hr != S_OK || shadowFrames == 0 || (checkAnimated && totalCompared == 0)) return verdict(1, "scene did not start or produced no comparable frame");
 		// 自然帧对照是生产路径的硬断言：局部保留画面必须等于整幅重画，变化必须触发呈现。
-		if (naturalChecks == 0 || naturalMismatches != 0 || naturalMissed != 0) return 6;
+		if ((checkNatural && naturalChecks == 0) || naturalMismatches != 0 || naturalMissed != 0) return verdict(6, "natural frame differs from full redraw or a change was never presented (NATURAL-MISMATCH / NATURAL-MISSED)");
 		// V6 起主栏、More、绘制属性、属性面板全部由生产登记表负责：像素变化必须落在生产脏区（登记表 ∪ 光影）内，
 		// 且生产登记表在绘制后重新采样与准备时一致（绘制阶段不得再写入已采样字段）。
-		if (totalProduction != 0) return 7;
-		if (totalPurity != 0) return 8;
+		if (totalProduction != 0) return verdict(7, "changed pixels fall outside the production dirty region (PROD-UNCOVERED)");
+		if (totalPurity != 0) return verdict(8, "drawing modified fields that were already sampled (IMPURE)");
 		// 开动画按压：按钮标签字号修正交给登记表，不得出现未分类整窗帧，且必须在预算内收敛后逐字节对照。
-		if (naturalAnimFrames == 0 || naturalAnimUnclassified != 0 || naturalAnimUnsettled != 0) return 9;
+		if ((checkNatural && naturalAnimFrames == 0) || naturalAnimUnclassified != 0 || naturalAnimUnsettled != 0) return verdict(9, "animated press replaced the whole window, presented nothing or never settled (NATURAL-ANIM-FAIL / NATURAL-UNSETTLED)");
 		// B3：旧反馈队列与请求对账两条路径（动画开/关各一遍）逐帧读回与呈现脏区必须相同。
-		if (hoverEqPasses != 4 || hoverEqPresented == 0 || hoverEqDiffs != 0) return 10;
+		if ((checkNatural && (hoverEqPasses != 4 || hoverEqPresented == 0)) || hoverEqDiffs != 0) return verdict(10, "hover feedback queue and request reconciliation differ");
 		return 0;
 	}
 }

@@ -55,10 +55,13 @@
 
 ## 6. Tests Required
 
-- `InkeysHeadlessTests --no-window` 中的 `TestStowGeometry`，以及 `auto_collapse_interaction_tests.cpp` 中的 `BarStowAutomation`。
-- `--ui3-bottom-dock-transition-test`；只跑收纳时设环境变量 `INKEYS_UI3_BOTTOM_DOCK_CASE=stow`。
-- `--ui3-host-offscreen-test` 的 `bar.hosted.stow.*`，`--ui3-idle-capacity-test`（首帧之后不增长）。
-- `--ui3-golden-dump <目录>` 中的 `bar-stow*` 场景需要看图，自检通过不代表外观正确。
+运行方式见 [testing.md](testing.md)，日常用 `python Tests/run.py` 自动选择；单独跑时：
+
+- `python Tests/run.py bar dock,collapse`：`Tests/bar/bottom_dock.test.cpp` 的 `TestStowGeometry`，`Tests/bar/auto_collapse_interaction.test.cpp` 的 `BarStowAutomation`。
+- `python Tests/run.py app/bar-bottom-dock-transition`：收纳按缩放与尺寸各占一个分片，要跑全部分片才完整。
+- `python Tests/run.py app/bar-host-offscreen`：`bar.hosted.stow.*`；`app/bar-idle-capacity`：首帧之后不增长。
+- `python Tests/run.py app/visual-bar`：`bar-stow*` 画面与基准图比较，有变化要逐张看图后再采用。
+- `app/draw3-whiteboard-window` 覆盖真实白板窗口中的凸起，会抢前台，须先取得用户同意。
 
 ## 7. Wrong vs Correct
 

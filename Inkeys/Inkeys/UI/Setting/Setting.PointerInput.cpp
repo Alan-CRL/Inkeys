@@ -289,7 +289,7 @@ namespace Inkeys::UI::Setting::PointerInput
 		return track.Read(cursor, out, overflowed);
 	}
 
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
 	void Testing::Reset() noexcept
 	{
 		arbiter = {};

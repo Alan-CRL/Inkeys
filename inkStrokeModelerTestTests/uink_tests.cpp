@@ -343,9 +343,13 @@ namespace
 		std::array<wchar_t, 32768> modulePath = {};
 		const DWORD length = GetModuleFileNameW(nullptr, modulePath.data(),
 			static_cast<DWORD>(modulePath.size()));
-		std::wstring root(modulePath.data(), length);
-		root = ParentPath(ParentPath(ParentPath(root)));
-		return root + L"\\inkStrokeModelerTestTests\\fixtures\\uink-v10";
+		// 逐级向上找到仓库，程序放在哪一层输出目录都可以。
+		for (std::wstring root = ParentPath(std::wstring(modulePath.data(), length)); !root.empty(); root = ParentPath(root))
+		{
+			const std::wstring fixtures = root + L"\\inkStrokeModelerTestTests\\fixtures\\uink-v10";
+			if (GetFileAttributesW(fixtures.c_str()) != INVALID_FILE_ATTRIBUTES) return fixtures;
+		}
+		return {};
 	}
 
 	std::vector<std::byte> ReadBytes(const std::wstring& path)

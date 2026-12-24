@@ -1,4 +1,5 @@
 ﻿#include "Draw3.DiagnosticOutput.h"
+#include "../../../../Tests/support/Record.h"
 #include "Draw3.Host.h"
 #include "Draw3.HiddenWindowTest.h"
 #include "Draw3.RecoverySession.h"
@@ -365,12 +366,13 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
-#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	int RunPresentationCompletionDeliveryTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool result, const char* message)
+		const auto check = [&](bool result, const char* message, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(result, message, where);
 			if (!result)
 			{
 				++failures;
@@ -5856,8 +5858,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunLaserParticleOptionsProductionTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool condition, const char* name)
+		const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3GeneralOptions] FAIL: %s\n", name);
@@ -5966,8 +5969,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunHostWorkspaceTransitionInputProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool condition, const char* name)
+		const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3WorkspaceTransition] FAIL: %s\n", name);

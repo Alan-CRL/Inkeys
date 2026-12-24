@@ -62,11 +62,11 @@
 
 ## 6. Tests Required
 
-- 下拉避让：1/1.5/1.875等DPI下普通与scoped路径的顶部向下、底部向上、两侧受限滚动、resize、开关/反向动画、鼠标最后项与键盘Home/End。必须覆盖真实RenderCursorPage滚到最底部后##cursor-dot-hide最后项可见且鼠标可选，以及RenderGeneral(Interaction)教学安全Combo位于客户区底部时上开并鼠标选择末项、仅触发safetyMode事件。所有ComboRow/ComboPreviewRow和直接Combo消费者统一使用该入口，不得改成页面特判；仅纯预算函数不能证明SettingRow/滚动宿主接线。旧“只有下方不足一行也必须截短在下方”断言已由用户要求取代。 `INKEYS_SETTING_POPUP_ONLY=1` 配合 `--no-window --setting-home-only` 定向运行弹层、原Combo交互、长列表滚动与真实光标页；配合单独 `--no-window` 则保留其它算法/配置/输入回归，仅设置页范围聚焦弹层，不能称为未过滤的完整设置回归。
+- 下拉避让：1/1.5/1.875等DPI下普通与scoped路径的顶部向下、底部向上、两侧受限滚动、resize、开关/反向动画、鼠标最后项与键盘Home/End。必须覆盖真实RenderCursorPage滚到最底部后##cursor-dot-hide最后项可见且鼠标可选，以及RenderGeneral(Interaction)教学安全Combo位于客户区底部时上开并鼠标选择末项、仅触发safetyMode事件。所有ComboRow/ComboPreviewRow和直接Combo消费者统一使用该入口，不得改成页面特判；仅纯预算函数不能证明SettingRow/滚动宿主接线。旧“只有下方不足一行也必须截短在下方”断言已由用户要求取代。 `INKEYS_SETTING_POPUP_ONLY=1` 配合 `--no-window setting/design` 定向运行弹层、原Combo交互、长列表滚动与真实光标页；配合单独 `--no-window` 则保留其它算法/配置/输入回归，仅设置页范围聚焦弹层，不能称为未过滤的完整设置回归。
 
 完整原生ARM64 MSBuild构建`InkeysRepo.sln Debug|ARM64`和Headless `--no-window`。真实页面/控件/DrawData回放验证真实旧页保持至退出、latest目标/返回反向、位置先落定而alpha仍有尾段、旧正文禁操作但不变灰及新页Tab可达，以及alpha、位置、clip、width、真实命中、业务次数、保存scroll、条件嵌套/反向/归零/上方锚点及贴底。颜色覆盖Solid/半透明、浅深和30/60/120/240Hz，透明端点alpha必须为0。资源/材质测试经过生产事务，不能只复制算法；整块透明度由RunSettingHomeWarpProbe中的真实backend像素回放验证（浅/深×不透明/半透明目标，opacity .1/.2/.5/.9，嵌套.5×.5，并强制旧逐顶点路径证明可检出透出）；开屏测试时刻用HomeEntryPhaseTime按阶段映射，不能硬编码旧总时长；同时保留i18n资源/格式化和字体生命周期测试。
 
-`INKEYS_SETTING_MOTION_ONLY=1`配合`--no-window --setting-home-only`用于定向页面/条件回归，不替代完整集成；可再设`INKEYS_SETTING_MOTION_SNAPSHOTS=1`用真实DX11/WARP保存入场、插入/移除及普通首页动画样张，无HWND。真实WARP离屏只证明渲染及资源路径，替代回调的Texture2D/RTV计数不证明实际DXGI ResizeBuffers、DWM或Win7卡顿已修好。无GUI授权不启动窗口；真实Win7 resize及Win10/11最大化/还原材质观感须单列人工验收结果。
+`INKEYS_SETTING_MOTION_ONLY=1`配合`--no-window setting/design`用于定向页面/条件回归，不替代完整集成；可再设`INKEYS_SETTING_MOTION_SNAPSHOTS=1`用真实DX11/WARP保存入场、插入/移除及普通首页动画样张，无HWND。真实WARP离屏只证明渲染及资源路径，替代回调的Texture2D/RTV计数不证明实际DXGI ResizeBuffers、DWM或Win7卡顿已修好。无GUI授权不启动窗口；真实Win7 resize及Win10/11最大化/还原材质观感须单列人工验收结果。
 
 ## 7. Wrong vs Correct
 

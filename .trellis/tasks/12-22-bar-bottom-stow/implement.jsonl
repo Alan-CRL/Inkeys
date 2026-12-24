@@ -6,3 +6,4 @@
 {"file":".trellis/spec/native-desktop/ui-pointer-session.md","reason":"主栏触摸与鼠标会话"}
 {"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"模块、编码与并发约束"}
 {"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板主栏图层、命中与翻页布局合同"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、标准流程与看板地址要求"}

@@ -61,7 +61,7 @@ export namespace Inkeys::Drawing::Draw3
 	HapticDiscreteFeedback FallbackDiscreteHapticFeedback(
 		HapticDiscreteFeedback feedback) noexcept;
 
-#if defined(DRAW3_HAPTIC_TESTING)
+#if INKEYS_TESTING
 	int RunPenHapticBackendTests();
 #endif
 

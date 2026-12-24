@@ -55,12 +55,12 @@ namespace
 	std::mutex commandsMutex;
 	std::deque<Command> commands;
 	std::atomic_size_t countSnapshot{0},debugCountSnapshot{0};
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	thread_local const std::chrono::steady_clock::time_point* indicatorTestTime = nullptr;
 #endif
 	double Now() noexcept
 	{
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		if (indicatorTestTime) return std::chrono::duration<double>(indicatorTestTime->time_since_epoch()).count();
 #endif
 		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -112,7 +112,7 @@ namespace
 }
 namespace Inkeys::UI::Bar
 {
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	void SetStatusIndicatorTestTime(const std::chrono::steady_clock::time_point* time) { indicatorTestTime = time; }
 	// 离屏复用生产队列与模型，只跳过鼠标命中，避免跨帧猜测扇形坐标。
 	// 用同一几何精确推进到选中 10% 和 100%，比较收回首帧的预约面积。
@@ -243,7 +243,7 @@ bool BarStatusIndicatorPanel::Advance(BarUISetClass& owner,double dt,double spee
 	std::erase_if(simulated_,[&](const auto& p){return !model_.Find(p.first);});
 	changed_|=model_.SetDrawingActive(drawing);
 	changed_|=model_.Advance(now,dt,speed,UiAnimationEnabled);
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	if(indicatorTestTime)
 	{
 		const auto* front=model_.Front();

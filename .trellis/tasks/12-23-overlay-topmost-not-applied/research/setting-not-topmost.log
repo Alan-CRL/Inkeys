@@ -1,0 +1,29 @@
+Filters: ""window""
+Randomness seeded to: 3798126710
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ is a Catch2 v3.14.0 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+window
+-------------------------------------------------------------------------------
+D:\Project\Inkeys\Repo\Inkeys-draw\Tests\platform\window.test.cpp(2479)
+...............................................................................
+
+D:\Project\Inkeys\Repo\Inkeys-draw\Tests\platform\window.test.cpp(2182): FAILED:
+explicitly with message:
+  visible selection setting immediately rises above both canvases on attach
+
+FAILED window: visible selection setting immediately rises above both canvases on attach
+setting order phase=visible-attach setting=0000000000270556(z=16,visible=1,topmost=1) drawpad=00000000034012D6(z=8,visible=0,topmost=1) drawpadPresentation=0000000001110AB4(z=9,visible=0,topmost=1) root=0000000007AA0F90(z=11,visible=0,topmost=1) settingOwner=00000000034012D6 ownerChain=00000000034012D6(visible=0) 0000000001110AB4(visible=0) 0000000007AA0F90(visible=0)  lastRaise=Executed trigger=Setting band=HWND_TOPMOST
+[ExitVisibilityQueued] show=0 primaryVisible=0 presentationVisible=0
+[ExitVisibilityCallback] applied=0 primaryVisible=0 presentationVisible=0
+PASS exit visibility gate
+[NativeCaptureHide] owned=0 hidden=1 bar=0000000000DE143E capture=0000000000DE143E
+[NativeCaptureHide] owned=1 hidden=1 bar=0000000000DE143E capture=0000000000DE143E
+PASS setting capture ownership
+===============================================================================
+test cases:   1 |   0 passed | 1 failed
+assertions: 341 | 340 passed | 1 failed
+

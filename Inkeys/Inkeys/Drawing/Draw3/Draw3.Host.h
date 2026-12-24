@@ -504,7 +504,7 @@ namespace Inkeys::Drawing::Draw3
 		HostRuntimeMetricsSnapshot runtimeMetrics;
 	};
 
-#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	// 无窗口生产回归：PPT 终态保留、FIFO 屏障与代际清理。
 	int RunPresentationCompletionDeliveryTest() noexcept;
 #endif

@@ -119,9 +119,9 @@
 - 真实Config：四个设备键默认 -1、全部合法值与非法值（bool/float/字符串/超宽/越界/非触摸的 0）读成 -1、注入开关默认 false、往返/ReadMini/冻结副本、旧 `MouseStyle/PenStyle` 校验、旧高亮键忽略/保存清理、未知键保留与NoUpload。四个透明度另覆盖 25/50/100 边界、非法类型/超宽/越界、独立默认、重启和冻结副本。
 - Bridge：只改任一设备样式或透明度仍发布新revision、旧快照不变；调用生产工具helper覆盖 mouse 样式×全部Tool，不复制映射；`Pack/UnpackCursorSettings` 覆盖全部旧合法组合和四个高位百分比，非法百分比恢复样式默认；`RestoreDeviceCursorStyle` 的旧配置回落。
 - Resolver：五种样式 × 屏幕笔/数位板/Unknown/Conflict/注入鼠标（形状、尺寸、描边）、画笔热点/边界/DPI、鼠标行（鼠标不自绘、其余可见）、荧光笔与图形不受任何设备样式影响、Touch 工厂（None 无 visual、逐接触样式、NaN 拒绝）、Contact/Eraser/Laser回归；`ShouldHideSystemDrawingCursor` 的 `mouseSampleIsTablet`。普通灰边/填充同 alpha，高亮仅填充受控，黑/白边不透明；HighlightDot 覆盖 1px 下限、直径/8 增长和 DPI 上限。设置页以真实滑块/重置和 DrawList 验证四项独立编辑、预览透明度、深浅主题与横向布局。
-- 完整 `InkeysRepo.sln Debug|<当前设备原生架构>`、`InkeysHeadlessTests.exe --no-window`、i18n sync/check、编码/BOM/EOL与diff --check；GUI需用户明确授权。既有无窗口 `Inkeys.exe --draw3-pen-width-test` 覆盖真实未附着 Window 的活动工具锁存、选择切换与释放后原始偏好恢复，不以纯 helper 断言替代该接线验证。`--draw3-renderer-pixel-test` 对正式与完整 guarded PS 的三层高亮圆点分别读回外黑边、白环和半透明填充像素。
+- 完整 `InkeysRepo.sln Debug|<当前设备原生架构>`、`python Tests/run.py --all`、i18n sync/check、编码/BOM/EOL与diff --check；GUI需用户明确授权。既有无窗口 `app/draw3-pen-width` 覆盖真实未附着 Window 的活动工具锁存、选择切换与释放后原始偏好恢复，不以纯 helper 断言替代该接线验证。`app/draw3-renderer-pixel` 对正式与完整 guarded PS 的三层高亮圆点分别读回外黑边、白环和半透明填充像素。
 - Pen→Mouse回归须使用生产filter、mailbox和visual resolver，参数化 Arrow/HighlightPen，覆盖旧Mouse→Pen Hover/Contact→清样本→约1秒/长间隔/重复系统Move仍隐藏，再覆盖真实Mouse/TouchPad/Down、新Pen恢复与API失败/Win7回退；固定tick只是测试输入，不是产品计时器。
-- DPI 尺寸先区分理论appearance与实际可见像素。现有 `--draw3-pen-width-test` 使用未附着Window连续96/144/192/264 DPI验证生产上下文→resolver一次换算；无HWND `--draw3-renderer-upload-test` 读回正式/完整guarded PS的Arrow bbox与热点。不得用仅创建相同理论参数的断言证明桌面大小已修复，也不得无证据重复乘DPI。原生cursor测量须区分透明bitmap尺寸和非透明bbox，LR_SHARED相同句柄不能冒充多DPI样本。 真实运行取证复用已有 Cursor 诊断 Enabled 与 frame变化/100ms门禁：短 `frame-scale` 行记录 cursorDpi/cursorScale/contextRevision/displayDpi/viewport，紧随原 frame/visual 日志；关闭时不新增API、锁、循环或采样，不为加字段扩大通用320字节buffer。
+- DPI 尺寸先区分理论appearance与实际可见像素。现有 `app/draw3-pen-width` 使用未附着Window连续96/144/192/264 DPI验证生产上下文→resolver一次换算；无HWND `app/draw3-renderer-upload` 读回正式/完整guarded PS的Arrow bbox与热点。不得用仅创建相同理论参数的断言证明桌面大小已修复，也不得无证据重复乘DPI。原生cursor测量须区分透明bitmap尺寸和非透明bbox，LR_SHARED相同句柄不能冒充多DPI样本。 真实运行取证复用已有 Cursor 诊断 Enabled 与 frame变化/100ms门禁：短 `frame-scale` 行记录 cursorDpi/cursorScale/contextRevision/displayDpi/viewport，紧随原 frame/visual 日志；关闭时不新增API、锁、循环或采样，不为加字段扩大通用320字节buffer。
 - 修改光标shader数学时必须同步正式PS与完整Win7 guarded数组，并核对签名、原/还原DefaultInk尾部与正向guard；Win7实际可见行为不能沿用旧二进制或逻辑通过结论。
 - 最终PE资源须逐字节等于项目实际生成的当前CSO；显式/O3参考与项目默认编译选项不同时不能强制同SHA。须区分身份，另核实际产品PS的签名/分支，不能仅靠参考ASM推断工程资源行为。
 
@@ -182,7 +182,7 @@ Wrong：RTS 回调栅格化，或 `Sample * opacity` 后再次乘 alpha。Correc
 - 配色：所有纹样（抓手、星光、Inkeys 图标的屏幕与橡皮）统一用描边灰（浅色 207 / 深色 110），填充浅 255 / 深 40；不再使用独立纹样色或半透明屏幕色。
 - 手掌橡皮：`Drawing.PalmEraser.Shape`（`IdtAtomic<int>`，-1 跟随默认 / 0..2 形状，非法回落 -1）→ `PalmEraser::Settings::shape`；`PromotePalmRuntime` 用 `PalmEraser::ResolveShape` 覆盖笔划形状（跟随时保留 Down 锁存），光标随笔划形状。手掌页：“适用工具”在“精细控制”内、“边擦边写”上方；末尾“橡皮光标”分类为 i 信息块（明暗/纹样跟随光标页）+ 形状卡（跟随默认 + 三形状预览，跟随项预览默认形状）。屏蔽范围随生效形状（圆形 r+max(0.15r,4px)，矩形/正方形各轴外扩 max(0.15h,4px)），手掌大小自定义见 palm-eraser.md。
 - `Draw3.EraserCursor.h` 会被包含 `<windows.h>` 的 UI 代码引用：其中一律写 `(std::min)(...)` / `(std::max)(...)`，否则 `min/max` 宏导致 C2589。
-- 测试：`--config-boundary-test`；`InkeysHeadlessTests --no-window --setting-eraser-only`（含橡皮形状专页卡片 20 语/缩放/浅深/窄宽）；`--draw3-renderer-upload-test`；全量 `--no-window`。
+- 测试：`app/config-boundary`；`python Tests/run.py --all setting/design`（含橡皮形状专页卡片 20 语/缩放/浅深/窄宽）；`app/draw3-renderer-upload`；全量 `--no-window`。
 
 ## Scenario: 绘制时光标跟随画布帧率（2026-11-17）
 
@@ -228,8 +228,8 @@ Wrong：RTS 回调栅格化，或 `Sample * opacity` 后再次乘 alpha。Correc
 
 ### 6. Tests Required
 
-- `RunCanvasPanProductionProbe`（`--draw3-control-fence-test`）：按下的 Pen/Mouse 位置变化发节拍唤醒、不递增帧唤醒代次；1000 次移动合并为 1 个控制标记；选项开启恢复打断式；悬停仍打断。
-- `draw3_mouse_input_tests.cpp` `TestAdmissionRejectedCursorHeld`；观察通道单测见 `input-and-ink.md`。
+- `RunCanvasPanProductionProbe`（`app/draw3-control-fence`）：按下的 Pen/Mouse 位置变化发节拍唤醒、不递增帧唤醒代次；1000 次移动合并为 1 个控制标记；选项开启恢复打断式；悬停仍打断。
+- `Tests/draw3/mouse_input.test.cpp` `TestAdmissionRejectedCursorHeld`；观察通道单测见 `input-and-ink.md`。
 - 帧尾节流分支没有整循环测试，必须实机验证（重启后在 30/120 FPS 下书写），可用 `Scripts/Start-StressLoad.cmd` 制造 CPU/GPU 负载。
 
 ### 7. Wrong vs Correct
@@ -289,9 +289,9 @@ Correct：`stateChanged`/悬停 → `RequestDrawingCursorRender()`；按下纯�
 
 ### 6. Tests Required
 
-- `Inkeys.exe --draw3-layers-test`：三路后端的光标像素与旧画法对照（Win7Dwm 在非 Win7 机器上 SKIP，由 ULW 覆盖）；DComp 真实绘制循环（`RunHiddenCursorLayerFrameTest`）覆盖上表中 DComp 各行；显隐释放、失败重试、交接回执。
-- `Inkeys.exe --draw3-renderer-upload-test`：`ValidateEraserCursorPreparation`（预烘焙命中、跳档未命中、外观变化丢弃、析构后线程退出、各级 mip 逐字节一致）与既有跨档断言。
-- `InkeysHeadlessTests.exe --no-window`：`TestCursorPresentation`（目标 × 模式 × 输入来源全组合）、`TestEraserCursorLayerCapacity`、刷新闸门用例。
+- `app/draw3-layers`：三路后端的光标像素与旧画法对照（Win7Dwm 在非 Win7 机器上 SKIP，由 ULW 覆盖）；DComp 真实绘制循环（`RunHiddenCursorLayerFrameTest`）覆盖上表中 DComp 各行；显隐释放、失败重试、交接回执。
+- `app/draw3-renderer-upload`：`ValidateEraserCursorPreparation`（预烘焙命中、跳档未命中、外观变化丢弃、析构后线程退出、各级 mip 逐字节一致）与既有跨档断言。
+- `python Tests/run.py --all`：`TestCursorPresentation`（目标 × 模式 × 输入来源全组合）、`TestEraserCursorLayerCapacity`、刷新闸门用例。
 - 像素对照夹具注意：主 ULW 输出带命中底层 alpha（α ≤ 127 时 +1），参照要按同一公式换算；同一图元画进块纹理与整张画布，在恰为半覆盖的像素上可能有 1 LSB 的舍入差，夹具边缘避开半像素。
 - 实机（最终集成）：书写时光标与笔迹的相对时序；Release 下预烘焙命中率；激光书写抽动的数据采集（`Drawing.InkPredictionMode` 0／1／2 对照）。
 

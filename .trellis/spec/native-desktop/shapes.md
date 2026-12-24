@@ -33,7 +33,7 @@
 - 桌面/PPT/白板快照均复制 Shape 对象（含身份与构造），冷读页丢弃图形修改前版本；热页保留完整运行时编辑历史直到真正驱逐。
 
 ## 验证边界
-内部--draw3-shape-core-test验证共享核心及生产文档/白板历史；--draw3-shape-renderer-test使用正式renderer、嵌入资源及离屏纹理，不创建HWND。共享测试--shape-core-only、--uink-file-only覆盖模型、协议与文件事务。完整构建和真机验证状态见本轮任务validation.md，Win11离屏测试不替代Win7/Win10实机。
+内部app/draw3-shape-core验证共享核心及生产文档/白板历史；app/draw3-shape-renderer使用正式renderer、嵌入资源及离屏纹理，不创建HWND。共享测试--shape-core-only、--uink-file-only覆盖模型、协议与文件事务。完整构建和真机验证状态见本轮任务validation.md，Win11离屏测试不替代Win7/Win10实机。
 
 ## P2 预设构造与活动创建合同
 
@@ -57,7 +57,7 @@
 - 【2026-12-14】形状只有一种颜色：`BuildShapePropertyCandidate` 的 SetStyle 以修改前可见的一面（有线框取线框，否则取填充）为准，把线框/填充的颜色与透明度写成同值，切换线框/填充不会露出旧值或默认黑；手绘识别/纠正生成的形状同样写两色同值；导入的第三方 UInk 保持原数据。每次 SetStyle 以 `[Draw3.ShapeEdit] action=set_style` 写日志（前后开关、两色、两透明度），不走控制台。浮条颜色块只改当前形状（两色一起），不写笔色。
 - 【2026-12-14】主栏形状属性面板底部属性行最左（面板左下角）是颜色块（`GeometryColorButton`，后接一条分隔线），显示统一笔色 `Pen.Brush1.color`（软笔、硬笔与形状共用，按桌面/浅色/深色白板分槽）。点开为相对颜色入口按钮水平居中、可跨出属性面板并在工作区边缘贴边的 250×75 调色层（11 个预设 + 自定义，排布同浮条，从颜色按钮回弹展开，盖在网格之上、层外按下只收起最上一层）。两处调色层第一行右侧的关闭按钮只收起调色层，画布编辑器的调色层和取色器就近展开，贴边时可覆盖下层；预设经 `ApplyBarPenColorIfRevision` 写笔色，不改已画形状或浮条正在编辑的形状；“自定义”打开主栏共用的 UI3 取色器，来源标记 `drawAttributeBar.colorPickerForGeometry` 决定可用条件（形状模式 + 形状面板）、锚点（形状面板“自定义”色块，收起后沿用最后位置）与展开方向（随形状面板）。控件追加在分段页签之后（`GeometrySegmentEnd` 起），凡按“分段页签”判断的范围须写成 `[GeometrySegmentBegin, GeometrySegmentEnd)`。组件页预览（`editorPreview`）隐藏整条属性行，颜色块不出现。白板栏是交互/渲染两个对象，调色层开合经 `BarExternalSnapshot::geometryPaletteOpen` 镜像；形状面板以任何方式收起都连带复位调色层（白板在 worker 发布快照时一并关闭形状来源的取色器）。
 - 【2026-12-20】形状属性与编辑浮条按组件页保存的 `DrawColors` 顺序排布，`ResolveDrawColorSlots` 将稳定颜色键映射到位置。颜色值、选中态和点击按键身份解析，取色器跟随 `Custom` 的实际位置。预设色写入以 `ApplyBarPenColorIfRevision` 的返回值为准，写笔色不会推进工具切换版本。
-- 形状属性的面板查询与白板接触路由须同时检查同一呈现帧的主面板和独立调色层。左伸色块归调色层，两个矩形外的透明区域不拦截。用 `--ui3-host-offscreen-test` 验证已提交帧经客户区坐标换算和接触路由后可选色且调色层保持展开。
+- 形状属性的面板查询与白板接触路由须同时检查同一呈现帧的主面板和独立调色层。左伸色块归调色层，两个矩形外的透明区域不拦截。用 `app/bar-host-offscreen` 验证已提交帧经客户区坐标换算和接触路由后可选色且调色层保持展开。
 - 椭圆轴编辑共用于停留纠正和绘后编辑。正轴越过等轴边界时将被拖轴限制为另一轴的长度，预览与提交均保留等轴椭圆。非有限、低于最小长度或反向的轴仍按无效编辑处理。覆盖两轴、旋转、预测与真实抬起位置分离及撤销重做。
 - 多笔创建首笔冻结工具/样式/ID/显示上下文，真实Up确认参数，预测只重建当前未确认步骤。中间态不入InkCanvas/历史/L2持久层。固定两步最后Up自动提交；折线至少2点、多边形至少3个有效简单多边形顶点后Complete闭合，首点不重复保存。Cancel/Fatal未完成步骤不能物化成圆或矩形降级对象。
 - 主栏提示是Bar场景的独立状态，复用原居中提示位置/外观/动画，包含必要Complete/Back/Forward/Cancel；不得覆盖原bottomDockIndicator状态或新增HWND。全局Undo/Redo在构造中执行Back/Forward，结束后恢复文档Undo/Redo。
@@ -99,7 +99,7 @@
 - 拖动手柄、旋转、面板开合等改变块范围的帧仍整块（Draw3 块规则）；悬停、按压、样式切换与点光是局部。
 - 手动合成也消费编辑块的 UI3 局部损伤：`LayerTable::AddChangedBounds` 把该块的本次损伤与 Draw3 未上屏的 `carry` 合并，裁到块范围，再换成目标客户区坐标交给 `ManualDamage`。备用纹理为追赶修订而补画的历史范围只用于光栅。
 - 只有已提交与候选块的位置、可见性、容量及调试外观允许局部更新时才使用该范围。整块 carry、拒收后的树重建、块移动或调试外观参与提交时，按旧、新块显示范围合成。拒收后的输出补画仍包含 `manualRetryBounds`。无像素的命中变更沿用块提交回执。
-- 测试专用的非图层（ULW 形式）路径已删除：没有 `canvasLayer` 开关、输入覆盖层和 1/255 弹层屏障；golden（`RenderShapeEditorGoldenScene`）同样经图层路径整块光栅后读回。`--ui3-shape-editor-test` 含“局部光栅累积 = 整块重画”逐像素用例与点光计数断言。
+- 测试专用的非图层（ULW 形式）路径已删除：没有 `canvasLayer` 开关、输入覆盖层和 1/255 弹层屏障；golden（`RenderShapeEditorGoldenScene`）同样经图层路径整块光栅后读回。`app/bar-shape-editor` 含“局部光栅累积 = 整块重画”逐像素用例与点光计数断言。
 
 ## 编辑焦点层与预览合并（2026-11-05，11-05-shape-ux-edit-performance）
 
@@ -114,7 +114,7 @@
   - 「L2 尚未包含的对象」只由绘制线程持有（页面 GUID + 索引），必须是 Z 序后缀，当前最多一个。不能放进会被撤回快照复制的 `CanvasPageRuntimeState`。
   - 回退开关 `ShapeFocusLayerEnabled()`：L1 绘制或落定失败时，记录日志并按文档重放受影响的 tile。
 - 编辑层在绘制线程推进控制点、外框与工具条。可见包络裁到画布客户区后只用一块纹理（容量按 `Dynamic` 策略），每次更新只绘制一遍场景、只结束一次 UI3 帧；布局、原点和内容均稳定时复用上次纹理。画布层模式下大图形的透明内部也在纹理范围内，按内容精确分块留作以后。
-- 验证：`--draw3-shape-focus-hidden-test`（真实 Host、注入笔输入、整个会话零 tile 重放）；`--draw3-shape-renderer-test` 覆盖首帧和落定结果与旧路径逐字节一致，以及 4K/2000 笔基准。
+- 验证：`app/draw3-shape-focus-hidden`（真实 Host、注入笔输入、整个会话零 tile 重放）；`app/draw3-shape-renderer` 覆盖首帧和落定结果与旧路径逐字节一致，以及 4K/2000 笔基准。
 
 ## 辅助显示与 v4（edit-interaction Part B）
 
@@ -180,7 +180,7 @@ Good：角度原始采样保留、Bridge只留最新预览。Base：普通悬停
 
 ### 6. Tests Required
 
-`--ui3-shape-editor-test`：暂停真实 worker 后批量提交角度采样，经 SubmitSurfaceInput/合并点重建90°至300°的210°扫角；Bridge仅余 Begin/最新Preview/Commit；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）；选中图标Accent、浅色按钮点光参数、原地换主题的Divider颜色及材质；稳态悬停路径创建计数不增加，资源释放后只重建一次。构建/运行须另有实际结果，源码复核不视为通过。
+`app/bar-shape-editor`：暂停真实 worker 后批量提交角度采样，经 SubmitSurfaceInput/合并点重建90°至300°的210°扫角；Bridge仅余 Begin/最新Preview/Commit；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）；选中图标Accent、浅色按钮点光参数、原地换主题的Divider颜色及材质；稳态悬停路径创建计数不增加，资源释放后只重建一次。构建/运行须另有实际结果，源码复核不视为通过。
 
 ### 7. Wrong vs Correct
 
@@ -408,7 +408,7 @@ Wrong：`style.width=screenWidth`，每指各自 Begin/Commit，或直接把 pre
 Good：同一成功呈现帧验证原生准入和业务候选。Base：稳定鼠标点击/角度绕圈继续可用。Bad：只调用 Pointer，或只检测动作枚举便宣称实际控件和触摸正确。
 
 ### 6. Tests Required
-`--draw3-layers-test` 覆盖编辑块像素先于命中发布、空白未命中、失败后旧版可用及隐藏后撤销命中。入场期间真实 Contact；所有可操作 Scale/Vertex 控件的候选变化；真实队列绝对位置合并与绕圈保留；几何离屏各语言/DPI/停靠同帧 Touch Probe；镜像和重新选中。真实设备延迟另行验收，队列数量断言不等同实测时延。
+`app/draw3-layers` 覆盖编辑块像素先于命中发布、空白未命中、失败后旧版可用及隐藏后撤销命中。入场期间真实 Contact；所有可操作 Scale/Vertex 控件的候选变化；真实队列绝对位置合并与绕圈保留；几何离屏各语言/DPI/停靠同帧 Touch Probe；镜像和重新选中。真实设备延迟另行验收，队列数量断言不等同实测时延。
 
 ### 7. Wrong vs Correct
 Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=true。Correct：控件可见性决定几何准入，按手势所需轨迹保留样本；绝对位置合并并保留可靠终态。
@@ -444,7 +444,7 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 | 列表已提交，仍在使用提交前的已呈现命中 | 对受影响控件的 Up 和长按均拒绝，直到新顺序成功呈现后重新按下 |
 
 ### 5. Tests Required
-`--shape-tool-state-test` 覆盖固定语义与编辑结束保持/恢复；`--ui3-geometry-attribute-test` 覆盖面板角标、长按中止/完成/取消/阈值、Up 不短按、进度环实际像素方向、页码环抽取逐像素一致、主栏角标进出场/倒转/包络/动画关闭与 render loop 发布倒转侧。真实触摸长按与主栏视觉须实机验收。
+`app/bar-shape-tool-state` 覆盖固定语义与编辑结束保持/恢复；`app/bar-geometry-attribute` 覆盖面板角标、长按中止/完成/取消/阈值、Up 不短按、进度环实际像素方向、页码环抽取逐像素一致、主栏角标进出场/倒转/包络/动画关闭与 render loop 发布倒转侧。真实触摸长按与主栏视觉须实机验收。
 
 ## 第十轮：触摸构造、提示栏触摸、离散旋转与样式栏冻结（2026-11-15）
 
@@ -476,7 +476,7 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 | 冻结中拖动图形 | 立即解冻并动画跟随 |
 
 ### 5. Tests Required
-`--ui3-shape-editor-test`：构造 Present 回读 alpha 与逻辑命中（1x/1.5x）、旋转按钮可见性/顺序/动作、样式栏冻结 2999/3000ms、续期、长按、取色、拖动/Finish/换会话/旧帧迟到操作清除。`--draw3-control-fence-test`：图形拒收释放 Touch 身份、ContactId 复用可再建笔。`--draw3-shape-core-test`：同批 Up₁/Down₂ 先确认后续接、按住不返回、不重复确认；旋转几何、立体拒绝、Replace/undo/redo。`--ui3-geometry-attribute-test`：提示触摸准入（启用/禁用/退场/DPI/折叠）与一次 Down/Up 一次意图，长按新时间线。真实触摸加点、提示栏触摸与样式栏观感须实机验收。
+`app/bar-shape-editor`：构造 Present 回读 alpha 与逻辑命中（1x/1.5x）、旋转按钮可见性/顺序/动作、样式栏冻结 2999/3000ms、续期、长按、取色、拖动/Finish/换会话/旧帧迟到操作清除。`app/draw3-control-fence`：图形拒收释放 Touch 身份、ContactId 复用可再建笔。`app/draw3-shape-core`：同批 Up₁/Down₂ 先确认后续接、按住不返回、不重复确认；旋转几何、立体拒绝、Replace/undo/redo。`app/bar-geometry-attribute`：提示触摸准入（启用/禁用/退场/DPI/折叠）与一次 Down/Up 一次意图，长按新时间线。真实触摸加点、提示栏触摸与样式栏观感须实机验收。
 
 ## 第十一轮：收尾清理（2026-11-15）
 
@@ -513,8 +513,8 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 | 按钮 Down 后呈现 N+1，再处理携带 N 的 Up | 同场景捕获激活一次；跨场景或重复旧 Up 不激活 |
 
 ### 5. Tests Required
-`--ui3-geometry-attribute-test`：提示按钮触摸经主栏路由，启用按钮各一次意图、禁用按钮无意图。`--draw3-control-fence-test`、`--draw3-shape-core-test`、`--ui3-shape-editor-test`、`--ui3-input-worker-test` 等原回归全部保持。真实触摸点击主栏各面板须实机验收。
-`--draw3-shape-core-test` 增补真实 Touch 构造资格、晋升保护和 Up 解锁，以及对象编辑/仅焦点层的 Down 锁存、空闲 Shape 与普通 Pen/Eraser 资格；空闲 Polyline/Cuboid 首触建立构造后分别在 Down/Move 晋升，断言 owner 钩子在模型准备后、shape.Reset 前取消，失败/缺钩子不取消，清会话/占用/预览/完成状态且无图形历史；既有构造/编辑态即使提供可用候选和取消钩子也拒绝，取消旧会话不移除新会话。fixture 共用生产晋升与失焦 CPU 取消 helper，实际 Run 的 L0 清除和 UI 快照发布仅静态核对，需主代理构建/回归与真机确认；`--ui3-shape-editor-test` 增补按钮按下后插入一次呈现（按下本身未必请求新帧，属防御性修复）、旧代次 Up 一次激活、重复 Up 与跨场景取消。ConstructionComplete 会话号目前仅静态核对（现有 runtime fixture 不执行该按钮 dispatcher）；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
+`app/bar-geometry-attribute`：提示按钮触摸经主栏路由，启用按钮各一次意图、禁用按钮无意图。`app/draw3-control-fence`、`app/draw3-shape-core`、`app/bar-shape-editor`、`app/bar-input-worker` 等原回归全部保持。真实触摸点击主栏各面板须实机验收。
+`app/draw3-shape-core` 增补真实 Touch 构造资格、晋升保护和 Up 解锁，以及对象编辑/仅焦点层的 Down 锁存、空闲 Shape 与普通 Pen/Eraser 资格；空闲 Polyline/Cuboid 首触建立构造后分别在 Down/Move 晋升，断言 owner 钩子在模型准备后、shape.Reset 前取消，失败/缺钩子不取消，清会话/占用/预览/完成状态且无图形历史；既有构造/编辑态即使提供可用候选和取消钩子也拒绝，取消旧会话不移除新会话。fixture 共用生产晋升与失焦 CPU 取消 helper，实际 Run 的 L0 清除和 UI 快照发布仅静态核对，需主代理构建/回归与真机确认；`app/bar-shape-editor` 增补按钮按下后插入一次呈现（按下本身未必请求新帧，属防御性修复）、旧代次 Up 一次激活、重复 Up 与跨场景取消。ConstructionComplete 会话号目前仅静态核对（现有 runtime fixture 不执行该按钮 dispatcher）；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
 - 本轮移除 Bar 本地/形状编辑键盘路由与白板菜单 Esc；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发）。
 
 ## 图形属性面板排序
@@ -527,7 +527,7 @@ Wrong：所有控件等待浮条动画完毕，所有拖动 preserveMoveSamples=
 - `ResolveGeometryRows`、`PositionGeometryPanel` 和 `ResolveGeometryAttributeLayout` 根据 `GeometryAttributeVisualInput` 计算行尺寸、面板位置、网格、页签和参数/样式槽。实栏与设置预览分别持有 `GeometryAttributeVisuals`，共用 `AdvanceVisuals`、`PrepareVisuals`、`DrawVisuals`，各自传入工具、布局、测字和视觉反馈。预览仅缓存目标网格与行尺寸，按页、尺寸、工具、内容和字体代次失效，再用当帧锚点和工作区定位。
 - 实栏适配器负责读取已提交布局与真实工具快照、窗口工作区、关闭、呈现回执、脏区、长按固定、业务派发和交互线程轮播唤醒。设置预览持有自己的沙盒页签、工具、参数及图标。动画开启且 Regular 页落定时，未选中正多边形的轮播使用预览帧时钟每 1.8 s 换图标，不请求实栏交互线程。
 - 设置预览按已确认的圆角底板、按钮命中快照和裁剪判定点击、悬停与拖放。小尺寸用共享 500 ms 悬停提示显示命中的类别标签。未来类别占位项可以排序，普通点击与悬停均无类别命中。排序及快照提交见 [设置组件页](settings-component-editor.md)。
-- `--ui3-host-offscreen-test` 覆盖透明角、占位项、预览轮播隔离和小尺寸标签，像素对比使用两档各自的锚点槽并断言实栏和预览的面板区域有内容。实栏保留形状属性、脏区、golden 与 trace 门禁。
+- `app/bar-host-offscreen` 覆盖透明角、占位项、预览轮播隔离和小尺寸标签，像素对比使用两档各自的锚点槽并断言实栏和预览的面板区域有内容。实栏保留形状属性、脏区、golden 与 trace 门禁。
 
 ## 界面尺寸模式（小尺寸）
 

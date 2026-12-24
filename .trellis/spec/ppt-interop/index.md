@@ -2,6 +2,8 @@
 
 本层只覆盖托管 `PptCOM`、类型库/activation manifest，以及 Inkeys native 端的加载、状态、控件和页级墨迹联动。证据标签含义见根 `index.md`。
 
+自动测试的唯一入口与写法见 [../native-desktop/testing.md](../native-desktop/testing.md)，本层用例用 `ppt,pptcom` 筛选；运行前先把看板地址发给用户。
+
 ## 边界文件与可确认职责
 
 | 路径 | 证据级别与职责 |
@@ -57,4 +59,4 @@ IdtMain: COM + activation context + PptCOM.dll
 2. 若改变 `Initialization` 或共享状态，核对 native/C# 整数宽度、地址稳定性、读写同步和退出后解引用。
 3. 若改变绑定/恢复，分别检查 PowerPoint 与 WPS、事件与轮询、busy、放映结束、文档切换和 Office 退出。
 4. 若改变页码语义，追踪 `COM session/descriptor → native target → Draw3 Present → PptInfoStateBuffer → PPT UI commit → input ready`，不能只验证控件文字。
-5. **修改 `PptCOM/PptCOM.cs` 或其他托管源码后，即使只改实现也必须先重建 PptCOM，再手动将 `PptCOM/bin/Release/PptCOM.dll` 拷贝到 `Inkeys/PptCOM.dll`。** TLB 变化时同步同次生成的 `PptCOM.tlb`；拷贝后确认 DLL 哈希一致，保留旧时间戳时触发资源重编译，再构建完整 `InkeysRepo.sln` 并核对 EXE 内嵌 DLL 哈希。构建不会自动完成这次拷贝；不能只提交源码或旧随附 DLL。
+5. **修改 `PptCOM/PptCOM.cs` 或其他托管源码后，即使只改实现也必须先重建 PptCOM，再手动将 `PptCOM/bin/Release/PptCOM.dll` 拷贝到 `Inkeys/PptCOM.dll`。** TLB 变化时同步同次生成的 `PptCOM.tlb`；拷贝后确认 DLL 哈希一致，保留旧时间戳时触发资源重编译，再用 `python Tests/run.py --product` 构建主程序并核对 EXE 内嵌 DLL 哈希。构建不会自动完成这次拷贝；不能只提交源码或旧随附 DLL。

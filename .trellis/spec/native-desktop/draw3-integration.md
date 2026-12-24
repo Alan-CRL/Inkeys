@@ -88,7 +88,7 @@ Good：初代及重建代都完成准备再初始化 RTS；Base：Mag 缺失仍�
 
 ### 6. Tests Required
 
-静态核对两处 gate、回退/清理边界和无激活合同，完整 Solution Debug|ARM64 与 `InkeysHeadlessTests --no-window`。后者不验证真实 HWND/RTS/Z 序；真实窗口/笔输入和白板行为须另按授权验证，不能将编译或属性检查认作视觉证明。
+静态核对两处 gate、回退/清理边界和无激活合同，完整 Solution Debug|ARM64 与 `python Tests/run.py --all`。后者不验证真实 HWND/RTS/Z 序；真实窗口/笔输入和白板行为须另按授权验证，不能将编译或属性检查认作视觉证明。
 
 ### 7. Wrong vs Correct
 
@@ -97,7 +97,7 @@ Wrong：只等 RtsReady/首帧后刷新；Correct：每代窗口准备失败直�
 ## 设备与线程
 
 - Draw3 独立创建 D3D11.1 设备、context、DXGI factory、交换链和呈现资源；按启动快照 RenderAcceleration 选设备：自动 = hardware-first/WARP-fallback，硬件加速与兼容一同样 hardware-first/WARP-fallback（2026-12-14 起产品 `allowWarpFallback` 恒为 true，仅测试可关闭），软件加速 = 直接 WARP；设备丢失恢复复用同一快照（`allowWarpFallback`）。禁止引用 `Inkeys.UI.RenderPipeline` 的设备。
-- 硬件尝试按启动快照 AdapterPreference（`GraphicsAdapterPreference`）选适配器（2026-11-21；2026-11-22 自动档恢复原逻辑）：自动档不枚举，直接 `D3D11CreateDevice(nullptr, HARDWARE)`（即 DXGI 0 号，随用户在系统/驱动中选的高性能档位变化），失败即按 RenderAcceleration 回退 WARP，与引入偏好前完全一致——Optimus 实测（GT 630M 未接显示器）每帧跨卡拷贝到核显再合成，帧率与延迟均不如 i5-2450M 上的 WARP，故自动不再尝试其他显卡。优先核显/独显：每次初始化/设备丢失重建都新建 `IDXGIFactory1` 重新 `EnumAdapters1`，跳过软件适配器；`OrderGraphicsAdapters` 给出顺序（该类在前、另一类在后，类内保持枚举顺序；自动只返回 0 号，生产路径不经过），逐个 `D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, …)`（11_1,11_0；Win7 `E_INVALIDARG` 时改 11_0），第一个成功即用；枚举为空时退回 `D3D11CreateDevice(nullptr, HARDWARE)`。分类 `ClassifyGraphicsAdapter`：D3DKMT 混合显卡标志优先（Win8+，`D3DKMTOpenAdapterFromLuid` + `KMTQAITYPE_ADAPTERTYPE`），否则独占显存 ≤ 512 MiB 为核显。手选档每次失败记 `[Draw3Diag][device] ... adapter=#i "名称" vendor/device/dedicatedMiB/kind(memory|hybrid)` Warn，成功始终记一行 Info `[Draw3Diag][adapter] preference=… candidates=N selected=… featureLevel=…`；自动档沿用原 `[Draw3Diag][device]` 记录。纯函数由 `--draw3-device-policy-test` 覆盖。已知限制：手选到未接显示器的适配器（如 Optimus 独显）时，Win7Dwm/DComp 的 HWND 交换链需由驱动/系统完成跨适配器呈现，开销大；ULW 改为 GPU 回读，不依赖跨卡呈现但仍需等 GPU 完成。UI3 `RenderPipeline` 目前固定 WARP（未调用 `PrepareBackend(Hardware)`），不受此偏好影响。
+- 硬件尝试按启动快照 AdapterPreference（`GraphicsAdapterPreference`）选适配器（2026-11-21；2026-11-22 自动档恢复原逻辑）：自动档不枚举，直接 `D3D11CreateDevice(nullptr, HARDWARE)`（即 DXGI 0 号，随用户在系统/驱动中选的高性能档位变化），失败即按 RenderAcceleration 回退 WARP，与引入偏好前完全一致——Optimus 实测（GT 630M 未接显示器）每帧跨卡拷贝到核显再合成，帧率与延迟均不如 i5-2450M 上的 WARP，故自动不再尝试其他显卡。优先核显/独显：每次初始化/设备丢失重建都新建 `IDXGIFactory1` 重新 `EnumAdapters1`，跳过软件适配器；`OrderGraphicsAdapters` 给出顺序（该类在前、另一类在后，类内保持枚举顺序；自动只返回 0 号，生产路径不经过），逐个 `D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, …)`（11_1,11_0；Win7 `E_INVALIDARG` 时改 11_0），第一个成功即用；枚举为空时退回 `D3D11CreateDevice(nullptr, HARDWARE)`。分类 `ClassifyGraphicsAdapter`：D3DKMT 混合显卡标志优先（Win8+，`D3DKMTOpenAdapterFromLuid` + `KMTQAITYPE_ADAPTERTYPE`），否则独占显存 ≤ 512 MiB 为核显。手选档每次失败记 `[Draw3Diag][device] ... adapter=#i "名称" vendor/device/dedicatedMiB/kind(memory|hybrid)` Warn，成功始终记一行 Info `[Draw3Diag][adapter] preference=… candidates=N selected=… featureLevel=…`；自动档沿用原 `[Draw3Diag][device]` 记录。纯函数由 `app/draw3-device-policy` 覆盖。已知限制：手选到未接显示器的适配器（如 Optimus 独显）时，Win7Dwm/DComp 的 HWND 交换链需由驱动/系统完成跨适配器呈现，开销大；ULW 改为 GPU 回读，不依赖跨卡呈现但仍需等 GPU 完成。UI3 `RenderPipeline` 目前固定 WARP（未调用 `PrepareBackend(Hardware)`），不受此偏好影响。
 - Hardware 与 WARP 都可落在 FL11.0；这不保证动态 SRV 的 `WRITE_NO_OVERWRITE`。除兼容上传生效时大结构化资源使用 DEFAULT 局部更新外（`UseCompatibleDefaultUpload`：实际驱动必须为 Hardware，且满足其一——启动档为“硬件加速（兼容一）”（`forceCompatibleUpload`，不看厂商，取不到适配器身份也生效）；或 adapter VendorId=0x1D17 且启动 EnableZhaoxinCompatibility=true；回退 WARP 后一律不用；初始化日志 `Draw3 操作层局部清除` 行带 `compatibleUpload=` 与 `forced=`），动态路径的生产 renderer 必须在当前设备上查 `D3D11_OPTIONS::MapNoOverwriteOnDynamicBufferSRV`，不支持或查询失败时普通笔与 Shape 逐批 DISCARD 且 buffer offset 为零；支持设备保留环形路径。此上传门禁与 presenter 的交换链/离屏目标选择独立，不能为修一项而替换呈现方式。
 - UI 线程只向 bridge 发布不可变快照和命令；renderer、document、history、RTS 消费只在 Draw3 绘制线程进行。
 - 进程只允许一套 Draw3 Host、绘制线程及选定的 RTS 或 Win32Mouse 输入 producer；Desktop、Whiteboard 及每个 `PresentationKey` 的 document/history 是该绘制线程独占的独立 slot。辅助 HWND 仅是同一最终 backbuffer 的 presentation target。退出先关闭绘制准入并预约最终保存命令，停止并排空选定输入 producer，再唤醒绘制线程、执行最终保存屏障并排空 worker、释放双 presenter/设备，最后由 Window Service 销毁两窗。
@@ -162,7 +162,7 @@ Windows 对创建时带 `WS_EX_NOREDIRECTIONBITMAP` 且已经绑定过 DComp tar
 ### 6. Tests Required
 
 - `inkStrokeModelerTestTests.exe --desktop-ink-snapshots-only`：开关/空请求/启动不建目录、跨日期、并发不覆盖、碰撞后缀、写失败、按已发布路径冷读、回执未消费时快照释放、恢复点退休释放登记、日志行。
-- 产品自检 `--draw3-parked-desktop-exit-test`、`--draw3-hidden-test`；C09/C11 真实夹具通过协议传递发布路径并独立读回验真。
+- 产品自检 `app/draw3-parked-desktop-exit`、`app/draw3-hidden`；C09/C11 真实夹具通过协议传递发布路径并独立读回验真。
 - 完整 `InkeysRepo.sln Debug|ARM64` 构建；人工产品验证未完成前任务保持 active。
 
 ### 7. Wrong vs Correct
@@ -236,7 +236,7 @@ if (ClearCurrentInterval() && eligible) desktopSnapshots.Save({identity, std::mo
 
 - descriptor/bridge 纯逻辑：Unicode 路径、provider-independent key、process-local binding token、重复 SlideID、A/B 同页、stale descriptor/busy 保持和 identity-aware ready。
 - `--presentation-pages-only`（页元数据与 lane 投影）、`--paged-ink-store-only`（两 lane 同文件、retained/EndScreen、`LoadLane`、`LoadPreviousInterval`、驱逐与整理）。
-- 产品自检：`--draw3-ppt-completion-delivery-test`、`--draw3-ppt-current-load-retry-test`、`--draw3-pending-topology-load-test`、`--draw3-parked-ppt-retained-test`、`--draw3-fallback-stable-lane-test`、`--draw3-hidden-test`；C10 真实夹具（`artifacts\C10\Save\Ink\presentation`）。
+- 产品自检：`app/draw3-ppt-completion-delivery`、`app/draw3-ppt-current-load-retry`、`app/draw3-pending-topology-load`、`app/draw3-parked-ppt-retained`、`app/draw3-fallback-stable-lane`、`app/draw3-hidden`；C10 真实夹具（`artifacts\C10\Save\Ink\presentation`）。
 - 完整 `InkeysRepo.sln Debug|ARM64` 构建；真实 PowerPoint/WPS 放映、COM busy 与 Office 进程退出仍须设备验收。
 
 ### 7. Wrong vs Correct
@@ -361,9 +361,9 @@ ready = runtime.presentationTarget == expectedTarget;
 - History 覆盖修正、Undo、原稿逐笔 Undo、Redo、Redo 分支丢弃、页面隔离、条件尾组 Tile 可见性及可见性操作失败回滚。
 - 调度与识别线程合同：每笔依次作为末尾识别；内容戳接不上时隔断窗口（“A、B、撤回 B、C”不成组）；落地改写窗口后新笔与被代表的原稿一起识别；三个组与一笔普通笔画可一起再识别；延后落地取后来各笔的条件（来源全在窗口、内容戳连续）与落地后游标回到第一笔被恢复的笔；淘汰后游标前移不卡住；识别线程对每个任务交回终态、一次只接一个任务、取消后仍交回终态；暂停时不交回、恢复后交回且结果与同步识别相同、暂停中取消交回取消、暂停中停止及时汇合；停止汇合（并记录识别进行中停止的汇合耗时）；跨后缀仲裁可接收 30 个以上假设。直线判定用合成轨迹（点列 + 两类运动样本）覆盖钟形直线、出锋、太短、运动不完整、钩形与平台速度下的浅弧、折线、末端小钩、波浪、往复、书写语境与“点”、抬笔抖动、末段修正与同几何的连贯运动、大屏分档，以及端到端直线提案与格式 7 数据集往返回放。延后落地与多组再识别的历史语义：撤回先撤后来的笔、再撤纠正显露原稿；拉直线始终不再出现。再识别依赖的历史语义：撤回两次、重做两次旧纠正图形始终不出现。画面重建与落地需要真实绘制线程，列入实机确认。停留纠正：停留判定（1 s 触发、阈值内抖动、1 s 内缓慢漂移不触发、离开后重新武装、路径太短不触发、设备档阈值与夹取），停留模式直线（匀速直线与平台速度浅弧可拉直、折线与明显弧线不拉直）与形状门槛只放宽误差项；抬笔识别对三份基线日志与 10:50 直线日志回放逐条不变。运行时转换、抓点手感与震动体感列入实机确认。线形纠正的多笔部分：虚线（接受与点虚线、过长一节、折线、相连、乱序、平行、间隙过大/不均、超时、总长不足）、多笔直线（接续、重合续画、短笔免检、无可测笔、出锋笔、拐角、断开、平行错开、单笔折返、重描）、延伸（两端、重描不吞并、斜出）、拼接（四种配对、方向、偏离、折回、远离），以及任务级虚线提案、虚线续画延长、直线延伸、原始两笔合成与拼接重建；回放对照形状与单笔直线判定逐条不变。暂扣、到期、续画并入与立即落地的运行时行为列入实机确认。箭头：判定接受（一笔、两笔、描补、起点端、斜杆、头部尺寸跟随手绘）与否决（单翼、翼超绝对上限、翼超杆长 1/4、张角近平角、开口朝外、顶点远、沿杆描回、两翼悬殊、混入远处的笔、超过 4 笔），任务级组杆与锚点杆提案、颜色不同不成立、重建（箭尖换端、虚线相位不变、带变换的杆在画布空间重建、箭头不按直线重建）；锚点落地、撤回重做与保存重开列入实机确认。
 - 诊断测试覆盖默认关闭/独立切换、accepted 与明确拒绝码、无候选/非 Pen/样式边界、formatter 的 DPI/视觉边界/中位宽与替换宽度区分、`format_version=6` 的回找/闭合/参数档/耗时字段、长点列分段后任何一行都低于日志单条上限，以及 writer 关闭失败。修正计划覆盖各图形的预设类型、样式与被替换的笔画。
-- 日志落盘端到端用例（只在 `--shape-recognition-only` 入口运行，因为它会启动进程内唯一的日志服务）：在临时目录启动日志、开启 ShapeRecognition 通道，连续写入总量超过日志前台缓冲的数据集，停止后读回日志文件，断言各类记录条数完全吻合、没有 `[truncated]` 与 `dropped` 行。
-- 调门槛用的日志回放：`InkeysHeadlessTests.exe --shape-recognition-replay <日志文件> [输出文件]` 读取产品日志里的数据集，按 `stroke_points` 重建每次抬笔收集到的笔画，连同 `selection`/`thresholds` 记录里的标尺、输入方式与（版本 6 的）设备模式和屏幕短边交给当前的 `BuildShapeCorrectionPlan`，输出同样格式的数据集（不含点列）。版本 5 没有设备模式，按桌面绘制处理，没有进入完整评估的抬笔沿用上一条已知值并标 `context=carried`；版本 6 的块缺少 `pen_up_end`、行数对不上或有候选缺少上下文时跳过并计数。版本 7 的块带运动块与 `line_context` 时另以 `[LineRecognitionReplay]` 与 `record=line` 行输出用当前规则重跑的直线判定（小整数字段先校验范围），汇总行带 `line_pen_ups`。回放只验证识别与分组，不还原真实历史、线程时序与落地。改识别规则前后各回放一次并对照，是确认“实测样例变好且其它结果不变”的依据；它不是自动化测试，不在任何测试入口里运行。
-- 构建完整 `InkeysRepo.sln Debug|ARM64`，运行 `InkeysHeadlessTests.exe --no-window`；识别可用 `--shape-recognition-only` 独立无窗口验证；只有用户授权 GUI 验证时才运行 `Inkeys.exe --draw3-hidden-test`；linker map 只允许 OpenCV core/imgproc 对象进入 EXE，PE 导入和输出目录不得出现 OpenCV/FFmpeg DLL。
+- 日志落盘端到端用例（只在 `draw3/shape-recognition` 入口运行，因为它会启动进程内唯一的日志服务）：在临时目录启动日志、开启 ShapeRecognition 通道，连续写入总量超过日志前台缓冲的数据集，停止后读回日志文件，断言各类记录条数完全吻合、没有 `[truncated]` 与 `dropped` 行。
+- 调门槛用的日志回放：`draw3.exe --tool shape-replay <日志文件> [输出文件]` 读取产品日志里的数据集，按 `stroke_points` 重建每次抬笔收集到的笔画，连同 `selection`/`thresholds` 记录里的标尺、输入方式与（版本 6 的）设备模式和屏幕短边交给当前的 `BuildShapeCorrectionPlan`，输出同样格式的数据集（不含点列）。版本 5 没有设备模式，按桌面绘制处理，没有进入完整评估的抬笔沿用上一条已知值并标 `context=carried`；版本 6 的块缺少 `pen_up_end`、行数对不上或有候选缺少上下文时跳过并计数。版本 7 的块带运动块与 `line_context` 时另以 `[LineRecognitionReplay]` 与 `record=line` 行输出用当前规则重跑的直线判定（小整数字段先校验范围），汇总行带 `line_pen_ups`。回放只验证识别与分组，不还原真实历史、线程时序与落地。改识别规则前后各回放一次并对照，是确认“实测样例变好且其它结果不变”的依据；它不是自动化测试，不在任何测试入口里运行。
+- 构建完整 `InkeysRepo.sln Debug|ARM64`，运行 `python Tests/run.py --all`；识别可用 `draw3/shape-recognition` 独立无窗口验证；只有用户授权 GUI 验证时才运行 `app/draw3-hidden`；linker map 只允许 OpenCV core/imgproc 对象进入 EXE，PE 导入和输出目录不得出现 OpenCV/FFmpeg DLL。
 
 ### 7. Wrong vs Correct
 
@@ -416,7 +416,7 @@ Correct：`复制 history 预演条件可见性 -> 恢复 footprint union -> 成
 
 - 纯逻辑测试覆盖荧光笔 `0.35`、橡皮 Hover/Contact、鼠标、倒转笔和 Touch Contact，并断言 Laser 默认红色及其颜色槽与 Brush/Highlighter 隔离。
 - 静态检查普通笔最小 DIP 直径、荧光笔矩形复用当前产品宽度，以及 Laser 光标/笔迹/粗细预览共享当前 Laser RGB、活动 layer 锁定 Down 样式。
-- 完整 ARM64 `Debug|ARM64` Solution 构建，再运行 `InkeysHeadlessTests.exe --no-window` 和 `Inkeys.exe --draw3-hidden-test`。
+- 完整 ARM64 `Debug|ARM64` Solution 构建，再运行 `python Tests/run.py --all` 和 `app/draw3-hidden`。
 
 ### 7. Wrong vs Correct
 
@@ -483,7 +483,7 @@ Correct：`复制 history 预演条件可见性 -> 恢复 footprint union -> 成
 - CPU history 覆盖普通 `A/B/C` 的 Undo/Redo、`undoFloor` 截止、Clear 恢复画布逐笔撤空且不跨第二个边界、新 Stroke 分支丢弃 redo 和每页隔离；UInk/storage 覆盖 `A/Clear/B/Clear/C`、空 Clear no-op 与最近区间恢复。
 - 隐藏 HWND 集成覆盖双窗固定样式/owner/bounds、互斥可见、输出 generation 往返、clean 握手、Stored Stroke 内容发布、页面切换、Clear 后 Undo 恢复、普通 Stroke Redo 和 presenter recovery；跨最近Clear的会话Redo以同页有限CPU continuation保留后继隐藏Stroke及redo栈，旧区间Stroke→Clear→后继Stroke逐步回到最新；新Stroke取消分支，不改变UInk格式。
 - Selection PPT 页级回归须通过真实 Controller observer 和 Host 覆盖两个不同有墨迹页的 `true/r→true/r+1`、两个空页的 `false/r→false/r+1`、相同完整载荷幂等、EndScreen 与普通页往返；每次比较 Host 目标/成功 Present 内容版本及辅助 ULW 的完成输出，不能只等待 `presentationReady` 身份或内容 bool。Pen 模式与真退出保留旧帧、就绪交接和主栏模式同步合同同时复测。
-- 完整 `InkeysRepo.sln Debug|ARM64` 构建，运行 `InkeysHeadlessTests.exe --no-window`、`Inkeys.exe --draw3-hidden-test` 与 `git diff --check`；不得启动可见窗口。
+- 完整 `InkeysRepo.sln Debug|ARM64` 构建，运行 `python Tests/run.py --all`、`app/draw3-hidden` 与 `git diff --check`；不得启动可见窗口。
 
 ### 7. Wrong vs Correct
 
@@ -541,7 +541,7 @@ Correct：`显式 selectionMode + 当前 interval content + generation/content/c
 
 - 纯状态测试覆盖屏障成功、失败、Present 重试、普通/ULW/partial 不等待、成功后不重复和快速 revision 往返；这些只证明顺序，不冒充真实 DWM 视觉证据。
 - Laser 探针覆盖第二次求值才过期、下一帧不重复及新 Down；检查生产代码先强制旧 bounds dirty、再在最终相位后清理。
-- 完整 Solution 原生 Debug 构建，运行 `InkeysHeadlessTests.exe --no-window`、`Inkeys.exe --draw3-control-fence-test`、`Inkeys.exe --draw3-hidden-test` 与 `git diff --check`。
+- 完整 Solution 原生 Debug 构建，运行 `python Tests/run.py --all`、`app/draw3-control-fence`、`app/draw3-hidden` 与 `git diff --check`。
 - 真实桌面必须反复验证 Laser→Selection→消失→绘制及普通笔迹快速往返；未执行可见视觉验收时保持设备待验收。
 
 ### 7. Wrong vs Correct
@@ -604,8 +604,8 @@ Correct：`Present1 -> DwmFlush(仅交接全帧) -> observer.presented(success)`
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests/draw3_frame_latency_gate_tests.cpp`（`RunDraw3FrameLatencyGateTests`，`--frame-latency-gate-only`）：禁用不等、首获令牌、令牌消耗规则、自适应超时、EMA 空闲过滤、四种超时策略（含解析器只在主等待超时后调用一次、GPU 忙欠账按 32 记账与恢复后还清、忙转 Count 不按小上限溢出、Exclude 仍封顶 2、GPU 忙溢出熔断）、熔断阈值、等待失败熔断、还账补等失败熔断；欠账只在无令牌成功 Present 时记、GPU 抖动超时后在途帧回到 1、空闲后补等零等待、信号丢失时欠账封顶且计溢出、开画布 GPU 慢（60 ms/帧、初始超时 25 ms）≤3 次超时内适应且不溢出。
-- 完整 Solution `Debug|ARM64` 构建，`InkeysHeadlessTests.exe --no-window`、`Inkeys.exe --draw3-control-fence-test`。
+- `Tests/draw3/frame_latency_gate.test.cpp`（`RunDraw3FrameLatencyGateTests`，`draw3/frame-latency-gate`）：禁用不等、首获令牌、令牌消耗规则、自适应超时、EMA 空闲过滤、四种超时策略（含解析器只在主等待超时后调用一次、GPU 忙欠账按 32 记账与恢复后还清、忙转 Count 不按小上限溢出、Exclude 仍封顶 2、GPU 忙溢出熔断）、熔断阈值、等待失败熔断、还账补等失败熔断；欠账只在无令牌成功 Present 时记、GPU 抖动超时后在途帧回到 1、空闲后补等零等待、信号丢失时欠账封顶且计溢出、开画布 GPU 慢（60 ms/帧、初始超时 25 ms）≤3 次超时内适应且不溢出。
+- 完整 Solution `Debug|ARM64` 构建，`python Tests/run.py --all`、`app/draw3-control-fence`。
 - 熔断路径没有故障注入开关，单纯加压不会触发；真实熔断只能代码审查 + 状态机单测证明。
 
 ### 7. Wrong vs Correct
@@ -661,8 +661,8 @@ Correct：`PrepareFrameLatency(1000/target_fps, countable)` 在帧首有界等�
 
 ### 6. Tests Required
 
-- 无窗口：`InkeysHeadlessTests.exe --ulw-readback-pacing-only`、`--composition-clock-only`（120/90、240/165、240/60 等长期提交率与对齐判定）。
-- `Inkeys.exe --draw3-ulw-pipeline-test`（WARP + 从不显示的分层窗，5 场景异步/同步 DIB 逐字节一致）、`--draw3-ulw-copy-benchmark`（SIMD 与标量对照）。
+- 无窗口：`draw3/ulw-readback-pacing`、`draw3/composition-clock`（120/90、240/165、240/60 等长期提交率与对齐判定）。
+- `app/draw3-ulw-pipeline`（WARP + 从不显示的分层窗，5 场景异步/同步 DIB 逐字节一致）、`app/draw3-ulw-copy-benchmark`（SIMD 与标量对照）。
 - 完整 Solution `Debug|ARM64` 构建。自检参数按 `lpCmdLine` 全等匹配，PowerShell 用 `& .\Inkeys.exe --xxx | Out-File` 运行，不要用 `Start-Process -ArgumentList`（尾空格会误启动产品）。
 - 实机：强制 ULW 下书写、大橡皮、漫游、清屏、选择态切换；预设 120/240 对 60/120 Hz 与动态刷新率；压力脚本；Win7 Aero/Basic 归阶段 D。
 
@@ -697,7 +697,7 @@ Correct：`Present -> 拷贝入槽 + Flush -> 背压完成上一条 -> 即时模
 - 每个 Draw3 运行实例一个白板文件（`<root>\whiteboard\YYYY-MM-DD\HHmmssfff_<文件GUID前8位>.uink`），首次写入时创建；同进程关闭重开白板续写，新进程新建，不读旧文件。
 - 绘制线程只截取不可变单页快照（当前区间 + 可用时的上一区间、背景、视角）并消费回执；编码、写盘、按页读取与 L3 导入在 worker。保存回执以页修订、边界代次与页身份仲裁；确认完整记录、非加载目标、未降级且文件健康时才可卸载，实际释放持有驱逐许可。翻页保护当前页，离开白板时可卸载原当前页。
 - 冷读回执携带页面及运行 generation，安装前核对 active workspace、待加载页、generation 和 pageGuid；成功才成对恢复内容/主题并切页。页身份/结构错误时保留原页，部分损坏时安装可显示内容并 Warn。
-- 必须验证多页与主题空页 roundtrip、Clear 前后时机与拼接、过期回执、写失败与封闭、快速返回，以及至少 100 个非空页的正常卸载（`--draw3-whiteboard-storage-test`）。GUI/PPT/任务栏验收不由无窗口测试替代。
+- 必须验证多页与主题空页 roundtrip、Clear 前后时机与拼接、过期回执、写失败与封闭、快速返回，以及至少 100 个非空页的正常卸载（`app/draw3-whiteboard-storage`）。GUI/PPT/任务栏验收不由无窗口测试替代。
 
 ## 启动输入回退
 
@@ -801,7 +801,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - Bad：帧尾检查 `graphicsRecoveryPending_`（到帧尾已被清零）；在帧尾从 `active` 取掩码（抬笔帧已被移除）；帧内调用 `Submit`；把 ULW 阻塞 Map 当人为等待扣掉（GPU 吃紧时无限制渲染帧率虚高）；用静止接触的轮次算渲染帧率（无脏区帧不是渲染帧）。
 
 ### 6. Tests Required
-`InkeysHeadlessTests --device-performance-only`：映射、累加（渲染帧/计算帧/帧间隔无效/掉帧/刷新率范围）、帧率与负载口径（跟得上、跟不上、3% 容差、显示器限制、ULW 节流、无帧间隔回退）、签名规范化、日桶淘汰、报告回退与刷新率范围合并、档位分类、JSON 往返/坏文件/旧版本/单桶非法，以及账本文件级场景（坏文件 `.bad`、Stop 落盘、重载合并、同路径重启不翻倍、清除删文件、记录关闭时坏文件不动且不被覆盖）。帧尾计数条件没有无窗口整循环测试，需要实机验证。
+`draw3/device-performance`：映射、累加（渲染帧/计算帧/帧间隔无效/掉帧/刷新率范围）、帧率与负载口径（跟得上、跟不上、3% 容差、显示器限制、ULW 节流、无帧间隔回退）、签名规范化、日桶淘汰、报告回退与刷新率范围合并、档位分类、JSON 往返/坏文件/旧版本/单桶非法，以及账本文件级场景（坏文件 `.bad`、Stop 落盘、重载合并、同路径重启不翻倍、清除删文件、记录关闭时坏文件不动且不被覆盖）。帧尾计数条件没有无窗口整循环测试，需要实机验证。
 
 ### 7. Wrong vs Correct
 错误：签名变化时在帧尾直接 `Submit` 旧段。正确：拷入第二个槽，空闲时移交。
@@ -833,8 +833,8 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 | 形状合成矩形比几何包络大 1 px | 由 2 px 外扩覆盖 |
 
 ### 6. Tests Required
-- `Inkeys.exe --draw3-renderer-upload-test`（WARP 离屏，含 L0 局部清除像素读回：生产记账链路、跳过分支、未声明回退、无 ClearView 回退）。
-- 生产探针：`--draw3-renderer-pixel-test`、`--draw3-shape-renderer-test`、`--draw3-shape-focus-hidden-test`、`--draw3-palm-eraser-test`、`--draw3-pen-taper-test`、`--draw3-control-fence-test`、`--draw3-canvas-pan-feel-test`、`--draw3-whiteboard-pattern-test`。（`--draw3-hidden-test`、`--draw3-eraser-hidden-test` 在 cf5160ed 基线同样以 127 失败，为既有问题。）
+- `app/draw3-renderer-upload`（WARP 离屏，含 L0 局部清除像素读回：生产记账链路、跳过分支、未声明回退、无 ClearView 回退）。
+- 生产探针：`app/draw3-renderer-pixel`、`app/draw3-shape-renderer`、`app/draw3-shape-focus-hidden`、`app/draw3-palm-eraser`、`app/draw3-pen-taper`、`app/draw3-control-fence`、`app/draw3-canvas-pan-feel`、`app/draw3-whiteboard-pattern`。（`app/draw3-hidden`、`app/draw3-eraser-hidden` 在 cf5160ed 基线同样以 127 失败，为既有问题。）
 
 ### 7. Wrong vs Correct
 - 错：绑定后再报告范围并清除“未知”标志——多指/形状连续绑定时，后一次报告会掩盖前一次未报告的写入。对：绑定时声明，未声明的绑定一律置未知。
@@ -858,10 +858,10 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 验证
 
-- `--draw3-renderer-upload-test`（写域、清除规则、类型 25）、`--draw3-renderer-commit-failure-test`（路径 A/B 等价与拒绝条件）、`--draw3-laser-raster-failure-test`（合成选择）、`--draw3-shape-renderer-test`（图形临时层）、`InkeysHeadlessTests.exe --no-window` 的 `TestInkWindowHandoff`。
+- `app/draw3-renderer-upload`（写域、清除规则、类型 25）、`app/draw3-renderer-commit-failure`（路径 A/B 等价与拒绝条件）、`app/draw3-laser-raster-failure`（合成选择）、`app/draw3-shape-renderer`（图形临时层）、`python Tests/run.py --all` 的 `TestInkWindowHandoff`。
 - 抬笔帧主流程与真实上屏没有无窗口自检，改动后需实机验证。
-- 隐藏自检的 Drawpad 必须经 `DrawpadMsgCallback`（`HiddenDrawpadWindowProc`）转发，测试私有消息不得与产品消息同号（`WM_APP+0x3D3`～`+0x3D6` 已被测试接触注入、鼠标 owner 握手、触控板导航启停、触控板启动占用）。Win11 + RTS 会启用触控板 owner：若 Stop 被测试 WndProc 吞掉或落到 `DefWindowProcW`，Host 等待 5 秒超时后以 `0xE143001D`（停产未证明）自终止。2026-12-01 修正后三个隐藏自检都能跑完并全部通过。`--draw3-eraser-hidden-test` 的 8 条面积辅助 FAIL 是合成面积元数据未随公式 E 更新（300×200 px 超过 96 DIP 上限被拒）；改面积换算时须同步核对隐藏自检注入的合成元数据。
-- `--draw3-hidden-test` 被提前退出掩盖期间积下的 FAIL 均为测试侧问题，已修正：
+- 隐藏自检的 Drawpad 必须经 `DrawpadMsgCallback`（`HiddenDrawpadWindowProc`）转发，测试私有消息不得与产品消息同号（`WM_APP+0x3D3`～`+0x3D6` 已被测试接触注入、鼠标 owner 握手、触控板导航启停、触控板启动占用）。Win11 + RTS 会启用触控板 owner：若 Stop 被测试 WndProc 吞掉或落到 `DefWindowProcW`，Host 等待 5 秒超时后以 `0xE143001D`（停产未证明）自终止。2026-12-01 修正后三个隐藏自检都能跑完并全部通过。`app/draw3-eraser-hidden` 的 8 条面积辅助 FAIL 是合成面积元数据未随公式 E 更新（300×200 px 超过 96 DIP 上限被拒）；改面积换算时须同步核对隐藏自检注入的合成元数据。
+- `app/draw3-hidden` 被提前退出掩盖期间积下的 FAIL 均为测试侧问题，已修正：
   - `CheckPenPhysicalRelease` 的运动中抬笔（scenario 0）只断言显示时间锁定到物理 Up，不断言末点等于真实 Up。依据是普通笔抬笔收尾合同（C2.4，见 `native/runtime-and-rendering.md`）：Touch 断触等待期的追赶段不进 `realPoints`，锁定时端点差可达二十余像素；预测追赶段允许差一两像素。停住后抬笔仍要求精确端点。
   - 同位重触续接门禁的落点误差约为“速度 × Up 到重触的间隔”，容限约 4px + 35%。测试轮询候选时，间隔可达一两帧，所以续接子测试要按帧节奏慢速移动（每 16ms 2px）；不得改回按消费速度连发的大步长。
   - ULW 异步读回会把节流帧的脏区累计到空闲前提交，那一路不计入 `ulwDirtyRectPresentCount`。验证 dirty-rect present 的接触要按帧间隔分几次发送，不能一次性把 Down/Move/Up 全部发出。
@@ -889,7 +889,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 验证
 
-- `InkeysHeadlessTests.exe --draw3-dirty-region-only`（`draw3_dirty_region_tests.cpp`，区域规整与代价）；`--draw3-renderer-commit-failure-test`（足迹、L2 多区域、圆形橡皮印记后的尾段路径、按矩形清除与归属世代、两笔交错按区域尾段与整笔重放逐字节相同）；`--draw3-renderer-upload-test`（矩形、正方形橡皮挖洞的各类几何与退回条件）、`--draw3-renderer-pixel-test`；`--draw3-laser-raster-failure-test`、`--draw3-ulw-pipeline-test`。
+- `draw3/dirty-region`（`Tests/draw3/dirty_region.test.cpp`，区域规整与代价）；`app/draw3-renderer-commit-failure`（足迹、L2 多区域、圆形橡皮印记后的尾段路径、按矩形清除与归属世代、两笔交错按区域尾段与整笔重放逐字节相同）；`app/draw3-renderer-upload`（矩形、正方形橡皮挖洞的各类几何与退回条件）、`app/draw3-renderer-pixel`；`app/draw3-laser-raster-failure`、`app/draw3-ulw-pipeline`。
 - 帧循环里真正的多指抬笔（区域尾段、跳过重建、交叉时退回）没有自动化覆盖，改动后必须实机验证，并打开画布调试看 `frame-cost` 的 `regionalTail` / `skippedRebuilds` 与 `[lift-path]`。
 
 ## Scenario: 瓦片就绪表、渐进翻页、低分辨率概览与合成缓存提速（2026-11-28 阶段 C2a）
@@ -919,7 +919,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 验证
 
-- `--draw3-history-raster-test`（叶构建 A/B 逐字节、`Replace` 区间重建与 generation 不复用）、`--draw3-page-overview-test`、`--draw3-tile-readiness-test`（缺块组合与有序全重放比较，含补齐失败、无 ClearView、池化重放与跳过补齐的对照组）、`--draw3-cold-flip-benchmark`（离屏冷翻页 CPU/GPU 计时）、`InkeysHeadlessTests.exe --draw3-spatial-index-only`、`--canvas-pan-only`、`--draw3-canvas-pan-feel-test`（精确链与整数链）、`--draw3-whiteboard-storage-test`（worker 载荷等价）、`--draw3-hidden-test`。
+- `app/draw3-history-raster`（叶构建 A/B 逐字节、`Replace` 区间重建与 generation 不复用）、`app/draw3-page-overview`、`app/draw3-tile-readiness`（缺块组合与有序全重放比较，含补齐失败、无 ClearView、池化重放与跳过补齐的对照组）、`app/draw3-cold-flip-benchmark`（离屏冷翻页 CPU/GPU 计时）、`draw3/spatial-index`、`draw3/canvas-pan`、`app/draw3-canvas-pan-feel`（精确链与整数链）、`app/draw3-whiteboard-storage`（worker 载荷等价）、`app/draw3-hidden`。
 - 帧循环里的同批安全点、零预算推进、落笔优先、惯性边界与渐进翻页的观感没有自动化覆盖，改动后须实机验证并看 `[Draw3Diag][page-load] ... progressive=1` 的分阶段计时。
 
 ## Scenario: 平移增量显示、环形 L2、滚动呈现与运动中撤回（2026-11-29 阶段 C2b）
@@ -951,7 +951,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 验证
 
-`--draw3-pan-shift-test`（环形写读、接缝、转回、有效矩形、失败回滚、预建与补建、运动中撤回、Clear 无效域、栅格身份）、`--draw3-pan-scroll-test` 与 `--draw3-pan-scroll-swapchain-test`（滚动 + 脏矩形与整帧逐字节一致，含真实 DComp 交换链）、`--draw3-whiteboard-pattern-test`（占位与纹理层序、占位管线不可用）、`--draw3-laser-raster-failure-test`（CPU 碎裂取样排除无效域）、`InkeysHeadlessTests.exe --canvas-pan-only`（百分位、触控板估速、恢复截止）。实测数据见 C2b `research/baseline-s1-20261129.md`、`checkpoint1-20261129.md`、`checkpoint2-20261129.md`。
+`app/draw3-pan-shift`（环形写读、接缝、转回、有效矩形、失败回滚、预建与补建、运动中撤回、Clear 无效域、栅格身份）、`app/draw3-pan-scroll` 与 `app/draw3-pan-scroll-swapchain`（滚动 + 脏矩形与整帧逐字节一致，含真实 DComp 交换链）、`app/draw3-whiteboard-pattern`（占位与纹理层序、占位管线不可用）、`app/draw3-laser-raster-failure`（CPU 碎裂取样排除无效域）、`draw3/canvas-pan`（百分位、触控板估速、恢复截止）。实测数据见 C2b `research/baseline-s1-20261129.md`、`checkpoint1-20261129.md`、`checkpoint2-20261129.md`。
 
 ## Scenario: 热前像跟随画布、混合撤回、视口驻留与纹理整理（2026-11-29 阶段 C2c）
 
@@ -984,7 +984,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 验证
 
-`--draw3-pan-shift-test`（四类撤回、双缝贴回与采集、覆盖证明、回滚保票据、FIFO、驻留淘汰、空页释放、活槽迁移、恢复保底、模式切换）、`--draw3-pan-scroll-test`、`--draw3-pan-scroll-swapchain-test`、`--draw3-canvas-pan-feel-test`、`--draw3-control-fence-test`、`--draw3-whiteboard-storage-test`、`InkeysHeadlessTests.exe --no-window`。实测见 C2c `research/baseline-s1-20261129.md`、`checkpoint-s2-20261129.md`、`checkpoint-s4-20261129.md`，审查见 `research/review-c2c-20261129.md`。
+`app/draw3-pan-shift`（四类撤回、双缝贴回与采集、覆盖证明、回滚保票据、FIFO、驻留淘汰、空页释放、活槽迁移、恢复保底、模式切换）、`app/draw3-pan-scroll`、`app/draw3-pan-scroll-swapchain`、`app/draw3-canvas-pan-feel`、`app/draw3-control-fence`、`app/draw3-whiteboard-storage`、`python Tests/run.py --all`。实测见 C2c `research/baseline-s1-20261129.md`、`checkpoint-s2-20261129.md`、`checkpoint-s4-20261129.md`，审查见 `research/review-c2c-20261129.md`。
 
 ## Scenario: C3 画布视图、屏幕叠加物与产品边界四态
 
@@ -1038,8 +1038,8 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 6. Tests Required
 
-- headless：`draw3_dirty_region_tests.cpp` 的 `CheckFrameOverlaySet`；`draw3_bridge_tests.cpp` 的 `TestCanvasFrameTraits`（全部工作区 × 有无背景栈 × 选择态／辅助输出组合与原表达式逐一等价）。
-- 产品自检：`--draw3-pan-scroll-test`（经 `DrawFrameOverlays` 画光标后 backbuffer 变化、L2 逐像素不变）、`--draw3-pan-scroll-swapchain-test`、`--draw3-hidden-test`（DComp 呈现摘要、白板切换后 `activeCanvas` 一致）及 C2 缓存／平移系列。
+- headless：`Tests/draw3/dirty_region.test.cpp` 的 `CheckFrameOverlaySet`；`Tests/draw3/bridge.test.cpp` 的 `TestCanvasFrameTraits`（全部工作区 × 有无背景栈 × 选择态／辅助输出组合与原表达式逐一等价）。
+- 产品自检：`app/draw3-pan-scroll`（经 `DrawFrameOverlays` 画光标后 backbuffer 变化、L2 逐像素不变）、`app/draw3-pan-scroll-swapchain`、`app/draw3-hidden`（DComp 呈现摘要、白板切换后 `activeCanvas` 一致）及 C2 缓存／平移系列。
 
 ### 7. Wrong vs Correct
 
@@ -1093,7 +1093,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 6. Tests Required
 
-`InkeysHeadlessTests --no-window` 覆盖视图绑定、事务状态机、逐页卸载、PPT 单页冷读与诊断格式。`--draw3-environment-retarget-test` 覆盖 DComp／ULW 双窗口交接、回滚和释放计量。Win7 RTS、Win7Dwm、真实窗体与 DComp 退休时序另行实测。
+`python Tests/run.py --all` 覆盖视图绑定、事务状态机、逐页卸载、PPT 单页冷读与诊断格式。`app/draw3-environment-retarget` 覆盖 DComp／ULW 双窗口交接、回滚和释放计量。Win7 RTS、Win7Dwm、真实窗体与 DComp 退休时序另行实测。
 
 ### 7. Wrong vs Correct
 
@@ -1149,7 +1149,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 - Headless 的 LayerBatchPublishesOnlyOnAcceptance、ManualLayerDamageAndPublication、ManualCleanCanvasLifetime、LayerDiagnosticsTrackAcceptedTiles 与 RoutedShortTapAndDrag 分别验证版本发布、手动损伤、底图回收、生命周期计量与路由锁存。
 - `RunDraw3CompositionClockTests` 注入慢块与时钟，检查预留、50 ms 严格边界、下一轮发布、快照最新者胜及作废。
-- 产品自检 `--draw3-layers-test` 验证 DComp visual 顺序、手动像素、上层拒收重试及独立回执，并对 ULW 混合帧检查提交数与实际窗口更新调用数都只增加一次。真实 Win7 Aero 后端另行验证。
+- 产品自检 `app/draw3-layers` 验证 DComp visual 顺序、手动像素、上层拒收重试及独立回执，并对 ULW 混合帧检查提交数与实际窗口更新调用数都只增加一次。真实 Win7 Aero 后端另行验证。
 
 ### 7. Wrong vs Correct
 
@@ -1251,14 +1251,14 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`TestCanvasCacheTiers`（五档 × 设备组合、门槛两侧、缺项／WARP／Win7 回退、自定义端点与四舍五入）、`TestCanvasCacheConfig`（配置读写与钳制）、`TestCacheBudgetPublication`（单一修订、重复发布空转、工具快照保留预算）、`TestDeferredCacheTargets`（新目标立即约束新槽、归还借用不同步裁剪、热前像逐槽释放）、`TestBudgetPageRetirement`（借用推迟、每帧一个动作、扩容取消、热点插入不占待回收页、最后一张超预算页也能排空）、`TestRasterCacheResidency`（±limit 及附近四向裁剪、半开边界共用）、设置页 `CheckStoragePage`。
-- `Inkeys.exe --draw3-cache-budget-benchmark`（退出码 0 = 全部通过）：先跑五个场景 `whiteboard_flip`、`whiteboard_pan`、`ppt_flip`、`undo_across_clear`、`environment_roundtrip` 的内容校验与计量（预算组 0.5×／1×／2×／very_low；4K 只跑 1×；环境往返只跑 `product_default`），再跑三个预算阶段：
+- `python Tests/run.py --all`：`TestCanvasCacheTiers`（五档 × 设备组合、门槛两侧、缺项／WARP／Win7 回退、自定义端点与四舍五入）、`TestCanvasCacheConfig`（配置读写与钳制）、`TestCacheBudgetPublication`（单一修订、重复发布空转、工具快照保留预算）、`TestDeferredCacheTargets`（新目标立即约束新槽、归还借用不同步裁剪、热前像逐槽释放）、`TestBudgetPageRetirement`（借用推迟、每帧一个动作、扩容取消、热点插入不占待回收页、最后一张超预算页也能排空）、`TestRasterCacheResidency`（±limit 及附近四向裁剪、半开边界共用）、设置页 `CheckStoragePage`。
+- `app/draw3-cache-budget-benchmark`（退出码 0 = 全部通过）：先跑五个场景 `whiteboard_flip`、`whiteboard_pan`、`ppt_flip`、`undo_across_clear`、`environment_roundtrip` 的内容校验与计量（预算组 0.5×／1×／2×／very_low；4K 只跑 1×；环境往返只跑 `product_default`），再跑三个预算阶段：
   - `CheckProductBudgetPublication`：经 `StartProduct` 以 High 启动，改 Low、改 Custom、只改自定义 MB，各推进一个代次，经 `CurrentCacheBudget()` 读回。
   - `CheckBudgetSlotLifetime`：pin 与未提交前像推迟、一步一槽、改档取代旧回收且不报告完成、扩容保留现有页、热点插入不回填待回收页、超预算页最终释放。
   - `CheckBudgetReclaimFrames`：2×（= High）缩到 0.5×（= Low），逐帧写 `cache-reclaim-frames.csv`；收敛后无待回收、持有不超过目标、页纹理分配数不变；`phase=reclaimed` 缩容轮恰一次、等长基线轮零次。
 - 回收计时判据：单步直接计时取 99 分位，≤ 1 ms；整帧以缩容轮与等长 2× 基线轮的中位数对照，缩容中位数 ≤ 基线中位数 + 1 ms；最大值只打印。理由：单个样本受系统调度抢占影响（同一构建两次运行的单步最大值为 0.84 ms 与 20 ms）；两轮各约千帧的整帧 99 分位彼此可差 1.5 ms，分辨不出一个 1 ms 切片。
-- `Inkeys.exe --draw3-pan-shift-test`：三张双槽页缩到 5 槽目标时，两池先各持有 6 槽、各标记一页（待回收 2 槽字节）；16 步内回收完成，两池各剩 2 页／4 槽；`middle` 仍走 `composition_cache` 且整帧像素差异为 0，热前像粘贴逐行一致。逐项输出 `[Draw3.PanShiftTest] PASS|FAIL shrink <field>`。
-- `Inkeys.exe --config-boundary-test`：自定义上下限的读取钳制。
+- `app/draw3-pan-shift`：三张双槽页缩到 5 槽目标时，两池先各持有 6 槽、各标记一页（待回收 2 槽字节）；16 步内回收完成，两池各剩 2 页／4 槽；`middle` 仍走 `composition_cache` 且整帧像素差异为 0，热前像粘贴逐行一致。逐项输出 `[Draw3.PanShiftTest] PASS|FAIL shrink <field>`。
+- `app/config-boundary`：自定义上下限的读取钳制。
 
 ### 7. Wrong vs Correct
 

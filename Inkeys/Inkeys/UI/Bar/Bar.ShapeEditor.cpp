@@ -3,6 +3,8 @@
 #define NOMINMAX
 #endif
 #include "../../../IdtMain.h"
+#include "../../../../Tests/support/Record.h"
+#include "../../../../Tests/support/Shard.h"
 #include "../../../IdtState.h"
 #include "../../../IdtI18n.h"
 #include "../../../IdtI18nKeys.g.h"
@@ -3249,8 +3251,9 @@ namespace Inkeys::UI::Bar
 		std::filesystem::create_directories(L"Build/shape-p34-ui");
 		std::ofstream report("Build/shape-p34-ui/results.log");
 		int checks = 0, failures = 0, scenes = 0, commits = 0;
-		auto expect = [&](bool ok, const char* why)
+		auto expect = [&](bool ok, const char* why, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, why, where);
 			++checks;
 			if (!ok)
 			{
@@ -3365,7 +3368,7 @@ namespace Inkeys::UI::Bar
 			expect(!predictor.Move({100,0},20.01),"disabled drawing prediction also disables editor prediction");
 		}
 		// 复用现有无窗口CPU事务测试，UI3命令同时验证辅助开关真实的一条Replace及撤销/重做。
-		expect(RunShapeDocumentProductionTest() == 0, "production shape journal auxiliary toggles, undo and redo pass");
+		if (Inkeys::Testing::TakeShard()) expect(RunShapeDocumentProductionTest() == 0, "production shape journal auxiliary toggles, undo and redo pass");
 		expect(ShapeRgbToUiColor(0x1E8CDCu) == RGB(30, 140, 220) && UiColorToShapeRgb(RGB(30, 140, 220)) == 0x1E8CDCu,
 			"shape RGB and UI COLORREF keep explicit red and blue channels");
 		expect(ShapeRgbToUiColor(0x1E8CDCu) != RGB(220, 140, 30) && UiColorToShapeRgb(RGB(30, 140, 220)) != 0xDC8C1Eu,
@@ -3519,6 +3522,7 @@ namespace Inkeys::UI::Bar
 		for (bool dark : {false, true}) for (const wchar_t* language : {L"zh-CN", L"zh-TW", L"en-US"}) for (float scale : {.75f, 1.f, 1.5f,
 			2.f}) for (unsigned presetIndex = 0; presetIndex <= static_cast<unsigned>(PresetKind::Pyramid); ++presetIndex)
 		{
+			if (!Inkeys::Testing::TakeShard()) continue;
 			++scenes;
 			style.darkStyle = dark;
 			expect(I18n::load(1, L"JSON", language), "language resources load");
@@ -4483,6 +4487,7 @@ namespace Inkeys::UI::Bar
 		// 四角与固定像素小工作区：命中、适配和批次都使用生产surface，不复制布局算法。
 		for (float scale : {1.f, 1.5f, 2.f}) for (unsigned workSize = 0; workSize<3; ++workSize) for (unsigned corner = 0; corner<4; ++corner)
 		{
+			if (!Inkeys::Testing::TakeShard()) continue;
 			++scenes;
 			const bool smallWork = workSize != 0;
 			const RECT work{0, 0, workSize == 2 ? 160L : smallWork ? 560L : static_cast<LONG>(900*scale),
@@ -4937,6 +4942,7 @@ namespace Inkeys::UI::Bar
 		// 同一构造快照在真实层块的可见像素、已提交导航命中与编辑手柄命中上应一致。
 		for (auto preset : {PresetKind::Polyline,PresetKind::Polygon}) for (float displayScale : {1.f,1.5f})
 		{
+			if (!Inkeys::Testing::TakeShard()) continue;
 			++scenes; ObjectId id{}; id[0]=31;
 			ConstructionSession construction;
 			expect(construction.Begin({preset,CreationMode::Points},{},id),"coverage fixture begins real point construction");
@@ -4968,6 +4974,7 @@ namespace Inkeys::UI::Bar
 			expect(!scene.Hit({800+state->canvasOriginX,450+state->canvasOriginY}).occupied && scene.Hit({600+state->canvasOriginX,300+state->canvasOriginY}).handle==1000,"real construction frame accepts vertices and leaves bounds blank unoccupied");
 		}
 		// 注入墙钟，确认三秒期限不会被帧dt或同一停靠分支的目标变化绕过。
+		if (Inkeys::Testing::TakeShard())
 		{
 			++scenes; ObjectId id{}; id[0]=32;
 			const auto object=MakePresetShape({PresetKind::Rectangle,CreationMode::Drag},{600,300},{1000,500},{},id);
@@ -5028,6 +5035,7 @@ namespace Inkeys::UI::Bar
 			}
 		}
 		// 换边粘性与主栏遮挡用真实Advance放置，双侧不足时重复帧必须保持稳定。
+		if (Inkeys::Testing::TakeShard())
 		{
 			++scenes; ObjectId id{}; id[0]=11;
 			const auto object=MakePresetShape({PresetKind::Rectangle,CreationMode::Drag},{300,200},{520,330},{},id);
@@ -5223,6 +5231,7 @@ namespace Inkeys::UI::Bar
 			}
 		}
 
+		if (Inkeys::Testing::TakeShard())
 		{
 			ObjectId id{}; id[0]=234;
 			auto object=MakePresetShape({PresetKind::Rectangle,CreationMode::Drag},{200,200},{600,500},{},id);
@@ -5281,6 +5290,7 @@ namespace Inkeys::UI::Bar
 		}
 		// 编辑器走生产计划接口（PlanFrame → 按计划区光栅 → NotifyLayerDrawEnded）与图层绘制：局部累积位图与同帧整块重画逐像素一致
 		// （手柄悬停/按下/拖动、样式栏按钮悬停与按压、点光扫过工具栏）；点光不经过编辑器时 0 光栅，经过时损伤只在“面板 ∩ 光照影响圆”内。
+		if (Inkeys::Testing::TakeShard())
 		{
 			++scenes;
 			ToolSpec tool;

@@ -5,6 +5,7 @@
 #endif
 
 #include "Draw3.DiagnosticOutput.h"
+#include "../../../../Tests/support/Record.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -1227,8 +1228,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunTouchpadIngressProductionProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool condition, const char* name)
+		const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (!condition) { ++failures; std::fprintf(stderr, "[Draw3TouchpadIngress] FAIL: %s\n", name); }
 		};
 		try

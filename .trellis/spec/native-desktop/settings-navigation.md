@@ -11,7 +11,7 @@
 - 查询：`NavigationEntryIndex/GroupIndex/GroupPage/Children/ChildIndex`、`PageForSection`、`DefaultSection`、`NormalizeDestination`、`DestinationForPage`（均 constexpr）。
 - `NavigationState::groups[NavigationGroupCount]`（`NavigationGroupState{expanded, lastSection, reveal, parentBounds, chevronBounds, childBounds, flyoutChildBounds, parentItemId}`）、`activeGroup`、`TryGroup/Group/LastSection`。
 - `RenderGeneral(GeneralDraft&, NavigationDestination)` 与 `RenderGeneral(GeneralDraft&, Section)`：通用、窗口与显示器、按键与快捷键、日志页共用同一草稿/事件结构；`Setting.Pages.cpp` 内按子页拆成 `RenderGeneralBasic/Appearance`、`RenderWindowDesktopScene/PresentationScene/Behavior`、`RenderKeyShortcuts` 等独立函数。
-- `InkeysHeadlessTests.exe --no-window`：`CheckNavigationTree`（纯数据）、`CheckGeneralSections`（各子页行归属）、`CheckHierarchicalNavigation`（真实 DrawData 的分组展开/浮层/键盘）。
+- `python Tests/run.py --all`：`CheckNavigationTree`（纯数据）、`CheckGeneralSections`（各子页行归属）、`CheckHierarchicalNavigation`（真实 DrawData 的分组展开/浮层/键盘）。
 
 ## 3. Contracts
 
@@ -51,7 +51,7 @@
 - `CheckNavigationTree`：表唯一性/顺序/子页数、重定向、跨页 section 回落、各分组记忆子页。
 - `CheckGeneralSections`：每个子页与按键页的行归属、空页无编辑、草稿跨页保持。
 - `CheckHierarchicalNavigation`：通用分组的完整真实绘制行为，以及绘制/窗口与显示器/日志与配置三组的展开、选中、记忆与互不干扰。
-- 完整 `InkeysRepo.sln` `Debug|ARM64` 构建、`InkeysHeadlessTests.exe --no-window`、`Scripts/i18n.ps1 check`；不能把这些称为实际桌面 GUI 验收。
+- 完整 `InkeysRepo.sln` `Debug|ARM64` 构建、`python Tests/run.py --all`、`Scripts/i18n.ps1 check`；不能把这些称为实际桌面 GUI 验收。
 
 ## 7. Wrong vs Correct
 

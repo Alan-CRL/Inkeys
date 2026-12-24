@@ -116,7 +116,7 @@ struct ImGui_ImplDX11_Data
     ID3D11BlendState*           pGroupCompositeBlend;
     ULONGLONG                   GroupLastUse;
     ImVector<ImGui_ImplDX11_OpacityGroup> Groups;
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
     ImGui_ImplDX11_TestFailure   TestFailure;
     HRESULT                     TestResult;
 #endif
@@ -351,7 +351,7 @@ static void ImGui_ImplDX11_DrawOpacityQuad(ImGui_ImplDX11_Data* bd, const D3D11_
 }
 // [Inkeys] 自定义结束
 
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
 void ImGui_ImplDX11_TestFailNext(ImGui_ImplDX11_TestFailure stage, long result)
 {
     ImGui_ImplDX11_Data* bd = ImGui_ImplDX11_GetBackendData();
@@ -377,7 +377,7 @@ void ImGui_ImplDX11_TestPublishPartialTexture(ImTextureData* tex, ID3D11Texture2
 #endif
 
 // Functions
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
 void ImGui_ImplDX11_TestForceRgbaAlpha(bool force)
 {
     ImGui_ImplDX11_GetBackendData()->ForceRgbaAlpha = force;
@@ -505,7 +505,7 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
     if (!ImGui_ImplDX11_CheckResult(device->Map(bd->pVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &vtx_resource)))
         return;
     HRESULT index_map_result = S_OK;
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
     index_map_result = ImGui_ImplDX11_TestResult(ImGui_ImplDX11_TestFailure_IndexMap);
 #endif
     if (SUCCEEDED(index_map_result)) index_map_result = device->Map(bd->pIB, 0, D3D11_MAP_WRITE_DISCARD, 0, &idx_resource);
@@ -766,7 +766,7 @@ struct ImGui_ImplDX11_AlphaExpansion
     ~ImGui_ImplDX11_AlphaExpansion() { IM_FREE(Data); }
     bool resize(int count)
     {
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
         if (!ImGui_ImplDX11_CheckResult(ImGui_ImplDX11_TestResult(ImGui_ImplDX11_TestFailure_TextureConversion))) return false;
 #endif
         Data = static_cast<ImU32*>(IM_ALLOC(size_t(count) * sizeof(ImU32)));
@@ -817,7 +817,7 @@ void ImGui_ImplDX11_UpdateTexture(ImTextureData* tex)
         subResource.SysMemPitch = desc.Width * (alphaR8 ? 1 : 4);
         subResource.SysMemSlicePitch = 0;
         HRESULT result = S_OK;
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
         result = ImGui_ImplDX11_TestResult(ImGui_ImplDX11_TestFailure_Texture);
 #endif
         if (SUCCEEDED(result)) result = bd->pd3dDevice->CreateTexture2D(&desc, &subResource, &backend_tex->pTexture);
@@ -836,7 +836,7 @@ void ImGui_ImplDX11_UpdateTexture(ImTextureData* tex)
         srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         srvDesc.Texture2D.MipLevels = desc.MipLevels;
         srvDesc.Texture2D.MostDetailedMip = 0;
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
         result = ImGui_ImplDX11_TestResult(ImGui_ImplDX11_TestFailure_TextureView);
 #endif
         if (SUCCEEDED(result)) result = bd->pd3dDevice->CreateShaderResourceView(backend_tex->pTexture, &srvDesc, &backend_tex->pTextureView);
@@ -869,7 +869,7 @@ void ImGui_ImplDX11_UpdateTexture(ImTextureData* tex)
             return;
         }
         IM_ASSERT(backend_tex->pTextureView == (ID3D11ShaderResourceView*)(intptr_t)tex->TexID);
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
         if (!ImGui_ImplDX11_CheckResult(ImGui_ImplDX11_TestResult(ImGui_ImplDX11_TestFailure_TextureUpdate))) return;
 #endif
         for (ImTextureRect& r : tex->Updates)

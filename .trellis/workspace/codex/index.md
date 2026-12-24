@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 222
-- **Last Active**: 2026-12-21
+- **Total Sessions**: 224
+- **Last Active**: 2026-12-24
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1418 | Active |
+| `journal-3.md` | ~1482 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 224 | 2026-12-24 | Fix dead PPT page controls in draw mode | `e4c6d74de`, `779d67a33` | `feature/test` |
+| 223 | 2026-12-23 | 测试架构重建：验收、收尾与归档 | `877d9f5a`, `17ef1283`, `f7fdd8dc`, `357ffbc7` | `feature/test` |
 | 222 | 2026-12-21 | Win10 白板退出崩溃修复：静态复审、归档与提交 | `7b860c4a`, `c0e7f647` | `bugfix/whiteboard` |
 | 221 | 2026-12-21 | 完成形状编辑与色板修复 | `32c6cc7b`, `4807040e` | `bugfix/shape` |
 | 220 | 2026-12-20 | 修复放映结束页控制与长按页码闪烁 | `66033045`, `fc6d2e99` | `bugfix/draw` |

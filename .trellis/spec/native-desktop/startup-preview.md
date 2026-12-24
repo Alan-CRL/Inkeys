@@ -282,7 +282,7 @@ PublishStartupBarWidthDip(CalculateStartupBarTotalWidthDip(mainWidth, layoutWidt
 2026-10-14用户要求恢复旧环境变量，保证非测试用途不受影响；直接修改已有入口，不创建新Trellis任务。
 
 ### Signatures
-- 现有工程开关EnableUi3PresentationHarness → INKEYS_ENABLE_UI3_PRESENTATION_HARNESS；默认Debug=1、Release=0。未定义宏也按关闭处理，不修改工程默认。
+- 现有工程开关EnableUi3PresentationHarness → INKEYS_TESTING；默认 Debug、Test 为 1，Release 为 0。未定义宏也按关闭处理，不修改工程默认。
 - INKEYS_STARTUP_PREVIEW_RETRY_FAILURE=1 与 INKEYS_STARTUP_PREVIEW_MANUAL_DELAY=1必须同时严格匹配；仅命令行manual-delay不授权失败注入。
 - IdtMain::RunStartupPreviewRetryFailureForManualTest在PptCOM成功后、自动更新初始化前运行。
 
@@ -400,7 +400,7 @@ DrawProgress(contentOpacity * progressReveal);
 Good：点击后观察转圈，10s 后真实翻页；Base：默认关闭；Bad：全局 Sleep 或在公共 loading 状态上无差别放慢。
 
 ### Tests Required
-PageControl 离屏生产路径覆盖开关关闭、10s 截止、重复点击、视觉/业务隔离、页/会话退休、隐藏重现及停机；运行入口 `Inkeys.exe --bar-eraser-offscreen-test`。配合国际化 check、Debug|ARM64 Solution 构建，不以 headless 结果声称 GUI 观感已验证。
+PageControl 离屏生产路径覆盖开关关闭、10s 截止、重复点击、视觉/业务隔离、页/会话退休、隐藏重现及停机；运行入口 `app/bar-eraser-offscreen`。配合国际化 check、Debug|ARM64 Solution 构建，不以 headless 结果声称 GUI 观感已验证。
 
 ### Wrong vs Correct
 Wrong：持有真实翻页请求 10s 使原超时到期。Correct：在点击入口等待 10s 后才提交真实请求，保持原协议和超时预算。

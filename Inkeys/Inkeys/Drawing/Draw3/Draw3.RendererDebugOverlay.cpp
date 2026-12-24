@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include "../../../../Tests/support/Record.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -272,7 +273,8 @@ namespace Inkeys::Drawing::Draw3
 		try
 		{
 			int failures = 0;
-			const auto check = [&](bool condition, const char* name) {
+			const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current()) {
+				(void)Inkeys::Testing::Record(condition, name, where);
 				if (!condition) { ++failures; std::fprintf(stderr, "[CanvasDebugGpu] FAIL %s\n", name); }
 				return condition;
 			};

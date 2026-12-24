@@ -348,7 +348,7 @@ void EndContinuousNavigation(long pressId);
   - 交接槽遇到新代次不丢弃，且不跨按压提交；
   - `Next` 返回后才到的 2013 会让下一拍读页；
   - 状态 JSON 为 8 个字段。
-- `InkeysHeadlessTests --ppt-session-only`：分别解析 7 个和 8 个字段，以及托管侧 8 字段的原样包络。
+- `ppt/session`：分别解析 7 个和 8 个字段，以及托管侧 8 字段的原样包络。
 - 实机：在动画页上按住翻页，回调可用与不可用两种情况下，`Next` 超过 100 ms 都为 0。
 
 ### 7. Wrong vs Correct

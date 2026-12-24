@@ -253,7 +253,7 @@ export namespace Inkeys::Display
 	[[nodiscard]] bool Initialize();
 	// 同线程消息重入只登记延后请求并返回 false；普通调用同步完成采样/发布。
 	[[nodiscard]] bool Refresh(ChangeReason reason = ChangeReason::Manual);
-#ifdef INKEYS_DISPLAY_TESTING
+#if INKEYS_TESTING
 	namespace Testing
 	{
 		struct RefreshHooks

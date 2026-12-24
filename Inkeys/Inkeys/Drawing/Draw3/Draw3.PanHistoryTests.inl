@@ -26,7 +26,7 @@ struct PanHistoryCommandTest
 		const std::function<void()>& resizeRaster, ActivePresentationSlotRefs pptSlot,
 		const std::function<void()>& markPptMutation)
 	{
-		const auto require = [](bool ok, const char* what) { if (!ok) throw std::runtime_error(what); };
+		const auto require = [](bool ok, const char* what, std::source_location where = std::source_location::current()) { (void)Inkeys::Testing::Record(ok, what, where);  if (!ok) throw std::runtime_error(what); };
 		const auto size = window.Size();
 		auto canvas = [&]() -> InkCanvas&
 		{
@@ -1353,7 +1353,11 @@ struct PanHistoryCommandTest
 		finished = true;
 	}
 };
+#if INKEYS_TESTING
 static thread_local PanHistoryCommandTest* panHistoryCommandTest = nullptr;
+#else
+static constexpr PanHistoryCommandTest* panHistoryCommandTest = nullptr; // 发布版恒为空，绘制循环里的测试分支整段去掉
+#endif
 
 static void CheckOffscreenPanHistoryCommands(InkRenderer& renderer, InkRenderer& reference, int width, int height,
 	std::function<std::vector<uint32_t>(InkRenderer&)> pixels)
@@ -1402,8 +1406,10 @@ static void CheckOffscreenPanHistoryCommands(InkRenderer& renderer, InkRenderer&
 	inertia.mouse = true;
 	controller.SetCanvasPanInertiaOptions(inertia);
 	PanHistoryCommandTest script{reference, std::move(pixels), std::move(slides), pptStore};
+#if INKEYS_TESTING
 	struct ResetProbe { ~ResetProbe() { panHistoryCommandTest = nullptr; } } reset;
 	panHistoryCommandTest = &script;
+#endif
 	controller.Run();
 	if (!script.finished) throw std::runtime_error("offscreen history controller did not reach the command consumer");
 }

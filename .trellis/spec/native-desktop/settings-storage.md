@@ -38,8 +38,8 @@
 
 ## 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`CheckStoragePage`（只渲染一节、档位行及两条内联容量、无日志行；档位切换；非“自定义”无输入；回车或失焦提交、钳制与保存计数）；导航相关的 `CheckNavigationTree`、`CheckHierarchicalNavigation`。
-- `Inkeys.exe --draw3-cache-budget-benchmark` 的 `CheckProductBudgetPublication`：改配置后经 `ApplyProductCacheBudget()` 读回 Draw3 已应用的预算与代次。
+- `python Tests/run.py --all`：`CheckStoragePage`（只渲染一节、档位行及两条内联容量、无日志行；档位切换；非“自定义”无输入；回车或失焦提交、钳制与保存计数）；导航相关的 `CheckNavigationTree`、`CheckHierarchicalNavigation`。
+- `app/draw3-cache-budget-benchmark` 的 `CheckProductBudgetPublication`：改配置后经 `ApplyProductCacheBudget()` 读回 Draw3 已应用的预算与代次。
 - `Scripts/i18n.ps1 check`（`SettingsUI.Storage.*` 20 语言）。以上均不是实际桌面 GUI 验收。
 
 ## 7. Wrong vs Correct

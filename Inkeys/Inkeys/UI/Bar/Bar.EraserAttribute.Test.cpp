@@ -1,5 +1,7 @@
 ﻿module;
 #include "../../../IdtMain.h"
+#include "../../../../Tests/support/Record.h"
+#include "../../../../Tests/support/Shard.h"
 #include <d2d1_1helper.h>
 #include "../../../IdtState.h"
 #include "../../../IdtConfiguration.h"
@@ -1270,7 +1272,7 @@ namespace Inkeys::UI::Bar
 		std::filesystem::create_directories(L"Build/eraser-b");
 		std::ofstream report("Build/eraser-b/offscreen-results.log");
 		int failures=0;
-		auto expect=[&](bool ok,const char* why){if(!ok){++failures;report<<"[EraserVisual] FAIL "<<why<<'\n';}};
+		auto expect=[&](bool ok,const char* why, std::source_location where = std::source_location::current()){ (void)Inkeys::Testing::Record(ok, why, where); if(!ok){++failures;report<<"[EraserVisual] FAIL "<<why<<'\n';}};
 		expect(SUCCEEDED(fontCollectionHr),"SC/TC font collection initializes");
 		{
 			// 使用真实主栏 Shape 绘制通道验证 cap 与收展显隐独立，半收起不能仍停在30%。
@@ -2404,6 +2406,7 @@ namespace Inkeys::UI::Bar
 			I18nKey.UI.Bar.DrawAttributes.AnnotationLineLabel};
 		for(const auto& language:Inkeys::Localization::Locales)
 		{
+			if(!Inkeys::Testing::TakeShard()) continue;
 			expect(I18n::load(1,L"JSON",language.code),"bar language loads for layout audit");
 			expect(owner.RefreshLocalizedTypography(),"new locale revision refreshes typography without device recreation");
 			owner.barButtonSet.RefreshLocalizedText();
@@ -2715,6 +2718,7 @@ namespace Inkeys::UI::Bar
 		expect(!owner.barState.eraserAttribute && EraserPreferencesSnapshot()==preferencesBeforeOpen,"next toggle closes without changing eraser configuration");
 		for(int scenario=0;scenario<21;++scenario)
 		{
+			if(!Inkeys::Testing::TakeShard()) continue;
 			const bool dark=(scenario%2)==0;
 			const UINT dpis[]={96,144,192};const double scales[]={0.65,1.0,1.5};
 			const UINT dpi=scenario<18?dpis[scenario/6]:192;
@@ -2867,6 +2871,7 @@ namespace Inkeys::UI::Bar
 			root->x.SetDirect(100);
 		}
 		// 实际组件逐帧渲染：所有PNG与CSV都来自同一Advance/Draw/CommitPresented路径。
+		if(Inkeys::Testing::TakeShard())
 		{
 			I18n::load(1,L"JSON",L"zh-CN");owner.ConfigureLocalizedTypography();updateLocalizedPresetLabels();owner.barStyle.darkStyle=true;owner.barStyle.zoom=1;
 			BarUiEdgeLightingEnabled=true;BarUiDynamicEdgeLightingEnabled=true;UiAnimationEnabled=true;
@@ -4338,8 +4343,10 @@ namespace Inkeys::UI::Bar
 			}
 			scene.ReleaseDeviceResources();
 		}
-		failures += Inkeys::UI::PageControl::RunOffscreenTests();
+		if(Inkeys::Testing::TakeShard()) failures += Inkeys::UI::PageControl::RunOffscreenTests();
 		// 主按钮展开/反向与点击脉冲：分开量CPU路径和完整离屏绘制，像素读取不计入计时。
+		const bool finalPart=Inkeys::Testing::TakeShard();
+		if(finalPart)
 		{
 			struct PathProbe : UIRendering
 			{
@@ -4425,7 +4432,7 @@ namespace Inkeys::UI::Bar
 			}
 		}
 		owner.specTarget.Discard();
-		TestBarLayoutRestart(expect);
+		if(finalPart) TestBarLayoutRestart(expect);
 		owner.specTarget.Discard();RenderPipeline::Shutdown();CoUninitialize();
 		report<<"[EraserVisual] failures="<<failures<<'\n';return failures?1:0;
 	}

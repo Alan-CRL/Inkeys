@@ -4,7 +4,7 @@
 
 ## 步骤
 
-1. **纯函数与测试**：在 `Bar.BottomDock.cppm` 加可用判定、收起线、根位置合成、尺寸换算、水平夹取；在 `bar_bottom_dock_tests.cpp` 覆盖两档尺寸、任务栏显隐、反向和窄主栏。
+1. **纯函数与测试**：在 `Bar.BottomDock.cppm` 加可用判定、收起线、根位置合成、尺寸换算、水平夹取；在 `Tests/bar/bottom_dock.test.cpp` 覆盖两档尺寸、任务栏显隐、反向和窄主栏。
 2. **UI3 凸起轮廓**：`UiTopTab`、路径缓存、柔光拆分、包络、视觉状态。检查点：无凸起时离屏像素与改前一致；有凸起时抓图看接缝。再用固定的第三光源沿上沿扫过凸起，检查根部连续性和遮罩新建次数。任一项不达标就先停下，不接产品层。
 3. **凸起显隐**：`tabProgress`、绘制顺序调整、拖动锁存、步骤提示条继承主栏、箭头资源、容量预测。逐个打开二级浮层，确认凸起在最上层且主栏主体像素不变。此时点击无效果。
 4. **收展运动**：`stowProgress`、`stowEdgeY`、反推点修正、视口裁底。检查点：反复收展后停靠 Y 不变；步骤提示条显示时收展，间距逐帧恒定。
@@ -22,9 +22,8 @@
 
 ## 验证
 
-- 构建 `InkeysRepo.sln` Debug ARM64，超时不少于 5 分钟。
-- `InkeysHeadlessTests.exe --no-window`。
-- 自检：`--ui3-bottom-dock-transition-test`（新增收纳与任务栏交错用例）、`--ui3-host-offscreen-test`、`--ui3-idle-capacity-test`、`--ui3-input-worker-test`、`--draw3-whiteboard-window-test`。会开窗的自检先与用户约时间。
+- 2026-12-24 合入 dev 后，构建与测试统一用 `python Tests/run.py`（见 `spec/native-desktop/testing.md`），运行前先发看板地址。
+- 相关用例：`bar/` 的停靠与自动收起、`app/bar-bottom-dock-transition`（收纳与任务栏交错）、`app/bar-host-offscreen`、`app/bar-idle-capacity`、`app/bar-input-worker`、`app/visual-bar`。`app/draw3-whiteboard-window` 会抢前台，须先取得用户同意。
 - 抓图：深浅色 × 两档尺寸 × 展开、半程、收起，另加两路光源各自单开。
 - 实机（用户）：自动隐藏任务栏升降、触摸点击（含扩展区）、白板收展与落笔、鼠标光滑过凸起、PPT 放映、多显示器、Win7 与兆芯。
 - 收尾检查 `git diff`、BOM 与 CRLF；不提交，等用户授权。

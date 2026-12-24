@@ -11,16 +11,17 @@
 			const char* name;
 			int failures = 0;
 
-			void Check(bool condition, const char* message)
+			void Check(bool condition, const char* message, std::source_location where = std::source_location::current())
 			{
+				(void)Inkeys::Testing::Record(condition, message, where);
 				if (condition) return;
 				++failures;
 				std::fprintf(stderr, "[%s] FAIL: %s\n", name, message);
 			}
 
-			void Require(bool condition, const char* message)
+			void Require(bool condition, const char* message, std::source_location where = std::source_location::current())
 			{
-				Check(condition, message);
+				Check(condition, message, where);
 				if (!condition) throw std::runtime_error(message);
 			}
 		};
@@ -1043,8 +1044,9 @@
 	int RunPresentationCurrentLoadRetryProbe() noexcept
 	{
 		int failures = 0;
-		const auto check = [&failures](bool condition, const char* name)
+		const auto check = [&failures](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return;
 			++failures;
 			std::fprintf(stderr, "[Draw3PptLoadRetry] FAIL: %s\n", name);
@@ -1223,7 +1225,7 @@
 	int RunFallbackStableControllerLaneProbe() noexcept
 	{
 		PptStorageTest test{ "Draw3PptLane" };
-		const auto check = [&](bool ok, const char* message) { test.Check(ok, message); };
+		const auto check = [&](bool ok, const char* message, std::source_location where = std::source_location::current()) { test.Check(ok, message, where); };
 		try
 		{
 			PptStorageTestRoot root(test);

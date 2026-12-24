@@ -26,7 +26,7 @@
 
 ### 2. Signatures
 
-`Inkeys/Inkeys/Log/Log.h`（头文件，传统 `.cpp` 与 module 全局模块片段直接 include；`Log.cpp` 同时编入 `Inkeys` 与 `InkeysHeadlessTests`，不依赖 IdtMain 全局变量）：
+`Inkeys/Inkeys/Log/Log.h`（头文件，传统 `.cpp` 与 module 全局模块片段直接 include；`Log.cpp` 编入 `InkeysBase`，主程序与测试共用，不依赖 IdtMain 全局变量）：
 
 ```cpp
 namespace Inkeys::Log {
@@ -63,7 +63,8 @@ std::wstring Directory();
 - `Module::Window` 的 `[WindowTopmost]` 由窗口 owner 线程按根角色和触发原因维护边沿。字段为 `result`、`error`、`env`（`desktop/ppt/whiteboard/overlay`）、`rootRole`、`hwnd`、`generation`、`trigger`、`after`（`TOPMOST/NOTOPMOST`）、`flags`、`tx`（未传为 0）与 `reason`。首次失败、错误码或结果变化后的失败为 Warn，错误码在原生调用线程立即保存。上一次结果为失败且本次成功时记一次 Info 恢复。暂停、无根、过期或环境未活动仅在未执行原因变化时记 Debug。异步入队和普通成功不输出此标签。异步请求到期走 `stale` 边沿，跳过原生调用。信箱预检发现旧请求已被取代且尚未到期时，直接丢弃该请求。
 - `Module::Draw3` 的 `[Draw3Diag][environment]` 每次换目标事务终止时一行，通常为 Info。耗时超过 300 ms 或有完整帧但确认超时为 Warn。公共字段 `tx`、`page`（从 1 起，0 表示尚无页）、`viewportRevision`、`generation`（呈现目标代次）记录候选场景。业务字段 `from`、`to`（`desktop/ppt/whiteboard`）、`targetChanged`（0/1）、`kind`（`transparentOverlay/opaqueWindow`）、`hwnd`（主目标，十六进制）、`phase`（终止前最后到达的正向阶段 `T0` 至 `T5b`）、`confirm`（`confirmed/timedout/failed`）、`released={surface,sizeBytes,undoBytes,compositionBytes,overviewBytes,pendingRetire}`（字节数与待退休标志）、`vramMiB={before,after}`（不可用为 `n/a`）、`elapsedMs`、`result`（`committed/rolledBackA/rolledBackB/rolledBackC/safeFailure`）。DComp 待退休状态取提交时快照，后续退休重试沿用原事件。
 - `targetChanged=0` 的环境换槽事件取文档换槽完成点，`tx=0`、`phase=T5b`、`confirm=confirmed` 表示换槽已应用，实际就绪仍由既有帧回执给出。`released` 保留尺寸与内容缓存字节字段，主目标与呈现会话复用。
-- `[WhiteboardControls][route]`（`Draw3.WhiteboardControlsHost.cpp`，S5f-2b）：白板控件的三种路由异常 `reason=hit-snapshot-missing|instance-not-ready|mailbox-reservation` 各用一个 `Bar::BarRouteLogState` 维护边沿，首次失败 Warn、持续不重复、恢复 Info（`result=failed|recovered`），字段为实例前缀（`FormatBarLogPrefix`，如 `instance=whiteboard env=whiteboard`）、`tx`（只在环境事务回调内取得，否则为 0）与 `scene`。只在实际 Down（`ObserveRouteAvailability`、`TryReserve` 的首个 Down 预留）、worker 注册失败与批次受理处观察失败；解冻（`Resume`）时 worker 尚未发布首份快照是正常过渡，只记恢复不记失败（否则每次正常进入白板都会多一条 Warn），不得放到逐帧、逐包、悬停或命中查询路径上。白板窗口目标（`TargetPresentationKind::OpaqueWindow`）的呈现初始化、图层提交（成功受理前只记一次）、运行期设备故障、控件光栅化失败与路由取消超时日志都带同一前缀（`Bar::FormatWhiteboardBarFault`），桌面目标保持原写法；“控件已绘制”不能当作系统实际命中写日志。用例：`whiteboard_ui_tests.cpp` 的 `TestWhiteboardRouteLogEdges`、`TestWhiteboardPresentationFaultLog`。
+- `[WhiteboardControls][route]`（`Draw3.WhiteboardControlsHost.cpp`，S5f-2b）：白板控件的三种路由异常 `reason=hit-snapshot-missing|instance-not-ready|mailbox-reservation` 各用一个 `Bar::BarRouteLogState` 维护边沿，首次失败 Warn、持续不重复、恢复 Info（`result=failed|recovered`），字段为实例前缀（`FormatBarLogPrefix`，如 `instance=whiteboard env=whiteboard`）、`tx`（只在环境事务回调内取得，否则为 0）与 `scene`。只在实际 Down（`ObserveRouteAvailability`、`TryReserve` 的首个 Down 预留）、worker 注册失败与批次受理处观察失败；解冻（`Resume`）时 worker 尚未发布首份快照是正常过渡，只记恢复不记失败（否则每次正常进入白板都会多一条 Warn），不得放到逐帧、逐包、悬停或命中查询路径上。白板窗口目标（`TargetPresentationKind::OpaqueWindow`）的呈现初始化、图层提交（成功受理前只记一次）、运行期设备故障、控件光栅化失败与路由取消超时日志都带同一前缀（`Bar::FormatWhiteboardBarFault`），桌面目标保持原写法；“控件已绘制”不能当作系统实际命中写日志。用例：`Tests/bar/whiteboard_ui.test.cpp` 的 `TestWhiteboardRouteLogEdges`、`TestWhiteboardPresentationFaultLog`。
+- 翻页失灵诊断（2026-12-24，均为正常日志、只记边沿）：`Module::Window` 的 `[SettingOwner] result=failed|recovered|abandoned`，失败首条含双方样式、owner 链、是否成环、窗口层与 DPI；`Module::Draw3` 的 `[StateLoop] result=busy|normal`，状态循环每秒唤醒超过 200 次记 Warn，低于 100 次恢复；`Module::PageControl` 的 `[PagerInput] result=stalled|recovered`，点击未开放（`clickClosed=true`）或页码未确认超过 1 秒，`mismatch` 位序为窗口身份、可见性、最小化、位置、像素版本、最新快照；`result=stroke-over-pager` 表示放映笔迹从可见翻页栏内开始，最多每 10 秒一条。
 - `Module::Draw3` 的 `[Draw3Diag][unload]` 在环境离开、翻页或存储回执及许可唤醒时汇总卸载判定，级别 Info。公共字段同上，场景身份取事件时的活动场景。`env` 指被评估的环境，`trigger` 为 `page-turn/leave/receipt`，`unloaded` 是实际释放 CPU 页数，`kept={unconfirmed,writeFailed,persistenceOff,loading,current}` 是保留原因页次。无可评估非当前页的翻页和回执省略汇总。T5b 的离开事件沿用本次事务 ID，其余 `tx=0`。两类事件靠 `tx` 与场景字段对齐窗口和路由日志。逐帧缓存驻留诊断仍由平移诊断开关控制。
 - `Module::Draw3` 的 `[Draw3Diag][loop-stall]`（`Draw3.LoopStallTrace.h`，2026-12-09）：只在 `Channel::Draw3`（“Draw3 日志”）开启时计时，不依赖日志等级与画布调试板；关闭时各段的窗口指针为空，不读时钟、不格式化。以画布上屏计数为窗口边界，两次上屏之间按段**独占**累计（内层段进入时外层暂停，未归段的记 `other`，各段之和等于窗口时长）；超过 50 ms 且窗口内有书写接触、形状手势或新落笔时写一行 Debug，`trigger=present|first-frame`（落笔到首次上屏超过 50 ms 记 `first-frame`），字段 `gapMs`、`downMs`、`iterations`、`previews`、`maintQueue`、`postStop`、`missing` 与 `ms{段=独占累计/单次最大x次数}`（只列非零段）。帧循环外的成员函数（如 `PresentFrame` 的观察回调）经绘制线程的 thread_local 指针计时，退出 `Run` 时清空。新增等待或可能阻塞的调用要放进已有段或新开段，不能落到 `other`。
 - 开头墨迹消失诊断（2026-12-09）：只在 `Channel::Draw3` 开启且出现异常时各写一行 Debug，平时不格式化。`[Draw3Diag][stroke-anomaly]`（Module Draw3）：`kind=cancelled-with-ink`（已有 ≥2 个真实点的非激光、非图形接触以 Cancelled 结束，整笔不入库；附时长、首末点及取消前是否另有落笔 `downDuring*`）、`kind=down-after-cancel`（上述取消后 300 ms 内的新落笔，附 `gapMs`、`distPx`）、`kind=head-gap`（入库时首个真实点或入库首点离落笔点超过 `max(24, 4r)` 像素）。`[Draw3Diag][contact-cancel]`（Module Input）：RTS 取消按下中的接触 `source=rts reason=duplicate-down|up-without-packet|up-decode-failed|up-without-decoder`，RTS 整体复位且有活动接触 `reason=rts-enabled|rts-disabled|display-change|tablet-added|tablet-removed|rts-error|update-mapping activeContacts=N`，Pointer 后端取消 `source=pointer`。
@@ -74,7 +75,7 @@ std::wstring Directory();
 - 启动顺序：`Start` 早于读配置（之前的日志进入缓冲不丢）；清理必须等 `ApplyConfig` 取得真实 `Application.Logging` 参数后由写线程执行，否则用户的“永不清理”会被默认 7 天误删。
 - 清理：只匹配本规范文件名；排除当前文件；先删超过天数（0=永不）的，再按最旧优先删到目录总量不超过上限（0=无限制）；删除失败只记 Debug。
 - 退出：`FlushAndStop` 在所有业务线程 join、COM 清理之后调用；PptCOM 回调在释放 PptCOM 前撤销。`[ShutdownTrace]`（`ShutdownProgressTrace.h`）与退出时 `[PptWait]` 发生在日志停止之后且受“Arm 之前不做诊断 I/O”约束，保持直写 stderr。
-- `Draw3::DiagnosticOutput`：`Session::Start(Mode)` 必须显式选择模式。产品为 `Mode::Log`（直接 `Log::TryWrite`，不建队列/线程）；`runDraw3SelfTest`、`--draw3-diagnostic-output-test`、`[Draw3.*.TestIo]` 使用 `Mode::StdStream`，保留原队列与字节协议。`Stream::Error`→Warn、`Stream::Output`→Debug，可用 `Target{stream, Channel, Module}` 或预设覆盖。
+- `Draw3::DiagnosticOutput`：`Session::Start(Mode)` 必须显式选择模式。产品为 `Mode::Log`（直接 `Log::TryWrite`，不建队列/线程）；`runDraw3SelfTest`、`app/draw3-diagnostic-output`、`[Draw3.*.TestIo]` 使用 `Mode::StdStream`，保留原队列与字节协议。`Stream::Error`→Warn、`Stream::Output`→Debug，可用 `Target{stream, Channel, Module}` 或预设覆盖。
 
 ### 4. Validation & Error Matrix
 
@@ -95,8 +96,8 @@ std::wstring Directory();
 
 ### 6. Tests Required
 
-- `Inkeys.exe --draw3-diagnostic-output-test` PASS（标准流字节与 LastError 保持）；Draw3 自检仍输出到标准流。
-- `InkeysHeadlessTests.exe --no-window`；`setting_design_tests.cpp` 覆盖日志页四行只出现在 LogsLog 子页。
+- `app/draw3-diagnostic-output` PASS（标准流字节与 LastError 保持）；Draw3 自检仍输出到标准流。
+- `python Tests/run.py --all`；`Tests/setting/design.test.cpp` 覆盖日志页四行只出现在 LogsLog 子页。
 - `PptCOM.Tests.exe`（`ManagedLog.TestOutput` 捕获）。
 - 实机：启动生成新文件且会话头、`session.config` 完整；等级切换立即生效；清理只删匹配且超期文件；正常退出后末尾含退出阶段日志。
 
@@ -241,7 +242,7 @@ while (!offSignal && RequestUpdateMagWindow == 0)
 
 ### 6. Tests Required
 
-- 独立进程故障注入：正常 Close、Restart、helper 创建/握手失败、旧死亡延迟、重复请求、真实 RaiseException 报告/重启分别核旧PID、dump/report及唯一新PID。显式 `--shutdown-supervisor-tests --failed-arm-only` 通过已验真的 copied-child/继承句柄调用实际 SetOffSignal；双创建/握手失败、耗6秒和已过期、父文件身份/无继承句柄拒绝均需证据。固定48B pagefile观察包只写POD再Interlocked发布，禁止在Failed接管前新增磁盘/日志等待。sentinel不替代UInk恢复，TerminateProcess不冒充UEF。
+- 独立进程故障注入：正常 Close、Restart、helper 创建/握手失败、旧死亡延迟、重复请求、真实 RaiseException 报告/重启分别核旧PID、dump/report及唯一新PID。`launch/shutdown-supervisor-*` 中的 failed-arm 各项通过已验真的 copied-child/继承句柄调用实际 SetOffSignal；双创建/握手失败、耗6秒和已过期、父文件身份/无继承句柄拒绝均需证据。固定48B pagefile观察包只写POD再Interlocked发布，禁止在Failed接管前新增磁盘/日志等待。sentinel不替代UInk恢复，TerminateProcess不冒充UEF。
 - 自建隔离 GUI/config 测设置页直接关闭/重启在旧 worker 卡住时的点击到退场；双画布 HWND/capture、设置窗口和单实例交接分别验收。无可靠 GUI 命中或 Win7 设备时记需要人工，不以无窗口套件代替。
 - 最终完整 `InkeysRepo.sln Debug|ARM64` 与 Release 可得架构、相关 Headless/PptCOM；本机编译不推导 Win7 SP1+仅 KB2670838 运行通过。
 
@@ -273,7 +274,7 @@ wWinMain已经确认无法继续启动（D001/D002/D003/D004/D005及窗口/Host/
 
 - `PublishFatalStartupFailure(std::uint32_t code, const wchar_t* message) noexcept`。
 - 正式普通退出仍走 `SetOffSignal(1)`；Caller必须在调用helper前已知fatal的阻塞logger/消息构造前先调用它，helper首业务步骤也幂等发布。
-- 私有测试：`Inkeys.exe --shutdown-supervisor-tests --startup-failure-only D004|D005|D003|B002`；站点逐一审查运行，不是普通GUI故障开关。
+- 私有测试（要走真实启动流程并弹出提示，不自动运行，用 `Test` 或 `Debug` 构建的产品手动执行）：`Inkeys.exe --shutdown-supervisor-tests --startup-failure-only D004|D005|D003|B002`；站点逐一审查运行，不是普通GUI故障开关。
 
 ### 3. Contracts
 
@@ -428,7 +429,7 @@ Good：旧 Host/Window 真清理和 monitor 真取消后新 ULW 能成功呈现�
 
 ### 6. Tests Required
 
-现显式 --shutdown-supervisor-tests --failed-cleanup-only 十 primitive 覆盖expiry/allocation/monitor/join/ordinary/cancel/dormant/earlier/begin-cancel/expiry-cancel，Debug实际红→绿及精确继承身份负例；它永不进入正常wWinMain，不能替代真实Host/Window/RTS故障、正常Main ULW重建、Armed render/save及fresh UInk读者。后三类、Release三架构与Win7分别记结果。私有事件默认空，借用到真实join或死亡；只能在验真隔离child设置。
+`launch/shutdown-cleanup-*` 的十个 primitive 覆盖expiry/allocation/monitor/join/ordinary/cancel/dormant/earlier/begin-cancel/expiry-cancel，Debug实际红→绿及精确继承身份负例；它永不进入正常wWinMain，不能替代真实Host/Window/RTS故障、正常Main ULW重建、Armed render/save及fresh UInk读者。后三类、Release三架构与Win7分别记结果。私有事件默认空，借用到真实join或死亡；只能在验真隔离child设置。
 
 ### 7. Wrong vs Correct
 
@@ -444,7 +445,7 @@ LogFailure(); JoinOwner(); failure.BeginKnownFailure();
 - 自绘 MessageBox 隐藏时保留 owner 的 topmost band、Z序与可见性；只有无owner的独立故障框先退出topmost。隐藏/退band均使用SWP_NOOWNERZORDER，不能把owned弹窗设为HWND_NOTOPMOST而连带降低设置/主栏链。由弹窗UI线程先恢复本框禁用的owner enabled，在前台仍属于本框时恢复可激活owner的同band顺序和前台，再隐藏；调用线程保留幂等enabled兜底和销毁前回收屏障。[SetWindowPos官方语义](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos)。
 - EnableWindow(owner,FALSE)会发WM_CANCELMODE；这是模态输入交接，不能撤销用户随后明确确认的业务。主按钮右键退出的OK校验与CloseProgram提交在同一已接纳业务请求内执行；指针等待协程可以先取消/销毁，生命周期stop token与offSignal仍必须拦截退出。Cancel、X、失败和取消不启动退场监督。[EnableWindow官方语义](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enablewindow)。
 - 无HWND回归调用实际隐藏操作模板检查owner/ownerless与topmost组合；生产交互探针通过真实FIFO、协程和mailbox的WM_CANCELMODE取消等待，再完成模拟确认，核对一次提交/非OK拒绝/生命周期取消。关闭动作以计数器替身验证，不能在测试中真实关闭进程。
-- 完整Debug|ARM64 Solution、--no-window及初始化前--ui3-input-worker-test；不启动GUI/隐藏HWND时，不声称已完成实际桌面Z序或弹窗点击验收。
+- 完整Debug|ARM64 Solution、--no-window及初始化前app/bar-input-worker；不启动GUI/隐藏HWND时，不声称已完成实际桌面Z序或弹窗点击验收。
 
 - 2026-10-25实机反馈证明仅保留band不足：不能先隐藏活动弹窗，再由后台线程按旧ownerWasForeground快照补前台。关闭时按弹窗实际前台归属判断；不显示/还原已隐藏或最小化owner，不激活WS_EX_NOACTIVATE窗口，用户已切走或生命周期取消时不抢焦点。操作序列回归明确要求Enable→Foreground→Hide，不以最终enabled正确代替中途焦点未落到下层的证明。
 
@@ -534,7 +535,7 @@ Good：先停 Settings 帧再清常驻资源；Base：正常初始化和隐藏�
 
 ### 6. Tests Required
 
-`Inkeys.exe --setting-business-cancellation-test` 覆盖真实 Scheduler/SessionState 的迟到请求与在途帧排空；旧顺序负例必须能重建 resident，生产顺序必须阻止重建。门和 sentinel 强制交错，不靠重复运行或固定 sleep 猜时序。完整 Debug|ARM64 Solution 及相关无窗口回归通过后，由用户复测白板退出；无窗口回归不替代实机退出验收。
+`app/setting-business-cancellation` 覆盖真实 Scheduler/SessionState 的迟到请求与在途帧排空；旧顺序负例必须能重建 resident，生产顺序必须阻止重建。门和 sentinel 强制交错，不靠重复运行或固定 sleep 猜时序。完整 Debug|ARM64 Solution 及相关无窗口回归通过后，由用户复测白板退出；无窗口回归不替代实机退出验收。
 
 ### 7. Wrong vs Correct
 
@@ -581,8 +582,8 @@ Correct：Unregister(Settings) 并排空在途帧 → PostControl(final drain) �
 
 ### 5. Tests Required
 
-- `InkeysHeadlessTests.exe --fatal-watchdog-only`（判定边界与原子状态）。
-- 仓库根目录运行 `Inkeys.exe --shutdown-supervisor-tests --fatal-entry-only`：8 个入口（主线程 RaiseNow、看门狗报告、15 s 卡死、abort、worker terminate、noexcept 违约、invalid parameter、purecall）各自写报告与 dump 并只重启一次；Debug 与 Release ARM64 都跑。完整 `--shutdown-supervisor-tests` 32 项与 `--crash-filter-lifecycle-test` 不得回归。
+- `platform/fatal-watchdog`（判定边界与原子状态）。
+- `launch/shutdown-fatal-entry-*`：8 个入口（主线程 RaiseNow、看门狗报告、15 s 卡死、abort、worker terminate、noexcept 违约、invalid parameter、purecall）各自写报告与 dump 并只重启一次。`launch/shutdown-supervisor-*`、`launch/shutdown-cleanup-*` 与 `app/crash-filter` 不得回归。发布版不含这些自检。
 - 实机：调试页三个按钮 × 三档；5 分钟内二次触发：提示档出现“是否重启”，其他档不拉起，均有崩溃报告；无调试器。
 
 ### 6. Wrong vs Correct

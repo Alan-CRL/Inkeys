@@ -59,8 +59,8 @@
 - Headless 配置：缺省/非法字段、全部 ID、两个开关四组合、ReadAll/ReadMini/写回、旧值不迁移、全快照字符串独立和并发名称对有效。
 - 实际设置控件：新子页位置/独立可见性、两个开关独立事件、自定义回车/结束编辑、无效草稿不创建/保存、左右输入/下拉在窄宽及 DPI 下不重叠。
 - 生产队列：入队后改变名称/语言不改变旧请求；名称编辑没有快捷方式文件动作，离页/隐藏提交有效草稿。
-- `Inkeys.exe --desktop-shortcut-test` 通过 CommandLineToArgvW 严格检查两参数；多余参数返回 2，关闭 presentation harness 时也返回 2，探针主体不进入该发布产物。有效入口在产品初始化前早返回，仅在隔离临时目录使用真实 ShellLink，覆盖开关四组合、缺失/错误目标/旧名统一、仅大小写改名及非法路径拒绝，不接触真实用户桌面。
-- 完整 `InkeysRepo.sln Debug|ARM64`、`InkeysHeadlessTests.exe --no-window`、i18n sync/check；实际通过结果看任务 validation，不凭测试源码存在推断。GUI 须另获授权。
+- `app/desktop-shortcut` 通过 CommandLineToArgvW 严格检查两参数；多余参数返回 2，关闭 presentation harness 时也返回 2，探针主体不进入该发布产物。有效入口在产品初始化前早返回，仅在隔离临时目录使用真实 ShellLink，覆盖开关四组合、缺失/错误目标/旧名统一、仅大小写改名及非法路径拒绝，不接触真实用户桌面。
+- 完整 `InkeysRepo.sln Debug|ARM64`、`python Tests/run.py --all`、i18n sync/check；实际通过结果看任务 validation，不凭测试源码存在推断。GUI 须另获授权。
 
 ## 7. Wrong vs Correct
 
@@ -112,7 +112,7 @@ Good：应用 Inkeys 与白板 Inkeys白板 各自统一旧名；Base：白板�
 
 ### 6. Tests Required
 
-`InkeysHeadlessTests.exe --desktop-shortcut-only --no-window` 覆盖真实 Config 与实际设置控件，含预设映射、名称冲突、两类事件与布局。产品 `--desktop-shortcut-test` 用私有临时目录真实 ShellLink 覆盖参数、图标、长未知参数、隔离和大小写保护；完整 Debug ARM64 Solution 与 i18n check。运行结果见任务 validation，不能由此文档推定通过。
+`platform/desktop-shortcut-config --no-window` 覆盖真实 Config 与实际设置控件，含预设映射、名称冲突、两类事件与布局。产品 `app/desktop-shortcut` 用私有临时目录真实 ShellLink 覆盖参数、图标、长未知参数、隔离和大小写保护；完整 Debug ARM64 Solution 与 i18n check。运行结果见任务 validation，不能由此文档推定通过。
 
 ### 7. Wrong vs Correct
 

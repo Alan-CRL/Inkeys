@@ -29,7 +29,7 @@
 - Windows `WM_THEMECHANGED` 不读取注册表或改写配置；`WM_SETTINGCHANGE` 继续承担显示器/系统设置刷新。
 - 该字段不复用传统 `SetSkinMode`，也不改变设置窗口自身主题。
 
-无窗口测试必须覆盖默认 `1`、有效 `1/2`、非法值回退、`darkStyle` 映射及 Config 快照编解码；完整验证仍使用 `Debug|ARM64` Solution 构建和 `InkeysHeadlessTests.exe --no-window`。
+无窗口测试必须覆盖默认 `1`、有效 `1/2`、非法值回退、`darkStyle` 映射及 Config 快照编解码；完整验证仍使用 `Debug|ARM64` Solution 构建和 `python Tests/run.py --all`。
 
 ## UI3 常驻透明度配置合同
 
@@ -150,7 +150,7 @@ status.SuperTop = value; SetStatusIndicatorOptions(...); QueueConfigWrite();
 - 原 deploy/pptcom 中仍在使用的设置已作为新键进入 schema（`Application.{Language,StartUp,TeachingSafetyMode,Update.*}`、`UI.TopSleepTime`、`UI.Setting.*`、`UI.Bar.{RightClickClose,ShortcutButton.*}`、`Drawing.{PaintDevice,AutoSave.Enable}`、`PlugIn.SuperTop.Enable`、`PlugIn.DesktopDrawpadBlocker.*`、`PlugIn.PPTHelper.<PPT 键>`）；退役字段（`SaveDays`、恢复类开关、笔宽预设等）没有新键。
 - `Application.Update.Channel` 以 `ConfigUploadMode::Upload`、上报键 `ch` 取代原 `Info.ch` 绑定；写盘时删除旧 `$Info.UpdateChannel`（这是 main.json 自身旧键清理，与 Inkeys2 无关）。
 - `pptRunAsAdminDetected`（`IdtPlug-in.h`）是运行时探测结果，不进入配置。
-- 验证：`--config-boundary-test` 不得创建 `opt`；全仓静态搜索 `deploy.json` / `pptcom_configuration` 只允许出现在说明性注释中。
+- 验证：`app/config-boundary` 不得创建 `opt`；全仓静态搜索 `deploy.json` / `pptcom_configuration` 只允许出现在说明性注释中。
 
 ## UI2/旧设置资源退役边界
 
@@ -395,7 +395,7 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 
 - 设置的独立图标和旧控件合并图标共用 `IDR_TTF2`（257），对应 `FluentSystemIcons-Regular.ttf`。更新时按 NOTICE 的同版上游 JSON 和真实 TTF 核对字形，不能超出 ImWchar 范围（16 位，同一字形若有 BMP 别名码位可用别名）。经正文合并字体绘制的码位（标题栏按钮）须避开八份正文的私用区；经 `ImFluent::DrawIcon` 绘制的图标使用独立字体，不受此限。不要直接复用 ImFluent 上游的 Segoe 码位。新增控件须同时检查内部默认图标。
 - 选字以旧字形轮廓为准，优先选形状直接对应的字形，统一用 20 网格。20 网格字形可见轮廓约占 em 的 0.8，设置页经 `ImFluent::SetIconFont(font, Design::IconGlyphScale)` 补偿 1.25 倍，尺寸常量仍表示可见尺寸；标题栏按钮按墨迹长边适配 `TitleBarCaptionGlyphExtentDip`。该字体 glyf 头包围盒不可信（xMin/yMin 恒为 0），居中与测量一律用 `ImFluent::GetGlyphInkBounds`；保持上游 TTF 原样，不改字体文件。外观相关测试夹具绑定图标字体时也要传入该倍率。
-- 语言页用 `RenderLanguagePoster(int localeIndex)` 和 `LanguageGreeting(int localeIndex)`，传入已生效语言的持久化索引。切换失败保留原问候语，不能传下拉行号或待提交索引。新增地区时同步问候语、外围位置、Harmony / Noto 说明及测试。用 `--no-window --setting-home-only` 验证窄宽布局、中心位置、署名可见和混排字形，`--no-window --setting-font-pages-only` 检查真实字体离屏绘制。
+- 语言页用 `RenderLanguagePoster(int localeIndex)` 和 `LanguageGreeting(int localeIndex)`，传入已生效语言的持久化索引。切换失败保留原问候语，不能传下拉行号或待提交索引。新增地区时同步问候语、外围位置、Harmony / Noto 说明及测试。用 `--no-window setting/design` 验证窄宽布局、中心位置、署名可见和混排字形，`--no-window setting/design` 检查真实字体离屏绘制。
 
 #### 1. Scope / Trigger
 
@@ -407,7 +407,7 @@ SetDebugOptions(config.Debug.Enable, config.Debug.ShowFrameRate);
 - `I18n::load(1, L"JSON", code)`、`I18n::languageId()`、`I18n::locale()`；元数据包含实际JSON resource、LANGID、Regular/Bold资源及字体族。
 - `UIRendering::FitButtonLabelFontSize(content, fontSize, width, height, weight)`；`Word(..., bool fitButtonLabel = false)`默认不变，仅主标签开启；拟合比例同时作用于当前字面与fontCorrection的名义目标。
 - `Setting::Design::TextFontConfig(rasterizerDensity, notoSource, TextFontRole role, notoPrimary)`：共享设置字体profile，区分源字族尺度、主字族基线和Legacy/Design角色。
-- Debug harness入口 `Inkeys.exe --i18n-locales-test`，在配置/单实例/产品UI初始化前返回；另复用 `--bar-eraser-offscreen-test`、`InkeysHeadlessTests.exe --no-window`。
+- Debug harness入口 `app/i18n-locales`，在配置/单实例/产品UI初始化前返回；另复用 `app/bar-eraser-offscreen`、`python Tests/run.py --all`。
 
 #### 3. Contracts
 
@@ -495,7 +495,7 @@ I18n::load(1, L"JSON", Inkeys::Localization::LocaleForIndex(selection).code);
 
 #### 6. Tests Required
 
-`--i18n-locales-test`包含候选/过期提交/并发成组快照；`--bar-eraser-offscreen-test`保留工具和按钮identity，并经PageControl::RunOffscreenTests验证四个表面的真实ConfigureSurface语言变化；`--ui3-multitarget-benchmark`验证真实Bar RenderFrame的语言刷新；`--setting-font-lifecycle-test`在无HWND WARP中经过生产字体替换和失败路径。Debug harness须在GUI初始化前返回；实际执行结果记录于任务验证文档，不以源码存在推断通过。
+`app/i18n-locales`包含候选/过期提交/并发成组快照；`app/bar-eraser-offscreen`保留工具和按钮identity，并经PageControl::RunOffscreenTests验证四个表面的真实ConfigureSurface语言变化；`app/bar-multitarget-benchmark`验证真实Bar RenderFrame的语言刷新；`app/setting-font-lifecycle`在无HWND WARP中经过生产字体替换和失败路径。Debug harness须在GUI初始化前返回；实际执行结果记录于任务验证文档，不以源码存在推断通过。
 
 #### 7. Wrong vs Correct
 
@@ -641,7 +641,7 @@ X(ConfigUploadMode::Upload, "ch", std::string, Channel, "LTS")  // Application.U
 
 ## 启动位置预设配置合同
 - UI.Bar.StartupPlacement 属于main.json，IdtAtomic<int>默认0；0居中底栏（向右展开）、1左下角主按钮、2右下角主按钮；2026-11-06 追加3居中底栏（向左展开）、4居中顶栏（向右展开）、5居中顶栏（向左展开）、6悬浮窗底栏居中，0..2 旧值含义不变。居中顶栏是展开的 Floating+Free 初始落点（上沿贴工作区上沿、水平居中），不引入顶栏模式或吸附。读盘仅接受JSON int/uint且isInt()可表示的0..6；浮点、超宽整数及其他类型直接回退0，不能先窄化后Normalize。NormalizeStartupPlacement统一非法回退0，Mini/正式UI使用同一冻结值。
-- 启动后位置位于“通用 → 位置”页的桌面场景分类，拆成“类型（居中底栏/居中顶栏/悬浮窗）+位置（底/顶栏：向右/向左展开；悬浮窗：左下角/右下角/底栏居中）”两个联动下拉，仍是同一个枚举（`StartupPlacementType/Position/FromSelection`）；不提供Preset导航页。同页 PPT 场景分类写 `UI.Bar.Workspace.Ppt.AutoDockMask`（int，仅 0..15，默认1）与 `.Direction`（int 0..2，默认0），非法类型/越界回默认；复选框为 bit0 底栏（含居中）、bit1 底栏折叠、bit2 悬浮、bit3 悬浮折叠。进入策略见 rendering-and-ui.md 场景入口条目。【2026-12-02 第3步 S5f】白板的同类选项已删除（白板主栏固定为居中底栏、不可拖动，由白板实例策略决定）：`UI.Bar.Workspace.Whiteboard.{AutoDockMask, Direction}` 不再属于 schema，设置页不再有白板分组，i18n 键 `SettingsUI.Position.{WhiteboardSection, WhiteboardAutoDock, WhiteboardAutoDockE}` 已从 20 份语言文件删除。旧配置文件里的这两个键在加载时按未知键跳过（不报错、不迁移、不改写磁盘），下次保存时从 `UI.Bar.Workspace.Whiteboard` 中移除，同组其它未知键保留（`config_metadata_tests.cpp` 的旧白板停靠键读写回归）。旧deploy.json的Preset与画笔记忆继续退休，不恢复读写或旧条目；启动动画开关仍常规。
+- 启动后位置位于“通用 → 位置”页的桌面场景分类，拆成“类型（居中底栏/居中顶栏/悬浮窗）+位置（底/顶栏：向右/向左展开；悬浮窗：左下角/右下角/底栏居中）”两个联动下拉，仍是同一个枚举（`StartupPlacementType/Position/FromSelection`）；不提供Preset导航页。同页 PPT 场景分类写 `UI.Bar.Workspace.Ppt.AutoDockMask`（int，仅 0..15，默认1）与 `.Direction`（int 0..2，默认0），非法类型/越界回默认；复选框为 bit0 底栏（含居中）、bit1 底栏折叠、bit2 悬浮、bit3 悬浮折叠。进入策略见 rendering-and-ui.md 场景入口条目。【2026-12-02 第3步 S5f】白板的同类选项已删除（白板主栏固定为居中底栏、不可拖动，由白板实例策略决定）：`UI.Bar.Workspace.Whiteboard.{AutoDockMask, Direction}` 不再属于 schema，设置页不再有白板分组，i18n 键 `SettingsUI.Position.{WhiteboardSection, WhiteboardAutoDock, WhiteboardAutoDockE}` 已从 20 份语言文件删除。旧配置文件里的这两个键在加载时按未知键跳过（不报错、不迁移、不改写磁盘），下次保存时从 `UI.Bar.Workspace.Whiteboard` 中移除，同组其它未知键保留（`Tests/platform/config_metadata.test.cpp` 的旧白板停靠键读写回归）。旧deploy.json的Preset与画笔记忆继续退休，不恢复读写或旧条目；启动动画开关仍常规。
 - 下拉仅更新偏好并QueueConfigWrite冻结副本，明确下次启动生效，不触发本次Bar移动/折叠或锁内窗口同步。
 - 所有新标题/说明/三选项为zh-CN/zh-TW/en-US，通过i18n sync/check生成头与快照。
 - 新增导航必须检测整个侧栏与固定页脚/分隔线边界，不以单个新页面回放替代整体布局验证。
@@ -747,7 +747,7 @@ Settings原子配置→frame配置快照→完整稳定宽度→受锁约束的s
 - 实验设置卡片名称为“启用绘图硬件加速”“为兆芯设备启用兼容模式”。仅保存到main.json，说明重启生效；不运行中重建设备、不改变UI RenderPipeline后端或DComp开关。
 - IdtMain 使用configOnce捕获到HostStartOptions，再按值转交TransparentPresentationOptions。初始设备、DComp失败替换与device-lost恢复必须复用同一启动快照，不读取设置页刚写的实时config。
 - hardware=false直接WARP；true先Hardware，失败才WARP。compat=true仅实际Hardware+adapter VendorId0x1D17启用DEFAULT上传，false/其他GPU/WARP使用普通动态路径。
-- GUI前 --draw3-device-policy-test 覆盖生产设备选择helper的调用顺序/回退/失败；--config-boundary-test覆盖默认/四组合真实读写/ReadMini/赋值/NoUpload/非法类型。两入口均不创建HWND。
+- GUI前 app/draw3-device-policy 覆盖生产设备选择helper的调用顺序/回退/失败；app/config-boundary覆盖默认/四组合真实读写/ReadMini/赋值/NoUpload/非法类型。两入口均不创建HWND。
 
 ## UI3 三态缩放基准与倍率新键（2026-10-20）
 
@@ -806,7 +806,7 @@ Correct：保留191为最小组，白板用332，并验证最终内嵌资源和�
 - 配置:`Experimental.Inkeys3.Draw3.InterruptedStrokeReconnectTouch` / `InterruptedStrokeReconnectPenTail`(`IdtAtomic<bool>`,默认 true,NoUpload),与总开关 `InterruptedStrokeReconnect` 同组;旧配置缺键默认都开。两项各自独立,总开关关闭时不生效但保留各自选择。
 - 设置页:总开关 `ToggleRow` 的 `InlineRowContent` 内联区,用 `Design::InlineCheckboxes`(“触摸”、“笔（笔尾）”),`visibilityId` + `visible = 总开关` 复用控件自带的条件动画收起/展开;收起期间不可交互、不产生事件。
 - 运行态:`Host::SetInterruptedStrokeReconnectDevices(touch, penTail)` → `DrawingController::SetInterruptedStrokeReconnectDevices(mask)`(bit0 触摸、bit1 笔尾)。只在两个接管点(新 Down 的候选匹配、Up 的延迟提交)用 `reconnectDeviceAllowed(identity)` 过滤;`IsInterruptedStrokeReconnectIdentitySupported` 仍是“能力”判定,不要把用户选择写进它。
-- 自测:`Inkeys.exe --config-boundary-test` 覆盖两个键的默认值与往返。
+- 自测:`app/config-boundary` 覆盖两个键的默认值与往返。
 
 ## 白板拖动惯性偏好
 
@@ -826,7 +826,7 @@ main.json 新增 `Experimental.Inkeys3.Draw3.InputMode`（`IdtAtomic<int>`，默
   - `Tier`：`0 Auto | 1 Low | 2 Medium | 3 High | 4 Custom`（`Inkeys::CanvasCacheTier`），默认 `0`（Auto）。
   - `CustomUndoMB`：热前像自定义容量（MiB），默认 64，范围 [8, 512]。
   - `CustomCompositionMB`：合成缓存自定义容量（MiB），默认 192，范围 [24, 1024]。
-- 上下限只定义在 `Other.Config.cppm` 的 `CanvasCacheCustomLimits`；配置读取、“存储”页输入、`ResolveCanvasCacheBudget`、`--config-boundary-test` 与 headless 测试都引用这组常量，不得另写数字。数值是 2026-12-04 依据单台设备实测的推荐值，用户尚未确认。
+- 上下限只定义在 `Other.Config.cppm` 的 `CanvasCacheCustomLimits`；配置读取、“存储”页输入、`ResolveCanvasCacheBudget`、`app/config-boundary` 与 headless 测试都引用这组常量，不得另写数字。数值是 2026-12-04 依据单台设备实测的推荐值，用户尚未确认。
 - 读取校验在 `Other.Config.cpp` 读取钩子：`Tier` 用 `ReadNarrowInt`，不在 0..4 时回默认；两项 MB 不是 JSON 整数时回默认，整数按原始宽度钳到上下限，超出有符号 64 位的无符号值取上限。不写迁移代码，旧配置缺项取默认。
 - 两项 MB 只在 `Tier == Custom` 时参与解析，其他档位下保留用户上次填写的值。
 - 档位到字节数、`Auto` 规则、发布到 Draw3 的路径见 [draw3-integration.md](draw3-integration.md)“画布缓存预算、档位与逐步回收”；设置页见 [settings-storage.md](settings-storage.md)。

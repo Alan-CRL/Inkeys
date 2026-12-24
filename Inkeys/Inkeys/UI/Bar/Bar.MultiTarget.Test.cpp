@@ -1,6 +1,7 @@
 ﻿module;
 
 #include "../../../IdtMain.h"
+#include "../../../../Tests/support/Shard.h"
 #include "../../../IdtConfiguration.h"
 #include "../../../IdtState.h"
 #include "../../Drawing/Draw3/Draw3.ShapeInteraction.h"
@@ -52,7 +53,7 @@ using namespace Inkeys::UI::UI3;
 
 namespace Inkeys::UI::Bar
 {
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	void SetStatusIndicatorTestTime(const std::chrono::steady_clock::time_point* time);
 	bool CheckEarlyStatusIndicatorClose();
 	void QueueStatusIndicatorTestAction(std::uint64_t key);
@@ -656,7 +657,7 @@ namespace Inkeys::UI::Bar
 		BarUiDebugModeEnabled = false;
 		bool presetsInitialized=false;
 		bool firstCaseOnly=false;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		// 仅缩小诊断样本数；首例仍执行原600帧负载、全部门槛和正常资源释放。
 		wchar_t firstCaseFlag[2]{};
 		firstCaseOnly=GetEnvironmentVariableW(L"INKEYS_UI3_BENCHMARK_FIRST_CASE_ONLY",
@@ -676,7 +677,7 @@ namespace Inkeys::UI::Bar
 		return failures ? 1 : 0;
 	}
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	namespace
 	{
 		constexpr double WorkspaceCenteringTolerance = 0.000001;
@@ -4024,31 +4025,7 @@ namespace Inkeys::UI::Bar
 		BarUiDebugModeEnabled = false;
 		bool presetsInitialized = false;
 		int failures = FAILED(fontResult) || !I18n::load(1, L"JSON", L"zh-CN") || !samples ? 1 : 0;
-		// INKEYS_UI3_BOTTOM_DOCK_CASE=stow 只跑收纳，便于与其余吸附用例并行。
-		wchar_t onlyCase[8]{};
-		const bool onlyStow = bottomDock && GetEnvironmentVariableW(L"INKEYS_UI3_BOTTOM_DOCK_CASE", onlyCase, 8) == 4
-			&& std::wstring_view(onlyCase) == L"stow";
-		const auto runStow = [&]
-		{
-			for (const double scale : { 1.0, 1.5 })
-				for (const bool compact : { false, true })
-				{
-					WorkspaceCenteringFixture fixture(scale, compact, presetsInitialized, samples, scale == 1.0 && compact);
-					failures += fixture.RunStow(compact);
-				}
-			DesktopBarInstance().barStyle.requestedSizeMode = static_cast<int>(BarSizeMode::Large);
-		};
-		if (onlyStow && !failures) runStow();
-		if (onlyStow)
-		{
-			DesktopBarInstance().specTarget.Discard();
-			Pipeline::Shutdown();
-			globalPath = originalGlobalPath;
-			CoUninitialize();
-			std::fprintf(stderr, "[UI3Stow] summary failures=%d result=%s\n", failures, failures ? "FAIL" : "PASS");
-			return failures ? 1 : 0;
-		}
-		if (bottomDock && !failures)
+		if (bottomDock && !failures && Inkeys::Testing::TakeShard())
 		{
 			UiAnimationEnabled = false;
 			WorkspaceCenteringFixture fixture(1.0, false, presetsInitialized, samples);
@@ -4066,9 +4043,11 @@ namespace Inkeys::UI::Bar
 		{
 			for (const bool left : {false, true})
 			{
+				if (!Inkeys::Testing::TakeShard()) continue;
 				WorkspaceCenteringFixture fixture(2.0, left, presetsInitialized, samples);
 				if (!fixture.RunPanelCapacity("Indicator", true)) ++failures;
 			}
+			if (Inkeys::Testing::TakeShard())
 			{
 				WorkspaceCenteringFixture overlay(2.0, false, presetsInitialized, samples);
 				if (!overlay.RunPanelCapacity("IndicatorOverlay", true)) ++failures;
@@ -4076,11 +4055,13 @@ namespace Inkeys::UI::Bar
 			for (const double scale : { 1.25, 1.5 })
 				for (const char* scenario : { "Indicator", "IndicatorTiming", "Resize" })
 				{
+					if (!Inkeys::Testing::TakeShard()) continue;
 					WorkspaceCenteringFixture fixture(scale, scale == 1.5, presetsInitialized, samples);
 					if (!fixture.RunPanelCapacity(scenario, true)) ++failures;
 				}
 			for (const bool compact : { false, true })
 			{
+				if (!Inkeys::Testing::TakeShard()) continue;
 				WorkspaceCenteringFixture fixture(2.0, compact, presetsInitialized, samples);
 				if (!fixture.RunPanelCapacity("Body", compact)) ++failures;
 			}
@@ -4088,12 +4069,14 @@ namespace Inkeys::UI::Bar
 			{
 				for (const char* panel : { "More", "Recall", "Eraser", "Geometry" })
 				{
+					if (!Inkeys::Testing::TakeShard()) continue;
 					WorkspaceCenteringFixture fixture(scale, false, presetsInitialized, samples);
 					if (!fixture.RunPanelCapacity(panel, false)) ++failures;
 				}
 			}
 			for (const char* panel : { "More", "Geometry" })
 			{
+				if (!Inkeys::Testing::TakeShard()) continue;
 				WorkspaceCenteringFixture compact(2.0, false, presetsInitialized, samples);
 				if (!compact.RunPanelCapacity(panel, true)) ++failures;
 			}
@@ -4102,11 +4085,13 @@ namespace Inkeys::UI::Bar
 			for (const double scale : { 1.0, 1.5 })
 				for (const bool left : { false, true })
 				{
+					if (!bottomDock && !Inkeys::Testing::TakeShard()) continue;
 					WorkspaceCenteringFixture fixture(scale, left, presetsInitialized, samples);
 					if (bottomDock)
 					{
 						for (unsigned workspace = 0; workspace < 3; ++workspace)
 						{
+							if (!Inkeys::Testing::TakeShard()) continue;
 							WorkspaceCenteringFixture dockFixture(scale, left, presetsInitialized, samples);
 							failures += dockFixture.RunDockTransitions(workspace);
 						}
@@ -4116,25 +4101,38 @@ namespace Inkeys::UI::Bar
 		if (!panelCapacity && !failures)
 			for (const bool left : { false, true })
 			{
+				if (!bottomDock && !Inkeys::Testing::TakeShard()) continue;
 				WorkspaceCenteringFixture fixture(1.0, left, presetsInitialized, samples, true);
 				if (bottomDock)
 				{
 					for (unsigned workspace = 0; workspace < 3; ++workspace)
 					{
+						if (!Inkeys::Testing::TakeShard()) continue;
 						WorkspaceCenteringFixture dockFixture(1.0, left, presetsInitialized, samples, true);
 						failures += dockFixture.RunDockTransitions(workspace);
 					}
 				}
 				else failures += fixture.Run();
 			}
-		if (bottomDock && !failures)
+		if (bottomDock && !failures && Inkeys::Testing::TakeShard())
 		{
 			UiAnimationEnabled = false;
 			WorkspaceCenteringFixture fixture(1.0, false, presetsInitialized, samples);
 			failures += fixture.RunDockTransitions();
 			UiAnimationEnabled = true;
 		}
-		if (bottomDock && !failures) runStow();
+		// 收纳按缩放与尺寸各占一个分片；放在最后，不改变前面各项的分片位置。
+		if (bottomDock && !failures)
+		{
+			for (const double scale : { 1.0, 1.5 })
+				for (const bool compact : { false, true })
+				{
+					if (!Inkeys::Testing::TakeShard()) continue;
+					WorkspaceCenteringFixture fixture(scale, compact, presetsInitialized, samples, scale == 1.0 && compact);
+					failures += fixture.RunStow(compact);
+				}
+			DesktopBarInstance().barStyle.requestedSizeMode = static_cast<int>(BarSizeMode::Large);
+		}
 		DesktopBarInstance().specTarget.Discard();
 		Pipeline::Shutdown();
 		globalPath = originalGlobalPath;

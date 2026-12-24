@@ -241,6 +241,7 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		std::uint64_t sceneGeneration = 0;
 		std::uint64_t hostGeneration = 0;
 		bool shapeConstruction = false; // 绘制线程锁存，首笔通知不依赖稍后发布的构造快照。
+		std::optional<std::array<float, 2>> clientDown; // 按下点，画布客户区像素；仅供诊断，手掌转橡皮时没有。
 	};
 
 	// PPT 的总页数只含真实幻灯片；结束页固定占用同文稿的附加内部页槽。

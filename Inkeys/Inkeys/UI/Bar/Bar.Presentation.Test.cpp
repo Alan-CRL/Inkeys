@@ -1,8 +1,5 @@
 ﻿module;
 
-#ifndef INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
-#define INKEYS_ENABLE_UI3_PRESENTATION_HARNESS 1
-#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -17,7 +14,7 @@
 #include <string>
 #include <type_traits>
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 
 #include "../../../IdtMain.h"
 #include "../../../IdtConfiguration.h"
@@ -44,7 +41,7 @@
 module Inkeys.UI.Bar;
 import Inkeys.UI.UI3.PresentationProbe;
 import Inkeys.UI.Bar.PresentationSource;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 import :Main;
 import :Theme;
 import Inkeys.Other.Config;
@@ -59,7 +56,7 @@ import Inkeys.UI.RenderPipeline;
 
 using namespace Inkeys::UI::UI3;
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 
 namespace Inkeys::UI::Bar
 {

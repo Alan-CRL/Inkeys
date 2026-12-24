@@ -33,7 +33,7 @@
 
 UI3 基础模块的命名空间统一为 `Inkeys::UI::UI3`。文件名 `UI3.<Name>.cppm`（+ `UI3.<Name>.cpp`）。工程 filter 为 `Modules\Inkeys\UI\UI3`。
 
-独立模块（不依赖 D2D 设备运行时状态，可被 `InkeysHeadlessTests` 单独导入）：
+独立模块（不依赖 D2D 设备运行时状态，可被基础层测试单独导入）：
 
 | 模块 | 内容 |
 | --- | --- |
@@ -178,13 +178,13 @@ void WaitInteractionInput(steady_clock::time_point deadline, uint64_t observed);
 
 | 入口 | 断言点 |
 | --- | --- |
-| `Inkeys.exe --ui3-host-offscreen-test`（`Bar.Host.Test.cpp`，不创建窗口） | 同一帧主栏内容画进普通位图目标、外部上下文（两种裁剪方式），与 GDI 兼容路径逐字节相同；视口外全透明；连续多帧不漂移；丢弃目标后绘制器清缓存并能重建；`transaction-unwind.*`：四种抛出点之后下一帧四步全部成功；`log.*`：UI3 生命周期记录落盘 |
-| `Inkeys.exe --ui3-golden-dump <目录>` | 35 个场景的 BGRA 与基线逐字节相同（纯迁移类改动必须保持） |
-| `Inkeys.exe --ui3-input-worker-test` | 生产邮箱、派发、续接、截止时间、取消；多个主内容键并存时互不影响（按压、展开、面板）、两实例交错输入与同号触点、注销一个键时另一个键的手势继续 |
-| `Inkeys.exe --draw3-renderer-pixel-test`（WARP）与 `--draw3-renderer-pixel-test-hardware` 的 `[Draw3D2D]` | 同一段 UI3 内容画进 Draw3 的 D2D 上下文，与同一适配器上独立设备的参照逐像素相等；换上下文后几何缓存重建 |
-| `InkeysHeadlessTests.exe --no-window` | `Interaction`、`Progress`、`ListLayout`、`PanelStack`、`FramePacing` 等独立模块的单元测试 |
+| `app/bar-host-offscreen`（`Bar.Host.Test.cpp`，不创建窗口） | 同一帧主栏内容画进普通位图目标、外部上下文（两种裁剪方式），与 GDI 兼容路径逐字节相同；视口外全透明；连续多帧不漂移；丢弃目标后绘制器清缓存并能重建；`transaction-unwind.*`：四种抛出点之后下一帧四步全部成功；`log.*`：UI3 生命周期记录落盘 |
+| `app.exe --tool ui3-golden <目录>` | 35 个场景的 BGRA 与基线逐字节相同（纯迁移类改动必须保持） |
+| `app/bar-input-worker` | 生产邮箱、派发、续接、截止时间、取消；多个主内容键并存时互不影响（按压、展开、面板）、两实例交错输入与同号触点、注销一个键时另一个键的手势继续 |
+| `app/draw3-renderer-pixel`（WARP）与 `app/draw3-renderer-pixel-hardware` 的 `[Draw3D2D]` | 同一段 UI3 内容画进 Draw3 的 D2D 上下文，与同一适配器上独立设备的参照逐像素相等；换上下文后几何缓存重建 |
+| `python Tests/run.py --all` | `Interaction`、`Progress`、`ListLayout`、`PanelStack`、`FramePacing` 等独立模块的单元测试 |
 
-所有 `Inkeys.exe --…-test` 入口都在产品的日志启动点之前返回。需要核对日志落盘的入口自己开测试专用日志会话：`--ui3-host-offscreen-test` 把 `Inkeys::Log::Start` 的根目录指向隔离目录 `Build/ui3-host/runtime-config/`，结束前 `FlushAndStop` 并断言 `[UI3]` 的 `frame target recreated / attached / discarded` 各至少出现一次（`log.session`、`log.ui3-frame-target-lifecycle`）。日志入口非阻塞、可能丢弃，断言只要求「至少一次」，不核对条数。其余入口不启动日志，其日志调用为空操作。
+所有 `Inkeys.exe --…-test` 入口都在产品的日志启动点之前返回。需要核对日志落盘的入口自己开测试专用日志会话：`app/bar-host-offscreen` 把 `Inkeys::Log::Start` 的根目录指向隔离目录 `Build/ui3-host/runtime-config/`，结束前 `FlushAndStop` 并断言 `[UI3]` 的 `frame target recreated / attached / discarded` 各至少出现一次（`log.session`、`log.ui3-frame-target-lifecycle`）。日志入口非阻塞、可能丢弃，断言只要求「至少一次」，不核对条数。其余入口不启动日志，其日志调用为空操作。
 
 ### 4.6 Wrong vs Correct
 
@@ -313,5 +313,5 @@ else RetainDamageForRetry();
 - **紧凑提示**  按未加宽的底板夹取停靠点。普通通知只淡出，持久项飞行随同批文字的已知宽度变化。首帧预留同批已测量的文字和持久项飞行，停留期仅保留成功窗口内尚未交接的范围，先扣掉已有边距再由视口控制器统一扩边。仅剩停靠图标时清除预约。扇形删除到退场结束都用冻结槽位。扇形与底板相交时完整光栅化相交底板以保持像素一致，ULW 仍提交原损伤。
 - **诊断**  `INKEYS_BAR_INDICATOR_TRACE=1` 记录队首、选中项和叠层状态。稳定居中变宽允许局部移动，完整调试叠层下仍整窗校准。`INKEYS_UI3_TEST_NATIVE_ULW=1` 让容量夹具额外向隐藏分层窗口提交。比对需同时覆盖自动交接和拒收，不能把每条到期都当新输入。
 - **判定**  允许新目标首帧扩容和休眠末帧收紧。固定段后续增长、用历史容量扩张命中或为未知指示项常驻最大窗口均应排查。
-- **回归**  `--ui3-host-offscreen-test` 检查让位四边和热重开，`--ui3-input-worker-test` 检查同快照重绑，`--draw3-whiteboard-window-test` 核对图标、文字和历史修订，`--ui3-bottom-dock-transition-test` 从 Down 前统计重建，`--ui3-idle-capacity-test` 与全绘逐像素对照。
+- **回归**  `app/bar-host-offscreen` 检查让位四边和热重开，`app/bar-input-worker` 检查同快照重绑，`app/draw3-whiteboard-window` 核对图标、文字和历史修订，`app/bar-bottom-dock-transition` 从 Down 前统计重建，`app/bar-idle-capacity` 与全绘逐像素对照。
 - **易错示例**  折叠按钮放在屏幕中心只能作为对照。展开居中正例应同帧出现 widthChanged、rootMoved、partialRoot，且实际提交面积小于窗口。

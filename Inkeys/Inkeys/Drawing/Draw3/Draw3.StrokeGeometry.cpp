@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include "../../../../Tests/support/Record.h"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -1330,8 +1331,9 @@ namespace Inkeys::Drawing::Draw3
 		std::fprintf(stderr,"[Draw3TailTrace] enabled=%d inverse=%d\n",IsTailTraceEnabled(),kDebugCompletedTailVisibility);
 		int failures = 0;
 		int assertions = 0;
-		const auto check = [&](bool condition, const char* name)
+		const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			++assertions;
 			if (condition) return;
 			++failures;

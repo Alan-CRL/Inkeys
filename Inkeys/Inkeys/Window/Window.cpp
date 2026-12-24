@@ -1145,6 +1145,97 @@ namespace Inkeys::Window
 			return IsValidRole(role) ? &records_[RoleIndex(role)] : nullptr;
 		}
 
+		// 与 EnsureCanvasPolicy 同一口径：两张画布的几何、显示器与全屏意图都已按当前值应用。
+		[[nodiscard]] bool CanvasPolicyUnchanged() const noexcept
+		{
+			for (const auto role : { WindowRole::DrawpadPresentation, WindowRole::Drawpad })
+			{
+				const auto& policy = records_[RoleIndex(role)].canvasPolicy;
+				const HWND hwnd = Handle(role);
+				if (!hwnd) continue;
+				if (!policy.initialized || policy.recoveryVisible) return false;
+				Detail::CanvasPolicyKey key{ .hwnd = hwnd, .whiteboard = false,
+					.keepNonFullscreen = Detail::ResolveCanvasKeepNonFullscreen(false,
+						role == WindowRole::DrawpadPresentation, drawpadNonFullscreen_.load(std::memory_order_acquire)
+						|| drawpadSelectionNonFullscreen_.load(std::memory_order_acquire)) };
+				MONITORINFO monitor{ sizeof(monitor) };
+				if (!GetWindowRect(hwnd, &key.bounds)
+					|| !GetMonitorInfoW(MonitorFromRect(&key.bounds, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+				key.monitor = monitor.rcMonitor;
+				if (Detail::CanvasPolicyNeedsUpdate(policy.applied, key)) return false;
+			}
+			return true;
+		}
+
+		// 候选只针对翻页栏与主栏；它们的显隐和位置是判断候选是否仍然成立的事实。
+		[[nodiscard]] std::array<WindowSurfaceState, 5> ReadPopupSurfaces() const noexcept
+		{
+			return { ReadNativeSurface(WindowRole::PptBottomLeft), ReadNativeSurface(WindowRole::PptBottomRight),
+				ReadNativeSurface(WindowRole::PptMiddleLeft), ReadNativeSurface(WindowRole::PptMiddleRight), ReadNativeSurface(WindowRole::Bar) };
+		}
+
+		// 只在窗口 owner 线程调用。画布显隐、穿透已是目标状态时，重复确认不改变任何窗口事实，不得作废翻页栏与主栏的在途候选。
+		[[nodiscard]] bool CanvasCommandChangesNothing(const Command& command) const noexcept
+		{
+			if (canvasPolicyDirty_ || canvasPolicyRetry_ || commandRecovery_[0] || safetyCleanupRetry_[0]
+				|| shutdownRequested_.load(std::memory_order_acquire) || WhiteboardWindowMode()) return false;
+			if (command.type == CommandType::SetClickThrough)
+			{
+				const auto* record = Record(command.role);
+				const HWND hwnd = Handle(command.role);
+				return IsCanvas(command.role) && hwnd && !record->clickThroughFramePending && !record->clickThroughApplying
+					&& ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) == command.enabled;
+			}
+			if (command.type != CommandType::SetDrawpadSurfaceVisibility || command.drawpadHandoff || !CanvasPolicyUnchanged()) return false;
+			const HWND primary = Handle(WindowRole::Drawpad), presentation = Handle(WindowRole::DrawpadPresentation);
+			return primary && presentation
+				&& (IsWindowVisible(primary) != FALSE) == (command.drawpadVisibility == DrawpadSurfaceVisibility::Primary)
+				&& (IsWindowVisible(presentation) != FALSE) == (command.drawpadVisibility == DrawpadSurfaceVisibility::Presentation);
+		}
+
+		// 归属失败的首次明细。系统只给出错误码，双方样式、owner 链与窗口层是判断来源的依据。
+		void LogSettingOwnerFailure(HWND setting, HWND owner, DWORD error) const noexcept
+		{
+			using WindowBand = BOOL(WINAPI*)(HWND, DWORD*);
+			using DpiContext = HANDLE(WINAPI*)(HWND);
+			using DpiAwareness = int(WINAPI*)(HANDLE);
+			const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+			// 仅诊断：旧系统没有这些入口时记 -1。
+			const auto windowBand = reinterpret_cast<WindowBand>(user32 ? GetProcAddress(user32, "GetWindowBand") : nullptr);
+			const auto dpiContext = reinterpret_cast<DpiContext>(user32 ? GetProcAddress(user32, "GetWindowDpiAwarenessContext") : nullptr);
+			const auto dpiAwareness = reinterpret_cast<DpiAwareness>(user32 ? GetProcAddress(user32, "GetAwarenessFromDpiAwarenessContext") : nullptr);
+			const auto describe = [&](HWND hwnd, char (&text)[192]) noexcept
+			{
+				DWORD band = 0, process = 0;
+				const DWORD thread = hwnd ? GetWindowThreadProcessId(hwnd, &process) : 0;
+				const bool bandRead = windowBand && hwnd && windowBand(hwnd, &band);
+				sprintf_s(text, "{hwnd=0x%llX valid=%d visible=%d iconic=%d style=0x%llX exStyle=0x%llX tid=%lu ownProcess=%d band=%d dpi=%d}",
+					static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(hwnd)), IsWindow(hwnd) != FALSE, IsWindowVisible(hwnd) != FALSE,
+					IsIconic(hwnd) != FALSE, static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_STYLE)),
+					static_cast<unsigned long long>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)), thread, process == GetCurrentProcessId(),
+					bandRead ? static_cast<int>(band) : -1, dpiContext && dpiAwareness && hwnd ? dpiAwareness(dpiContext(hwnd)) : -1);
+			};
+			char settingText[192]{}, ownerText[192]{}, chain[192]{};
+			describe(setting, settingText);
+			describe(owner, ownerText);
+			std::size_t used = 0;
+			int depth = 0;
+			bool cycle = false;
+			for (HWND next = owner; next && depth < 64; next = GetWindow(next, GW_OWNER), ++depth)
+			{
+				cycle |= next == setting;
+				if (used + 24 < sizeof(chain))
+				{
+					const int written = sprintf_s(chain + used, sizeof(chain) - used, "%s0x%llX", depth ? ">" : "",
+						static_cast<unsigned long long>(reinterpret_cast<UINT_PTR>(next)));
+					if (written > 0) used += static_cast<std::size_t>(written);
+				}
+			}
+			Log::TryFormat(Log::Level::Warn, Log::Module::Window,
+				"[SettingOwner] result=failed error={} setting={} owner={} ownerChain={} depth={} cycle={}",
+				error, settingText, ownerText, chain, depth, cycle);
+		}
+
 		[[nodiscard]] static bool ShouldReportCommandFailure(
 			CommandType type) noexcept
 		{
@@ -1274,6 +1365,7 @@ namespace Inkeys::Window
 			}
 			rootRaiseEdges_ = {};
 			lastRootRaise_ = {};
+			lastRejoinedMembers_ = 0;
 			for (auto& commandFailures : commandFailureActive_)
 				commandFailures.fill(false);
 			{
@@ -2670,6 +2762,31 @@ namespace Inkeys::Window
 			return snapshot;
 		}
 
+		// 把缺少目标带标志的成员逐个补进目标带，返回补过的成员（位号为 WindowRole），链完整时什么都不改。
+		// owner 链断开后，只要本线程不是前台线程（覆盖层不激活，几乎一直如此），系统就会把掉队成员
+		// 插回它原来的前一个窗口之后；那里若是普通窗口（例如放映窗口），对根重复置顶永远无效，且每次都返回成功。
+		// 这里只读自己窗口的标志，不看 Z 序，也不据此判定成败；顺序由随后的根调用规整。
+		[[nodiscard]] std::uint32_t RejoinStrayedMembers(HWND root, HWND band) noexcept
+		{
+			constexpr std::array members{ WindowRole::MagnifierHost, WindowRole::DrawpadPresentation, WindowRole::Drawpad,
+				WindowRole::PptBottomLeft, WindowRole::PptBottomRight, WindowRole::PptMiddleLeft, WindowRole::PptMiddleRight,
+				WindowRole::Bar, WindowRole::Setting };
+			std::uint32_t rejoined = 0;
+			for (const auto role : members)
+			{
+				const HWND hwnd = Handle(role);
+				// 设置窗口可能无 owner 或挂在白板上，只处理当前根下的成员。
+				// GA_ROOTOWNER 不认非 WS_POPUP 窗口的 owner，会漏掉设置窗口，这里沿 GW_OWNER 查。
+				HWND ancestor = hwnd;
+				while (ancestor && ancestor != root) ancestor = GetWindow(ancestor, GW_OWNER);
+				if (!ancestor) continue;
+				if (((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) == (band == HWND_TOPMOST)) continue;
+				rejoined |= 1u << RoleIndex(role);
+				(void)SetWindowPos(hwnd, band, 0, 0, 0, 0, Detail::RootRaiseFlags | SWP_NOOWNERZORDER);
+			}
+			return rejoined;
+		}
+
 		[[nodiscard]] Detail::RootRaiseOutcome RaiseEnvironmentRoot(
 			Detail::RootRaiseEnvironment environment, RootRaiseTrigger trigger,
 			std::optional<std::uint64_t> txId = {}, const Command* command = nullptr)
@@ -2691,22 +2808,27 @@ namespace Inkeys::Window
 				outcome.state = RootRaiseState::Stale;
 			else
 			{
+				const std::uint32_t rejoined = RejoinStrayedMembers(root, band);
 				// 只抬根，保留 Win32 对 owned 窗口的联动。错误码在窗口线程立即锁存。
-				const bool bandChanged = ((GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
-					!= (band == HWND_TOPMOST);
 				SetLastError(0);
 				BOOL executed = SetWindowPos(root, band,
 					0, 0, 0, 0, RootRaiseFlags);
 				DWORD error = GetLastError();
-				// 带切换或 Setting 刚改挂时对根补一次相同调用，让系统规整 owned 窗口顺序；
-				// 仍只作用于根，不逐窗抬升、不读回层级（原因见 RootRaiseNeedsSettle）。
-				if (executed && RootRaiseNeedsSettle(bandChanged, trigger == RootRaiseTrigger::Setting))
+				// 有成员切换过带或 Setting 刚改挂时，对根补一次相同调用，让系统规整 owned 窗口顺序；
+				// 不读回层级（原因见 RootRaiseNeedsSettle）。
+				if (executed && RootRaiseNeedsSettle(rejoined != 0, trigger == RootRaiseTrigger::Setting))
 				{
 					SetLastError(0);
 					executed = SetWindowPos(root, band, 0, 0, 0, 0, RootRaiseFlags);
 					error = GetLastError();
 				}
 				if (!executed) outcome = {RootRaiseState::Failed, error, root};
+				// 每次断链只记一条；标志若始终补不上也不会随周期刷新刷屏。
+				if (rejoined && rejoined != lastRejoinedMembers_)
+					Log::TryFormat(Log::Level::Info, Log::Module::Window,
+						"[WindowTopmost] result=rejoined members=0x{:X} rootRole={} trigger={} after={}",
+						rejoined, RoleIndex(role), static_cast<std::size_t>(trigger), band == HWND_TOPMOST ? "TOPMOST" : "NOTOPMOST");
+				lastRejoinedMembers_ = rejoined;
 			}
 			RecordRootRaise(role, environment, trigger, generation, band, txId, outcome);
 			return outcome;
@@ -3752,10 +3874,13 @@ namespace Inkeys::Window
 					return false; // 同 owner 重入不能等待 UI 的 ULW 租约。
 				}
 			}
+			// 重复确认不作废候选，也不把无关窗口的快照标为未知。
+			const bool repeated = CanvasCommandChangesNothing(command);
+			const auto popupsBefore = repeated ? ReadPopupSurfaces() : std::array<WindowSurfaceState, 5>{};
 			if (!command.candidate && command.type != CommandType::RefreshTopmost && command.type != CommandType::PromotePpt
 				&& command.type != CommandType::SetOverlayTopmost && command.type != CommandType::SetOverlayFullscreen
 				&& command.type != CommandType::BindMessages && command.type != CommandType::UnbindMessages
-				&& command.type != CommandType::CancelPointerCapture)
+				&& command.type != CommandType::CancelPointerCapture && !repeated)
 			{
 				const bool group = command.type == CommandType::HideAll || command.type == CommandType::PrepareWorkspacePolicy
 					|| command.type == CommandType::CompleteWorkspacePolicy || command.type == CommandType::DesktopGroupVisibility
@@ -3766,9 +3891,18 @@ namespace Inkeys::Window
 			}
 			if (TouchesWorkspaceTruth(command)) workspaceNativeRevision_->fetch_add(1, std::memory_order_acq_rel);
 			if (command.candidate) PublishCandidateSnapshots(command.candidate->candidate.value, true);
-			else InvalidateNativeSnapshots(IsSetting(command.role));
+			else if (!repeated) InvalidateNativeSnapshots(IsSetting(command.role));
 			bool snapshotPublished = false;
 			const bool result = ExecuteTrackedNative(command, snapshotPublished, std::move(lease));
+			if (repeated)
+			{
+				// 事先判断为无变化，执行中仍可能因失败、重入或安全清理改动窗口；此时照常作废。
+				const auto after = ReadPopupSurfaces();
+				const bool same = std::equal(after.begin(), after.end(), popupsBefore.begin(), [](const auto& left, const auto& right)
+					{ return left.hwnd == right.hwnd && left.generation == right.generation && left.visible == right.visible
+						&& left.iconic == right.iconic && EqualRect(&left.bounds, &right.bounds); });
+				if (!result || !same) candidateMailbox_.InvalidateRoles((std::uint64_t{1} << RoleCount) - 1);
+			}
 			// 失败可能在早先读回后又进行了回滚；成功路径已在终态唤醒前发布，无须重复扫描。
 			if (!result || !snapshotPublished)
 			{
@@ -4451,6 +4585,8 @@ namespace Inkeys::Window
 						error = rollbackError == ERROR_SUCCESS
 							? ERROR_GEN_FAILURE : rollbackError;
 				}
+				if (!succeeded && !commandFailureActive_[static_cast<std::size_t>(command.type)][RoleIndex(command.role)])
+					LogSettingOwnerFailure(hwnd, desiredOwner, error);
 				ReportCommandResult(command, succeeded, error, hwnd);
 				return succeeded;
 			}
@@ -4874,6 +5010,7 @@ namespace Inkeys::Window
 		std::atomic_bool running_ = false;
 		std::atomic_bool shutdownRequested_ = false;
 		WindowDiagnosticSnapshot::RootRaise lastRootRaise_;
+		std::uint32_t lastRejoinedMembers_ = 0;
 		std::array<std::array<std::optional<Detail::RootRaiseOutcome>,
 			static_cast<std::size_t>(RootRaiseTrigger::Count)>, RoleCount + 1> rootRaiseEdges_{};
 		std::atomic_bool topmostRefreshSuspended_ = false; // 崩溃提示期间不再抬升程序窗口（见 SuspendTopmostRefresh）

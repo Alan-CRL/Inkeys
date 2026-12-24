@@ -52,8 +52,8 @@
 ## 6. Tests Required
 
 - `lint_icons.py Inkeys/src/UI/<本次涉及文件>` 全部通过。
-- `InkeysRepo.sln` Debug|当前原生架构完整构建 0 错误；`InkeysHeadlessTests.exe --no-window` 通过。
-- `Inkeys.exe --bar-eraser-offscreen-test` 中白板图标用例断言 `barResumeWhiteboard`/`barCloseSmall` 资源非空（`Bar.EraserAttribute.Test.cpp`）。
+- `InkeysRepo.sln` Debug|当前原生架构完整构建 0 错误；`python Tests/run.py --all` 通过。
+- `app/bar-eraser-offscreen` 中白板图标用例断言 `barResumeWhiteboard`/`barCloseSmall` 资源非空（`Bar.EraserAttribute.Test.cpp`）。
 - 人工：深浅主题下主栏、More 面板组件、白板四态、橡皮面板、提示气泡、PageControl 箭头/加页/结束放映显示与选中变色。
 
 ## 7. Wrong vs Correct

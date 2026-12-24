@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 所有测试工程的公共后半部分：收录本目录的用例、链接测试夹具与产品库。 -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Condition="'$(InkeysTestScenario)'=='true'">
+    <InkStrokeModelerFolder Condition="'$(Platform)'=='Win32'">lib32</InkStrokeModelerFolder>
+    <InkStrokeModelerFolder Condition="'$(Platform)'=='x64'">lib64</InkStrokeModelerFolder>
+    <InkStrokeModelerFolder Condition="'$(Platform)'=='ARM64'">libArm64</InkStrokeModelerFolder>
+    <InkeysNethostArch Condition="'$(Platform)'=='Win32'">x86</InkeysNethostArch>
+    <InkeysNethostArch Condition="'$(Platform)'=='x64'">x64</InkeysNethostArch>
+    <InkeysNethostArch Condition="'$(Platform)'=='ARM64'">arm64</InkeysNethostArch>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(InkeysTestLibrary)'!='true'">
+    <!-- 新增用例只需新建文件，不用改工程。 -->
+    <ClCompile Include="$(MSBuildProjectDirectory)\**\*.test.cpp" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)support\TestSupport.vcxproj">
+      <Project>{5B1D7C20-9E34-4F6A-8C07-1E2A3B4C5D01}</Project>
+    </ProjectReference>
+    <ProjectReference Include="$(InkeysSource)InkeysBase.vcxproj">
+      <Project>{3D0C1E52-6B0E-4C38-9D8B-5F2B7C1A6E01}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(InkeysTestScenario)'=='true'">
+    <ProjectReference Include="$(InkeysSource)InkeysApp.vcxproj">
+      <Project>{8E6F4A37-2C5B-4F0D-A1C9-0B7D93E4F202}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <!-- 基础层测试链接“测试开关关闭”时的夹具入口，核对发布版实际执行的拒绝路径；场景测试用应用层里的真实现。 -->
+  <ItemGroup Condition="'$(InkeysTestLibrary)'!='true' and '$(InkeysTestScenario)'!='true'">
+    <ClCompile Include="$(MSBuildThisFileDirectory)support\HarnessDisabled.cpp" />
+  </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(InkeysTestScenario)'=='true'">
+    <Link>
+      <AdditionalLibraryDirectories>$(InkeysSource)..\inkStrokeModelerTest\lib\$(InkStrokeModelerFolder);$(InkeysSource)additional;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>winmm.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;$(InkeysSource)additional\nethost\$(InkeysNethostArch)\libnethost.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>Magnification.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+    </Link>
+  </ItemDefinitionGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

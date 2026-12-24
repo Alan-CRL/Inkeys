@@ -114,7 +114,7 @@ namespace Inkeys::UI::Setting::PointerInput
 	[[nodiscard]] bool ReadPointerOverride(PointerOverride& out) noexcept;
 	std::size_t ReadTrack(std::uint64_t& cursor, std::span<TrackSample> out, bool& overflowed) noexcept;
 
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
 	namespace Testing
 	{
 		void Reset() noexcept;

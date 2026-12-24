@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、标准流程与看板地址要求"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "UI3 原生窗口候选与真实回执合同"}
+{"file": ".trellis/spec/ppt-interop/native-session-ui3.md", "reason": "分页确认与输入门禁"}
+{"file": ".trellis/spec/native-desktop/canvas-freeze-boundaries.md", "reason": "窗口命令与恢复责任"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "日志级别与热路径约束"}
+{"file": ".trellis/tasks/12-24-ppt-pager-dead-in-draw-mode/research/root-cause.md", "reason": "根因与证据"}

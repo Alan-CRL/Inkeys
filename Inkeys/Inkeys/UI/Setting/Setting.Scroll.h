@@ -90,7 +90,7 @@ namespace Inkeys::UI::Setting::Scroll
 	// 回到顶部：清除拖动键并停止该宿主的惯性。
 	void ResetWindow(ImGuiWindow* window);
 
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
 	namespace Testing
 	{
 		void Reset() noexcept;

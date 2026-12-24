@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 三个工程共用的配置属性；ConfigurationType 由各工程自己先写。 -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Test'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup>
+    <!-- 测试代码只进开发构建；发布默认关闭。沿用 CI 已在使用的属性名，显式传入时优先。 -->
+    <EnableUi3PresentationHarness Condition="'$(EnableUi3PresentationHarness)'=='' and '$(Configuration)'!='Release'">true</EnableUi3PresentationHarness>
+    <EnableUi3PresentationHarness Condition="'$(EnableUi3PresentationHarness)'==''">false</EnableUi3PresentationHarness>
+    <InkeysTestingDefinition Condition="'$(EnableUi3PresentationHarness)'=='true'">INKEYS_TESTING=1;</InkeysTestingDefinition>
+    <InkeysTestingDefinition Condition="'$(InkeysTestingDefinition)'==''">INKEYS_TESTING=0;</InkeysTestingDefinition>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(InkeysAsan)'=='true'">
+    <!-- 内存错误检查：由测试运行器的 asan 选项打开，产物与日常构建分开存放。 -->
+    <EnableASAN>true</EnableASAN>
+    <!-- 第三方静态库没有带内存检查，容器边界标记必须关掉，否则链接器拒绝混用。 -->
+    <InkeysTestingDefinition>$(InkeysTestingDefinition)_DISABLE_STRING_ANNOTATION;_DISABLE_VECTOR_ANNOTATION;_DISABLE_OPTIONAL_ANNOTATION;</InkeysTestingDefinition>
+    <InkeysFlavor>Asan</InkeysFlavor>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(InkeysCoverage)'=='true'">
+    <!-- 覆盖率：编译器在每个分支插入一次回调，由测试程序自己记录（Tests/support/Coverage.cpp）。只有测试运行器会打开。
+         关闭内联，否则头文件里的函数会被算到调用者的文件上。不用 pc-table：它与标记同时打开时，编译器在优化构建下会崩溃。 -->
+    <InkeysCoverageOptions>/fsanitize-coverage=trace-pc-guard /Ob0</InkeysCoverageOptions>
+    <InkeysFlavor>Coverage</InkeysFlavor>
+  </PropertyGroup>
+</Project>

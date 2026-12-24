@@ -95,7 +95,7 @@ namespace
 	std::atomic<ULONG_PTR> deferredRefreshEpoch{ 0 };
 	thread_local bool refreshActive = false;
 	thread_local bool drainingDeferredRefresh = false;
-#ifdef INKEYS_DISPLAY_TESTING
+#if INKEYS_TESTING
 	thread_local const Testing::RefreshHooks* refreshHooks = nullptr;
 #endif
 	std::mutex subscriberMutex;
@@ -1514,14 +1514,14 @@ namespace Inkeys::Display
 				if (reason == ChangeReason::TaskbarVisibility && !source) return false;
 				auto candidate = (reason == ChangeReason::Taskbar || reason == ChangeReason::TaskbarVisibility) && source
 					? std::optional<Snapshot>(*source)
-#ifdef INKEYS_DISPLAY_TESTING
+#if INKEYS_TESTING
 					: refreshHooks && refreshHooks->enumerate ? refreshHooks->enumerate()
 #endif
 					: EnumerateSnapshot();
 				enumerationSucceeded = candidate.has_value();
 				if (candidate)
 				{
-#ifdef INKEYS_DISPLAY_TESTING
+#if INKEYS_TESTING
 					if (refreshHooks && refreshHooks->sampleTaskbars)
 						refreshHooks->sampleTaskbars(*candidate, reason == ChangeReason::TaskbarVisibility);
 					else
@@ -1620,7 +1620,7 @@ namespace Inkeys::Display
 		return Subscription(subscriber);
 	}
 
-#ifdef INKEYS_DISPLAY_TESTING
+#if INKEYS_TESTING
 	namespace Testing
 	{
 		void SetRefreshHooks(const RefreshHooks* hooks) noexcept { refreshHooks = hooks; }

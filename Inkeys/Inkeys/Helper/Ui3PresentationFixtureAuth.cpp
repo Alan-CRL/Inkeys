@@ -1,9 +1,6 @@
 ﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#ifndef INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
-#define INKEYS_ENABLE_UI3_PRESENTATION_HARNESS 1
-#endif
 #include "Ui3PresentationFixtureAuth.h"
 #include <Windows.h>
 #include <cstddef>
@@ -14,7 +11,7 @@
 #include <shellapi.h>
 #include <cwchar>
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 #include "ShutdownSupervisor.h"
 
 #include <objbase.h>
@@ -35,7 +32,7 @@
 #pragma comment(lib, "Shell32.lib")
 #pragma comment(lib, "Ole32.lib")
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 import Inkeys.UI.RenderPipeline;
 #endif
 import Inkeys.UI.UI3.PresentationProbe;
@@ -53,7 +50,7 @@ namespace Inkeys::UI::Bar
 	}
 }
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 namespace Inkeys::UI::Bar
 {
 	namespace
@@ -864,7 +861,7 @@ namespace Inkeys::UI::Bar
 		if (recognized)
 		{
 			exitCode = kArgumentsRejected;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 			try
 			{
 				const wchar_t* mode = argc > 1 ? argv[1] : L"";

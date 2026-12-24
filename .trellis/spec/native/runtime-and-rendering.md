@@ -450,7 +450,7 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 - 追赶段各点的显示时间夹到最后一次真实移动时间，笔宽沿用最后真实点，不更新速度估计；笔锋长度不因追赶段变化。
 - 完成态 `FinalizeStoredStroke` 不再重算尾段。旧的 `FitCompletedPenGeometry` 与 `terminal_tail_reconstructor` 以“接回真实抬笔点”为目标，与本合同冲突，产品不得调用；源码暂留待清理。
 - 调试：`kDebugCompletedTailVisibility` 打开时反色标出追赶段，带标记的笔走整笔重画路径；提交时必须为 `false`。`INKEYS_DRAW3_TAIL_TRACE=1` 的记录含 `decision` 与 `continuation` 行。
-- 验证入口：`Inkeys.exe --draw3-pen-taper-test` 含两种预测模式的圆弧抬笔、直线、慢速、停住、停笔判定后远处抬笔、末段抖动、抬笔回跳、接续丢弃、modeler 状态还原用例。控制器接线（延迟抬笔并入、等待期显示、直接收尾）没有自动用例，改动后须实机确认断触接续。
+- 验证入口：`app/draw3-pen-taper` 含两种预测模式的圆弧抬笔、直线、慢速、停住、停笔判定后远处抬笔、末段抖动、抬笔回跳、接续丢弃、modeler 状态还原用例。控制器接线（延迟抬笔并入、等待期显示、直接收尾）没有自动用例，改动后须实机确认断触接续。
 - 已完全收敛的长静止区间不进入后续模型积分时间差；真实 QPC 和显示时间不压缩。恢复输入必须有界、单调且遵守 `max_outputs_per_call`，不能靠 Reset、巨量重复样本或改库预算掩盖。
 - modeled tip 只有在末端位置误差不超过 `0.05px`，并且 `|velocity| * targetFrameInterval` 不超过 `0.05px` 时才算收敛；endpoint、frame interval、position、velocity 任一缺失、非有限或非正时间均不得报告收敛。
 - 一旦模型收敛，立即停止 stationary `Update`，但继续重算尚未消退的模拟笔锋。只有可见端点到位、笔锋老化完成，且 L0 position/radius 连续三帧稳定后才冻结。L1 保护可变尾部，不能提前提交仍会改变半径的点。禁止用固定额外延迟代替位置/速度证据。
@@ -489,9 +489,9 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 - 用真实 `StrokeModeler` 证明重复 `Predict` 不推进内部结果，而同点 `kMove` 会在有界帧数和输出点预算内收敛。
 - 覆盖 30/60/120/240 FPS、低/中/高速及 Kalman/StrokeEnd/Disabled 的 endpoint distance/plane 单调性；内部 settled 必须直接在 `<=200ms` 诊断预算内断言，不能以 visual-pinned 时间替代。
 - 必须真正逐帧推进模型/L0/控制器验证十秒及超长 idle 的输出预算；空循环重复断言点数不构成覆盖。断言尾点半径随显示时间恢复基础值，同位 Up/Stored 不重新缩细。
-- `--draw3-pen-taper-test` 用 1/8/16/33/50/80/120/200 ms 标称报点间隔及抖动，将正式几何、宽度、下一批预测和 Stored 与相同真实输入基线对照。另查首帧预测接管、越界、预测消失、15 秒停帧、变压、同位与异位 Up、同向、直角与反向续画。`--draw3-parked-desktop-exit-test` 覆盖池中模型切换为禁用预测后的快照恢复。
+- `app/draw3-pen-taper` 用 1/8/16/33/50/80/120/200 ms 标称报点间隔及抖动，将正式几何、宽度、下一批预测和 Stored 与相同真实输入基线对照。另查首帧预测接管、越界、预测消失、15 秒停帧、变压、同位与异位 Up、同向、直角与反向续画。`app/draw3-parked-desktop-exit` 覆盖池中模型切换为禁用预测后的快照恢复。
 - 覆盖真实 Up 时间锁定、晚处理/候选超时/成功续接、三个设备入口、停稳 Up 不重新收尖及原 Move/L1 边界保护；不得用这些测试宣称高速曲率外偏末钩已修复。
-- 执行 `inkStrokeModelerTest.sln Debug|ARM64`、模型回归测试、完整 `InkeysRepo.sln Debug|ARM64`、`InkeysHeadlessTests.exe --no-window` 与 Draw3 hidden 集成测试。
+- 执行 `inkStrokeModelerTest.sln Debug|ARM64`、模型回归测试、完整 `InkeysRepo.sln Debug|ARM64`、`python Tests/run.py --all` 与 Draw3 hidden 集成测试。
 
 ### 7. Wrong vs Correct
 
@@ -980,9 +980,9 @@ Correct：`Error 只清 active contact state；decoder/binding 通过 rare-write
 | Touch Up 与 Pen contact 同帧到达 | 按 Pen 开始时间裁决是否重叠，重叠则抑制到终态 |
 | 仅剩 Suppressed / 忽略到终态触点 | 继续跟踪回收，不单独维持导航活动帧/1 ms 计时器 |
 | HWND 控制器附着/解绑 | 重置已确认白板门禁，旧 Host 不影响新工作区 |
-| `--draw3-canvas-pan-feel-test` | 必须运行当前生产路径并记录退出码；收尾清理还需与清理前全量scenario记录对比，不能只检查历史PASS或末行计数 |
-| `--draw3-hidden-test` 的 S8 增量 | `CheckCompatibilityMouseWindow` 验证真实 WndProc；`CheckHiddenControllerMousePan` 验证隐藏控制器，保留后端/归属条件导致的 SKIP |
-| `--draw3-whiteboard-window-test`（2026-12-03 取代原 `--page-control-hidden-test` 的 S8 Freeze 跟随增量，该增量已随 Freeze 窗口删除） | 验证拖动、惯性、停稳与翻页中白板网格和墨迹同帧不相滑；检查项见 [whiteboard.md](../native-desktop/whiteboard.md) 的“白板背景栈与同帧合成” |
+| `app/draw3-canvas-pan-feel` | 必须运行当前生产路径并记录退出码；收尾清理还需与清理前全量scenario记录对比，不能只检查历史PASS或末行计数 |
+| `app/draw3-hidden` 的 S8 增量 | `CheckCompatibilityMouseWindow` 验证真实 WndProc；`CheckHiddenControllerMousePan` 验证隐藏控制器，保留后端/归属条件导致的 SKIP |
+| `app/draw3-whiteboard-window`（2026-12-03 取代原 `app/page-control-hidden` 的 S8 Freeze 跟随增量，该增量已随 Freeze 窗口删除） | 验证拖动、惯性、停稳与翻页中白板网格和墨迹同帧不相滑；检查项见 [whiteboard.md](../native-desktop/whiteboard.md) 的“白板背景栈与同帧合成” |
 | 正常模式（未开 CanvasPan diagnostics） | 不输出 `LogCanvasPan` |
 | 活动 Touch Pan + 无 promoted 标记的同位置 Pen 兼容 Mouse contact | 依据新鲜 Pen presence 锁存并抑制 Pen 光标/触觉到终态，不依赖 cursor owner；位置或时间不匹配时按真实鼠标处理并显式 takeover |
 | 远端有限 viewport 发生小位移 | 按 double 候选值判断未越界，不得因 float 量化差异报告 `viewport-clamp` |
@@ -998,7 +998,7 @@ Correct：`Error 只清 active contact state；decoder/binding 通过 rare-write
 ### 6. Tests Required
 
 - 当前运动/输入/诊断回归与构建命令见[平移规范](../native-desktop/canvas-pan.md)。旧阶段1 PASS/数值黄金值不能替代本轮产品路径验证。
-- 保留坐标、每页视角、tile规划、未写入dirty/history的既有测试；原 Freeze 跟随测试已随 Freeze 窗口删除，背景与墨迹的同帧对齐由 `--draw3-whiteboard-window-test` 覆盖。
+- 保留坐标、每页视角、tile规划、未写入dirty/history的既有测试；原 Freeze 跟随测试已随 Freeze 窗口删除，背景与墨迹的同帧对齐由 `app/draw3-whiteboard-window` 覆盖。
 - 隐藏窗口/GUI测试按用户明确授权执行，不因本节存在历史入口就自动启动。
 
 ### 7. Wrong vs Correct
@@ -1227,8 +1227,8 @@ Correct：`封存 UInk Type 6 -> fresh runtime + 全量透明 Present -> durable
 - Bad：板子尺寸或 DPI 变化后旧区域残留；Selection 空页面 CPU 满载。
 
 ### 6. Tests Required
-- `Inkeys.exe --draw3-canvas-debug-test`：关闭时合成 == L2 逐字节；板子矩形外像素与基线一致；透明 L2 处显示板色、不透明 L2 在上、半透明正确混合；局部脏区只改自身像素；擦除处露板。
-- `InkeysHeadlessTests.exe --no-window --canvas-debug-only`：板子几何/脏区、FPS/无限制 FPS/帧负载、行生命周期、列对齐、DPI 变化旧新脏区。
+- `app/draw3-canvas-debug`：关闭时合成 == L2 逐字节；板子矩形外像素与基线一致；透明 L2 处显示板色、不透明 L2 在上、半透明正确混合；局部脏区只改自身像素；擦除处露板。
+- `python Tests/run.py --all draw3/canvas-debug`：板子几何/脏区、FPS/无限制 FPS/帧负载、行生命周期、列对齐、DPI 变化旧新脏区。
 
 ### 7. Wrong vs Correct
 - Wrong：把板子画进 L2 纹理，或每帧 `CopyResource` 整个脏区后再整块重画板。

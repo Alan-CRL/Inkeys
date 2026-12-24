@@ -5,6 +5,7 @@
 #endif
 
 #include "Draw3.DiagnosticOutput.h"
+#include "../../../../Tests/support/Record.h"
 #include "Draw3.EnvironmentTarget.h"
 #include "../../../resource.h"
 #include "../../../IdtStart.h"
@@ -1098,7 +1099,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		LaserCoverageResources color, coverage;
 		if (!CreateLaserCoverageResources(width, height, color)) return false;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		if (failLaserPreparationAfterColor_) return false;
 #endif
 		if (!CreateLaserCoverageResources(width, height, coverage)) return false;
@@ -1556,7 +1557,7 @@ namespace Inkeys::Drawing::Draw3
 
 	int RunLaserResourceLifecycleValidation() noexcept
 	{
-#if !INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if !INKEYS_TESTING
 		return 2;
 #else
 		try
@@ -1566,8 +1567,9 @@ namespace Inkeys::Drawing::Draw3
 			constexpr auto mediumCapacity = kLaserParticleLimitTiers[static_cast<size_t>(LaserParticleLimit::Medium)].poolCapacity;
 			constexpr auto trailPass = LaserParticlePass::OverBody;
 			constexpr auto driftPass = LaserParticlePass::UnderBody;
-			const auto check = [&](bool condition, const char* name)
+			const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current())
 			{
+				(void)Inkeys::Testing::Record(condition, name, where);
 				if (!condition) { ++failures; std::fprintf(stderr, "[LaserResources] FAIL %s\n", name); }
 				return condition;
 			};
@@ -3052,7 +3054,8 @@ namespace Inkeys::Drawing::Draw3
 
 	static int RunSweepOnlyStrokeGeometryValidation(InkRenderer& renderer, const OperatorLayerResources& layer)
 	{
-		const auto check = [](bool condition, const char* name) {
+		const auto check = [](bool condition, const char* name, std::source_location where = std::source_location::current()) {
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (!condition) std::fprintf(stderr, "[Draw3Sweep] FAIL %s\n", name);
 			return condition;
 		};
@@ -3440,7 +3443,8 @@ namespace Inkeys::Drawing::Draw3
 		try
 		{
 			int failures = 0;
-			const auto check = [&](bool condition, const char* name) {
+			const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current()) {
+				(void)Inkeys::Testing::Record(condition, name, where);
 				if (!condition) { ++failures; std::fprintf(stderr, "[Draw3Upload] FAIL %s\n", name); }
 				return condition;
 			};

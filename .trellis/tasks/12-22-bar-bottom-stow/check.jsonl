@@ -3,3 +3,4 @@
 {"file":".trellis/spec/native-desktop/bar-icons.md","reason":"核对图标合同"}
 {"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"构建与验证入口"}
 {"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板主栏图层、命中与翻页布局合同"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、标准流程与看板地址要求"}

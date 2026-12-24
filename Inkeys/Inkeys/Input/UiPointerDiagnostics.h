@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "UiPointerInput.h"
 #include "../Drawing/Draw3/Draw3.HapticDiagnostics.h"
@@ -62,12 +62,12 @@ namespace Inkeys::Input::UiPointer::Diagnostics
     inline thread_local std::uint64_t rawSequence = 0;
     inline std::atomic<std::uint64_t> schemaGeneration{~std::uint64_t{0}};
     // 测试只替换诊断输出，不替换输入、命中或业务策略。
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
     inline thread_local void (*testSink)(const char*,std::size_t) = nullptr;
 #endif
     inline void Write(const char* line,std::size_t size) noexcept
     {
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
         if(testSink) { testSink(line,size); return; }
 #endif
         // 受 Haptics 调试开关控制：写入日志 Haptics 通道（模块 Input），标准流模式仍写 stderr。
@@ -108,12 +108,12 @@ namespace Inkeys::Input::UiPointer::Diagnostics
         decltype(&::IsTouchWindow) isTouch = ::IsTouchWindow;
         PointerInfo pointerInfo = nullptr;
     };
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
     inline thread_local const NativeQueries* testNativeQueries = nullptr;
 #endif
     inline const NativeQueries& WindowQueries() noexcept
     {
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
         if(testNativeQueries)return *testNativeQueries;
 #endif
         static const NativeQueries queries;
@@ -121,7 +121,7 @@ namespace Inkeys::Input::UiPointer::Diagnostics
     }
     inline NativeQueries::PointerInfo PointerInfoQuery() noexcept
     {
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
         if(testNativeQueries)return testNativeQueries->pointerInfo;
 #endif
         // Win7 没有此导出；只在诊断开启的 Pointer Down 内首次解析，不建立硬导入。
@@ -134,12 +134,12 @@ namespace Inkeys::Input::UiPointer::Diagnostics
     // 不接入任何业务，也不改变悬停（非接触）消息；关闭时不查询、不分配、不格式化。
     namespace Probe
     {
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
         inline thread_local int testEnvironment = -1;
 #endif
         inline bool Requested() noexcept
         {
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
             if(testEnvironment>=0)return testEnvironment!=0;
 #endif
             static const bool requested=[]()noexcept{

@@ -15,7 +15,7 @@
 - `Available(Stream = Stream::Output, bool mirror = false) noexcept`。
 - `Write(Stream, const char*, size_t, bool mirror = false)`、`Text`、`Printf`、定长 RAII `Line` 和 `Wake`。
 - 唯一串行 owner 持有 `Session`，调用 `Start()`、`Stop()`、`Snapshot()`；`StopResult` 为 `Disabled / Stopped / IsolatedPending`。
-- 早退命令 `Inkeys.exe --draw3-diagnostic-output-test`，严格要求只有该参数；harness 关闭或多余参数返回 2，不启动 GUI。固定 helper fixture 必须在 harness 关闭时不参与编译。
+- 早退命令 `app/draw3-diagnostic-output`，严格要求只有该参数；harness 关闭或多余参数返回 2，不启动 GUI。固定 helper fixture 必须在 harness 关闭时不参与编译。
 
 ### 3. Contracts
 
@@ -56,7 +56,7 @@ Wrong：RTS 入队，绘制线程 Flush 时同步写控制台；Stop 第一次�
 
 ### 2. Signatures
 
-`PagedInkStore` 的 `LoadLane` worker 按确认目录对每页调用 `ReadUInkPage`（L2 `ReadRange`）；产品复用既有 current-load retry helpers 和 CLI `--draw3-ppt-current-load-retry-test`、`--draw3-pending-topology-load-test`，不新增无限重试入口或用户配置。（旧 `PresentationAutoSaveService`/`ReadUInkFile` 已删除。）
+`PagedInkStore` 的 `LoadLane` worker 按确认目录对每页调用 `ReadUInkPage`（L2 `ReadRange`）；产品复用既有 current-load retry helpers 和 CLI `app/draw3-ppt-current-load-retry`、`app/draw3-pending-topology-load`，不新增无限重试入口或用户配置。（旧 `PresentationAutoSaveService`/`ReadUInkFile` 已删除。）
 
 ### 3. Contracts
 
@@ -95,7 +95,7 @@ Wrong：`读盘失败 -> 无快照 -> 当作空 lane -> 安装空白`。Correct�
 
 - `ContactInputCoordinator::ArmIdleMoveWake()`、`DisarmIdleMoveWake()`。
 - `PublishMove(...) noexcept`、`TryReadSnapshot(...)`、`CaptureWakeGeneration()`、`WaitForWake(observedGeneration, timeoutMilliseconds)`。
-- Controller 的生产 `EraserContactsIdle`、`WaitForEraserIdle` 同时被 Run 和 `--draw3-control-fence-test` 的确定性回归调用。
+- Controller 的生产 `EraserContactsIdle`、`WaitForEraserIdle` 同时被 Run 和 `app/draw3-control-fence` 的确定性回归调用。
 
 ### 3. Contracts
 
@@ -158,7 +158,7 @@ Good：按住设置时关闭仍能点选橡皮，重开首次点击正常。Base
 
 ### 6. Tests Required
 
-真实 SessionState 头文件回归覆盖锁存与全部交错。默认 `InkeysHeadlessTests.exe` 的真实 WindowService 测试须出现 `PASS setting capture ownership`，验证 owner/其他 HWND/HideAll/shutdown；`--no-window` 不运行该捕获测试。完整产品另走内容区 Down→Alt+F4→Up→同位置工具点击，检查实际 capture、新线、重开首次点击、正常 X 和按住退出；独立 probe WndProc 不代替完整 Settings/ImGui 验收。
+真实 SessionState 头文件回归覆盖锁存与全部交错。`platform/window` 的真实 WindowService 测试须出现 `PASS setting capture ownership`，验证 owner/其他 HWND/HideAll/shutdown；依赖真实前台的部分在 `platform/window-foreground`。完整产品另走内容区 Down→Alt+F4→Up→同位置工具点击，检查实际 capture、新线、重开首次点击、正常 X 和按住退出；独立 probe WndProc 不代替完整 Settings/ImGui 验收。
 
 ### 7. Wrong vs Correct
 
@@ -203,7 +203,7 @@ Good：同 descriptor revision 下 raw 追上后应用目标；同页恢复用�
 
 ### 6. Tests Required
 
-`InkeysHeadlessTests --no-window` 直接执行生产 cache/resolver/Bridge/回执谓词，覆盖到达顺序、重复观察、快速变化、失败后重算、拓扑、EndScreen、场次及 refresh 生命周期。（历史：旧 `--presentation-autosave-only` 的命名锁用例已随旧服务删除。）现行 `inkStrokeModelerTestTests --paged-ink-store-only` 覆盖加载不越过同页未落盘写入、读盘失败不当作空 lane、释放占用后旧墨迹可读。完整 Debug|ARM64 solution 编译。真实 Office/WPS、Host/GPU/PageControl 时序另验；禁止窗口期间不得执行默认 HWND suite。
+`python Tests/run.py --all` 直接执行生产 cache/resolver/Bridge/回执谓词，覆盖到达顺序、重复观察、快速变化、失败后重算、拓扑、EndScreen、场次及 refresh 生命周期。（历史：旧 `--presentation-autosave-only` 的命名锁用例已随旧服务删除。）现行 `inkStrokeModelerTestTests --paged-ink-store-only` 覆盖加载不越过同页未落盘写入、读盘失败不当作空 lane、释放占用后旧墨迹可读。完整 Debug|ARM64 solution 编译。真实 Office/WPS、Host/GPU/PageControl 时序另验；禁止窗口期间不得执行默认 HWND suite。
 
 ### 7. Wrong vs Correct
 
@@ -223,7 +223,7 @@ Correct：目标应用有独立 pending 状态；暂停后的可信发布产生�
 
 ### 2. Signatures
 
-`PagedInkStore::{Save, Load, Take}`（PPT 每文稿一个，Host 注册表持有）与 `DesktopInkSnapshots::{Save, Load, Take}`；`WindowController::TryEnqueuePresentationCompletion` 等预留槽与现有命令消费；`Host::Impl::DrainPresentationCompletions`；生产 CLI `--draw3-ppt-completion-delivery-test` 仅在既有 presentation harness 开关中编译并在正常 GUI 初始化前分派。
+`PagedInkStore::{Save, Load, Take}`（PPT 每文稿一个，Host 注册表持有）与 `DesktopInkSnapshots::{Save, Load, Take}`；`WindowController::TryEnqueuePresentationCompletion` 等预留槽与现有命令消费；`Host::Impl::DrainPresentationCompletions`；生产 CLI `app/draw3-ppt-completion-delivery` 仅在既有 presentation harness 开关中编译并在正常 GUI 初始化前分派。
 
 ### 3. Contracts
 
@@ -269,11 +269,14 @@ Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态�
 ### 3. Contracts
 
 - `OverlayRootRole()` 选择当前可用角色，依次尝试 MagnifierHost、DrawpadPresentation、Drawpad、Bar（2026-12-03 起 Freeze 角色已删除）。带区由环境和 `overlayTopmost_` 决定：桌面／PPT 按策略使用 `HWND_TOPMOST` 或 `HWND_NOTOPMOST`。独立白板显示期间环境判定为白板，`RootRaiseBand` 对白板与不活动环境返回空，`RaiseEnvironmentRoot` 不调用 `SetWindowPos`，结果为 `EnvironmentInactive` 并按成功返回；白板窗口无 owner、非 TOPMOST，不在根置顶候选里，失去前台也不抬桌面根。
-- owner 线程每次原生根刷新只对根调用 `SetWindowPos`，flags 为 `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`，由 Win32 带动 owned 窗口。稳定状态下调用一次；根的置顶带发生切换（调用前根的 `WS_EX_TOPMOST` 与目标带不同），或触发原因为 Setting 改挂（`RootRaiseTrigger::Setting`）时，对根再补一次相同调用（`Detail::RootRaiseNeedsSettle`）。用户 2026-12-04 确认允许在需要时对根置顶两次，程序内不检查 Z 序；这与桌面画布早先的约束同源：窗口链建好后先置顶一次，RTS 初始化后再置顶一次。依据是 2026-12-02 在 Win11 26300 上的最小实验（可见与隐藏窗口结果一致）：带切换或新窗口刚改挂进 owner 链时，第一次调用只完成带的切换，owned 窗口可能暂时排在各自 owner 之下（主栏落到画布下方），第二次根调用后系统才把它们规整到 owner 之上；已在置顶带内时一次调用即保持兄弟顺序并越过竞争窗；在已置顶 owner 下新建的 owned 窗口自动进入置顶带并位于 owner 之上。补调用仍只作用于根，不逐窗抬升，不读回层级。owner 在创建、重建和 Setting 改挂时建立。外窗可以穿插，刷新结果无需全局排序、兄弟顺序或带区读回。
+- 每次根刷新先由 `RejoinStrayedMembers` 看一遍根下各成员的 `WS_EX_TOPMOST` 标志（用户 2026-12-23 批准的唯一例外）。标志与目标带一致时什么都不做；不一致的成员逐个用 `SetWindowPos(成员, 目标带, …, RootRaiseFlags | SWP_NOOWNERZORDER)` 补进目标带，再照常对根调用两次规整顺序。只读自己窗口的标志，不读 Z 序，也不据此判定刷新成败，因此不影响 Wine 与 Win7。成员归属沿 `GW_OWNER` 查到根为止，不能用 `GA_ROOTOWNER`：它不认非 `WS_POPUP` 窗口的 owner，会漏掉设置窗口。补过成员时记一条 `[WindowTopmost] result=rejoined members=0x…`，位号为 `WindowRole`；同一状态不重复记。
+- 必须这样做的原因：owner 链断开后（对根调用期间置顶层最上面的窗口恰好消失、设置窗口刚改挂、或中间窗口被单独置顶），只要调用线程不是前台线程，系统就把掉队成员插回它原来的前一个窗口之后。那里若是普通窗口，对根重复调用永远无效且每次都返回成功，表现为主栏在上、画布在下、中间夹着放映窗口。覆盖层不激活，所以几乎一直处于这种情况。证据见任务 `12-23-overlay-topmost-not-applied` 的 `research/root-cause.md`。
+- 除上一条外，owner 线程每次原生根刷新只对根调用 `SetWindowPos`，flags 为 `SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`，由 Win32 带动 owned 窗口。稳定状态下调用一次；有成员切换过带，或触发原因为 Setting 改挂（`RootRaiseTrigger::Setting`）时，对根再补一次相同调用（`Detail::RootRaiseNeedsSettle`）。用户 2026-12-04 确认允许在需要时对根置顶两次，程序内不检查 Z 序；这与桌面画布早先的约束同源：窗口链建好后先置顶一次，RTS 初始化后再置顶一次。依据是 2026-12-02 在 Win11 26300 上的最小实验（可见与隐藏窗口结果一致）：带切换或新窗口刚改挂进 owner 链时，第一次调用只完成带的切换，owned 窗口可能暂时排在各自 owner 之下（主栏落到画布下方），第二次根调用后系统才把它们规整到 owner 之上（该实验没有覆盖断链后夹入普通窗口的情况）；已在置顶带内时一次调用即保持兄弟顺序并越过竞争窗；在已置顶 owner 下新建的 owned 窗口自动进入置顶带并位于 owner 之上。补调用仍只作用于根，不逐窗抬升，不读回层级。owner 在创建、重建和 Setting 改挂时建立。外窗可以穿插，刷新结果无需全局排序、兄弟顺序或带区读回。
 - 普通刷新只执行根调用，不附带 Shell 全屏标记（全屏标记只属于独立白板窗口，由白板窗口自己发布）。PPT 提升只对目标窗做一次相对 Bar 的 `SetWindowPos`，带 `SWP_NOOWNERZORDER`，不激活窗口。PPT 分页窗首次显示也会相对 Bar 放置。
 - 离开白板时活动环境尚未提交，`RequestWorkspaceRootRaise` 使用事务明确指定的目的环境（桌面或 PPT）抬根，触发源为 `Workspace` 并带事务 ID；它是尽力操作，失败只记日志，不使事务失败。
-- 窗口层级强制规则——只对根调用、不逐窗调整、不读回 Z 序——同样适用于环境切换事务里的设置窗口改挂（进入白板、离开白板、白板窗口重建）：改挂之后不得读取其他窗口的层级位置，也不得把设置窗口插到某个窗口的相邻位置。
+- 窗口层级强制规则——平时只对根调用、只补缺少标志的成员、不读回 Z 序——同样适用于环境切换事务里的设置窗口改挂（进入白板、离开白板、白板窗口重建）：改挂之后不得读取其他窗口的层级位置，也不得把设置窗口插到某个窗口的相邻位置。
 - 启动前保留 `PrepareDraw3WindowTopmost` 的 HWND/代次身份校验，根置顶结果不影响其返回值。首帧同步刷新成功立即报 `InitialTopmostRefresh`。失败记录日志并继续启动，设置补报标记后由首次成功刷新补报一次。该里程碑权重为 0。
+- 设置窗口归属失败由 `ReconcileSettingOwnerDesiredState` 重试：同一目标 250 ms 起倍增、封顶 2 s，目标变化立即提交。该命令完成会唤醒状态循环，失败后不退避就会形成每秒数千次的空转（2026-12-24 实测约 8000 次/秒），并拖住所有等待窗口回执的界面。由 `app/setting-owner-retry` 覆盖。
 - 普通根刷新与 PPT 提升无需恢复兄弟顺序。需要回滚的 Set 策略恢复保存的带区或全屏标志，再按 `Recovery` 抬当前根。工作区回滚继续处理它实际改动的窗口状态。
 
 ### 4. Validation & Error Matrix
@@ -291,11 +294,11 @@ Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态�
 
 - Good：桌面刷新只抬根，即使竞争窗穿插，仍可完成原生刷新。
 - Base：Win32 继承带区与 owner 顺序。绘制态 Setting 保持 Drawpad owner；白板环境下 Setting 挂在白板窗口上，随它处于普通窗口带。
-- Bad：对覆盖层逐窗执行 `HWND_TOP`、对外窗穿插返回策略失败、用根置顶结果阻止 Draw3 Host 启动，或在设置窗口改挂后读取别的窗口的 Z 序位置再把设置窗口插到相邻位置。
+- Bad：链完整时仍对覆盖层逐窗调用、对覆盖层逐窗执行 `HWND_TOP`、对外窗穿插返回策略失败、用根置顶结果阻止 Draw3 Host 启动，或在设置窗口改挂后读取别的窗口的 Z 序位置再把设置窗口插到相邻位置。
 
 ### 6. Tests Required
 
-无窗口测试覆盖 band、owner 联动 flags、失败／恢复／未执行边沿以及根刷新失败不阻止启动身份判定。真实 HWND 合同验证根带区、owned 窗高于 owner、根越过竞争窗、外窗穿插不导致刷新失败、PPT 相对 Bar 放置及 Setting attach/show。用 `InkeysHeadlessTests --window-contract-only` 执行窗口合同。设置可点击、Wine 启动和外窗穿插的场景仍需实机验收。
+无窗口测试覆盖 band、owner 联动 flags、失败／恢复／未执行边沿以及根刷新失败不阻止启动身份判定。真实 HWND 合同验证根带区、owned 窗高于 owner、根越过竞争窗、外窗穿插不导致刷新失败、PPT 相对 Bar 放置及 Setting attach/show。用 `platform/window` 执行窗口合同，其中包含断链后夹入普通窗口的必定复现检查；`platform/window-foreground` 覆盖真实前台下的设置窗口。在其他系统上用任务 `12-23-overlay-topmost-not-applied` 的 `research/field-test/TopmostCheck.exe` 验证，它会主动弄断正在运行的 Inkeys 的窗口链并计时恢复。设置可点击、Wine 启动和外窗穿插的场景仍需实机验收。
 
 ### 7. Wrong vs Correct
 
@@ -342,7 +345,7 @@ Wrong：根置顶后枚举桌面窗口并逐个补抬覆盖层。Correct：按�
 | PPT 退出尾部遇到白板 Exiting、进入意图或完整往返 | 场景恢复权限不能授权工具切换；旧 workspace epoch 即使工具 revision 未变也必须拒绝 |
 | 持续无效文档/损坏/身份冲突/停止 | 保持保护，不能伪造空白或超时开放输入 |
 
-复用现有 no-window CanvasPolicy/桥接回归与 `--draw3-fallback-stable-lane-test` 生产 CLI；无窗口提取探针只证明其实际生产块及模型，不代替完整模块编译或 Win32/Office/GPU 端到端验证。完整构建遵守根 AGENTS 的 solution、Debug|ARM64、ARM64 原生 MSBuild 与 Path/PATH 环境规范。GUI/隐藏 HWND 测试仍须用户明确授权。
+复用现有 no-window CanvasPolicy/桥接回归与 `app/draw3-fallback-stable-lane` 生产 CLI；无窗口提取探针只证明其实际生产块及模型，不代替完整模块编译或 Win32/Office/GPU 端到端验证。完整构建遵守根 AGENTS 的 solution、Debug|ARM64、ARM64 原生 MSBuild 与 Path/PATH 环境规范。GUI/隐藏 HWND 测试仍须用户明确授权。
 
 ## 场景保护、窗口期限与人工恢复（2026-10-24）
 
@@ -365,7 +368,7 @@ Wrong：根置顶后枚举桌面窗口并逐个补抬覆盖层。Correct：按�
 
 ### Validation / Limits
 
-`InkeysHeadlessTests --no-window` 覆盖 fatal 门、恢复身份/ACK、有限命令回执、混合 band 快照，以及真实 pipe 读写、取消和固定容量隔离；实际 HWND band/owner 传播仍属于明确授权后的窗口合同测试。现有生产 CLI `--draw3-fallback-stable-lane-test`、`--draw3-ppt-current-load-retry-test`、`--draw3-pending-topology-load-test`、`--draw3-control-fence-test`、`--state-mode-production-test`、`--ui3-input-worker-test` 与严格早退的 `--setting-business-cancellation-test` 验证产品路径。
+`python Tests/run.py --all` 覆盖 fatal 门、恢复身份/ACK、有限命令回执、混合 band 快照，以及真实 pipe 读写、取消和固定容量隔离；实际 HWND band/owner 传播仍属于明确授权后的窗口合同测试。现有生产 CLI `app/draw3-fallback-stable-lane`、`app/draw3-ppt-current-load-retry`、`app/draw3-pending-topology-load`、`app/draw3-control-fence`、`app/bar-state-mode`、`app/bar-input-worker` 与严格早退的 `app/setting-business-cancellation` 验证产品路径。
 
 不得把上述检查宣称为所有 Win32/COM/GPU/磁盘调用永不挂起的证明。Host Start/Stop 的最终保存、`PagedInkStore`/`DesktopInkSnapshots` 排空、GPU Map 和真实 join 仍保留资源所有权；不通过超时析构、借用 Host 的 detached thread 或提前启动第二实例逃离。最终退出沿用既有进程监督，真实 Office/WPS、桌面 z-order 与设备现场另行验收。
 
@@ -421,7 +424,7 @@ PageControl 的 render callback 不使用上述同步命令等待合同；通过
 | 放大镜宿主缺失 | `DrawpadPresentation` 无 owner 并且是根，Drawpad 归它所有 | `absent magnifier leaves presentation ownerless and makes it the overlay root` |
 | 启动权重 | 40 项、总和 1000；启用与禁用预览时 Draw3 首帧都是 70 | `RunStartupProgressTests`、`static_assert` |
 | 放大镜排除表 | 9 个角色 | `static_assert(filterRoles.size() == 9)`、`TestFilterListValidationAndRefresh` |
-| 工作区命令 | 不依赖旧背景租约或背景就绪回执；新请求重新开始等待预算 | `RunHiddenWorkspaceWindowContracts`、`--state-mode-production-test` 的 `new-workspace-request-restarts-target-wait-budget` |
+| 工作区命令 | 不依赖旧背景租约或背景就绪回执；新请求重新开始等待预算 | `RunHiddenWorkspaceWindowContracts`、`app/bar-state-mode` 的 `new-workspace-request-restarts-target-wait-budget` |
 | 残留引用 | 产品、测试、工程与现行脚本里 `WindowRole::Freeze`、`ExternalFreeze`、`WhiteboardFreeze`、`FreezeFirstFrameCommitted`、`FreezeRecall`、`IdtFreezeFrame` 为 0 命中；其余 `freeze` 字样属于定格功能、数据冻结与第三方库 | 全仓检索 |
 
 ### 5. Good / Base / Bad Cases
@@ -432,9 +435,9 @@ PageControl 的 render callback 不使用上述同步命令等待合同；通过
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`RunStartupProgressTests`、放大镜排除表与 fatal 故障槽用例（`TestFilterListValidationAndRefresh`、`TestFailureThreshold`、`TestAtomicState`）、`RunRenderSchedulerTests`。
-- `InkeysHeadlessTests.exe --window-contract-only`：有、无放大镜宿主两组真实 HWND 的 owner 与根断言。
-- `Inkeys.exe --page-control-hidden-test`、`--state-mode-production-test`、`--draw3-hidden-test`、`--draw3-whiteboard-window-test`。
+- `python Tests/run.py --all`：`RunStartupProgressTests`、放大镜排除表与 fatal 故障槽用例（`TestFilterListValidationAndRefresh`、`TestFailureThreshold`、`TestAtomicState`）、`RunRenderSchedulerTests`。
+- `platform/window`：有、无放大镜宿主两组真实 HWND 的 owner 与根断言。
+- `app/page-control-hidden`、`app/bar-state-mode`、`app/draw3-hidden`、`app/draw3-whiteboard-window`。
 - 完整 `InkeysRepo.sln` `Debug|ARM64` 构建。TopWindow 的实际启动时序只做过静态核对。
 
 ### 7. Wrong vs Correct
