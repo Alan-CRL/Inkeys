@@ -81,7 +81,7 @@
 
 - `inkStrokeModelerTestTests.exe --uink-file-only`（L1 + 官方 1.0 夹具 SHA-256 身份 + L3）、`--uink-store-only`、`--uink-v11-draw3-only`、`--paged-ink-store-only`、`--desktop-ink-snapshots-only`、`--presentation-pages-only`。
 - 断言：成品字节根 Map 与注册表条目无 `extra`；三种橡皮与荧光笔往返误差在浮点精度内；21 + 4 个预设逐一往返（名称、参数、部件顺序/数量、编辑后重建）；临时叶名长度 ≤ 目标叶名；短写/截断/重开失败分支。
-- 产品：`Inkeys.exe --draw3-whiteboard-storage-test`、`--draw3-hidden-test`、`--draw3-parked-desktop-exit-test` 等自检。
+- 产品：`app/draw3-whiteboard-storage`、`app/draw3-hidden`、`app/draw3-parked-desktop-exit` 等自检。
 
 ### 7. Wrong vs Correct
 
@@ -140,7 +140,7 @@ ink.points.push_back({x, y, static_cast<float>(h)});
 - L1：截断、坏标记、深嵌套、超限、重复键、`extra` 跳过与免计费范围（两种 `type` 键顺序）、快路径与重放结果一致（`replayedObjectCount`）。
 - L3：足迹四重上限各自的跳过与边界（恰好用满/超出 1）、视口回退、外来回退计数、Clear 前缀共用额度。
 - L4：每次实际读盘恰好一行日志且级别正确；预检失败按降级；写失败字段完整。
-- 基准：`Inkeys.exe --draw3-whiteboard-load-benchmark [--rounds N]`（无窗口，真实 `PagedInkStore` 与生产安装路径，固定种子 98/246 笔合成重页；数据见任务 `research/s7b-load-benchmark-20261126.md`）。
+- 基准：`app/draw3-whiteboard-load-benchmark [--rounds N]`（无窗口，真实 `PagedInkStore` 与生产安装路径，固定种子 98/246 笔合成重页；数据见任务 `research/s7b-load-benchmark-20261126.md`）。
 
 ### 7. Wrong vs Correct
 
@@ -197,7 +197,7 @@ if (imported.counts.footprintBudget != 0) result.readDegraded = true;
 
 - `paged_ink_store_tests.cpp`：Clear/Full 时机与拼接、确认边界失配、队列合并与依赖、完成合同（准入、异常、关闭、恰好一个终态）、驱逐许可两侧交错与重试、整理（双阈值、坏段、两 lane、跨 Clear、重开失败、关闭）。
 - `desktop_ink_snapshots_tests.cpp`：日期/并发/碰撞、写失败、按已发布路径冷读、回执未消费时快照释放、登记退休。
-- 产品自检：`--draw3-whiteboard-storage-test`（100 页、退出、真实日志行）、`--draw3-ppt-completion-delivery-test`、`--draw3-ppt-current-load-retry-test`、`--draw3-parked-desktop-exit-test`、`--draw3-parked-ppt-retained-test`、`--draw3-hidden-test`；C09/C10/C11 真实夹具（`artifacts\C09|C10\Save\Ink`）。
+- 产品自检：`app/draw3-whiteboard-storage`（100 页、退出、真实日志行）、`app/draw3-ppt-completion-delivery`、`app/draw3-ppt-current-load-retry`、`app/draw3-parked-desktop-exit`、`app/draw3-parked-ppt-retained`、`app/draw3-hidden`；C09/C10/C11 真实夹具（`artifacts\C09|C10\Save\Ink`）。
 
 ### 7. Wrong vs Correct
 
@@ -269,7 +269,7 @@ if (permit) ReleasePage(page);
 
 - `inkStrokeModelerTestTests.exe --uink-store-only`：续接、拒绝（非最后 Canvas、编号缺口、撤回组倒退、Clear 同组）、搬页、回截与封闭、前缀读取丢弃半页。
 - `--paged-ink-store-only`：`AppendStrokeContinuesPage`、`AdoptRecoveredPages`、`AppendRecoveryRegistrationFailures`。
-- `--draw3-whiteboard-storage-test` 验证连续追加、撤回再写跳过已知失配、快速重做只补最新修订、迟到回执最后结算时保留离页请求、拒收后仍脏，以及新进程重扫会话时只能读回已确认笔迹。
+- `app/draw3-whiteboard-storage` 验证连续追加、撤回再写跳过已知失配、快速重做只补最新修订、迟到回执最后结算时保留离页请求、拒收后仍脏，以及新进程重扫会话时只能读回已确认笔迹。
 - C1.4 隐藏自检（白板存储、PPT 保留页与 lane、桌面退出）不回归。
 - 实机：三场景 × 三档 × 三种触发（调试页按钮）；任务管理器结束进程后手动启动；回翻落笔；弹窗期间落笔。
 

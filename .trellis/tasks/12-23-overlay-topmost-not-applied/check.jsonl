@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、标准流程与看板地址要求"}
+{"file": ".trellis/spec/native-desktop/canvas-freeze-boundaries.md", "reason": "只抬根窗口的置顶规则与窗口归属合同"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "源文件编码、注释与最小改动约定"}

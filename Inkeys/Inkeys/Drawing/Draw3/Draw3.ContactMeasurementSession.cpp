@@ -5,6 +5,7 @@
 #endif
 
 #include "Draw3.SpeedEraser.h"
+#include "../../../../Tests/support/Record.h"
 #include "Draw3.RtsStartup.h"
 #include "Draw3.DiagnosticOutput.h"
 #include "Draw3.MouseInput.h"
@@ -321,8 +322,9 @@ namespace Inkeys::Drawing::Draw3
 	int RunContactMeasurementSelfTest() noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool condition, const char* name)
+		const auto check = [&](bool condition, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (!condition)
 			{
 				++failures;

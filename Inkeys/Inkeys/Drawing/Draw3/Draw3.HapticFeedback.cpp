@@ -20,8 +20,9 @@
 #include <windows.h>
 #include "Draw3.HapticDiagnostics.h"
 #include <wrl/client.h>
-#if defined(DRAW3_HAPTIC_TESTING)
+#if INKEYS_TESTING
 #include "Draw3.HapticRequest.h"
+#include "../../../../Tests/support/Record.h"
 #endif
 
 module Inkeys.Drawing.Draw3.haptic_feedback;
@@ -163,7 +164,7 @@ namespace Inkeys::Drawing::Draw3
 
 		struct WinRtApi
 		{
-#if defined(DRAW3_HAPTIC_TESTING)
+#if INKEYS_TESTING
 			HMODULE (*loadLibrary)(const wchar_t*) noexcept = &LoadSystemLibrary;
 			FARPROC (WINAPI* getProcAddress)(HMODULE, LPCSTR) = &GetProcAddress;
 #else
@@ -882,8 +883,8 @@ namespace Inkeys::Drawing::Draw3
 		}
 	};
 
-#if defined(DRAW3_HAPTIC_TESTING)
-#include "../../../../InkeysHeadlessTests/draw3_haptic_backend.inl"
+#if INKEYS_TESTING
+#include "../../../../Tests/draw3/haptic_backend.inl"
 #endif
 
 	PenHapticFeedback::PenHapticFeedback(bool allowInputManagerFallback) noexcept

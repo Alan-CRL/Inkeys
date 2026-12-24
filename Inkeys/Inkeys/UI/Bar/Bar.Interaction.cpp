@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "../../Helper/Ui3PresentationFixtureAuth.h"
+#include "../../../../Tests/support/Record.h"
 #include "../../../IdtMain.h"
 
 #include "../../../IdtConfiguration.h"
@@ -261,7 +262,7 @@ namespace
 	{
 		void (*releaseCapture)(HWND, std::uint64_t, void*) = nullptr;
 		void* releaseContext = nullptr;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		std::function<BOOL(HWND, int, int)> directMove;
 #endif
 	};
@@ -1269,7 +1270,7 @@ int Inkeys::UI::Bar::RunConstructionAutoCollapseProductionTest() noexcept
 			~Restore(){ PublishShapeUiSnapshot(snapshot);DesktopBarInstance().barState.fold=fold;Inkeys::config.UI.Bar.AutoCollapse.Drawing=drawing;Inkeys::config.UI.Bar.AutoCollapse.Erasing=erasing; }
 		} restore{saved,folded,drawing,erasing};
 		int failures=0;
-		const auto check=[&](bool ok,const char* label){if(!ok){++failures;std::fprintf(stderr,"[Construction.AutoCollapse] FAIL %s\n",label);}};
+		const auto check=[&](bool ok,const char* label, std::source_location where = std::source_location::current()){ (void)Inkeys::Testing::Record(ok, label, where); if(!ok){++failures;std::fprintf(stderr,"[Construction.AutoCollapse] FAIL %s\n",label);}};
 		AcceptedStrokeBegin notice{};notice.kind=Bridge::CompletedStrokeKind::Shape;
 		for(const auto mode:{BarBottomDockMode::Floating,BarBottomDockMode::BottomDocked})for(const int policy:{1,2})
 		{
@@ -2358,7 +2359,7 @@ namespace Inkeys::UI::Bar
 		return SetInteractionPenColor(barOwner, color, save, revision);
 	}
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	bool PumpBarCapacityDeadlineForTest(BarUISetClass& owner, InteractionClock::time_point now)
 	{
 		if (InteractionWorkerRunning()) return false;
@@ -2670,8 +2671,9 @@ namespace Inkeys::UI::Bar
 		// 本回归直接驱动共享泵，并在内部建立离屏 worker；全程登记主内容处理器。
 		MainInteractionHandlerScope mainInput(desktop);
 		int failures = 0;
-		const auto check = [&](bool value, const char* name)
+		const auto check = [&](bool value, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(value, name, where);
 			if (!value) { ++failures; std::fprintf(stderr, "[UI3Input] FAIL %s\n", name); }
 		};
 		{
@@ -4753,8 +4755,9 @@ public:
 			session.barState.fold = false;
 			session.barState.drawAttribute = true;
 			shared.thicknessViewMode = ThicknessViewMode::FineDial;
-			const auto require = [](bool passed, const char* check)
+			const auto require = [](bool passed, const char* check, std::source_location where = std::source_location::current())
 			{
+				(void)Inkeys::Testing::Record(passed, check, where);
 				if (!passed) throw check;
 			};
 			const auto bridgeRevision = [&]
@@ -10272,11 +10275,11 @@ void BarUISetClass::PollNativeDirectWindowMove() noexcept
 int Inkeys::UI::Bar::RunBarNativeDirectMoveTests(
 	const std::function<bool()>& gateOwner, const std::function<void()>& releaseOwner)
 {
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	using namespace Inkeys::Window;
 	using namespace std::chrono_literals;
 	int failures=0;
-	const auto Check=[&](bool value,const char* why){if(!value){++failures;std::fprintf(stderr,"[BarNativeMove] FAIL %s\n",why);}};
+	const auto Check=[&](bool value,const char* why, std::source_location where = std::source_location::current()){ (void)Inkeys::Testing::Record(value, why, where); if(!value){++failures;std::fprintf(stderr,"[BarNativeMove] FAIL %s\n",why);}};
 	auto& service=GetService();
 	const auto initial=service.SurfaceSnapshot(WindowRole::Bar);
 	if(!initial||!initial->known||!initial->hwnd)return 1;
@@ -11068,7 +11071,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 							desiredTranslation, presentedTranslation);
 						// 离屏轨迹保留最终 sink；产品只发布绝对目标，真实完成在回执中确认。
 						bool movedSynchronously = false;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 						if (const auto* context = CurrentWorkerContext(*this); context && context->testHooks.directMove)
 						{
 							if ((moveDelta.x || moveDelta.y) && !context->testHooks.directMove(floating_window,

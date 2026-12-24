@@ -164,7 +164,7 @@ Cursor `InkData[0]` 使用 `pos=center, r=halfWidth, time=halfHeight`；`InkData
 - `Draw3.Renderer.cppm`：`ShapePrimitiveKind::WhiteboardBackground = 26`；`InkRenderer::DrawBackgroundStackUnder(stack, viewport, dpiScale, dirty)`、`DrawWhiteboardSolidUnder(rgb, dirty)`、`DrawWhiteboardPatternUnder(const WhiteboardPatternParams&, RECT dirty) noexcept -> bool`、`EnsureWhiteboardPatternPipeline`。
 - `Draw3.WhiteboardPattern.h`（`Inkeys::Drawing::Draw3`）：`WhiteboardPatternParams`、`MakeWhiteboardPatternParams`、`ResolveWhiteboardPatternForFrame`、`WhiteboardPatternPhase`、`EnumerateWhiteboardPatternPrimitives`。
 - 着色器：`Assets/shapeVertexShader.hlsl` 与 `Assets/shapePixelShader.hlsl` 的 `shapePass == 2` 分支，常量与资源在 `Assets/shape.hlsli`（`b4 ShapeBuffer`、`t0 ShapeData`）。
-- 验证：`RunWhiteboardPatternValidation`（`--draw3-whiteboard-pattern-test`）、`RunWhiteboardWindowTest`（`--draw3-whiteboard-window-test`）、`InkeysHeadlessTests/draw3_canvas_pan_tests.cpp::TestAnalyticPatternTranslation`。
+- 验证：`RunWhiteboardPatternValidation`（`app/draw3-whiteboard-pattern`）、`RunWhiteboardWindowTest`（`app/draw3-whiteboard-window`）、`Tests/draw3/canvas_pan.test.cpp::TestAnalyticPatternTranslation`。
 
 ### 3. Contracts
 
@@ -192,7 +192,7 @@ Cursor `InkData[0]` 使用 `pos=center, r=halfWidth, time=halfHeight`；`InkData
 | 周期、小数、正负大视口 | `viewport shifted by whole periods leaves the pattern unchanged`、`1048576 px viewport follows the exact fmod phase`、`shifted pattern matches the anchor-shifted D2D reference` |
 | 平移概览占位 | `the pattern sits under both valid L2 and the overview` |
 | 平移不变性（CPU 参考） | `TestAnalyticPatternTranslation`：`analytic pattern coverage is pixel-identical after odd translations at fractional DPI and viewport limits`，覆盖网格与点阵、DPI 1／1.25／1.333／1.5／2、视口下限／0／上限、正负奇数位移 |
-| 平移不变性（GPU 读回） | `--draw3-whiteboard-window-test`：轮换回来的交换链表面（滚动复用加露出条带）与同一视口的完整重画逐像素相等；`integer viewport translation is scrollable at each limit`、`pattern retains DComp scroll frame ratio` |
+| 平移不变性（GPU 读回） | `app/draw3-whiteboard-window`：轮换回来的交换链表面（滚动复用加露出条带）与同一视口的完整重画逐像素相等；`integer viewport translation is scrollable at each limit`、`pattern retains DComp scroll frame ratio` |
 | 管线或 scissor 失败 | 按代码返回 false |
 
 ### 5. Good / Base / Bad Cases
@@ -203,7 +203,7 @@ Cursor `InkData[0]` 使用 `pos=center, r=halfWidth, time=halfHeight`；`InkData
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests/draw3_canvas_pan_tests.cpp`：`TestWhiteboardPatternGeometry`（相位周期、负数、大坐标、参数门控、枚举数量与 dirty 无关的网格端点）、`TestAnalyticPatternTranslation`、`TestBackgroundStackUnder`。
+- `Tests/draw3/canvas_pan.test.cpp`：`TestWhiteboardPatternGeometry`（相位周期、负数、大坐标、参数门控、枚举数量与 dirty 无关的网格端点）、`TestAnalyticPatternTranslation`、`TestBackgroundStackUnder`。
 - `RunWhiteboardPatternValidation`：上表的像素矩阵与反证必须保留。
 - `RunWhiteboardWindowTest`：三条呈现链上的逐帧读回比较，以及只在 DComp 路径断言的滚动帧占比。
 - history、hot preimages、composition cache 的隔离还须静态核对调用与数据源，不能把 L2 读回断言扩大成全部缓存的运行覆盖。真实显示与 Win7 的验证边界见 whiteboard.md 的“S4 已知事项与未验证项”。
@@ -483,9 +483,9 @@ if (singleContact && liveCoverageAvailable) {
 
 ### 6. Tests Required
 
-- `--draw3-laser-resources-test`（`RunLaserResourceLifecycleValidation`）：四档容量与 64 MiB 实际创建、拆池分流与分绘、满额双批、降档注入（飘散/行进分别）、`TrimTail` 代次、分块跨环上传、直写与参考实现逐字段对照、GPU/CPU 1x 逐粒（整数字段完全一致；浮点 burst.x/y、birthWind.x/y 相对 ≤1.7e-3 且绝对 ≤4e-5，其余 ≤1e-4）、2x 统计、触顶、零粒、回读作废、清槽、生成后绘制、生成资源失败注入。
-- `--draw3-laser-raster-failure-test`（`RunLaserRasterFailureProductionProbe`）：激光直写对照、接纳退路、墨迹范围覆盖 L2（笔、荧光笔、图形、单点、擦除、平移、视口两侧与内外混合）、清空事务、零粒脏区撤销、范围为空不建池、切档与帧中切档（独立 WARP 设备）、待上传数组容量回收。
-- `--config-boundary-test`：Limit 默认、四档往返、非法值回落。`--draw3-parked-desktop-exit-test`：四档经 Host 生产路径往返且不影响效果位。
+- `app/draw3-laser-resources`（`RunLaserResourceLifecycleValidation`）：四档容量与 64 MiB 实际创建、拆池分流与分绘、满额双批、降档注入（飘散/行进分别）、`TrimTail` 代次、分块跨环上传、直写与参考实现逐字段对照、GPU/CPU 1x 逐粒（整数字段完全一致；浮点 burst.x/y、birthWind.x/y 相对 ≤1.7e-3 且绝对 ≤4e-5，其余 ≤1e-4）、2x 统计、触顶、零粒、回读作废、清槽、生成后绘制、生成资源失败注入。
+- `app/draw3-laser-raster-failure`（`RunLaserRasterFailureProductionProbe`）：激光直写对照、接纳退路、墨迹范围覆盖 L2（笔、荧光笔、图形、单点、擦除、平移、视口两侧与内外混合）、清空事务、零粒脏区撤销、范围为空不建池、切档与帧中切档（独立 WARP 设备）、待上传数组容量回收。
+- `app/config-boundary`：Limit 默认、四档往返、非法值回落。`app/draw3-parked-desktop-exit`：四档经 Host 生产路径往返且不影响效果位。
 - 每次修改上述合同后做变异验证（改坏一处确认用例失败）。
 
 ### 7. Wrong vs Correct

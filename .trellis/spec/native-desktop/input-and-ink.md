@@ -20,7 +20,7 @@ Draw3 Host 在图形资源准备后才选择 RTS 或 Win32Mouse 输入，退出�
 
 `【直接确认】` 产品未定义独立 demo 的 `DRAW3_RTS_DIAGNOSTICS` 宏；旧 `RecordCallback/FlushRtsCallbackTrace` 不会因开启 ConsoleOutput 而出现。产品 `ConsoleOutput.Cursor` 的运行期开关通过现有有界队列提供 `rts-input event=Down/Up reason=arrival/published/失败原因`，Packets 每 plugin 至多每秒一次。`published=1` 是 producer mailbox 发布证据，仍须分别验证 controller 准入与 GPU 像素。
 
-`【直接确认】` `present success=1 visuals=1` 仅证明帧提交返回成功，不能证明 cursor shader 已写像素。启用 `ConsoleOutput.Draw3` 后，`[Draw3Diag][ulw-pixels]` 在实际 dirty/full 提交时每 presenter 首次及最多每秒一次区分 `sourceAlphaNonzero/sourceMaxBgra` 与 `finalDibAlphaNonzero/finalDibMaxBgra`。Primary 命中底层能使源全透明时的最终 DIB alpha 为 1；黑墨 RGB 可以全零。需使用底层合成前的源 alpha 判断墨迹，源/最终 DIB 正常且 ULW 成功也不能等同桌面可见。`--draw3-ulw-copy-benchmark` 的 8 个统计用例覆盖非原点脏区、RowPitch、黑墨、白光标及底层前后差异。
+`【直接确认】` `present success=1 visuals=1` 仅证明帧提交返回成功，不能证明 cursor shader 已写像素。启用 `ConsoleOutput.Draw3` 后，`[Draw3Diag][ulw-pixels]` 在实际 dirty/full 提交时每 presenter 首次及最多每秒一次区分 `sourceAlphaNonzero/sourceMaxBgra` 与 `finalDibAlphaNonzero/finalDibMaxBgra`。Primary 命中底层能使源全透明时的最终 DIB alpha 为 1；黑墨 RGB 可以全零。需使用底层合成前的源 alpha 判断墨迹，源/最终 DIB 正常且 ULW 成功也不能等同桌面可见。`app/draw3-ulw-copy-benchmark` 的 8 个统计用例覆盖非原点脏区、RowPitch、黑墨、白光标及底层前后差异。
 
 `【合理推断】` 需要让鼠标、笔、触摸行为一致的改动，优先放在两条输入已汇合的位置；如果只改 `CSyncEventHandlerRTS` 或只改 `DrawpadMsgCallback`，需明确另一条路径为何不适用。
 
@@ -97,7 +97,7 @@ Headless 覆盖有效视觉归属、Touch 系统箭头显隐、兼容 Mouse 消�
 - Bad：只打印 `SetCursor` 结果，把 Draw3 自绘的圆环误判为 Windows 系统箭头；或在每个 RTS 包中直接写控制台。
 
 ### 6. Tests Required
-运行 i18n `sync/check`、完整 ARM64 Debug Solution 构建、`InkeysHeadlessTests.exe --no-window` 与 `git diff --check`；真实输入日志需由用户在设备上复现后核对。诊断构建通过不等于原光标缺陷已修复。
+运行 i18n `sync/check`、完整 ARM64 Debug Solution 构建、`python Tests/run.py --all` 与 `git diff --check`；真实输入日志需由用户在设备上复现后核对。诊断构建通过不等于原光标缺陷已修复。
 
 ### 7. Wrong vs Correct
 - Wrong：控制台记录单一“光标可见”布尔值，无法区分系统箭头、主自绘光标和每个 Touch 接触圆环。
@@ -183,7 +183,7 @@ Wrong：依赖旧Facade转发或把RTS false改为true放行。Correct：选择�
 3. **合同**：仅 `StopOldInput` 保存实际后端类别和触控板是否 `Ok`。`StopNewInput` 保留来源快照。正向和回滚均以该类别调用 `StartInputAndNavigation(..., false)`，两档 RTS 属于同一类别。窗口 owner 在准入检查后按存活 HWND 注册一次 `RegisterPointerDeviceNotifications(hwnd, FALSE)`，专用子类在解绑时保留、`WM_NCDESTROY` 时移除。
 4. **失败**：注册失败先保存 `GetLastError()` 再撤销标记，错误码为 0 也不能视为成功。输入回执 `reason=3` 表示换绑失败，`4` 表示启动失败，`6` 表示生产者已启动但未恢复原触控板能力。候选失败回滚，恢复失败进入 `SafeFailure`。
 5. **用例**：新窗口首次注册；已注册窗口重启时复用；拒绝绑定时恢复原 HWND。即使目标句柄未变，仍须完成 owner 绑定才能重新开放触控板入口。
-6. **验证**：`--no-window` 验证注册失败重试、来源快照和尝试顺序；`--draw3-environment-retarget-test` 验证两轮双向提交及回滚后仍为 Pointer + `Ok`。双指手势单列实机验收。
+6. **验证**：`--no-window` 验证注册失败重试、来源快照和尝试顺序；`app/draw3-environment-retarget` 验证两轮双向提交及回滚后仍为 Pointer + `Ok`。双指手势单列实机验收。
 7. **易错点**：直接重复注册可能返回 FALSE；以 `GetWindowSubclass` 判断该窗口的标记，不能跨销毁缓存数值句柄，也不能跳过生产者停启。
 8. **扩展（未实现）**：若以后允许重绑时从 Pointer 退到 RTS 并放弃触控板，须同时调整三处严格策略：`allowFallback=false`、`retiringTargetInput.backend`、“来源有触控板而结果非 `Ok` 即失败”的检查（build < 22000 上 RTS 只得 `RtsOnLegacyOs`，应放宽要求而非删检查）；并在重绑换后端后刷新 `CaptureCanvasInputInformation`，否则设置页显示的实际后端会过期。
 
@@ -236,7 +236,7 @@ Wrong：依赖旧Facade转发或把RTS false改为true放行。Correct：选择�
 
 建议按改动范围手工覆盖：mouse down/move/up、压感笔与 inverted pen、单/多点触摸、各工具、快速/长笔画、窗口边缘/多显示器、清屏/撤销/恢复、PPT 翻页及活动笔画时退出。
 
-`【直接确认】` `InkeysHeadlessTests` 覆盖 Draw3 bridge/timer/纯逻辑；`--draw3-hidden-test` 通过隐藏主/辅助 HWND 覆盖唯一 Host mailbox、真实绘制线程、history/Clear、双 target 和退出路径。真实笔、触摸屏与驱动设备矩阵仍需维护者提供。
+`【直接确认】` 基础层测试（`Tests/draw3`）覆盖 Draw3 bridge/timer/纯逻辑；`app/draw3-hidden` 通过隐藏主/辅助 HWND 覆盖唯一 Host mailbox、真实绘制线程、history/Clear、双 target 和退出路径。真实笔、触摸屏与驱动设备矩阵仍需维护者提供。
 
 ## Scenario: 橡皮DIP尺寸、Touch响应与接触面积辅助
 
@@ -311,7 +311,7 @@ Wrong：依赖旧Facade转发或把RTS false改为true放行。Correct：选择�
 - Bad：用面积填清扫证据、把未知单位伪装成实测值、覆盖历史半径、只改光标、放宽全部容差来掩盖错误。
 
 ### 6. Tests Required
-完整 `InkeysRepo.sln Debug|ARM64`、`InkeysHeadlessTests.exe --no-window` 和专项 `--draw3-eraser-hidden-test`。DComp/ULW隐藏测试覆盖低速辅助、休眠/过期、恢复足迹、固定旁路、Undo/Redo和实际UInk往返。诊断快照休眠后不会继续更新，等待条件使用 needsAnimation 等明确状态，不能等待 idleSeconds 自行越过任意阈值。模型原有单次2000补点上限未更改；Touch笔速恢复使用有界位置重锚，并单独覆盖超过上限的长停顿和长按Up，不把无输出的模型错误归为保存格式故障。真实Surface、大屏、外接数位板及Win7仍需单列人工验证。
+完整 `InkeysRepo.sln Debug|ARM64`、`python Tests/run.py --all` 和专项 `app/draw3-eraser-hidden`。DComp/ULW隐藏测试覆盖低速辅助、休眠/过期、恢复足迹、固定旁路、Undo/Redo和实际UInk往返。诊断快照休眠后不会继续更新，等待条件使用 needsAnimation 等明确状态，不能等待 idleSeconds 自行越过任意阈值。模型原有单次2000补点上限未更改；Touch笔速恢复使用有界位置重锚，并单独覆盖超过上限的长停顿和长按Up，不把无输出的模型错误归为保存格式故障。真实Surface、大屏、外接数位板及Win7仍需单列人工验证。
 
 ### 7. Wrong vs Correct
 ~~~cpp
@@ -364,7 +364,7 @@ Applies when reading RTS WIDTH/HEIGHT or WM_POINTER touch contact size, interpre
 - Bad: convert with declared resolution/units (A'), keep `÷C` on width, use Cy to restore HID on height, or keep `rcContactRaw` on devices whose size range differs.
 
 ### 6. Tests Required
-Headless: `draw3_mouse_input_tests.cpp` `TestContactAreaFormulaE` (device values from the investigation demo self-test, portrait pairing, fallbacks) and `speed_eraser_tests.cpp` synthetic metadata cases (relative length, reflected axes, HID/digitizer factors, full-range invariance, invalid metadata, overflow). Real-device acceptance of IR panels, portrait, Win7 RTS and Zhaoxin is deferred to final integration.
+Headless: `Tests/draw3/mouse_input.test.cpp` `TestContactAreaFormulaE` (device values from the investigation demo self-test, portrait pairing, fallbacks) and `Tests/draw3/speed_eraser.test.cpp` synthetic metadata cases (relative length, reflected axes, HID/digitizer factors, full-range invariance, invalid metadata, overflow). Real-device acceptance of IR panels, portrait, Win7 RTS and Zhaoxin is deferred to final integration.
 
 ### 7. Wrong vs Correct
 - Wrong: `raw × spanToAxis(declared resolution) × |S/C|`, or `rcContactRaw` as the canvas size on all devices.
@@ -528,7 +528,7 @@ headless先在旧代码运行红灯用例，再验证平台/迟滞/单跳/双向
 ### 6. Tests Required
 
 - 真生产ContactInputCoordinator的可控CAS后hook做旧版红→绿，Up/Cancel、预Quarantined、逆序ConsumerOwned、重复Discard、无效终态、同槽复用与旧代次拒读；测试线程先放行再join，禁止SuspendThread。
-- 三初始化失败必须实际调用同一RejectStrokeInitialization；现有 --draw3-parked-desktop-exit-test 的独立 [Draw3InitRejection] 核同key旧A/新B、stale复用、Producing不早退、Closing放行后单释放。真实共享helper红→绿与全部三个modeler/池失败分支动态注入分开，前者不升级普通PPT全Run/硬件PASS。
+- 三初始化失败必须实际调用同一RejectStrokeInitialization；现有 app/draw3-parked-desktop-exit 的独立 [Draw3InitRejection] 核同key旧A/新B、stale复用、Producing不早退、Closing放行后单释放。真实共享helper红→绿与全部三个modeler/池失败分支动态注入分开，前者不升级普通PPT全Run/硬件PASS。
 - Controller 拒收 Laser 第二 Touch 的生产判定 helper 需同测试入口执行；正例多轮与非 Laser/多指开启/首指不活跃等负例分开，隐藏 Host 和真触摸设备分别记录。`occupiedSlots`、`inputDownPublished/recycled` 为资源和诊断口径，不能冒充像素 Present。
 - 完整 Solution Debug|ARM64 与可得 Release、Headless `--no-window`、Draw3 隐藏 Host；必须另有生产 Controller 普通页边界/拒收调用点的 Closing 交错测试，不能用 Coordinator 单测替代。真实 RTS callback quiescence、Win7 Hardware/WARP/ULW FLIP、持续 GPU 失败与用户现场卡死各自保留门禁。
 
@@ -589,8 +589,8 @@ input.DiscardUntilTerminal(oldHandle);
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests/draw3_contact_tests.cpp`：`TestPacedControlWake`（节拍不打断帧尾等待但唤醒空闲等待、混合唤醒、标记去重）与 `TestObservedDiscardedContactCursor`（被观察 Move 只更新位置、单个节拍标记、不打断帧预算、不产生墨迹 Down、终态后 Ended、未观察不变、旧 handle 对复用活记录与较新观察无效；Retry 分支只有代码审查，无确定性单测）。
-- `Inkeys.exe --draw3-control-fence-test` 的窗口侧节拍唤醒检查；完整 `InkeysHeadlessTests.exe --no-window`。
+- `Tests/draw3/contact.test.cpp`：`TestPacedControlWake`（节拍不打断帧尾等待但唤醒空闲等待、混合唤醒、标记去重）与 `TestObservedDiscardedContactCursor`（被观察 Move 只更新位置、单个节拍标记、不打断帧预算、不产生墨迹 Down、终态后 Ended、未观察不变、旧 handle 对复用活记录与较新观察无效；Retry 分支只有代码审查，无确定性单测）。
+- `app/draw3-control-fence` 的窗口侧节拍唤醒检查；完整 `python Tests/run.py --all`。
 
 ### 7. Wrong vs Correct
 
@@ -607,7 +607,7 @@ if (observedQuarantine) { PublishSnapshot(...); UnlockWriter(); (void)PublishCon
 Win7 输入已发布并被 controller 消费，而连续笔/橡皮操作的 ULW staging 源 alpha/RGB 全零时适用。缺少 Pointer API 不足以解释已接受的鼠标 RTS contact；staging 全零也不能单独证明 GPU 原纹理没有写入。
 
 ### 2. Signatures
-- 显式早退 CLI `--draw3-renderer-pixel-test` / `--draw3-renderer-pixel-test-hardware` 分别调用 `RunRendererPixelTest()` / `RunRendererHardwarePixelTest() noexcept`，位于产品配置、单实例和主窗初始化之前。复用 `CommandLineToArgvW(GetCommandLineW(), &count)` 识别首个参数（不区分大小写）；引号及尾随空白合法，匹配 flag 后必须 `count==2`，额外参数返回 2，不能落入普通启动。
+- 显式早退 CLI `app/draw3-renderer-pixel` / `app/draw3-renderer-pixel-hardware` 分别调用 `RunRendererPixelTest()` / `RunRendererHardwarePixelTest() noexcept`，位于产品配置、单实例和主窗初始化之前。复用 `CommandLineToArgvW(GetCommandLineW(), &count)` 识别首个参数（不区分大小写）；引号及尾随空白合法，匹配 flag 后必须 `count==2`，额外参数返回 2，不能落入普通启动。
 - `Collect-Win7.ps1 [-ProbeOnly] [-SkipProbe] [-CaptureRoot <new-directory>]`：默认先 probe 后普通应用；ProbeOnly 仅 probe；SkipProbe 仅普通应用；两开关同时设置或目录已存在时拒绝，不能覆盖既有采集。
 - 单入口 `Run-Win7-Diagnostics.cmd` 执行同目录 Windows PowerShell 编排脚本，唯一时间目录下依次生成 `01-pixel-probe`、`02-normal-ulw`、`03-full-ulw`，probe阶段分别运行WARP与Hardware两个隔离进程，再运行两次同 EXE 普通应用；历史 PixelTest/Full-ULW 入口保留研究资料，但不混入新单入口包。
 - `[Draw3PixelTest]` 输出 case、HRESULT、资源身份、纹理描述、viewport、BGRA 统计、pipeline invocation 和设备状态；新增上传字节和三个诊断 PS 对照单独记录，不覆盖原四正式用例的退出判定。
@@ -674,7 +674,7 @@ Win7 输入已发布并被 controller 消费，而连续笔/橡皮操作的 ULW 
 本段记录 2026-10-08 guarded 诊断包的历史合同；2026-10-09 默认 Win7 WARP 修复以末节为准。真实旧 Win7 WARP 已确认完整 PS 输出为零，字段/常色/Cursor-only 正常，移除 DefaultInk 的隔离变体恢复；只定位到程序群/控制流影响，尚未证明唯一 JIT 指令或候选实机恢复。用户要求全部 shader 效果保持，删除功能变体只可用于隐藏自检。
 
 ### 2. Signatures
-- 原 GPU CLI 保持 `--draw3-renderer-pixel-test` / `--draw3-renderer-pixel-test-hardware`，hidden HWND 永不显示；schema `guarded-20261008`，每个可用驱动 105 项=原87+候选18，旧matrix69不变。
+- 原 GPU CLI 保持 `app/draw3-renderer-pixel` / `app/draw3-renderer-pixel-hardware`，hidden HWND 永不显示；schema `guarded-20261008`，每个可用驱动 105 项=原87+候选18，旧matrix69不变。
 - `Run-Win7-Diagnostics.cmd` 为唯一入口，同 EXE 顺序执行 `01-pixel-probe`、`02-original-shader`、`03-guarded-shader`。capture schema `win7-guarded-1`，package id `Inkeys-Win7-Guarded-x64-Release`。
 
 ### 3. Contracts
@@ -758,7 +758,7 @@ Win7 输入已发布并被 controller 消费，而连续笔/橡皮操作的 ULW 
 
 ### 2. Signatures
 - `RebuildL0DrawPoints`、`BuildCompletedPenTail`、`FinalizeStoredStroke` 共用主产品收锋规则。
-- `RunPenTaperProductionProbe()` 与早退出 CLI `Inkeys.exe --draw3-pen-taper-test`；无 HWND，不进入正常 Host/RTS/配置启动链。
+- `RunPenTaperProductionProbe()` 与早退出 CLI `app/draw3-pen-taper`；无 HWND，不进入正常 Host/RTS/配置启动链。
 - `ResolvePenDisplayTime` 仍优先使用已锁定的物理 `terminalDisplayTime`。
 
 ### 3. Contracts
@@ -787,7 +787,7 @@ Win7 输入已发布并被 controller 消费，而连续笔/橡皮操作的 ULW 
 - Bad：整段L0从最早点开始收尖、按重复点时间越界删除细尾、或使用上一帧收锋半径累计收细。
 
 ### 6. Tests Required
-生产probe覆盖长度比例/阈值连续性、粗细及小数宽、弧线与稀疏/重复/同时间点、真实模型30/60/120/240FPS及预测模式的逐帧停笔、L1连接/dirty/真实点不改写、续画/多笔、快速/长停/延迟Up与Stored。完整`InkeysRepo.sln Debug|ARM64`和`InkeysHeadlessTests.exe --no-window`；可见GUI/实体设备结果单独记录。
+生产probe覆盖长度比例/阈值连续性、粗细及小数宽、弧线与稀疏/重复/同时间点、真实模型30/60/120/240FPS及预测模式的逐帧停笔、L1连接/dirty/真实点不改写、续画/多笔、快速/长停/延迟Up与Stored。完整`InkeysRepo.sln Debug|ARM64`和`python Tests/run.py --all`；可见GUI/实体设备结果单独记录。
 
 ### 7. Wrong vs Correct
 - Wrong：`pointAge -> radius立即回到base -> 粗端帽覆盖旧细尾`；或`ApplyTaper(previousL0DrawPoints)`累计缩放。
@@ -821,7 +821,7 @@ Win7 输入已发布并被 controller 消费，而连续笔/橡皮操作的 ULW 
 Good：输入 handle 与手势 key 一起迁移。Base：普通笔画和模型/重连匹配不变。Bad：只换 handle 导致 Up 清旧 key，或清空 FSM 影响其它手指。
 
 ### 6. Tests Required
-现有 `Inkeys.exe --draw3-control-fence-test` 通过真实 coordinator/FSM 与生产共用接管接缝覆盖 ID2/10/4/6、slot generation复用、连续续接、多指隔离和倒置笔橡皮。回归必须在旧行为下失败，再验证修复后通过；完整 `InkeysRepo.sln Debug|ARM64`。现场触屏和可见GUI结果另行验证。
+现有 `app/draw3-control-fence` 通过真实 coordinator/FSM 与生产共用接管接缝覆盖 ID2/10/4/6、slot generation复用、连续续接、多指隔离和倒置笔橡皮。回归必须在旧行为下失败，再验证修复后通过；完整 `InkeysRepo.sln Debug|ARM64`。现场触屏和可见GUI结果另行验证。
 
 ### 7. Wrong vs Correct
 Wrong：`runtime.handle = next`，保留旧 touchGestureKey。
@@ -838,7 +838,7 @@ Correct：成功接管调用 `AdoptReconnectedContact`，将当前物理接触�
 - `Draw3.SpeedEraser.h`：`ContactAreaPath{Unknown, PointerFormulaE, PointerRawFallback, PointerNotReported, RtsPacket, RtsNotReported}`、`RawContactUnits{Unknown, HidLogical, Pixels, RtsPacket}`、`RawContactUnitsOf(path)`。RTS 报告了宽或高（任何设备）即为 `RtsPacket`，只有触摸会换算为画布像素。
 - `ContactSnapshot::contactAreaPath`（经 `ContactRecord::contactAreaPath_` 发布与读取）。
 - 模块 `Inkeys.Drawing.Draw3.contact_measurement`：`ContactMeasurementSample`、`ContactMeasurementReader`（只依赖协调器，headless 可编译）、`ContactMeasurementOptions{preference, largeScreen, region, includeMouse}`、`ContactMeasurementSession{Start, Stop, Cancel, Drain, SetRegion, HandleMessage}`、`RunContactMeasurementSelfTest`。
-- 产品自检 `Inkeys.exe --draw3-contact-measurement-test`；日志 `[Draw3.Measure] action=start|stop`。
+- 产品自检 `app/draw3-contact-measurement`；日志 `[Draw3.Measure] action=start|stop`。
 
 ### 3. Contracts
 
@@ -871,9 +871,9 @@ Correct：成功接管调用 `AdoptReconnectedContact`，将当前物理接触�
 
 ### 6. Tests Required
 
-- headless：`draw3_contact_tests.cpp` 的 `TestContactMeasurementReader`（Down/Move/Up、首读前已终态、笔压可选、区域与鼠标过滤、准入拒绝、丢弃、路径到原始单位）。
-- 产品自检：`--draw3-contact-measurement-test`（隐藏窗口上真实启动 RTS 与 WM_POINTER 两种后端，自动解析为 RTS 时必须启动 RTS；合成接触验证样本、缺失值、区域、取消未读与已读接触、停止排空与重启；另一窗口上同时运行一个产品式 RTS 实例与协调器，测量停止后它仍在运行且零事件）。真实叠窗下的系统命中路由需实机验证。
-- 回归：`InkeysHeadlessTests --no-window`（含公式 E、接续、手掌）、`--draw3-palm-eraser-test`、`--draw3-control-fence-test`、`--draw3-hidden-test`。
+- headless：`Tests/draw3/contact.test.cpp` 的 `TestContactMeasurementReader`（Down/Move/Up、首读前已终态、笔压可选、区域与鼠标过滤、准入拒绝、丢弃、路径到原始单位）。
+- 产品自检：`app/draw3-contact-measurement`（隐藏窗口上真实启动 RTS 与 WM_POINTER 两种后端，自动解析为 RTS 时必须启动 RTS；合成接触验证样本、缺失值、区域、取消未读与已读接触、停止排空与重启；另一窗口上同时运行一个产品式 RTS 实例与协调器，测量停止后它仍在运行且零事件）。真实叠窗下的系统命中路由需实机验证。
+- 回归：`python Tests/run.py --all`（含公式 E、接续、手掌）、`app/draw3-palm-eraser`、`app/draw3-control-fence`、`app/draw3-hidden`。
 
 ### 7. Wrong vs Correct
 

@@ -783,7 +783,7 @@ namespace Inkeys::Drawing::Draw3
 		std::atomic<bool> failNextControlWakeEnqueueForTesting = false;
 		std::atomic<bool> failNextCommandWakeEnqueueForTesting = false;
 		std::atomic<ContactClosePauseForTesting*> closePauseForTesting = nullptr;
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
 		std::atomic<CommandFallbackMissHookForTesting*> commandFallbackMissHookForTesting = nullptr;
 #endif
 		std::atomic<ContactBlock*> blockHead = nullptr;
@@ -1357,7 +1357,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		// Command 失败退路按自身发布序号及旧 Down 水位补齐，不会越过前一实体命令。
 		if (impl_->TryTakeCommandWakeFallback(record)) return true;
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
 		// 原消费窗口的单次测试接缝，不改变 fallback 判定或实体 marker 行为。
 		if (auto* hook = impl_->commandFallbackMissHookForTesting.exchange(
 			nullptr, std::memory_order_acq_rel))
@@ -1490,7 +1490,7 @@ namespace Inkeys::Drawing::Draw3
 		impl_->failNextCommandWakeEnqueueForTesting.store(true, std::memory_order_release);
 	}
 
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
 	void ContactInputCoordinator::SetNextCommandFallbackMissHookForTesting(
 		CommandFallbackMissHookForTesting* hook) noexcept
 	{
@@ -1523,7 +1523,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 		impl_->closePauseForTesting.store(nullptr, std::memory_order_relaxed);
 		impl_->idleMoveWakeArmed.store(false, std::memory_order_relaxed);
-#if defined(DRAW3_CONTACT_TESTING)
+#if INKEYS_TESTING
 		impl_->commandFallbackMissHookForTesting.store(nullptr, std::memory_order_relaxed);
 #endif
 		impl_->navigationBegin = impl_->navigationCount = 0;

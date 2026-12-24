@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 所有测试工程的公共前半部分。各工程只写自己的编号、领域和额外条目。 -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>$(MSBuildProjectName)</RootNamespace>
+    <SolutionDir Condition="'$(SolutionDir)'=='' or '$(SolutionDir)'=='*Undefined*'">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</SolutionDir>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <InkeysSource>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..\Inkeys'))</InkeysSource>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType Condition="'$(ConfigurationType)'==''">Application</ConfigurationType>
+    <ConfigurationType Condition="'$(InkeysTestLibrary)'=='true'">StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+    <EnableASAN Condition="'$(InkeysAsan)'=='true'">true</EnableASAN>
+    <InkeysFlavor Condition="'$(InkeysAsan)'=='true'">Asan</InkeysFlavor>
+    <!-- 覆盖率只统计产品代码：回调由 Inkeys.Configuration.props 加在产品库上，测试代码自身不插入。 -->
+    <InkeysFlavor Condition="'$(InkeysCoverage)'=='true'">Coverage</InkeysFlavor>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup>
+    <!-- 产品统一链接 /MT 的 Release 版第三方库，测试与它保持一致。 -->
+    <VcpkgConfiguration>Release</VcpkgConfiguration>
+    <OutDir>$(SolutionDir)Build\$(Platform)\$(Configuration)$(InkeysFlavor)\Tests\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)Cache\$(Platform)\$(Configuration)$(InkeysFlavor)\$(MSBuildProjectName)\</IntDir>
+    <OutDir Condition="'$(InkeysTestLibrary)'=='true'">$(IntDir)</OutDir>
+    <GenerateManifest>false</GenerateManifest>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <Optimization Condition="'$(Configuration)'=='Debug'">Disabled</Optimization>
+      <Optimization Condition="'$(Configuration)'!='Debug'">MaxSpeed</Optimization>
+      <SupportJustMyCode Condition="'$(Configuration)'!='Debug'">false</SupportJustMyCode>
+      <OmitFramePointers>false</OmitFramePointers>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <!-- 与产品库的定义保持一致：导入模块时编译器会核对双方的宏。
+           关闭 Catch2 自带的崩溃处理：它会顶替 CrashHook.h，把崩溃记成一条没有调用栈的普通失败。 -->
+      <PreprocessorDefinitions>INKEYS_TESTING=1;CATCH_CONFIG_THREAD_SAFE_ASSERTIONS;CATCH_CONFIG_NO_WINDOWS_SEH;WIN32;NDEBUG;_CONSOLE;DRAW3_RTS_DIAGNOSTICS;_CRT_SECURE_NO_WARNINGS;_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Platform)'=='ARM64'">IMGUI_DISABLE_SSE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <UndefinePreprocessorDefinitions>_DEBUG;%(UndefinePreprocessorDefinitions)</UndefinePreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(InkeysCoverage)'=='true' and '$(InkeysTestLibrary)'=='true'">INKEYS_COVERAGE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(InkeysAsan)'=='true'">_DISABLE_STRING_ANNOTATION;_DISABLE_VECTOR_ANNOTATION;_DISABLE_OPTIONAL_ANNOTATION;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <ScanSourceForModuleDependencies>true</ScanSourceForModuleDependencies>
+      <GenerateSourceDependencies>true</GenerateSourceDependencies>
+      <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
+      <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
+      <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(InkeysSource)additional;$(InkeysSource)additional\imgui;$(VcpkgInstalledDir)$(VcpkgTriplet)\include\opencv4;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(VcpkgInstalledDir)$(VcpkgTriplet)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>freetype.lib;fmt.lib;jsoncpp.lib;setupapi.lib;d3d11.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalOptions>/IGNORE:4099 %(AdditionalOptions)</AdditionalOptions>
+      <!-- 合并相同函数会让执行位置算到别的源文件上。 -->
+      <EnableCOMDATFolding Condition="'$(InkeysCoverage)'=='true'">false</EnableCOMDATFolding>
+    </Link>
+  </ItemDefinitionGroup>
+</Project>

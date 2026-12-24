@@ -1,0 +1,2022 @@
+{
+ "debug-hotkeys-hidden-p3": {
+  "--bar-eraser-offscreen-test": {
+   "rc": 1,
+   "elapsed": 197.87,
+   "cpu": 81.39,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunEraserAttributeOffscreenTest > Inkeys.UI.PageControl::Inkeys::UI::PageControl::RunOffscreenTests",
+     89.3
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunEraserAttributeOffscreenTest > Inkeys::UI::Bar::TestBarLayoutRestart",
+     41.1
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunEraserAttributeOffscreenTest > `Inkeys::UI::Bar::RunEraserAttributeOffscreenTest'::`322'::<lambda_28>",
+     38.9
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunEraserAttributeOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::SaveEraserTestPng",
+     5.1
+    ]
+   ]
+  },
+  "--config-boundary-test": {
+   "rc": 0,
+   "elapsed": 3.52,
+   "cpu": 2.62,
+   "top": [
+    [
+     "`anonymous namespace'::RunConfigBoundaryTest > Inkeys.Other.Config::Inkeys::Config::ReadAll",
+     1.2
+    ],
+    [
+     "`anonymous namespace'::RunConfigBoundaryTest > ``anonymous namespace'::RunConfigBoundaryTest'::`3'::<lambda_2>::opera",
+     0.9
+    ],
+    [
+     "`anonymous namespace'::RunConfigBoundaryTest > Inkeys.Other.Config::Inkeys::Config::ReadMini",
+     0.7
+    ],
+    [
+     "`anonymous namespace'::RunConfigBoundaryTest > Inkeys.Other.Config::Inkeys::Config::Write",
+     0.5
+    ]
+   ]
+  },
+  "--crash-filter-lifecycle-test": {
+   "rc": 0,
+   "elapsed": 0.11,
+   "cpu": 0.05,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--ddb-disabled-preserve-test": {
+   "rc": 0,
+   "elapsed": 0.12,
+   "cpu": 0.09,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--desktop-shortcut-test": {
+   "rc": 0,
+   "elapsed": 0.47,
+   "cpu": 0.34,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.5
+    ]
+   ]
+  },
+  "--draw3-auxiliary-resource-lifecycle-test": {
+   "rc": 0,
+   "elapsed": 0.26,
+   "cpu": 0.23,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.3
+    ]
+   ]
+  },
+  "--draw3-canvas-debug-test": {
+   "rc": 0,
+   "elapsed": 0.51,
+   "cpu": 0.3,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.5
+    ]
+   ]
+  },
+  "--draw3-canvas-pan-feel-test": {
+   "rc": 0,
+   "elapsed": 20.42,
+   "cpu": 8.38,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`295'::<lambda_37> > `wWinMain'::`295'::<lambda_37>::operator()",
+     20.2
+    ],
+    [
+     "Inkeys::UI::Bar::TryRunUi3PresentationFixtureEarly > 0x7ff83fb2d140",
+     0.1
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-contact-measurement-test": {
+   "rc": 0,
+   "elapsed": 0.68,
+   "cpu": 0.06,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`283'::<lambda_32> > `wWinMain'::`283'::<lambda_32>::operator()",
+     0.5
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.2
+    ]
+   ]
+  },
+  "--draw3-control-fence-test": {
+   "rc": 0,
+   "elapsed": 1.49,
+   "cpu": 0.17,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`297'::<lambda_38> > `wWinMain'::`297'::<lambda_38>::operator()",
+     1.3
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.2
+    ]
+   ]
+  },
+  "--draw3-device-policy-test": {
+   "rc": 0,
+   "elapsed": 0.08,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-diagnostic-output-test": {
+   "rc": 0,
+   "elapsed": 1.98,
+   "cpu": 0.39,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest > Inkeys::Drawing::Draw3::DiagnosticOutput::Session::Stop",
+     1.4
+    ],
+    [
+     "Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest > `Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest'::`2'::<l",
+     0.3
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ],
+    [
+     "Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest > 0x7ff83d725e34",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-disabled-recovery-crash-test": {
+   "rc": 0,
+   "elapsed": 0.22,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.2
+    ]
+   ]
+  },
+  "--draw3-environment-retarget-test": {
+   "rc": 1,
+   "elapsed": 15.58,
+   "cpu": 0.59,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`32'::<lambda_5> > > `wWinMain'::`32'::<lambda_5>::operator()",
+     15.5
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-eraser-hidden-test": {
+   "rc": 0,
+   "elapsed": 119.22,
+   "cpu": 19.81,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`315'::<lambda_46> > `wWinMain'::`315'::<lambda_46>::operator()",
+     118.9
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ],
+    [
+     "0x7ff8424953a0",
+     0.1
+    ],
+    [
+     "Inkeys::Drawing::Draw3::StartProduct > Inkeys::Drawing::Draw3::Host::Start",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-fallback-stable-controller-test": {
+   "rc": 0,
+   "elapsed": 0.13,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-fallback-stable-lane-test": {
+   "rc": 0,
+   "elapsed": 0.12,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-haptic-trace-test": {
+   "rc": 1,
+   "elapsed": 12.42,
+   "cpu": 4.08,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`323'::<lambda_50> > `wWinMain'::`323'::<lambda_50>::operator()",
+     12.3
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ],
+    [
+     "0x7ff8423c1304",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-hidden-test": {
+   "rc": 0,
+   "elapsed": 17.27,
+   "cpu": 4.56,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`321'::<lambda_49> > `wWinMain'::`321'::<lambda_49>::operator()",
+     17.1
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-history-raster-test": {
+   "rc": 0,
+   "elapsed": 3.85,
+   "cpu": 10.91,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`93'::<lambda_14>  > `wWinMain'::`93'::<lambda_14>::operator()",
+     3.8
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-laser-raster-failure-test": {
+   "rc": 0,
+   "elapsed": 0.67,
+   "cpu": 0.81,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`281'::<lambda_31> > `wWinMain'::`281'::<lambda_31>::operator()",
+     0.6
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-laser-resources-test": {
+   "rc": 0,
+   "elapsed": 1.12,
+   "cpu": 1.47,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`22'::<lambda_3> > > `wWinMain'::`22'::<lambda_3>::operator()",
+     0.9
+    ],
+    [
+     "0x0 > 0x0",
+     0.1
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-layers-test": {
+   "rc": 1,
+   "elapsed": 24.0,
+   "cpu": 6.73,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`27'::<lambda_4> > > `wWinMain'::`27'::<lambda_4>::operator()",
+     23.9
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-loaded-retained-install-test": {
+   "rc": 0,
+   "elapsed": 0.1,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-page-overview-test": {
+   "rc": 0,
+   "elapsed": 0.55,
+   "cpu": 0.84,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.5
+    ]
+   ]
+  },
+  "--draw3-palm-eraser-test": {
+   "rc": 0,
+   "elapsed": 0.1,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-pan-scroll-swapchain-test": {
+   "rc": 1,
+   "elapsed": 0.42,
+   "cpu": 0.31,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.4
+    ]
+   ]
+  },
+  "--draw3-pan-scroll-test": {
+   "rc": 0,
+   "elapsed": 0.61,
+   "cpu": 1.17,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.6
+    ]
+   ]
+  },
+  "--draw3-pan-shift-test": {
+   "rc": 0,
+   "elapsed": 8.75,
+   "cpu": 22.88,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`108'::<lambda_17> > `wWinMain'::`108'::<lambda_17>::operator()",
+     8.7
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-parked-desktop-exit-test": {
+   "rc": 0,
+   "elapsed": 0.59,
+   "cpu": 0.44,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.6
+    ]
+   ]
+  },
+  "--draw3-parked-ppt-retained-test": {
+   "rc": 0,
+   "elapsed": 0.4,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.3
+    ],
+    [
+     "0x7ff8424a0448 > 0x7ff842481108",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-pen-taper-test": {
+   "rc": 0,
+   "elapsed": 6.88,
+   "cpu": 4.36,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`209'::<lambda_24> > `wWinMain'::`209'::<lambda_24>::operator()",
+     6.7
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ],
+    [
+     "0x7ff8424a0448 > 0x7ff842481108",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-pen-width-test": {
+   "rc": 0,
+   "elapsed": 0.1,
+   "cpu": 0.05,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-pending-topology-load-test": {
+   "rc": 0,
+   "elapsed": 0.12,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-ppt-completion-delivery-test": {
+   "rc": 0,
+   "elapsed": 0.09,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-ppt-current-load-retry-test": {
+   "rc": 0,
+   "elapsed": 0.18,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.2
+    ]
+   ]
+  },
+  "--draw3-renderer-commit-failure-test": {
+   "rc": 0,
+   "elapsed": 0.62,
+   "cpu": 1.0,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.6
+    ]
+   ]
+  },
+  "--draw3-renderer-map-test": {
+   "rc": 0,
+   "elapsed": 0.57,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.6
+    ]
+   ]
+  },
+  "--draw3-renderer-pixel-test": {
+   "rc": 0,
+   "elapsed": 2.79,
+   "cpu": 1.36,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'[::F]::<lambda_22> > > `wWinMain'[::F]::<lambda_22>::operator()",
+     2.7
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-renderer-upload-test": {
+   "rc": 0,
+   "elapsed": 7.14,
+   "cpu": 10.42,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`62'::<lambda_10>  > `wWinMain'::`62'::<lambda_10>::operator()",
+     7.1
+    ]
+   ]
+  },
+  "--draw3-shape-core-test": {
+   "rc": 0,
+   "elapsed": 0.59,
+   "cpu": 0.59,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.6
+    ]
+   ]
+  },
+  "--draw3-shape-focus-hidden-test": {
+   "rc": 0,
+   "elapsed": 1.53,
+   "cpu": 0.81,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`317'::<lambda_47> > `wWinMain'::`317'::<lambda_47>::operator()",
+     1.5
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-shape-renderer-test": {
+   "rc": 0,
+   "elapsed": 32.3,
+   "cpu": 59.39,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::RunShapeRendererTests > Inkeys.Drawing.Draw3.ink_history_gpu::Inkeys::Drawing::Draw3::InkHisto",
+     28.2
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunShapeRendererTests > `Inkeys::Drawing::Draw3::RunShapeRendererTests'::`230'::<lambda_27>::o",
+     1.1
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunShapeRendererTests > Inkeys.Drawing.Draw3.renderer::Inkeys::Drawing::Draw3::InkRenderer::Dr",
+     1.1
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunShapeRendererTests > `Inkeys::Drawing::Draw3::RunShapeRendererTests'::`3'::<lambda_2>::oper",
+     0.3
+    ]
+   ]
+  },
+  "--draw3-tile-readiness-test": {
+   "rc": 0,
+   "elapsed": 6.96,
+   "cpu": 5.8,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`103'::<lambda_16> > `wWinMain'::`103'::<lambda_16>::operator()",
+     6.8
+    ],
+    [
+     "0x7ff8424a0448 > 0x7ff842481108",
+     0.1
+    ],
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`103'::<lambda_16> > Inkeys::Drawing::Draw3::DiagnosticOutput::Session::Start",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-ulw-pipeline-test": {
+   "rc": 0,
+   "elapsed": 0.81,
+   "cpu": 0.25,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`311'::<lambda_45> > `wWinMain'::`311'::<lambda_45>::operator()",
+     0.7
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-whiteboard-pattern-test": {
+   "rc": 0,
+   "elapsed": 7.59,
+   "cpu": 13.78,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`78'::<lambda_13>  > `wWinMain'::`78'::<lambda_13>::operator()",
+     7.4
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-whiteboard-storage-test": {
+   "rc": 0,
+   "elapsed": 0.75,
+   "cpu": 0.86,
+   "top": [
+    [
+     "Inkeys.Drawing.Draw3.drawing_controller::Inkeys::Drawing::Draw3::RunWh > `Inkeys::Drawing::Draw3::RunWhiteboardStorageProductionTest'::`3'::<la",
+     0.3
+    ],
+    [
+     "Inkeys.Drawing.Draw3.drawing_controller::Inkeys::Drawing::Draw3::RunWh > 0x7ff8387bf4b8",
+     0.1
+    ],
+    [
+     "Inkeys.Drawing.Draw3.drawing_controller::Inkeys::Drawing::Draw3::RunWh > Inkeys.Drawing.Draw3.ink_history_gpu::Inkeys::Drawing::Draw3::InkHisto",
+     0.1
+    ],
+    [
+     "Inkeys.Drawing.Draw3.drawing_controller::Inkeys::Drawing::Draw3::RunWh > `Inkeys::Drawing::Draw3::RunWhiteboardStorageProductionTest'::`77'::<l",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-whiteboard-window-test": {
+   "rc": 1,
+   "elapsed": 16.96,
+   "cpu": 15.2,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`72'::<lambda_12>  > `wWinMain'::`72'::<lambda_12>::operator()",
+     16.8
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--i18n-locales-test": {
+   "rc": 0,
+   "elapsed": 3.28,
+   "cpu": 2.89,
+   "top": [
+    [
+     "IdtTest::RunI18nLocaleTests > I18n::load",
+     2.7
+    ],
+    [
+     "IdtTest::RunI18nLocaleTests > Inkeys.Other.Json::Inkeys::Json::removeJsoncComments",
+     0.2
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ],
+    [
+     "IdtTest::RunI18nLocaleTests > Json::OurCharReader::OurImpl::parse",
+     0.1
+    ]
+   ]
+  },
+  "--page-control-hidden-test": {
+   "rc": 0,
+   "elapsed": 7.53,
+   "cpu": 4.27,
+   "top": [
+    [
+     "Inkeys.UI.PageControl::Inkeys::UI::PageControl::RunHiddenWindowTests > `Inkeys::UI::PageControl::RunHiddenWindowTests'::`21'::<lambda_4>::ope",
+     5.4
+    ],
+    [
+     "Inkeys.UI.PageControl::Inkeys::UI::PageControl::RunHiddenWindowTests > Inkeys::UI::PageControl::RunHiddenWorkspaceWindowContracts",
+     0.6
+    ],
+    [
+     "Inkeys.UI.PageControl::Inkeys::UI::PageControl::RunHiddenWindowTests > Inkeys::UI::PageControl::RunHiddenPageDirectMoveTests",
+     0.6
+    ],
+    [
+     "Inkeys.UI.PageControl::Inkeys::UI::PageControl::RunHiddenWindowTests > Inkeys.UI.RenderPipeline::Inkeys::UI::RenderPipeline::Initialize",
+     0.3
+    ]
+   ]
+  },
+  "--pen-width-production-test": {
+   "rc": 0,
+   "elapsed": 0.13,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--pptcom-resource-verification-test": {
+   "rc": 0,
+   "elapsed": 0.3,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.3
+    ]
+   ]
+  },
+  "--setting-business-cancellation-test": {
+   "rc": 0,
+   "elapsed": 0.16,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--setting-font-lifecycle-test": {
+   "rc": 0,
+   "elapsed": 2.57,
+   "cpu": 2.16,
+   "top": [
+    [
+     "Inkeys.UI.Setting::Inkeys::UI::Setting::RunFontLifecycleProductionTest > I18n::prepare",
+     2.1
+    ],
+    [
+     "Inkeys.UI.Setting::Inkeys::UI::Setting::RunFontLifecycleProductionTest > `Inkeys::UI::Setting::RunFontLifecycleProductionTest'::`13'::<lambda_3",
+     0.3
+    ],
+    [
+     "Inkeys.UI.Setting::Inkeys::UI::Setting::RunFontLifecycleProductionTest > 0x7ff8387bf4b8",
+     0.1
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--setting-texture-recovery-test": {
+   "rc": 0,
+   "elapsed": 5.02,
+   "cpu": 3.83,
+   "top": [
+    [
+     "Inkeys.UI.Setting::Inkeys::UI::Setting::RunTextureRecoveryProductionTe > RecreateSettingTextures",
+     4.1
+    ],
+    [
+     "Inkeys.UI.Setting::Inkeys::UI::Setting::RunTextureRecoveryProductionTe > `Inkeys::UI::Setting::RunTextureRecoveryProductionTest'::`2'::<lambda_",
+     0.5
+    ],
+    [
+     "Inkeys.UI.Setting::Inkeys::UI::Setting::RunTextureRecoveryProductionTe > `anonymous namespace'::InitializeSettingResourceTextures",
+     0.3
+    ],
+    [
+     "Inkeys.UI.Setting::Inkeys::UI::Setting::RunTextureRecoveryProductionTe > `Inkeys::UI::Setting::RunTextureRecoveryProductionTest'::`9'::<lambda_",
+     0.1
+    ]
+   ]
+  },
+  "--shape-editor-native-input-test": {
+   "rc": 0,
+   "elapsed": 0.53,
+   "cpu": 0.3,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.5
+    ]
+   ]
+  },
+  "--shape-tool-state-test": {
+   "rc": 0,
+   "elapsed": 0.14,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--state-mode-production-test": {
+   "rc": 0,
+   "elapsed": 0.19,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.2
+    ]
+   ]
+  },
+  "--supertop-token-failure-test": {
+   "rc": 0,
+   "elapsed": 0.44,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.4
+    ]
+   ]
+  },
+  "--ui3-attribute-dirty-test": {
+   "rc": 0,
+   "elapsed": 208.49,
+   "cpu": 189.38,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunUi3AttributeDirtyTest > Inkeys::UI::Bar::RunGoldenMainSceneForHost",
+     208.1
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunUi3AttributeDirtyTest > Inkeys.UI.RenderPipeline::Inkeys::UI::RenderPipeline::Initialize",
+     0.3
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ],
+    [
+     "0x7ff8423c1304",
+     0.1
+    ]
+   ]
+  },
+  "--ui3-bottom-dock-transition-test": {
+   "rc": 0,
+   "elapsed": 185.15,
+   "cpu": 132.72,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunUi3BottomDockTransitionTest > Inkeys::UI::Bar::RunUi3GeometryTests",
+     185.1
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--ui3-geometry-attribute-test": {
+   "rc": 0,
+   "elapsed": 445.51,
+   "cpu": 312.78,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest > `Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest'::`2'::<lambda_23>",
+     287.9
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest > `Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest'::`2'::<lambda_4>:",
+     61.2
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest > `Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest'::`2'::<lambda_3>:",
+     30.2
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest > `Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest'::`2'::<lambda_2>:",
+     23.9
+    ]
+   ]
+  },
+  "--ui3-host-offscreen-test": {
+   "rc": 0,
+   "elapsed": 204.9,
+   "cpu": 168.28,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunUi3HostOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::CheckMatchingDrawPanel",
+     62.9
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunUi3HostOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::RunScene",
+     62.3
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunUi3HostOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::CheckHostedHoverFeedback",
+     21.8
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunUi3HostOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::CheckRuntimeDrawPanelOrder",
+     18.4
+    ]
+   ]
+  },
+  "--ui3-idle-capacity-test": {
+   "rc": 0,
+   "elapsed": 0.12,
+   "cpu": 0.05,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--ui3-input-worker-test": {
+   "rc": 0,
+   "elapsed": 0.54,
+   "cpu": 0.09,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.5
+    ]
+   ]
+  },
+  "--ui3-shape-editor-test": {
+   "rc": 0,
+   "elapsed": 743.11,
+   "cpu": 536.31,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunShapeEditorOffscreenTest > Inkeys.UI.Bar::Inkeys::UI::Bar::ShapeEditorSurface::Advance",
+     491.4
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunShapeEditorOffscreenTest > `Inkeys::UI::Bar::RunShapeEditorOffscreenTest'::`61'::<lambda_9>::oper",
+     172.2
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunShapeEditorOffscreenTest > `Inkeys::UI::Bar::RunShapeEditorOffscreenTest'::`371'::<lambda_27>::op",
+     29.2
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunShapeEditorOffscreenTest > I18n::load",
+     15.5
+    ]
+   ]
+  },
+  "--ui3-workspace-centering-test": {
+   "rc": 0,
+   "elapsed": 184.14,
+   "cpu": 166.22,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunUi3WorkspaceCenteringTest > Inkeys::UI::Bar::RunUi3GeometryTests",
+     183.9
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ],
+    [
+     "0x0 > 0x0",
+     0.1
+    ],
+    [
+     "Inkeys.UI.Bar::BarUISetClass::~BarUISetClass > BarButtonSetClass::~BarButtonSetClass",
+     0.1
+    ]
+   ]
+  }
+ },
+ "opt-head-hidden-p7": {
+  "--bar-eraser-offscreen-test": {
+   "rc": 0,
+   "elapsed": 47.68,
+   "cpu": 47.62,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunEraserAttributeOffscreenTest > Inkeys.UI.PageControl::Inkeys::UI::PageControl::RunOffscreenTests",
+     18.9
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunEraserAttributeOffscreenTest > `Inkeys::UI::Bar::RunEraserAttributeOffscreenTest'::`331'::<lambda_29>",
+     10.1
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunEraserAttributeOffscreenTest > Inkeys::UI::Bar::TestBarLayoutRestart",
+     4.9
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunEraserAttributeOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::SaveEraserTestPng",
+     2.8
+    ]
+   ]
+  },
+  "--config-boundary-test": {
+   "rc": 0,
+   "elapsed": 1.87,
+   "cpu": 1.5,
+   "top": [
+    [
+     "`anonymous namespace'::RunConfigBoundaryTest > Inkeys::Config::ReadAll",
+     0.7
+    ],
+    [
+     "`anonymous namespace'::RunConfigBoundaryTest > Inkeys::Config::Write",
+     0.5
+    ],
+    [
+     "`anonymous namespace'::RunConfigBoundaryTest > ``anonymous namespace'::RunConfigBoundaryTest'::`3'::<lambda_2>::opera",
+     0.2
+    ],
+    [
+     "`anonymous namespace'::RunConfigBoundaryTest > Inkeys::Config::ReadMini",
+     0.2
+    ]
+   ]
+  },
+  "--crash-filter-lifecycle-test": {
+   "rc": 0,
+   "elapsed": 0.08,
+   "cpu": 0.05,
+   "top": [
+    [
+     "0x7ff8423c1304",
+     0.1
+    ]
+   ]
+  },
+  "--ddb-disabled-preserve-test": {
+   "rc": 0,
+   "elapsed": 0.08,
+   "cpu": 0.05,
+   "top": []
+  },
+  "--desktop-shortcut-test": {
+   "rc": 0,
+   "elapsed": 0.62,
+   "cpu": 0.41,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.6
+    ]
+   ]
+  },
+  "--draw3-auxiliary-resource-lifecycle-test": {
+   "rc": 0,
+   "elapsed": 0.25,
+   "cpu": 0.23,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.2
+    ]
+   ]
+  },
+  "--draw3-canvas-debug-test": {
+   "rc": 0,
+   "elapsed": 0.34,
+   "cpu": 0.45,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.3
+    ],
+    [
+     "0x7ff8423c1304",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-canvas-pan-feel-test": {
+   "rc": 0,
+   "elapsed": 1.29,
+   "cpu": 1.2,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`297'::<lambda_37> > Inkeys::Drawing::Draw3::RunCanvasPanFeelProductionProbe",
+     1.3
+    ]
+   ]
+  },
+  "--draw3-contact-measurement-test": {
+   "rc": 0,
+   "elapsed": 0.44,
+   "cpu": 0.09,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.4
+    ]
+   ]
+  },
+  "--draw3-control-fence-test": {
+   "rc": 0,
+   "elapsed": 0.86,
+   "cpu": 0.06,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`299'::<lambda_38> > Inkeys::Drawing::Draw3::RunDraw3ControlFenceProductionProbe",
+     0.9
+    ]
+   ]
+  },
+  "--draw3-device-policy-test": {
+   "rc": 0,
+   "elapsed": 0.07,
+   "cpu": 0.08,
+   "top": []
+  },
+  "--draw3-diagnostic-output-test": {
+   "rc": 0,
+   "elapsed": 1.78,
+   "cpu": 0.67,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest > Inkeys::Drawing::Draw3::DiagnosticOutput::Session::Stop",
+     1.3
+    ],
+    [
+     "Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest > 0x7ff83d729a3c",
+     0.3
+    ],
+    [
+     "Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest > 0x7ff83d7132d0",
+     0.1
+    ],
+    [
+     "Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest > _Thrd_join",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-disabled-recovery-crash-test": {
+   "rc": 0,
+   "elapsed": 0.46,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.5
+    ]
+   ]
+  },
+  "--draw3-eraser-hidden-test": {
+   "rc": 0,
+   "elapsed": 108.94,
+   "cpu": 16.3,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`317'::<lambda_46> > Inkeys::Drawing::Draw3::RunHiddenWindowIntegrationTest",
+     108.9
+    ]
+   ]
+  },
+  "--draw3-fallback-stable-controller-test": {
+   "rc": 0,
+   "elapsed": 0.07,
+   "cpu": 0.06,
+   "top": []
+  },
+  "--draw3-fallback-stable-lane-test": {
+   "rc": 0,
+   "elapsed": 0.08,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-hidden-test": {
+   "rc": 1,
+   "elapsed": 20.39,
+   "cpu": 4.41,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`321'::<lambda_48> > Inkeys::Drawing::Draw3::RunHiddenWindowIntegrationTest",
+     20.3
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-history-raster-test": {
+   "rc": 0,
+   "elapsed": 3.35,
+   "cpu": 10.0,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::RunHistoryRasterEquivalenceTest > Inkeys::Drawing::Draw3::InkHistoryGpuCache::RestoreComposition",
+     2.3
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunHistoryRasterEquivalenceTest > `Inkeys::Drawing::Draw3::RunHistoryRasterEquivalenceTest'::`3'::<lambd",
+     0.5
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunHistoryRasterEquivalenceTest > `Inkeys::Drawing::Draw3::RunHistoryRasterEquivalenceTest'::`66'::<lamb",
+     0.4
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunHistoryRasterEquivalenceTest > Inkeys::Drawing::Draw3::InkRenderer::Init",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-laser-raster-failure-test": {
+   "rc": 0,
+   "elapsed": 0.98,
+   "cpu": 0.97,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`281'::<lambda_31> > Inkeys::Drawing::Draw3::RunLaserRasterFailureTest",
+     0.9
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-laser-resources-test": {
+   "rc": 0,
+   "elapsed": 1.28,
+   "cpu": 1.2,
+   "top": [
+    [
+     "0x0 > 0x0",
+     0.3
+    ],
+    [
+     "Inkeys.Drawing.Draw3.renderer::Inkeys::Drawing::Draw3::RunLaserResourc > `Inkeys::Drawing::Draw3::RunLaserResourceLifecycleValidation'::`3'::<l",
+     0.3
+    ],
+    [
+     "Inkeys.Drawing.Draw3.renderer::Inkeys::Drawing::Draw3::RunLaserResourc > 0x7ff8387bf4b8",
+     0.1
+    ],
+    [
+     "Inkeys.Drawing.Draw3.renderer::Inkeys::Drawing::Draw3::RunLaserResourc > Inkeys::Drawing::Draw3::InkRenderer::EnsureLaserResources",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-loaded-retained-install-test": {
+   "rc": 0,
+   "elapsed": 0.09,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-page-overview-test": {
+   "rc": 0,
+   "elapsed": 0.64,
+   "cpu": 0.86,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.6
+    ]
+   ]
+  },
+  "--draw3-palm-eraser-test": {
+   "rc": 0,
+   "elapsed": 0.1,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-pan-scroll-test": {
+   "rc": 0,
+   "elapsed": 0.74,
+   "cpu": 1.08,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::RunPanScrollTest > `Inkeys::Drawing::Draw3::RunPanScrollTest'::`3'::<lambda_20>::operator",
+     0.6
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunPanScrollTest > Inkeys::Drawing::Draw3::InkRenderer::Init",
+     0.1
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunPanScrollTest > 0x7ff8387bd224",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-pan-shift-test": {
+   "rc": 0,
+   "elapsed": 7.03,
+   "cpu": 23.88,
+   "top": [
+    [
+     "Inkeys.Drawing.Draw3.drawing_controller::Inkeys::Drawing::Draw3::RunPa > `Inkeys::Drawing::Draw3::RunPanShiftTest'::`3'::<lambda_14>::operator(",
+     3.8
+    ],
+    [
+     "Inkeys.Drawing.Draw3.drawing_controller::Inkeys::Drawing::Draw3::RunPa > Inkeys::Drawing::Draw3::CheckOffscreenPanHistoryCommands",
+     1.5
+    ],
+    [
+     "Inkeys.Drawing.Draw3.drawing_controller::Inkeys::Drawing::Draw3::RunPa > `Inkeys::Drawing::Draw3::RunPanShiftTest'::`3'::<lambda_10>::operator(",
+     0.6
+    ],
+    [
+     "Inkeys.Drawing.Draw3.drawing_controller::Inkeys::Drawing::Draw3::RunPa > `Inkeys::Drawing::Draw3::RunPanShiftTest'::`3'::<lambda_3>::operator()",
+     0.5
+    ]
+   ]
+  },
+  "--draw3-parked-desktop-exit-test": {
+   "rc": 0,
+   "elapsed": 0.4,
+   "cpu": 0.27,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.4
+    ]
+   ]
+  },
+  "--draw3-parked-ppt-retained-test": {
+   "rc": 0,
+   "elapsed": 0.19,
+   "cpu": 0.16,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.2
+    ]
+   ]
+  },
+  "--draw3-pen-taper-test": {
+   "rc": 0,
+   "elapsed": 2.33,
+   "cpu": 1.48,
+   "top": [
+    [
+     "Inkeys.Drawing.Draw3.ink_prediction::Inkeys::Drawing::Draw3::RunPenTap > Inkeys::Drawing::Draw3::RebuildL0DrawPoints",
+     1.5
+    ],
+    [
+     "Inkeys.Drawing.Draw3.ink_prediction::Inkeys::Drawing::Draw3::RunPenTap > `Inkeys::Drawing::Draw3::RunPenTaperProductionProbe'::`253'::<lambda_1",
+     0.6
+    ],
+    [
+     "Inkeys.Drawing.Draw3.ink_prediction::Inkeys::Drawing::Draw3::RunPenTap > ink::stroke_model::StrokeModeler::Update",
+     0.1
+    ],
+    [
+     "Inkeys.Drawing.Draw3.ink_prediction::Inkeys::Drawing::Draw3::RunPenTap > Inkeys.Drawing.Draw3.ink_prediction::Inkeys::Drawing::Draw3::RunPenTap",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-pen-width-test": {
+   "rc": 0,
+   "elapsed": 0.1,
+   "cpu": 0.05,
+   "top": [
+    [
+     "0x7ff8423c1304",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-pending-topology-load-test": {
+   "rc": 0,
+   "elapsed": 0.1,
+   "cpu": 0.11,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-ppt-completion-delivery-test": {
+   "rc": 0,
+   "elapsed": 0.13,
+   "cpu": 0.05,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-ppt-current-load-retry-test": {
+   "rc": 0,
+   "elapsed": 0.1,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-renderer-commit-failure-test": {
+   "rc": 0,
+   "elapsed": 1.09,
+   "cpu": 1.0,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`279'::<lambda_30> > Inkeys::Drawing::Draw3::RunRendererFailureCommitTest",
+     1.1
+    ]
+   ]
+  },
+  "--draw3-renderer-map-test": {
+   "rc": 0,
+   "elapsed": 0.12,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-renderer-pixel-test": {
+   "rc": 0,
+   "elapsed": 2.68,
+   "cpu": 1.38,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::RunRendererPixelTestForDriver > `Inkeys::Drawing::Draw3::RunRendererPixelTestForDriver'::`35'::<lambda",
+     2.0
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunRendererPixelTestForDriver > `Inkeys::Drawing::Draw3::RunRendererPixelTestForDriver'::`3'::<lambda_",
+     0.3
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunRendererPixelTestForDriver > Inkeys::Drawing::Draw3::ValidateD2DInterop",
+     0.2
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunRendererPixelTestForDriver > Inkeys::Drawing::Draw3::InkRenderer::Init",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-renderer-upload-test": {
+   "rc": 0,
+   "elapsed": 3.74,
+   "cpu": 7.25,
+   "top": [
+    [
+     "Inkeys.Drawing.Draw3.renderer::Inkeys::Drawing::Draw3::RunRendererUplo > Inkeys::Drawing::Draw3::RunSweepOnlyStrokeGeometryValidation",
+     2.0
+    ],
+    [
+     "Inkeys.Drawing.Draw3.renderer::Inkeys::Drawing::Draw3::RunRendererUplo > `Inkeys::Drawing::Draw3::RunRendererUploadValidation'::`10'::<lambda_3",
+     0.3
+    ],
+    [
+     "Inkeys.Drawing.Draw3.renderer::Inkeys::Drawing::Draw3::RunRendererUplo > `Inkeys::Drawing::Draw3::RunRendererUploadValidation'::`10'::<lambda_4",
+     0.3
+    ],
+    [
+     "Inkeys.Drawing.Draw3.renderer::Inkeys::Drawing::Draw3::RunRendererUplo > `Inkeys::Drawing::Draw3::RunRendererUploadValidation'::`10'::<lambda_2",
+     0.3
+    ]
+   ]
+  },
+  "--draw3-shape-core-test": {
+   "rc": 0,
+   "elapsed": 0.4,
+   "cpu": 0.3,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.4
+    ]
+   ]
+  },
+  "--draw3-shape-focus-hidden-test": {
+   "rc": 0,
+   "elapsed": 1.38,
+   "cpu": 0.55,
+   "top": [
+    [
+     "`wWinMain'::`2'::<lambda_1>::operator()<`wWinMain'::`319'::<lambda_47> > Inkeys::Drawing::Draw3::RunShapeFocusHiddenTest",
+     1.4
+    ]
+   ]
+  },
+  "--draw3-shape-renderer-test": {
+   "rc": 0,
+   "elapsed": 18.24,
+   "cpu": 43.34,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::RunShapeRendererTests > `Inkeys::Drawing::Draw3::RunShapeRendererTests'::`230'::<lambda_27>::o",
+     11.1
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunShapeRendererTests > Inkeys::Drawing::Draw3::InkHistoryGpuCache::RestoreComposition",
+     4.3
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunShapeRendererTests > Inkeys::Drawing::Draw3::InkRenderer::DrawShapeRenderData",
+     1.2
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunShapeRendererTests > `Inkeys::Drawing::Draw3::RunShapeRendererTests'::`3'::<lambda_4>::oper",
+     0.4
+    ]
+   ]
+  },
+  "--draw3-tile-readiness-test": {
+   "rc": 0,
+   "elapsed": 4.66,
+   "cpu": 6.3,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::RunTileReadinessCombinationTest > `Inkeys::Drawing::Draw3::RunTileReadinessCombinationTest'::`3'::<lambd",
+     4.1
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunTileReadinessCombinationTest > 0x7ff8387bf4b8",
+     0.3
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunTileReadinessCombinationTest > `Inkeys::Drawing::Draw3::RunTileReadinessCombinationTest'::`15'::<lamb",
+     0.3
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunTileReadinessCombinationTest > 0x7ff8387bd224",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-ulw-pipeline-test": {
+   "rc": 0,
+   "elapsed": 0.21,
+   "cpu": 0.17,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.2
+    ]
+   ]
+  },
+  "--draw3-whiteboard-pattern-test": {
+   "rc": 0,
+   "elapsed": 4.37,
+   "cpu": 12.2,
+   "top": [
+    [
+     "Inkeys::Drawing::Draw3::RunWhiteboardPatternValidation > `Inkeys::Drawing::Draw3::RunWhiteboardPatternValidation'::`75'::<lambd",
+     2.9
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunWhiteboardPatternValidation > `Inkeys::Drawing::Draw3::RunWhiteboardPatternValidation'::`3'::<lambda",
+     0.8
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunWhiteboardPatternValidation > Inkeys::Drawing::Draw3::InkRenderer::DrawWhiteboardPatternUnder",
+     0.2
+    ],
+    [
+     "Inkeys::Drawing::Draw3::RunWhiteboardPatternValidation > Inkeys::Drawing::Draw3::ValidateD2DInterop",
+     0.1
+    ]
+   ]
+  },
+  "--draw3-whiteboard-storage-test": {
+   "rc": 0,
+   "elapsed": 0.58,
+   "cpu": 0.98,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.6
+    ]
+   ]
+  },
+  "--i18n-locales-test": {
+   "rc": 0,
+   "elapsed": 0.87,
+   "cpu": 0.84,
+   "top": [
+    [
+     "IdtTest::RunI18nLocaleTests > I18n::load",
+     0.7
+    ],
+    [
+     "IdtTest::RunI18nLocaleTests > I18n::prepare",
+     0.1
+    ],
+    [
+     "IdtTest::RunI18nLocaleTests > Json::parseFromStream",
+     0.1
+    ],
+    [
+     "IdtTest::RunI18nLocaleTests > Inkeys::Json::removeJsoncComments",
+     0.1
+    ]
+   ]
+  },
+  "--page-control-hidden-test": {
+   "rc": 0,
+   "elapsed": 6.9,
+   "cpu": 3.38,
+   "top": [
+    [
+     "Inkeys::UI::PageControl::RunHiddenWindowTests > `Inkeys::UI::PageControl::RunHiddenWindowTests'::`21'::<lambda_4>::ope",
+     5.1
+    ],
+    [
+     "Inkeys::UI::PageControl::RunHiddenWindowTests > Inkeys::UI::PageControl::RunHiddenPageDirectMoveTests",
+     0.6
+    ],
+    [
+     "Inkeys::UI::PageControl::RunHiddenWindowTests > Inkeys::UI::PageControl::RunHiddenWorkspaceWindowContracts",
+     0.5
+    ],
+    [
+     "Inkeys::UI::PageControl::RunHiddenWindowTests > std::this_thread::sleep_for<__int64,std::ratio<1,1000> >",
+     0.2
+    ]
+   ]
+  },
+  "--pen-width-production-test": {
+   "rc": 0,
+   "elapsed": 0.09,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--pptcom-resource-verification-test": {
+   "rc": 0,
+   "elapsed": 0.15,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--setting-business-cancellation-test": {
+   "rc": 0,
+   "elapsed": 0.13,
+   "cpu": 0.05,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--setting-font-lifecycle-test": {
+   "rc": 0,
+   "elapsed": 0.7,
+   "cpu": 0.61,
+   "top": [
+    [
+     "Inkeys::UI::Setting::RunFontLifecycleProductionTest > I18n::prepare",
+     0.5
+    ],
+    [
+     "Inkeys::UI::Setting::RunFontLifecycleProductionTest > ImGui_ImplDX11_RenderDrawData",
+     0.1
+    ],
+    [
+     "Inkeys::UI::Setting::RunFontLifecycleProductionTest > `Inkeys::UI::Setting::RunFontLifecycleProductionTest'::`13'::<lambda_3",
+     0.1
+    ]
+   ]
+  },
+  "--setting-texture-recovery-test": {
+   "rc": 0,
+   "elapsed": 1.88,
+   "cpu": 1.39,
+   "top": [
+    [
+     "Inkeys::UI::Setting::RunTextureRecoveryProductionTest > `anonymous namespace'::LoadSettingResourceTexture",
+     1.0
+    ],
+    [
+     "Inkeys::UI::Setting::RunTextureRecoveryProductionTest > 0x7ff8387bf4b8",
+     0.3
+    ],
+    [
+     "Inkeys::UI::Setting::RunTextureRecoveryProductionTest > RecreateSettingTextures",
+     0.3
+    ],
+    [
+     "Inkeys::UI::Setting::RunTextureRecoveryProductionTest > `Inkeys::UI::Setting::RunTextureRecoveryProductionTest'::`2'::<lambda_",
+     0.1
+    ]
+   ]
+  },
+  "--shape-editor-native-input-test": {
+   "rc": 0,
+   "elapsed": 0.43,
+   "cpu": 0.3,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.4
+    ]
+   ]
+  },
+  "--shape-tool-state-test": {
+   "rc": 0,
+   "elapsed": 0.07,
+   "cpu": 0.05,
+   "top": []
+  },
+  "--state-mode-production-test": {
+   "rc": 0,
+   "elapsed": 0.07,
+   "cpu": 0.05,
+   "top": []
+  },
+  "--supertop-token-failure-test": {
+   "rc": 0,
+   "elapsed": 0.14,
+   "cpu": 0.06,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--ui3-attribute-dirty-test": {
+   "rc": 9,
+   "elapsed": 49.11,
+   "cpu": 66.58,
+   "top": [
+    [
+     "Inkeys::UI::Bar::RunUi3AttributeDirtyTest > Inkeys::UI::Bar::RunGoldenMainSceneForHost",
+     48.7
+    ],
+    [
+     "Inkeys::UI::Bar::RunUi3AttributeDirtyTest > Inkeys::UI::RenderPipeline::Initialize",
+     0.4
+    ]
+   ]
+  },
+  "--ui3-bottom-dock-transition-test": {
+   "rc": 0,
+   "elapsed": 45.62,
+   "cpu": 59.69,
+   "top": [
+    [
+     "Inkeys::UI::Bar::RunUi3GeometryTests > Inkeys::UI::Bar::`anonymous namespace'::WorkspaceCenteringFixture::Run",
+     45.6
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  },
+  "--ui3-geometry-attribute-test": {
+   "rc": 0,
+   "elapsed": 103.07,
+   "cpu": 98.38,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest > `Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest'::`2'::<lambda_29>",
+     70.3
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest > `Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest'::`2'::<lambda_2>:",
+     9.0
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest > `Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest'::`2'::<lambda_3>:",
+     5.1
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunGeometryAttributeOffscreenTest > BarGeometryAttributePanel::Advance",
+     3.5
+    ]
+   ]
+  },
+  "--ui3-host-offscreen-test": {
+   "rc": 0,
+   "elapsed": 93.14,
+   "cpu": 113.34,
+   "top": [
+    [
+     "Inkeys::UI::Bar::RunUi3HostOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::RunScene",
+     23.1
+    ],
+    [
+     "Inkeys::UI::Bar::RunUi3HostOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::CheckMatchingDrawPanel",
+     22.0
+    ],
+    [
+     "Inkeys::UI::Bar::RunUi3HostOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::CheckHostedHoverFeedback",
+     12.5
+    ],
+    [
+     "Inkeys::UI::Bar::RunUi3HostOffscreenTest > Inkeys::UI::Bar::`anonymous namespace'::CheckPreviewSurfacePartial",
+     10.0
+    ]
+   ]
+  },
+  "--ui3-idle-capacity-test": {
+   "rc": 0,
+   "elapsed": 82.73,
+   "cpu": 113.8,
+   "top": [
+    [
+     "Inkeys::UI::Bar::RunIdleBackingResourceLifecycleTest > Inkeys::UI::Bar::RunUi3GeometryTests",
+     82.7
+    ],
+    [
+     "Inkeys::UI::Bar::RunIdleBackingResourceLifecycleTest > Inkeys::UI::RenderPipeline::Initialize",
+     0.1
+    ]
+   ]
+  },
+  "--ui3-input-worker-test": {
+   "rc": 0,
+   "elapsed": 0.37,
+   "cpu": 0.08,
+   "top": [
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.4
+    ]
+   ]
+  },
+  "--ui3-shape-editor-test": {
+   "rc": 0,
+   "elapsed": 156.53,
+   "cpu": 189.08,
+   "top": [
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunShapeEditorOffscreenTest > Inkeys::UI::Bar::ShapeEditorSurface::Impl::Advance",
+     79.3
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunShapeEditorOffscreenTest > `Inkeys::UI::Bar::RunShapeEditorOffscreenTest'::`61'::<lambda_9>::oper",
+     58.7
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunShapeEditorOffscreenTest > `Inkeys::UI::Bar::RunShapeEditorOffscreenTest'::`387'::<lambda_30>::op",
+     4.1
+    ],
+    [
+     "Inkeys.UI.Bar::Inkeys::UI::Bar::RunShapeEditorOffscreenTest > I18n::load",
+     3.6
+    ]
+   ]
+  },
+  "--ui3-workspace-centering-test": {
+   "rc": 0,
+   "elapsed": 56.94,
+   "cpu": 93.73,
+   "top": [
+    [
+     "Inkeys::UI::Bar::RunUi3WorkspaceCenteringTest > Inkeys::UI::Bar::RunUi3GeometryTests",
+     56.9
+    ],
+    [
+     "0x7ff8424953e4 > 0x7ff83f0e8740",
+     0.1
+    ]
+   ]
+  }
+ },
+ "headless-debug-hotkeys": {
+  "rc": 1,
+  "elapsed": 473.2,
+  "suites": {
+   "RunSettingDesignTests": 360.7,
+   "RunSpeedEraserTests": 61.7,
+   "RunStatusIndicatorTests": 12.0,
+   "RunStartupPreviewStateTests": 9.4,
+   "RunDraw3ShapeRecognitionTests": 8.3,
+   "RunRenderSchedulerTests": 4.6,
+   "RunSettingEraserDemoTests": 4.4,
+   "RunConfigMetadataTests": 2.9,
+   "RunKeyboardShortcutConfigTests": 1.3,
+   "RunCanvasDebugTests": 1.0,
+   "RunDraw3ContactInputTests": 0.7,
+   "RunPluginTests": 0.6,
+   "RunDraw3BridgeTests": 0.6,
+   "RunDraw3DirtyRegionTests": 0.5,
+   "RunAutoCollapseTests": 0.5,
+   "RunDesktopShortcutConfigTests": 0.4,
+   "RunDraw3EnvironmentTests": 0.4,
+   "RunDraw3CanvasPanTests": 0.4,
+   "RunMessageBoxTests": 0.3,
+   "RunSettingSessionStateTests": 0.3,
+   "RunEraserAttributeTests": 0.3,
+   "RunDraw3HapticTests": 0.2,
+   "RunRecallAttributeTests": 0.2,
+   "`anonymous namespace'::TestConcurrentAnimationPublication": 0.2,
+   "RunWakeSignalTests": 0.2,
+   "RunBarThemeTests": 0.2,
+   "RunSurfaceTests": 0.1,
+   "RunUi3GestureTests": 0.1,
+   "RunFramePacingTests": 0.1,
+   "RunDisplayTests": 0.1,
+   "RunKeyboardShortcutInputTests": 0.1,
+   "RunMouseHookTransportTests": 0.1,
+   "?": 0.1,
+   "RunUi3ProgressTests": 0.1,
+   "RunWindowCommandCompletionTests": 0.1,
+   "RunPptUiTests": 0.1,
+   "RunDraw3SpatialIndexTests": 0.1,
+   "RunDraw3DevicePerformanceTests": 0.1
+  }
+ },
+ "headless-opt-head": {
+  "rc": 0,
+  "elapsed": 177.1,
+  "suites": {
+   "RunSettingDesignTests": 144.9,
+   "RunStartupPreviewStateTests": 5.6,
+   "RunSpeedEraserTests": 5.5,
+   "RunRenderSchedulerTests": 5.2,
+   "RunSettingEraserDemoTests": 3.2,
+   "RunDraw3ShapeRecognitionTests": 2.9,
+   "RunConfigMetadataTests": 2.6,
+   "RunPluginTests": 1.4,
+   "RunStatusIndicatorTests": 1.2,
+   "RunDraw3ContactInputTests": 0.7,
+   "RunDraw3BridgeTests": 0.5,
+   "RunWindowGeometryTests": 0.5,
+   "RunDisplayTests": 0.4,
+   "RunKeyboardShortcutConfigTests": 0.3,
+   "RunMessageBoxTests": 0.3,
+   "RunDraw3EnvironmentTests": 0.3,
+   "RunWakeSignalTests": 0.2,
+   "RunSurfaceTests": 0.2,
+   "RunDesktopShortcutConfigTests": 0.2,
+   "?": 0.2,
+   "RunFramePacingTests": 0.1,
+   "RunDraw3HapticTests": 0.1,
+   "RunCanvasDebugTests": 0.1,
+   "RunAutoCollapseTests": 0.1,
+   "`anonymous namespace'::TestConcurrentAnimationPublication": 0.1,
+   "RunUi3GestureTests": 0.1,
+   "RunWindowCommandCompletionTests": 0.1,
+   "RunSettingSessionStateTests": 0.1,
+   "RunBarBottomDockTests": 0.1,
+   "RunDraw3SpatialIndexTests": 0.1,
+   "RunDraw3DevicePerformanceTests": 0.1,
+   "RunRecallAttributeTests": 0.1
+  }
+ }
+}

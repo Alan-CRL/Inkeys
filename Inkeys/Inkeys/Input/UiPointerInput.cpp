@@ -839,7 +839,7 @@ namespace Inkeys::Input::UiPointer::Touch
         std::mutex cancelMutex;
         std::array<Intent,TargetCount> cancels;
         std::array<Identity,TargetCount> cancelRegistrations; // 仅登记身份镜像，不保存业务接触。
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
         Testing::Candidate testCandidate=nullptr;
         Testing::PointerQuery testPointerQuery=nullptr;
         bool testForceLegacy=false;
@@ -853,7 +853,7 @@ namespace Inkeys::Input::UiPointer::Touch
         HWND CandidateAt(POINT point) noexcept
         {
             QueryScope scope;
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
             if(testCandidate)return testCandidate(point);
 #endif
             return WindowFromPoint(point);
@@ -1024,7 +1024,7 @@ namespace Inkeys::Input::UiPointer::Touch
         using PointerInfoFn=BOOL(WINAPI*)(UINT32,POINTER_INFO*);
         PointerInfoFn PointerInfoQuery() noexcept
         {
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
             if(testPointerQuery)return testPointerQuery;
 #endif
             // 可选导出：Win7 没有，不建立硬导入。
@@ -1033,7 +1033,7 @@ namespace Inkeys::Input::UiPointer::Touch
         }
         bool LegacyForced() noexcept
         {
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
             if(testPointerQuery)return testForceLegacy;
 #endif
             static const bool forced=[]()noexcept{
@@ -1161,7 +1161,7 @@ namespace Inkeys::Input::UiPointer::Touch
         } catch(...) {Diagnostics::Log("touch_route",origin,"touch_read","decode_exception",WM_TOUCH,nullptr,"count=%u",count);CancelWindowRoutes(origin,false);}
         return 0;
     }
-#ifdef DRAW3_CONTACT_TESTING
+#if INKEYS_TESTING
     void Testing::SetCandidate(Candidate candidate) noexcept {testCandidate=candidate;}
     void Testing::SetPointerQuery(PointerQuery query) noexcept {testPointerQuery=query;}
     void Testing::ForceLegacy(bool legacy) noexcept {testForceLegacy=legacy;}

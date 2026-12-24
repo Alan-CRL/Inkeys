@@ -1,7 +1,4 @@
-﻿#ifndef INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
-#define INKEYS_ENABLE_UI3_PRESENTATION_HARNESS 1
-#endif
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include "../../Helper/Ui3PresentationFixtureAuth.h"
@@ -14,7 +11,7 @@
 #include <string>
 #include <type_traits>
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 
 #include <bit>
 #include <chrono>
@@ -29,7 +26,7 @@ import Inkeys.UI.Bar.PresentationSource;
 
 using namespace Inkeys::UI::UI3;
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 
 namespace Inkeys::UI::Bar
 {

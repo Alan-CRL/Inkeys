@@ -30,6 +30,7 @@
 /Package/
 /Inkeys/Cache/
 /InkeysHeadlessTests/Cache/
+/Tests/Cache/
 /PptCOM/Cache/
 
 # Trellis machine-local state
@@ -65,3 +66,9 @@
 /.trellis/tasks/archive/**/validation/before-bin/
 /.trellis/tasks/archive/**/validation/after-bin/
 /.trellis/tasks/archive/**/validation/**/source-before/
+
+# Python bytecode caches
+__pycache__/
+
+# Visual Studio per-user project settings
+*.vcxproj.user

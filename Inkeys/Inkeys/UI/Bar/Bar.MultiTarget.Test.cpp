@@ -1,6 +1,7 @@
 ﻿module;
 
 #include "../../../IdtMain.h"
+#include "../../../../Tests/support/Shard.h"
 #include "../../../IdtConfiguration.h"
 #include "../../../IdtState.h"
 #include "../../../IdtI18n.h"
@@ -51,7 +52,7 @@ using namespace Inkeys::UI::UI3;
 
 namespace Inkeys::UI::Bar
 {
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	void SetStatusIndicatorTestTime(const std::chrono::steady_clock::time_point* time);
 	bool CheckEarlyStatusIndicatorClose();
 	void QueueStatusIndicatorTestAction(std::uint64_t key);
@@ -655,7 +656,7 @@ namespace Inkeys::UI::Bar
 		BarUiDebugModeEnabled = false;
 		bool presetsInitialized=false;
 		bool firstCaseOnly=false;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		// 仅缩小诊断样本数；首例仍执行原600帧负载、全部门槛和正常资源释放。
 		wchar_t firstCaseFlag[2]{};
 		firstCaseOnly=GetEnvironmentVariableW(L"INKEYS_UI3_BENCHMARK_FIRST_CASE_ONLY",
@@ -675,7 +676,7 @@ namespace Inkeys::UI::Bar
 		return failures ? 1 : 0;
 	}
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	namespace
 	{
 		constexpr double WorkspaceCenteringTolerance = 0.000001;
@@ -3756,7 +3757,7 @@ namespace Inkeys::UI::Bar
 		BarUiDebugModeEnabled = false;
 		bool presetsInitialized = false;
 		int failures = FAILED(fontResult) || !I18n::load(1, L"JSON", L"zh-CN") || !samples ? 1 : 0;
-		if (bottomDock && !failures)
+		if (bottomDock && !failures && Inkeys::Testing::TakeShard())
 		{
 			UiAnimationEnabled = false;
 			WorkspaceCenteringFixture fixture(1.0, false, presetsInitialized, samples);
@@ -3774,9 +3775,11 @@ namespace Inkeys::UI::Bar
 		{
 			for (const bool left : {false, true})
 			{
+				if (!Inkeys::Testing::TakeShard()) continue;
 				WorkspaceCenteringFixture fixture(2.0, left, presetsInitialized, samples);
 				if (!fixture.RunPanelCapacity("Indicator", true)) ++failures;
 			}
+			if (Inkeys::Testing::TakeShard())
 			{
 				WorkspaceCenteringFixture overlay(2.0, false, presetsInitialized, samples);
 				if (!overlay.RunPanelCapacity("IndicatorOverlay", true)) ++failures;
@@ -3784,11 +3787,13 @@ namespace Inkeys::UI::Bar
 			for (const double scale : { 1.25, 1.5 })
 				for (const char* scenario : { "Indicator", "IndicatorTiming", "Resize" })
 				{
+					if (!Inkeys::Testing::TakeShard()) continue;
 					WorkspaceCenteringFixture fixture(scale, scale == 1.5, presetsInitialized, samples);
 					if (!fixture.RunPanelCapacity(scenario, true)) ++failures;
 				}
 			for (const bool compact : { false, true })
 			{
+				if (!Inkeys::Testing::TakeShard()) continue;
 				WorkspaceCenteringFixture fixture(2.0, compact, presetsInitialized, samples);
 				if (!fixture.RunPanelCapacity("Body", compact)) ++failures;
 			}
@@ -3796,12 +3801,14 @@ namespace Inkeys::UI::Bar
 			{
 				for (const char* panel : { "More", "Recall", "Eraser", "Geometry" })
 				{
+					if (!Inkeys::Testing::TakeShard()) continue;
 					WorkspaceCenteringFixture fixture(scale, false, presetsInitialized, samples);
 					if (!fixture.RunPanelCapacity(panel, false)) ++failures;
 				}
 			}
 			for (const char* panel : { "More", "Geometry" })
 			{
+				if (!Inkeys::Testing::TakeShard()) continue;
 				WorkspaceCenteringFixture compact(2.0, false, presetsInitialized, samples);
 				if (!compact.RunPanelCapacity(panel, true)) ++failures;
 			}
@@ -3810,11 +3817,13 @@ namespace Inkeys::UI::Bar
 			for (const double scale : { 1.0, 1.5 })
 				for (const bool left : { false, true })
 				{
+					if (!bottomDock && !Inkeys::Testing::TakeShard()) continue;
 					WorkspaceCenteringFixture fixture(scale, left, presetsInitialized, samples);
 					if (bottomDock)
 					{
 						for (unsigned workspace = 0; workspace < 3; ++workspace)
 						{
+							if (!Inkeys::Testing::TakeShard()) continue;
 							WorkspaceCenteringFixture dockFixture(scale, left, presetsInitialized, samples);
 							failures += dockFixture.RunDockTransitions(workspace);
 						}
@@ -3824,18 +3833,20 @@ namespace Inkeys::UI::Bar
 		if (!panelCapacity && !failures)
 			for (const bool left : { false, true })
 			{
+				if (!bottomDock && !Inkeys::Testing::TakeShard()) continue;
 				WorkspaceCenteringFixture fixture(1.0, left, presetsInitialized, samples, true);
 				if (bottomDock)
 				{
 					for (unsigned workspace = 0; workspace < 3; ++workspace)
 					{
+						if (!Inkeys::Testing::TakeShard()) continue;
 						WorkspaceCenteringFixture dockFixture(1.0, left, presetsInitialized, samples, true);
 						failures += dockFixture.RunDockTransitions(workspace);
 					}
 				}
 				else failures += fixture.Run();
 			}
-		if (bottomDock && !failures)
+		if (bottomDock && !failures && Inkeys::Testing::TakeShard())
 		{
 			UiAnimationEnabled = false;
 			WorkspaceCenteringFixture fixture(1.0, false, presetsInitialized, samples);

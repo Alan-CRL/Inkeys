@@ -46,10 +46,10 @@
 - Bad：用全局最近笔、已离开/取消/身份不匹配的旧 hover controller 或 Touch ID 猜设备；这些路径应被回归拒绝。
 
 ## 6. Tests Required
-- `draw3_haptic_tests.cpp` 直接运行生产 token/ClickMailbox：取消、重复、满槽、代际与复用，以及激活时刻有效期（未激活拒绝、未抬起已激活可发布）；`ui3_gesture_tests.cpp` 覆盖 UI3 激活反馈作用域与原语通知时机。白板按钮凭据由 `draw3_haptic_tests.cpp` 覆盖范围表增删、满槽溢出拒绝、cursorId 唯一对照、按当前接触后端核对 pointerId 与非笔/无 cursor/未核对/多笔/Pointer 号不符拒绝，以及已激活凭据经普通 Up 不匹配/普通 Leave 仍有效、真实取消失效；`draw3_environment_tests.cpp` 覆盖凭据只随认领接触交付、Up 写 `upAt`、取消失效、画布路径释放。
-- 仲裁器行为由 `Inkeys.exe --draw3-haptic-trace-test` 守护：在真实 DrawingController/Run 下注入录制后端，逐场景与 `InkeysHeadlessTests/data/haptic-trace/` 基线（117 个）逐行比对（`INKEYS_HAPTIC_TRACE_ONLY=<ID>` 单跑、`INKEYS_HAPTIC_TRACE_UPDATE=1` 重录、`INKEYS_HAPTIC_TRACE_DIR` 改目录）。改变仲裁器命令序列必须重录受影响基线并逐条审阅差异、在任务记录里写明理由；段号整体偏移而命令不变的单次失败多为负载导致，单跑复核。静态门禁脚本在 `.trellis/tasks/archive/2026-12/12-10-haptic-e-arbiter-refactor/scripts/`（e2b_gates：G1 单一所有者、G4 门禁表达式、G7 DC 差异块冻结）。
+- `Tests/draw3/haptic.test.cpp` 直接运行生产 token/ClickMailbox：取消、重复、满槽、代际与复用，以及激活时刻有效期（未激活拒绝、未抬起已激活可发布）；`Tests/ui3/gesture.test.cpp` 覆盖 UI3 激活反馈作用域与原语通知时机。白板按钮凭据由 `Tests/draw3/haptic.test.cpp` 覆盖范围表增删、满槽溢出拒绝、cursorId 唯一对照、按当前接触后端核对 pointerId 与非笔/无 cursor/未核对/多笔/Pointer 号不符拒绝，以及已激活凭据经普通 Up 不匹配/普通 Leave 仍有效、真实取消失效；`Tests/draw3/environment.test.cpp` 覆盖凭据只随认领接触交付、Up 写 `upAt`、取消失效、画布路径释放。
+- 仲裁器行为由 `app/draw3-haptic-trace` 守护：在真实 DrawingController/Run 下注入录制后端，逐场景与 `Tests/draw3/data/haptic-trace/` 基线（117 个）逐行比对（`INKEYS_HAPTIC_TRACE_ONLY=<ID>` 单跑、`INKEYS_HAPTIC_TRACE_UPDATE=1` 重录、`INKEYS_HAPTIC_TRACE_DIR` 改目录）。改变仲裁器命令序列必须重录受影响基线并逐条审阅差异、在任务记录里写明理由；段号整体偏移而命令不变的单次失败多为负载导致，单跑复核。静态门禁脚本在 `.trellis/tasks/archive/2026-12/12-10-haptic-e-arbiter-refactor/scripts/`（e2b_gates：G1 单一所有者、G4 门禁表达式、G7 DC 差异块冻结）。
 - `draw3_haptic_backend.inl` 仅测试构建启用，在后端同一 TU 用 ABI fake 验证能力/波形回退、发送失败、Stop/Detach、COM 配对；并将 CanvasPointerMailbox 与真实后端组合覆盖 Pointer/RTS 两种顺序、同范围连续多笔、Reset 清旧 pending、终态迟到、取消、多笔退出和工具切换；不把纯策略测试当硬件实测。
-- 完整 `InkeysRepo.sln Debug|ARM64`、`InkeysHeadlessTests.exe --no-window`；检查静态 imports 无新增 WinRT/新 Pointer 硬依赖，检查 BOM/EOL。
+- 完整 `InkeysRepo.sln Debug|ARM64`、`python Tests/run.py --all`；检查静态 imports 无新增 WinRT/新 Pointer 硬依赖，检查 BOM/EOL。
 - 沙箱默认 Temp 若原子替换返回 ERROR_ACCESS_DENIED，可仅将测试进程 TEMP/TMP 指向工作区 runtime；不要修改产品原子写入逻辑绕过环境问题。
 - 实体震感、跨驱动关联可达性、真实 Win7 和混合设备光标须另行设备验收。
 
@@ -93,7 +93,7 @@
 
 ### 6. Tests Required
 - `Scripts/i18n.ps1 check` 确认中英繁键与生成物一致；检查配置默认值和设置回调的持久化与运行时接线。
-- `InkeysRepo.sln Debug|ARM64` 与 `InkeysHeadlessTests.exe --no-window` 通过，`git diff --check`、BOM/CRLF 无无关变更。
+- `InkeysRepo.sln Debug|ARM64` 与 `python Tests/run.py --all` 通过，`git diff --check`、BOM/CRLF 无无关变更。
 - 实体笔人工验收：切换开关并重启后分别绘制和点击按钮，采集 `[PenHaptics]` 日志，核对首次拒绝阶段、限频和原交互；无硬件时不得声称震感已验证。
 
 ### 7. Wrong vs Correct
@@ -128,7 +128,7 @@
 - 新增按钮时至少检查：真实 Pen 一次激活反馈、Mouse/Touch/键盘无反馈、取消/拖出不发、禁用不发、重复通知不重发；影响画布模式/可见性的按钮还须检查动作自身不会使其合法点击被错误丢弃。
 
 ### 验证
-完整 solution Debug|ARM64、现有 --no-window、i18n check、BOM/EOL/diff 检查。后端 fake 覆盖强度/播放次数/时长/无可选能力和失败不加力度重试；队列覆盖独立启停和代际、未抬起已激活可发布、未激活拒绝、激活后 250ms/接触 5000ms 边界与激活后写 upAt 不变；UI3 用例覆盖作用域嵌套/恢复/未绑定空操作及原语通知时机；主栏用 `--ui3-input-worker-test` 经真实共享泵与续接验证笔点击激活同一接触凭据、拖出不激活，构造提示触摸路由断言 Up 恰好通知一次。UI 用例须落在生产原语或真实状态机，不用仅复制公式的测试替代接线。无 GUI 验证不能声称全按钮实体震感已验收。
+完整 solution Debug|ARM64、现有 --no-window、i18n check、BOM/EOL/diff 检查。后端 fake 覆盖强度/播放次数/时长/无可选能力和失败不加力度重试；队列覆盖独立启停和代际、未抬起已激活可发布、未激活拒绝、激活后 250ms/接触 5000ms 边界与激活后写 upAt 不变；UI3 用例覆盖作用域嵌套/恢复/未绑定空操作及原语通知时机；主栏用 `app/bar-input-worker` 经真实共享泵与续接验证笔点击激活同一接触凭据、拖出不激活，构造提示触摸路由断言 Up 恰好通知一次。UI 用例须落在生产原语或真实状态机，不用仅复制公式的测试替代接线。无 GUI 验证不能声称全按钮实体震感已验收。
 
 ### 纠正确认震动（2026-12-10，12-10-dwell-correction）
 - 停留纠正转换成功（笔仍按着）与抬笔拉直/纠正落地成功各震一次：`HapticDiscreteFeedback::Click` + `kButtonHapticIntensity`（与按钮同波形、同力度），受“绘制时震动反馈”开关控制，与按钮开关无关。

@@ -1,5 +1,7 @@
 ﻿module;
 #include "../../../IdtMain.h"
+#include "../../../../Tests/support/Record.h"
+#include "../../../../Tests/support/Shard.h"
 #include "../../../IdtState.h"
 #include "../../../IdtConfiguration.h"
 #ifndef NOMINMAX
@@ -104,6 +106,13 @@ public:
 	static BarButtonClass& MutableButton(BarGeometryAttributePanel& p, int item) { return *p.buttons_[item]; }
 	// 长按期限用真实 steady_clock；测试把起点前移代替真实等待。
 	static void ShiftHold(BarGeometryAttributePanel& p, std::chrono::milliseconds by) { std::lock_guard lock(p.holdMutex_); p.holdProgress_.ShiftTime(-by); }
+	// 把已按时长设成固定值。起点取自控件自己：在按下之前采样，得到的下次唤醒就是「起点 + 0.2 秒延时」。
+	static void SetHoldElapsed(BarGeometryAttributePanel& p, std::chrono::milliseconds elapsed)
+	{
+		std::lock_guard lock(p.holdMutex_);
+		const auto ring = p.holdProgress_.Sample((std::chrono::steady_clock::time_point::min)()).nextWake;
+		if (ring) p.holdProgress_.ShiftTime(std::chrono::steady_clock::now() - elapsed - (*ring - std::chrono::milliseconds(200)));
+	}
 	static int HoldItem(BarGeometryAttributePanel& p) { std::lock_guard lock(p.holdMutex_); return p.holdItem_; }
 	static int RingItem(const BarGeometryAttributePanel& p) { return p.ringItem_; }
 	static double RingProgress(const BarGeometryAttributePanel& p) { return p.ringProgress_; }
@@ -255,7 +264,7 @@ namespace Inkeys::UI::Bar
 		std::filesystem::create_directories(std::filesystem::path(globalPath) / L"Inkeys/Config");
 		std::ofstream report("Build/shape-p2-ui/results.log"); int failures = 0, checks = 0;
 		std::string caseContext;
-		auto expect = [&](bool ok, const char* why) { ++checks; if (!ok) { ++failures; report << "FAIL " << why << " [" << caseContext << "]\n"; } };
+		auto expect = [&](bool ok, const char* why, std::source_location where = std::source_location::current()) { (void)Inkeys::Testing::Record(ok, why, where);  ++checks; if (!ok) { ++failures; report << "FAIL " << why << " [" << caseContext << "]\n"; } };
 		expect(SUCCEEDED(fontHr), "shared multilingual font collection initializes");
 		auto& owner = DesktopBarInstance(); SetThemeStyleSource(&owner.barStyle);
 		expect(I18n::load(1, L"JSON", L"zh-CN"), "bundled base translation");
@@ -782,6 +791,7 @@ namespace Inkeys::UI::Bar
 		const std::array<Auxiliary,3> auxiliaryBits{Auxiliary::Center,Auxiliary::Foci,Auxiliary::Diagonals};
 		for (const auto& entry : catalog) if (entry.preset)
 		{
+			if (!Inkeys::Testing::TakeShard()) continue;
 			preset(*entry.preset); f = owner.geometryAttribute.PresentationSnapshot();
 			for (int bit = 0; bit < 3; ++bit)
 			{
@@ -796,6 +806,7 @@ namespace Inkeys::UI::Bar
 		}
 		for (const auto& entry : catalog) if (entry.preset && SupportedAuxiliary(*entry.preset) != Auxiliary::None)
 		{
+			if (!Inkeys::Testing::TakeShard()) continue;
 			preset(*entry.preset); const auto before = GetStateModeVersionedSnapshot();
 			const auto beforeStyle = GetShapeStyle(before.state); const auto beforeTool = GetShapeToolSpec(before.state);
 			const auto editorBefore = Inkeys::Drawing::Draw3::ProductShapeUiSnapshot();
@@ -817,7 +828,7 @@ namespace Inkeys::UI::Bar
 
 		for (int item = 0; item < GeometryCategoryCount; ++item)
 		{
-			if (catalog[item].preset) continue;
+			if (catalog[item].preset || !Inkeys::Testing::TakeShard()) continue;
 			selectCategory(catalog[item].category);
 			caseContext = "disabled tool=" + std::to_string(item);
 			const auto before = GetStateModeVersionedSnapshot();
@@ -914,6 +925,8 @@ namespace Inkeys::UI::Bar
 			const auto badge = [&](int item) -> ButtonBadgeClass& { return *BarGeometryAttributeTestAccess::MutableButton(panel,item).badge; };
 			const auto badgeGeometry = [&](int item) { auto& b = BarGeometryAttributeTestAccess::MutableButton(panel,item); return ResolveButtonBadgeGeometry(b,{b.button.inhX,b.button.inhY}); };
 			const auto pinned = [] { return IsShapeToolPinned(GetStateModeSnapshot()); };
+			// 长按按真实时钟累计。机器满载时绘制、回读可能用掉几百毫秒，关键步骤前把已按时长设回固定值，避免意外越过一秒期限。
+			const auto holdAt = [&](std::chrono::milliseconds elapsed) { BarGeometryAttributeTestAccess::SetHoldElapsed(panel, elapsed); };
 			for (int i = 0; i < GeometryCategoryCount; ++i)
 				expect(BarGeometryAttributeTestAccess::Button(panel,i).badge.has_value() == catalog[i].preset.has_value(), "only selectable categories own an optional badge");
 			preset(PresetKind::Rectangle);
@@ -932,13 +945,13 @@ namespace Inkeys::UI::Bar
 			auto wake = panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now());
 			expect(wake != UiNoDeadline && wake - std::chrono::steady_clock::now() <= 200ms, "hold arms the 0.2s ring deadline");
 			tick(5); expect(BarGeometryAttributeTestAccess::RingItem(panel) < 0, "no progress ring before half a second");
-			BarGeometryAttributeTestAccess::ShiftHold(panel, 250ms);
+			holdAt(270ms);
 			wake = panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now());
 			expect(wake != UiNoDeadline && wake - std::chrono::steady_clock::now() <= 750ms && wake - std::chrono::steady_clock::now() > 600ms, "ring wake then hands over the one-second commit deadline");
 			tick(1);
 			expect(BarGeometryAttributeTestAccess::RingItem(panel) == rect && BarGeometryAttributeTestAccess::RingProgress(panel) > 0
 				&& BarGeometryAttributeTestAccess::RingProgress(panel) < .2 && panel.Active(), "progress ring starts after the delay and keeps frames active");
-			BarGeometryAttributeTestAccess::ShiftHold(panel, 270ms); tick(30);
+			holdAt(520ms); tick(29); holdAt(520ms); tick(1);
 			const double midProgress = BarGeometryAttributeTestAccess::RingProgress(panel);
 			expect(midProgress > .35 && midProgress < .6 && BarGeometryAttributeTestAccess::RingOpacity(panel) == 1, "ring progress follows elapsed time from 0.2s over 0.8s");
 			{
@@ -965,7 +978,7 @@ namespace Inkeys::UI::Bar
 				expect(right < 90 && left > right + 150, "progress ring is drawn clockwise from the top-edge midpoint");
 			}
 			expect(SameBusinessSnapshot(beforeHold, GetStateModeVersionedSnapshot()), "ring phase has no business side effects");
-			pointer(WM_LBUTTONUP, rect, false); tick(40);
+			holdAt(520ms); pointer(WM_LBUTTONUP, rect, false); tick(40);
 			expect(SameBusinessSnapshot(beforeHold, GetStateModeVersionedSnapshot()) && !pointerAccepted && BarGeometryAttributeTestAccess::RingItem(panel) < 0,
 				"releasing before completion neither selects nor pins and the ring fades out");
 
@@ -1079,9 +1092,9 @@ namespace Inkeys::UI::Bar
 
 			// revision 过期：保留按下时守卫，不固定；环不定格满格，按退出时序淡出。
 			{
-				pointer(WM_LBUTTONDOWN, ellipse, true); BarGeometryAttributeTestAccess::ShiftHold(panel, 680ms);
+				pointer(WM_LBUTTONDOWN, ellipse, true); holdAt(680ms);
 				(void)panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()); tick(30);
-				BarGeometryAttributeTestAccess::ShiftHold(panel, 160ms); tick(1);
+				holdAt(840ms); tick(1);
 				const double lastProgress = BarGeometryAttributeTestAccess::RingProgress(panel);
 				expect(lastProgress > .7 && lastProgress < .95 && BarGeometryAttributeTestAccess::RingOpacity(panel) == 1, "ring is mid-progress before the stale commit");
 				// 其他来源推进 revision（值不变也计一次），使按下时的 revision 过期。
@@ -1130,19 +1143,19 @@ namespace Inkeys::UI::Bar
 
 			// 注入进度环绘制失败：同一次长按内不重试，下一次长按重新绘制。
 			{
-				pointer(WM_LBUTTONDOWN, rect, true); BarGeometryAttributeTestAccess::ShiftHold(panel, 520ms);
-				(void)panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()); tick(30);
+				pointer(WM_LBUTTONDOWN, rect, true); holdAt(520ms);
+				(void)panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()); tick(30); holdAt(520ms);
 				expect(ringContrast(rect) > 150, "ring draws before the injected failure");
-				BarGeometryAttributeTestAccess::FailRing(panel); tick(1);
+				BarGeometryAttributeTestAccess::FailRing(panel); holdAt(520ms); tick(1);
 				expect(ringContrast(rect) < 150 && BarGeometryAttributeTestAccess::RingFailed(panel), "failed ring is not retried within the same hold");
-				pointer(WM_LBUTTONUP, rect, false); tick(60);
+				holdAt(520ms); pointer(WM_LBUTTONUP, rect, false); tick(60);
 				expect(BarGeometryAttributeTestAccess::RingItem(panel) < 0, "aborted ring fades out");
-				pointer(WM_LBUTTONDOWN, rect, true); BarGeometryAttributeTestAccess::ShiftHold(panel, 520ms);
-				(void)panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()); tick(30);
+				pointer(WM_LBUTTONDOWN, rect, true); holdAt(520ms);
+				(void)panel.ConsumeHoldWake(owner, std::chrono::steady_clock::now()); tick(30); holdAt(520ms);
 				const int contrast = ringContrast(rect);
 				report << "HoldRingRetry contrast=" << contrast << '\n';
 				expect(!BarGeometryAttributeTestAccess::RingFailed(panel) && contrast > 150, "next long press clears the failure and draws the ring again");
-				pointer(WM_LBUTTONUP, rect, false); tick(60);
+				holdAt(520ms); pointer(WM_LBUTTONUP, rect, false); tick(60);
 				expect(GetShapeToolSpec(GetStateModeSnapshot()).preset == PresetKind::Rectangle && !pinned(), "ring retry holds have no business side effects");
 			}
 
@@ -1183,6 +1196,7 @@ namespace Inkeys::UI::Bar
 			expect(I18n::load(1, L"JSON", language), "all bundled languages load"); owner.ConfigureLocalizedTypography();
 			for (bool dark : {false, true}) for (double scale : {0.75, 1.0, 1.5, 2.0}) for (bool below : {false, true}) for (const auto category : {ShapeToolbarCategory::Regular,ShapeToolbarCategory::Solid,ShapeToolbarCategory::CoordinateFunction})
 			{
+				if (!Inkeys::Testing::TakeShard()) continue;
 				zoom = scale; work = {0, 0, static_cast<LONG>(1200 * zoom), static_cast<LONG>(800 * zoom)};
 				owner.barStyle.zoom = zoom; owner.barStyle.darkStyle = dark; owner.barState.widgetPosition.primaryBar = below;
 				root->y.SetDirect(below ? 120 : 600); UiAnimationEnabled = true;
@@ -1708,6 +1722,7 @@ namespace Inkeys::UI::Bar
 			expect(I18n::load(1, L"JSON", language), "production matrix language loads"); owner.ConfigureLocalizedTypography();
 			for (double scale : {0.75, 1.0, 1.5, 2.0}) for (bool smallWork : {false, true}) for (bool below : {false, true}) for (bool dark : {false,true})
 			{
+				if (!Inkeys::Testing::TakeShard()) continue;
 				const LONG width = smallWork ? 460 : 1200, height = smallWork ? 420 : 800;
 				owner.barStyle.darkStyle = dark; owner.barStyle.configZoom = 1;
 				BarGeometryAttributeTestAccess::Display(owner, static_cast<LONG>(width * scale), static_cast<LONG>(height * scale), static_cast<UINT>(96 * scale));
@@ -1944,6 +1959,7 @@ namespace Inkeys::UI::Bar
 		ChangeStateModeToShape(); owner.barState.fold = false; owner.barState.geometryAttribute = false;
 		for (const wchar_t* language : {L"zh-CN", L"zh-TW", L"en-US"})
 		{
+			if (!Inkeys::Testing::TakeShard()) continue;
 			expect(I18n::load(1, L"JSON", language), "main geometry label language loads"); owner.ConfigureLocalizedTypography();
 			for (const auto& entry : catalog) if (entry.preset)
 			{
@@ -2077,6 +2093,7 @@ namespace Inkeys::UI::Bar
 		Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});sceneTick(2);UiAnimationEnabled=true;
 		for(const bool dark:{true,false})for(const double scale:{1.,2.})
 		{
+			if(!Inkeys::Testing::TakeShard())continue;
 			Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});sceneTick(90);
 			owner.barStyle.darkStyle=dark;owner.barStyle.configZoom=1;
 			BarGeometryAttributeTestAccess::Display(owner,static_cast<LONG>(1200*scale),static_cast<LONG>(800*scale),static_cast<UINT>(96*scale));
@@ -2193,43 +2210,46 @@ namespace Inkeys::UI::Bar
 			expect(cancel.inhX<complete.inhX&&std::abs(cancel.inhY-complete.inhY)<.01,"narrow polygon/polyline prompt keeps Cancel left of Complete on same row");
 		}
 		// 生产换字顺序：先扩到足够宽；扩框中重定向短文案，换字后才缩框。
-		auto construction=std::make_shared<Inkeys::Drawing::Draw3::ShapeUiSnapshot>();construction->identity.session=++promptSession;construction->identity.generation=1;
-		construction->construction.active=true;construction->construction.preset=PresetKind::Polygon;construction->construction.confirmedSteps=1;construction->construction.step=2;construction->construction.canBack=true;
-		publishPrompt(construction);sceneTick(120);const auto firstLabel=BarGeometryAttributeTestAccess::PromptLabel(owner.constructionPrompt).content.GetVal();
-		construction=std::make_shared<Inkeys::Drawing::Draw3::ShapeUiSnapshot>(*construction);++construction->identity.generation;construction->construction.confirmedSteps=100;publishPrompt(construction);sceneTick(3);
-		expect(BarGeometryAttributeTestAccess::PromptContentPhase(owner.constructionPrompt)==BarBottomDockIndicatorContentPhase::ExpandingFrame&&BarGeometryAttributeTestAccess::PromptLabel(owner.constructionPrompt).content.GetVal()==firstLabel,"expansion precedes any text replacement");
-		construction=std::make_shared<Inkeys::Drawing::Draw3::ShapeUiSnapshot>(*construction);++construction->identity.generation;construction->construction.confirmedSteps=2;publishPrompt(construction);
-		bool swapped=false,shrunk=false;for(int sample=0;sample<180;++sample){sceneTick(1);const auto phase=BarGeometryAttributeTestAccess::PromptContentPhase(owner.constructionPrompt);if(phase==BarBottomDockIndicatorContentPhase::SwappingText)swapped=true;if(phase==BarBottomDockIndicatorContentPhase::ShrinkingFrame){expect(swapped,"shrinking follows text transition");shrunk=true;}}
-		expect(swapped&&shrunk,"shared three-phase helper completes expansion, text swap and shrink");
-		BarGeometryAttributeTestAccess::MoveRoot(owner,600,60);sceneTick(120);
-		const auto belowPrompt=BarGeometryAttributeTestAccess::PromptFrame(owner.constructionPrompt);
-		const auto topRoot=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
-		const auto topMain=owner.shapeMap[BarUISetShapeEnum::MainBar];
-		expect(std::abs(belowPrompt.panel.top-((std::max)(topRoot->inhY+topRoot->h.val,topMain->inhY+topMain->h.val)-BarBottomDockIndicatorHeightDip/2))<.01,"insufficient room above flips prompt below and embeds it into visible bar");
-		// 小尺寸：步骤栏不再嵌入主栏，翻到下方时与主栏保持属性窗间隙；回到上方同理。
-		owner.barStyle.requestedSizeMode=1;sceneTick(150);
+		if(Inkeys::Testing::TakeShard())
 		{
-			const auto smallBelow=BarGeometryAttributeTestAccess::PromptFrame(owner.constructionPrompt);
-			const auto smallRoot=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];const auto smallMain=owner.shapeMap[BarUISetShapeEnum::MainBar];
-			const double gap=ResolveBarSizeMetrics(BarSizeMode::Compact).attachedGap;
-			expect(std::abs(smallMain->h.val-42.5)<.01&&std::abs(smallRoot->h.val-42.5)<.01,"compact size lands a 42.5 DIP main bar and main button");
-			expect(std::abs(smallBelow.panel.top-((std::max)(smallRoot->inhY+smallRoot->h.val,smallMain->inhY+smallMain->h.val)+gap))<.01,"compact prompt flips below with the attached-panel gap instead of embedding");
-			BarGeometryAttributeTestAccess::MoveRoot(owner,600,650);sceneTick(120);
-			const auto smallAbove=BarGeometryAttributeTestAccess::PromptFrame(owner.constructionPrompt);
-			const auto aboveRoot=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];const auto aboveMain=owner.shapeMap[BarUISetShapeEnum::MainBar];
-			const double smallTop=(std::min)(static_cast<double>(aboveRoot->inhY),static_cast<double>(aboveMain->inhY));
-			expect(std::abs(smallAbove.panel.bottom-(smallTop-gap))<.01,"compact prompt sits above the main bar with the attached-panel gap");
+			auto construction=std::make_shared<Inkeys::Drawing::Draw3::ShapeUiSnapshot>();construction->identity.session=++promptSession;construction->identity.generation=1;
+			construction->construction.active=true;construction->construction.preset=PresetKind::Polygon;construction->construction.confirmedSteps=1;construction->construction.step=2;construction->construction.canBack=true;
+			publishPrompt(construction);sceneTick(120);const auto firstLabel=BarGeometryAttributeTestAccess::PromptLabel(owner.constructionPrompt).content.GetVal();
+			construction=std::make_shared<Inkeys::Drawing::Draw3::ShapeUiSnapshot>(*construction);++construction->identity.generation;construction->construction.confirmedSteps=100;publishPrompt(construction);sceneTick(3);
+			expect(BarGeometryAttributeTestAccess::PromptContentPhase(owner.constructionPrompt)==BarBottomDockIndicatorContentPhase::ExpandingFrame&&BarGeometryAttributeTestAccess::PromptLabel(owner.constructionPrompt).content.GetVal()==firstLabel,"expansion precedes any text replacement");
+			construction=std::make_shared<Inkeys::Drawing::Draw3::ShapeUiSnapshot>(*construction);++construction->identity.generation;construction->construction.confirmedSteps=2;publishPrompt(construction);
+			bool swapped=false,shrunk=false;for(int sample=0;sample<180;++sample){sceneTick(1);const auto phase=BarGeometryAttributeTestAccess::PromptContentPhase(owner.constructionPrompt);if(phase==BarBottomDockIndicatorContentPhase::SwappingText)swapped=true;if(phase==BarBottomDockIndicatorContentPhase::ShrinkingFrame){expect(swapped,"shrinking follows text transition");shrunk=true;}}
+			expect(swapped&&shrunk,"shared three-phase helper completes expansion, text swap and shrink");
+			BarGeometryAttributeTestAccess::MoveRoot(owner,600,60);sceneTick(120);
+			const auto belowPrompt=BarGeometryAttributeTestAccess::PromptFrame(owner.constructionPrompt);
+			const auto topRoot=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];
+			const auto topMain=owner.shapeMap[BarUISetShapeEnum::MainBar];
+			expect(std::abs(belowPrompt.panel.top-((std::max)(topRoot->inhY+topRoot->h.val,topMain->inhY+topMain->h.val)-BarBottomDockIndicatorHeightDip/2))<.01,"insufficient room above flips prompt below and embeds it into visible bar");
+			// 小尺寸：步骤栏不再嵌入主栏，翻到下方时与主栏保持属性窗间隙；回到上方同理。
+			owner.barStyle.requestedSizeMode=1;sceneTick(150);
+			{
+				const auto smallBelow=BarGeometryAttributeTestAccess::PromptFrame(owner.constructionPrompt);
+				const auto smallRoot=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];const auto smallMain=owner.shapeMap[BarUISetShapeEnum::MainBar];
+				const double gap=ResolveBarSizeMetrics(BarSizeMode::Compact).attachedGap;
+				expect(std::abs(smallMain->h.val-42.5)<.01&&std::abs(smallRoot->h.val-42.5)<.01,"compact size lands a 42.5 DIP main bar and main button");
+				expect(std::abs(smallBelow.panel.top-((std::max)(smallRoot->inhY+smallRoot->h.val,smallMain->inhY+smallMain->h.val)+gap))<.01,"compact prompt flips below with the attached-panel gap instead of embedding");
+				BarGeometryAttributeTestAccess::MoveRoot(owner,600,650);sceneTick(120);
+				const auto smallAbove=BarGeometryAttributeTestAccess::PromptFrame(owner.constructionPrompt);
+				const auto aboveRoot=owner.superellipseMap[BarUISetSuperellipseEnum::MainButton];const auto aboveMain=owner.shapeMap[BarUISetShapeEnum::MainBar];
+				const double smallTop=(std::min)(static_cast<double>(aboveRoot->inhY),static_cast<double>(aboveMain->inhY));
+				expect(std::abs(smallAbove.panel.bottom-(smallTop-gap))<.01,"compact prompt sits above the main bar with the attached-panel gap");
+			}
+			owner.barStyle.requestedSizeMode=0;sceneTick(150);
+			BarGeometryAttributeTestAccess::MoveRoot(owner,600,60);sceneTick(120);
+			BarGeometryAttributeTestAccess::Display(owner,460,420,192);owner.barStyle.configZoom=1;sceneTick(120);
+			const auto compact=BarGeometryAttributeTestAccess::PromptFrame(owner.constructionPrompt);
+			expect(compact.visible&&compact.input,"restricted workspace prompt settles and accepts input");
+			checkPromptTouch();
+			for(const auto& action:compact.buttons)if(action.visible)expect(action.boundsDip.left>=compact.panel.left&&action.boundsDip.right<=compact.panel.right&&action.boundsDip.top>=compact.panel.top&&action.boundsDip.bottom<=compact.panel.bottom,"wrapped prompt preserves full standard button bounds");
+			checkPromptPixels(L"construction-compact-200.png");
+			Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});owner.UpdateRendering(false);sceneTick(90);
+			expect(!owner.constructionPrompt.Visible(),"finished or cancelled construction prompt retires fully");
 		}
-		owner.barStyle.requestedSizeMode=0;sceneTick(150);
-		BarGeometryAttributeTestAccess::MoveRoot(owner,600,60);sceneTick(120);
-		BarGeometryAttributeTestAccess::Display(owner,460,420,192);owner.barStyle.configZoom=1;sceneTick(120);
-		const auto compact=BarGeometryAttributeTestAccess::PromptFrame(owner.constructionPrompt);
-		expect(compact.visible&&compact.input,"restricted workspace prompt settles and accepts input");
-		checkPromptTouch();
-		for(const auto& action:compact.buttons)if(action.visible)expect(action.boundsDip.left>=compact.panel.left&&action.boundsDip.right<=compact.panel.right&&action.boundsDip.top>=compact.panel.top&&action.boundsDip.bottom<=compact.panel.bottom,"wrapped prompt preserves full standard button bounds");
-		checkPromptPixels(L"construction-compact-200.png");
-		Inkeys::Drawing::Draw3::PublishShapeUiSnapshot({});owner.UpdateRendering(false);sceneTick(90);
-		expect(!owner.constructionPrompt.Visible(),"finished or cancelled construction prompt retires fully");
 		scene = {}; owner.specTarget.Discard();
 		report << "Actual scene commits=" << actualCommits << '\n';
 		globalPath = originalGlobalPath;

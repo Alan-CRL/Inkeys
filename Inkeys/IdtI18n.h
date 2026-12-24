@@ -24,7 +24,7 @@
 namespace IdtTest
 {
 	void PrintI18nMap();
-#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	int RunI18nLocaleTests();
 #endif
 }

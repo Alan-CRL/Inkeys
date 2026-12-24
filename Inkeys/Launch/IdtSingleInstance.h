@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <Windows.h>
 #include <shellapi.h>
@@ -433,7 +433,7 @@ namespace Inkeys::Launch
 		ok=ok && run(L"--single-instance-test-parent unknown-version",code) && code==1;
 		ok=ok && run(L"--single-instance-test-parent",code) && code==0;
 		DWORD childPid=0;
-		for(unsigned attempt=0;ok && !childPid && attempt<100;++attempt)
+		for(unsigned attempt=0;ok && !childPid && attempt<500;++attempt)
 		{
 			std::ifstream marker(std::filesystem::path(root)/L"adopted.pid"); marker>>childPid;
 			if(!childPid) Sleep(20); // 仅私有测试等marker；生产交接从不按固定延迟猜旧进程退出。

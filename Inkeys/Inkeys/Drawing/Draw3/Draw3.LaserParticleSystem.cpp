@@ -178,7 +178,7 @@ namespace Inkeys::Drawing::Draw3
 		if (!EnsureDrawResources()) return false;
 		if (trail)
 		{
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 			const HRESULT result = failTrailCreationForTest_ ? E_OUTOFMEMORY : CreatePool(pool, kLaserTrailPoolCapacity, false);
 #else
 			const HRESULT result = CreatePool(pool, kLaserTrailPoolCapacity, false);
@@ -192,7 +192,7 @@ namespace Inkeys::Drawing::Draw3
 		HRESULT lastFailure = S_OK;
 		for (int tier = requested; tier >= low; --tier)
 		{
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 			const HRESULT result = tier > maximumDriftTierForTest_ ? E_OUTOFMEMORY :
 				CreatePool(pool, kLaserParticleLimitTiers[static_cast<size_t>(tier)].poolCapacity, true);
 #else
@@ -399,7 +399,7 @@ namespace Inkeys::Drawing::Draw3
 		constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 
 		const bool created =
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 			!failClearSpawnCreationForTest_ &&
 #endif
 			SUCCEEDED(device_->CreateComputeShader(spawnBytecode_.data, spawnBytecode_.size,

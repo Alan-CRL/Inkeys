@@ -33,7 +33,7 @@ namespace Inkeys::UI::MessageBox
 		std::timed_mutex admissionMutex;
 		thread_local bool showActiveOnThread = false;
 		std::atomic_uint activeShowRequests = 0;
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 		thread_local Test::Automation testAutomation{};
 #endif
 
@@ -74,7 +74,7 @@ namespace Inkeys::UI::MessageBox
 			const UINT flags = Detail::BuildFallbackFlags(request);
 			// 系统框即将显示：同样视为可交互，调用方此后只等待用户。
 			if (request.interactiveEvent) SetEvent(request.interactiveEvent);
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 			if (testAutomation.systemFallbackCallback)
 				return testAutomation.systemFallbackCallback(request, owner, flags,
 					testAutomation.fallbackContext);
@@ -249,7 +249,7 @@ namespace Inkeys::UI::MessageBox
 				output.fallback = request.fallback;
 				output.cancellation = request.cancellation;
 				output.interactiveEvent = request.interactiveEvent;
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 				output.automation = testAutomation;
 #endif
 			}
@@ -302,7 +302,7 @@ namespace Inkeys::UI::MessageBox
 	}
 }
 
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 namespace Inkeys::UI::MessageBox::Test
 {
 	bool VerifyCancellationAdmission() noexcept

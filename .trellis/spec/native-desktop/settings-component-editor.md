@@ -128,7 +128,7 @@
 
 ## 5. Tests Required
 
-- 实栏门禁：golden 35 项逐字节一致；`--ui3-trace-dump <dir>` 的 16 个固定步长场景对 `Build/ui3-trace/base` 逐帧逐值一致（大/小尺寸的收起展开、前半程加入、后半程重开、More 正反向、折叠、按压、绘制属性、换边重排）。两道门禁分别覆盖呈现结果与帧间轨迹。`--ui3-host-offscreen-test`、`--ui3-attribute-dirty-test`、`--bar-eraser-offscreen-test`、`--ui3-geometry-attribute-test` 继续覆盖第二宿主、属性脏区及工具渲染。
+- 实栏门禁：golden 35 项逐字节一致；`app.exe --tool ui3-trace <dir>` 的 16 个固定步长场景对 `Build/ui3-trace/base` 逐帧逐值一致（大/小尺寸的收起展开、前半程加入、后半程重开、More 正反向、折叠、按压、绘制属性、换边重排）。两道门禁分别覆盖呈现结果与帧间轨迹。`app/bar-host-offscreen`、`app/bar-attribute-dirty`、`app/bar-eraser-offscreen`、`app/bar-geometry-attribute` 继续覆盖第二宿主、属性脏区及工具渲染。
 - `Bar.Host.Test.cpp` 的 `preview.replica.<large|compact>.*`：`more-{narrow,roomy}-*` 验证回弹峰值、位姿/裁框/缩放稳定、高度上限及确认前后外按；`more-grow-*` / `more-height-*` 验证多行目标包络与高度受限时逐帧入框；`close-glyph-pixels` 验证 X 像素，`batch-edge-sync` 验证底板与末端按钮同相。
 - 同一离屏用例族还覆盖 `press-*`、`lift-releases-press`、`host-close-*`（移出、移回、裁剪、过期与已呈现命中）、`activate-*`、`select-collapse-intermediate`、`select-gaps-exclude-hidden`、`pen-restores`（收拢、隐藏项不占缝、再切绘制恢复）、`place-last-more-closes` / `rebuild-empty-more-clears-expanded`、`trash-in-presented-reserve`、`divider-drop-*` 和 `*-hover-more-half-second`。`preview.color.first-frames-stable.*`（首 24 帧绘制按钮区域逐字节稳定）与 `preview.color.press-continuous.*`（按下首帧整块均值偏移 ≤ 8）守住首帧图标与按下续接。其余预览用例继续验证像素/主题、实例隔离、失败帧不发布几何、原位保序、小尺寸提示的 500 ms 定点与大尺寸禁用、空 More 停留不标脏。
 - `preview.surface.<large|compact>.*`（任务 12-06 F）：两份同输入实例，一份走生产呈现（`Plan` → 按损伤 `PreviewSink::Paint` → `Complete`，纹理跨帧保留），一份每帧整块，逐帧逐像素相等（悬停与点光、按压、三个面板开合与面板项悬停、More 开合、抓起与取消）；静止段与收尾段不光栅（`idle-no-raster`）。
@@ -136,9 +136,9 @@
 - 面板离屏交互覆盖二次点击、开合互斥、圆角边缘点击/悬停/落点、底板透明角外按、占位项只准排序、预览本地轮播及小尺寸类别提示。断言工具动作保持沙盒隔离，并验证各列表插入（含压在条目后半按偏向插入、不再互换）、抓起收拢与放下项在新槽加入、隐藏槽保留、非法回位、大尺寸清空可在本组放下。`preview.draw.panel-keeps-camera` 与 `preview.{draw,eraser,geometry}.envelope.*` 断言开合全程缩放、裁框、主栏与锚点逐帧不变；`preview.draw.draw-panel-has-no-controls`、`adjust-click-inert`、`color-wheel-selects-without-picker`、`preview.eraser.*.automatic-arrow-inert` 守住交互清理。实栏用例 `real.draw-panel.runtime-order.*` 在打开的绘制面板上运行时改变粗细/颜色/笔型顺序，断言自然帧（生产局部提交）呈现新顺序且等于强制整幅。生产 watcher 用例在拖动中分别外部改面板顺序和已应用尺寸，断言释放捕获且旧抬起不提交。提交用例检查每次接受只排队一次，过期或非法不排队。
 - 【2026-12-15】`CheckPreviewDrawInput`：选中硬笔时预览扩展进度为 0（`PreviewTestAccess::DrawExtensionProgress`）；颜色行内与换行插入（换行处两条同下标线都解析到该下标）；笔型与粗细档抓起后在末端空格远端放下插到末尾。`CheckPreviewGeometryInput`：开启动画放下形状，首个绘制帧的放下项矩形（`PreviewTestAccess::GeometryItemBounds`）已等于静止帧。`Bar.AttributeDirty.Test.cpp`：默认顺序下实栏颜色位置与原列优先默认外观一致，自定义顺序按行优先落槽。`preview.match.panel.draw.*` 逐像素比对排除实栏笔型展开入口区域。
 - 【2026-12-15 第三轮】More 交互断言改为：More 面板项激活后仍展开（`activate-more-item-keeps-open`）、X 收起、`CollapseMore()` 后开合进度立即为 0（`PreviewTestAccess::MoreProgress`）；形状面板 `drop-joins-at-target` 另断言放下项首帧按压倍率 < 0.5、静止后为 1（`PreviewTestAccess::GeometryItemScale`）。
-- `drag_session_tests.cpp`：接触 ID、鼠标/触摸/笔阈值、点击/放下与取消；R5 验证垃圾桶优先、区外删除与区内非法回位、固定项区内重排与区外回位、Setting 不可删除、拒绝 A 区落点且可从 More 移入 B1、库项插入/收纳/放弃、空 B1 的 More 边缘例外（库分割线和已有分割线、拒绝 A2 回退）、预览项与库项压在条目上都就近插入（无缝时不互换、固定项越区拒绝、Setting 压在组件上插入），及胶囊居中和窄区限幅。
-- `setting_home_warp_tests.cpp::CheckPreviewBlend`：预乘图片与直接绘制像素一致并恢复混合；入场块与旧页退场叠加时，离屏组和逐顶点退路的图片位移一致，分别以红色通道检查 RGB 淡出、以青色底的 G/B 衰减检查 alpha。`setting_design_tests` 继续覆盖卡片/条目多语言排版。
-- `setting_design_tests.cpp::CheckDragSourceTouchHold`（popup-only 与全量 1.0/1.5/1.875 倍）：触摸/笔按住满时长才起拖且不滚动、提前松开不起拖、抓起前越阈值转为页面滚动且不再起拖、触摸按过后鼠标越 4 DIP 仍立即起拖、未启用长按的触摸保持 10 DIP 阈值。
+- `Tests/platform/drag_session.test.cpp`：接触 ID、鼠标/触摸/笔阈值、点击/放下与取消；R5 验证垃圾桶优先、区外删除与区内非法回位、固定项区内重排与区外回位、Setting 不可删除、拒绝 A 区落点且可从 More 移入 B1、库项插入/收纳/放弃、空 B1 的 More 边缘例外（库分割线和已有分割线、拒绝 A2 回退）、预览项与库项压在条目上都就近插入（无缝时不互换、固定项越区拒绝、Setting 压在组件上插入），及胶囊居中和窄区限幅。
+- `Tests/setting/home_warp.test.cpp::CheckPreviewBlend`：预乘图片与直接绘制像素一致并恢复混合；入场块与旧页退场叠加时，离屏组和逐顶点退路的图片位移一致，分别以红色通道检查 RGB 淡出、以青色底的 G/B 衰减检查 alpha。`setting_design_tests` 继续覆盖卡片/条目多语言排版。
+- `Tests/setting/design.test.cpp::CheckDragSourceTouchHold`（popup-only 与全量 1.0/1.5/1.875 倍）：触摸/笔按住满时长才起拖且不滚动、提前松开不起拖、抓起前越阈值转为页面滚动且不再起拖、触摸按过后鼠标越 4 DIP 仍立即起拖、未启用长按的触摸保持 10 DIP 阈值。
 - 实机：鼠标/触摸拖动、跨 child 捕获、触摸长按时长与容差手感、卡片上直接滑动滚动、固定区在 More 多行时的挤压、卡片起拖至放下及 Win7 SP1 + KB2670838 的预览绘制与页面退场。
 
 有效落点示例为同一笔族粗细行内任意位置，按偏向显示插入线与插入提示。原位落下回到原槽。把形状拖到另一页或面板外时显示不可放置并回位。

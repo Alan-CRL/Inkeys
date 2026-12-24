@@ -3,7 +3,7 @@ int RunShapeInteractionProductionTest()
 {
 	using namespace draw3::shapes;
 	int failures = 0;
-	const auto check = [&](bool ok,const char* label) { if (!ok) { ++failures; std::fprintf(stderr,"[Shape.Interaction] FAIL %s\n",label); } };
+	const auto check = [&](bool ok,const char* label, std::source_location where = std::source_location::current()) { (void)Inkeys::Testing::Record(ok, label, where);  if (!ok) { ++failures; std::fprintf(stderr,"[Shape.Interaction] FAIL %s\n",label); } };
 	ContactInputCoordinator input; WindowController window;
 	InkGuid workspace,pageGuid,otherPage;
 	if (!TryCreateInkGuid(workspace) || !TryCreateInkGuid(pageGuid) || !TryCreateInkGuid(otherPage)) return 1;

@@ -66,7 +66,7 @@
 
 ## 5. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：生产Matcher/Bridge/Scope/回执/门禁、六bool严格读写/ReadMini/冻结快照/NoUpload。
-- `Inkeys.exe --state-mode-production-test`：初始化前真实IdtState和同一Bar owner Dispatch/Drain，延迟后端测试真实回执策略；不创建窗口、Host或安装Hook。
+- `python Tests/run.py --all`：生产Matcher/Bridge/Scope/回执/门禁、六bool严格读写/ReadMini/冻结快照/NoUpload。
+- `app/bar-state-mode`：初始化前真实IdtState和同一Bar owner Dispatch/Drain，延迟后端测试真实回执策略；不创建窗口、Host或安装Hook。
 - `Scripts/i18n.ps1 sync/check`、完整InkeysRepo.sln Debug|ARM64原生MSBuild、编码/BOM/CRLF及最小diff检查。
 - 真正系统钩子、实际按键手感、PPT/WPS、管理员焦点/UIPI、Win7、布局/AltGr、设置三语缩放另列人工验收；纯策略或桥时延不能代替实机结论。
