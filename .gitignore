@@ -69,3 +69,6 @@
 
 # Python bytecode caches
 __pycache__/
+
+# Visual Studio per-user project settings
+*.vcxproj.user
