@@ -1457,3 +1457,26 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 - 用 platform/window 与 platform/window-foreground 定位窗口置顶未生效（12-23-overlay-topmost-not-applied）
 - 集成时：推送后 CI 三架构、Win7 实机、x64 内存检查、锁屏补跑全流程
+
+
+## Session 224: Fix dead PPT page controls in draw mode
+<!-- trellis-session: v=2 fp=6821eb9fbd01d413 -->
+
+**Date**: 2026-12-24
+**Task**: Fix dead PPT page controls in draw mode
+**Branch**: `feature/test`
+
+### Summary
+
+Root cause: attaching the settings window to the canvas fails with error 87 on some machines and was retried without delay, voiding the page controls' pending confirmations. Added retry backoff, no-op canvas command detection, page-turn input handling and edge logs. Reviewed by Codex gpt-6.2-sol. User tried the x64 Release build. Open: source of error 87, PowerPoint crash, confirmation from affected users.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e4c6d74de` | fix(ppt): keep page controls usable when attaching settings fails |
+| `779d67a33` | docs(trellis): record the dead PPT page controls investigation and review |
+
+### Status
+
+[OK] **Completed**
