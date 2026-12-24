@@ -11,7 +11,7 @@
 - `SliderRow/SliderIntRow(..., format, const char* note=nullptr)`；ButtonRow在accent后、ButtonGroupRow在buttons后、NavigationRow在iconTint后追加同一可选note。
 - `InfoText(const char* text, ImFluentTextStyle style=ImFluentTextStyle_Caption)`：分组注意信息复用相同样式。
 - `ResolveRowWithNote(measure,titleHeight,descriptionHeight,inlineDescriptionHeight,noteHeight,inlineNoteHeight,reveal) -> MultilineRowGeometry`，结果包含独立note矩形。
-- `InkeysHeadlessTests.exe --setting-attention-only --no-window`：本功能专项，不调用HomeWARP基准或创建HWND。
+- `setting/design --no-window`：本功能专项，不调用HomeWARP基准或创建HWND。
 
 ## 3. Contracts
 

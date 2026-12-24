@@ -477,7 +477,7 @@ export namespace Inkeys::Drawing::Draw3
 		Region* latestDissolve_ = nullptr;
 	};
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	struct LaserParticleSystemTestAccess;
 #endif
 
@@ -616,7 +616,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool available_ = false;
 		bool trailUnavailable_ = false;
 		bool driftUnavailable_ = false;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		friend struct LaserParticleSystemTestAccess;
 		int maximumDriftTierForTest_ = static_cast<int>(LaserParticleLimit::Extreme);
 		bool failTrailCreationForTest_ = false;
@@ -624,7 +624,7 @@ export namespace Inkeys::Drawing::Draw3
 #endif
 	};
 
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	// 渲染器自检位于另一个模块，通过本模块的 friend 访问注入点和共享资源。
 	struct LaserParticleSystemTestAccess
 	{

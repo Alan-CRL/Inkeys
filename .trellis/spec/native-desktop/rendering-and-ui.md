@@ -77,7 +77,7 @@
 - 列表重建与投影使用短而明确的同一串行边界。不得持该锁跨D2D呈现、Window Service/SetWindowPos/owner等待；UpdateRendering(false)轻请求与timer不能等待可能同步等待owner的渲染锁。面板Close归位等可重入副作用与纯投影分开，避免锁内Close重新取得Recall/更新锁。
 - 主栏布局失效必须比较稳定成员身份/顺序、有效size/IsVisible以及隐藏成员锚点语义，不能只比较总宽度。等宽的两枚2×1与单枚2×2、成员替换/顺序变化仍进入现有统一批次；扩张曲线继续由实际宽度决定。Selected/Disable、文字/颜色、hover/emph/pressScale/动画val不属于几何指纹。
 - Freeze 在 PPT/Whiteboard 不可用时仅设置 hide，保留同一 List 身份/顺序；收窄时复用 `AnchorHiddenBarButton` 按本帧前一可见成员的目标加入现有布局批次，不保留旧右侧坐标或另写动画。退场成员先绘制，可见成员随后覆盖，使用表现锁内取得的本帧显隐指纹决定 Z 序，不能在两次绘制遍历之间重新读取实时 hide。
-- `Inkeys.UI.Bar:MainContent` 是真实主栏与设置预览共用的内容编排层，负责投影、内容样式、批次（含 CanJoin 与后半程重开）、按钮/底板/More 目标写入、隐藏锚点和悬停提示策略。它由宿主显式传入数据、动画状态与服务，除主题读取外不得依赖 `BarUISetClass`、`BarRenderLoopState` 或全局主栏状态。实栏继续在原帧阶段调用并持有命中、脏区、主按钮、停靠、换边与属性面板。统一业务入口不得 SetDirect 跳过动画。改动涉及实栏内容编排时在共享层实现，运行 `--ui3-trace-dump <dir>` 并对 `Build/ui3-trace/base` 逐帧逐值比较，连同 golden 逐字节门禁一起验证。预览合同见 [settings-component-editor.md](settings-component-editor.md)。
+- `Inkeys.UI.Bar:MainContent` 是真实主栏与设置预览共用的内容编排层，负责投影、内容样式、批次（含 CanJoin 与后半程重开）、按钮/底板/More 目标写入、隐藏锚点和悬停提示策略。它由宿主显式传入数据、动画状态与服务，除主题读取外不得依赖 `BarUISetClass`、`BarRenderLoopState` 或全局主栏状态。实栏继续在原帧阶段调用并持有命中、脏区、主按钮、停靠、换边与属性面板。统一业务入口不得 SetDirect 跳过动画。改动涉及实栏内容编排时在共享层实现，运行 `app.exe --tool ui3-trace <dir>` 并对 `Build/ui3-trace/base` 逐帧逐值比较，连同 golden 逐字节门禁一起验证。预览合同见 [settings-component-editor.md](settings-component-editor.md)。
 - 真实Bar无窗口回归须调用RegisterBuiltInComponents/SyncLegacyExtensionButtons/Load/UpdateRendering与生产timer/state入口：相同业务styleKey下Separate绘制增删组件仍为Pierce上2×1/Freeze下2×1；覆盖0/1/2/3+组件及overflow、模式/内容/PPT/Whiteboard、历史期限与精简态、等宽转换/动画中途/重复刷新。源码合同只作补充，不以复制逻辑或字符串替代真实生产调用；未启动Draw3 Host/HWND时不能声称验证Accepted命令或系统WM_TIMER投递。
 - 悬停/按压只经对账（2026-12-08，任务 12-06 B）：交互侧只写请求（按钮对象上的 `hoverPressRequest`、独立目标请求数组、取色器内部请求、悬停提示请求），在 `BarUISetClass` 的同一把请求锁内写；渲染当前树的线程在帧首 `ReconcileHoverPress()`（桌面 `RenderFrame` 顶部、停放与一切早退之前；白板 `RenderExternal` 的 `updated` 块内）锁内一次读出全部请求快照、锁外经 UI3 对账对象派生视觉，顺序为悬停提示 → 取色器内部 → 独立目标 → 全部可复用按钮（`GetReusableButtons()`，含已移出布局的复用对象）。禁止交互线程直接调用 `Start/StopButtonHoverVisual`/`SetButtonPressedVisual`，禁止新增闭包式视觉投递或各自的 `appliedHover_` 对账。交互逻辑判断“谁被按下”读请求按下位，不读渲染视觉字段 `emph`。
 
@@ -132,7 +132,7 @@ Good：末步前快照认可已接受点击，后续耗尽只改颜色；Base：
 
 #### 6. Tests Required
 
-`InkeysHeadlessTests --no-window` 中既有 Recall 测试须覆盖 2.99/3 秒、异步末步事件顺序、popup 身份、连续/灰色点击延期、无 hold pending 的重定向与取消、关闭/绘制/工作区保护；透明度须使用统一禁用常量和真实动画，断言中间帧、反向连续与终态，并确认弹窗接入公共视觉 helper。既有测试另检查 `RecallAttribute::Advance` 生产源码的单快照、当前主栏锚点门禁及几何接线，需从仓库源码可访问的位置运行。完整 `InkeysRepo.sln Debug|ARM64` 验证生产入口与 helper 编译接线；纯策略、源级断言与编译均不替代实际 D2D/HWND 定时唤醒及交互视觉验收。
+`python Tests/run.py --all` 中既有 Recall 测试须覆盖 2.99/3 秒、异步末步事件顺序、popup 身份、连续/灰色点击延期、无 hold pending 的重定向与取消、关闭/绘制/工作区保护；透明度须使用统一禁用常量和真实动画，断言中间帧、反向连续与终态，并确认弹窗接入公共视觉 helper。既有测试另检查 `RecallAttribute::Advance` 生产源码的单快照、当前主栏锚点门禁及几何接线，需从仓库源码可访问的位置运行。完整 `InkeysRepo.sln Debug|ARM64` 验证生产入口与 helper 编译接线；纯策略、源级断言与编译均不替代实际 D2D/HWND 定时唤醒及交互视觉验收。
 
 #### 7. Wrong vs Correct
 
@@ -802,7 +802,7 @@ void SetDebugOptions(bool enable, bool showFrameRate);
 - Headless 覆盖显式 pivot/scale 变换后的实际矩形和隐藏 `scale=0` 空边界，断言结果不回落到默认原点。
 - Headless 覆盖功能组在中间帧未提交时继续保留最外层 pending damage，成功提交后只推进最终观察边界；RenderLoop 的继承顺序另由静态审查和完整构建约束。
 - Headless 覆盖完整一秒前不发布、桶结束同时发布两个平均值、一秒内保持锁存、无限制分母排除 pacing 等待、Reset 和非单调时间重建统计桶；另覆盖最终 idle 帧单次请求、失败保留、成功关闭和真实活动重新武装。
-- 使用 ARM64 host MSBuild 构建完整 `InkeysRepo.sln` 的 `Debug | ARM64`，并运行 `InkeysHeadlessTests`。
+- 运行 `python Tests/run.py`。
 - 手工覆盖悬停/按压、属性栏与更多面板、换边、粗细/色板弹窗、整栏拖动、主光/鼠标光、动画开关、调试开关、DPI/zoom 和设备资源重建；不允许残影或漏刷。
 
 #### 7. Wrong vs Correct
@@ -950,9 +950,9 @@ VisualSampler ColorPicker::MakeVisualSampler(VisualSamplerContext) const;
 
 #### 6. Tests Required
 
-- Headless `--visual-dirty-only`（`InkeysHeadlessTests/visual_dirty_tests.cpp`）：直接写值/移动/同值、出现/消失、失败重试、延迟与陈旧回执、组传播、墓碑、重基准、纯度与易变字节、规范化与作废、`changedSincePrevious` 与候选去重。
-- `Inkeys.exe --ui3-attribute-dirty-test`：动画阶段逐帧整幅读回，像素变化 ⊆ 生产 damage（登记表 ∪ 光影，返回 7）、纯度为 0（返回 8）；自然帧阶段（动画关闭）每个交互的局部保留画面逐字节等于整幅重画、变化必须触发呈现（返回 6），覆盖橡皮（含菜单）、形状、绘制属性（色块、笔型、取色器）、主栏按钮、More 浮层按钮与关闭键。
-- 翻页内置检查（`--bar-eraser-offscreen-test` 中的 `[PageControlUI3]`）：加载环四面 × 三倍率 × 两方向、逐按钮悬停/按下/取消/离开的局部 = 整幅对照；旧回执、捕获后失效保留。
+- Headless `ui3/visual-dirty`（`Tests/ui3/visual_dirty.test.cpp`）：直接写值/移动/同值、出现/消失、失败重试、延迟与陈旧回执、组传播、墓碑、重基准、纯度与易变字节、规范化与作废、`changedSincePrevious` 与候选去重。
+- `app/bar-attribute-dirty`：动画阶段逐帧整幅读回，像素变化 ⊆ 生产 damage（登记表 ∪ 光影，返回 7）、纯度为 0（返回 8）；自然帧阶段（动画关闭）每个交互的局部保留画面逐字节等于整幅重画、变化必须触发呈现（返回 6），覆盖橡皮（含菜单）、形状、绘制属性（色块、笔型、取色器）、主栏按钮、More 浮层按钮与关闭键。
+- 翻页内置检查（`app/bar-eraser-offscreen` 中的 `[PageControlUI3]`）：加载环四面 × 三倍率 × 两方向、逐按钮悬停/按下/取消/离开的局部 = 整幅对照；旧回执、捕获后失效保留。
 - golden 35 场景逐字节一致；第二宿主、橡皮、图形属性、底栏吸附与基线一致。
 
 #### 7. Wrong vs Correct
@@ -991,7 +991,7 @@ decision.CompleteAttempt(succeeded); pipeline.Accept(plan.revision, overlay); //
 - `Impl::NeedsLightingUpdate(before, after)` 使用最近成功呈现的可见面板和倍率，检测旧/新 primary/cursor 范围与真实边缘 damage 的交集；已有业务 dirty 不属于本次光照贡献。只有相关变化才收集 hooks，不因其他目标动画唤醒远处目标。
 - Render owner 在共享帧 Advance 中应用最新光照。primary 与 cursor damage 各取旧/新贡献并集；移出、隐藏或强度归零仍擦旧光。mapping 或总开关变化整块重绘，同时更新两路历史范围。
 - 布局、业务、动画 Continue、设备重建和失败 Retry 保持各自请求；光照过滤不提前消费失败 damage。无 damage 的稳定回调不执行 GetDC/提交。
-- 实际 `--bar-eraser-offscreen-test` 覆盖远处光移动不唤醒、进入/离开窗口唤醒、Reset 退订与真实呈现事务；多目标基准验证稳定后不持续回调。headless 纯数学测试不能替代这些集成检查。
+- 实际 `app/bar-eraser-offscreen` 覆盖远处光移动不唤醒、进入/离开窗口唤醒、Reset 退订与真实呈现事务；多目标基准验证稳定后不持续回调。headless 纯数学测试不能替代这些集成检查。
 
 | 情况 | 必须行为 |
 | --- | --- |
@@ -1110,14 +1110,14 @@ RECT ResolveBarBottomDockCapacityEnvelope(
 - D2D 几何计算完成后到 ULW 之间，交互线程仍可发布采样。最终目的地必须在 `directWindowDragMutex` 内读取同一稳定偶数 serial 下的目标/实际 translation、最新 deferred barrier 和成功呈现 serial：当前帧已包含尚未上屏的 barrier 时，位图必须与帧内 translation 成对提交，后续普通采样不能迫使首次吸附饥饿；若更新的形态/显示 barrier 晚于当前帧，或提交前读到发布中/不一致 tuple，则放弃 ULW、配对 EndDraw 并保留完整重试，不推进成功快照或伪报 ULW 失败。held Docked/Centered 的像素始终配对 frame translation，不能在绘制后换用旧实际 T；只有纯 Floating 的普通过期帧继续使用实际已呈现 translation，避免拉回已直移 HWND。
 - 交互侧发布原生直移候选前必须调用 `ShouldDeferBarDirectWindowMove`，同时满足本地 `awaitedTransitionSerial == 0`、全局 `deferredTransitionSerial <= presentedTransitionSerial` 和 candidate/前后 serial 为同一稳定偶数，不能用本地 awaited 代替全局屏障。屏障未呈现时只能让完整渲染接管；纯 Floating 在屏障解除且 tuple 稳定时必须允许合法直移；Docked/Centered 禁止先搬旧位图，必须由 ULW 同帧提交位置和抵消后的新像素。不能用禁用全部直移或每输入清 `committedWindowScreenBoundsReady` 伪造通过。测试 sink 仅在 `INKEYS_ENABLE_UI3_PRESENTATION_HARNESS` 下保留离屏轨迹适配；生产由 Window owner 执行 `SetWindowPos` 并返回完整回执，不能将测试 sink 的同步成功当成入队成功的合同。
 - 主按钮及 Logo 使用水平刚性抓手映射并保留既有竖向果冻；主栏背景、普通按钮、图标和文字使用独立二维主体映射。主栏近端随抓手移动，远端吸附稳定居中边界：右向展开从中心左侧进入时拉伸、越过中心后压缩，左向展开镜像；捕获、脱离和恢复中重新捕获的远端都必须从上一成功像素按新旧 HWND 位移反推。绘制、dirty、viewport/capacity、PointLight 逆映射、第三光源接受区和命中必须按刚性抓手/主体映射分类；竖向普通抓手输入保留 24 DIP 视觉保护；水平 40 DIP 捕获带内的刚性抓手偏移以及从成功像素反推的远端初值必须精确保留，不能按 24 DIP 截断而造成捕获或脱离跳帧。水平弹簧须允许连续从超出常规保护范围的有效初值恢复，保持原频率、阻尼与动画开关语义。水平捕获带、实际抓手/远端恢复范围、Gaussian 外扩和抗锯齿余量都进入保守包络。
-- 水平果冻只属于手势：从上一成功像素播种近端/远端弹簧（`gestureHorizontalHandoff`）仅在按住、刚松手或 drag session 改变时发生；缩放倍率、显示快照（DPI/`uiBaseScale`/显示器/工作区）与场景接管引起的 zoom/serial/centerMode 变化不播种，弹簧保留 DIP 值继续推进，屏幕连续由显示过渡/放置动画负责；场景接管清零弹簧后置 `bottomDockProgrammaticHandoff`，在最后成功帧追上（交接元组一致）或新手势按下前，旧按住快照不能再触发播种。交接元组不一致的帧（`bottomDockHorizontalHandoffPending`）必须重收集内容外框，不得沿用旧倍率缓存。根 X 由 `workspaceEntryRootTween` 或 `displayTransitionActive` 持有且本帧未派生居中（`bottomDockCenteredRootApplied == false`）时，远端随根刚性移动（与 Free 相同），不能钉在最终居中边界。Centered 远端目标取居中姿态下主栏自身远端 `baseFar + placement.mainCenterDip - mainButton.x`，不取主按钮与主栏联合外框远端：稳定展开时二者相等，换向过渡中联合远端会落在主按钮边上而拉伸/压缩主栏。`--ui3-workspace-centering-test` 的进入矩阵与 `ProgrammaticRigidity`（缩放步进/逐帧滑动、非拖动 DPI 变化）逐成功帧断言 `horizontalMapping.scaleX == 1`。
+- 水平果冻只属于手势：从上一成功像素播种近端/远端弹簧（`gestureHorizontalHandoff`）仅在按住、刚松手或 drag session 改变时发生；缩放倍率、显示快照（DPI/`uiBaseScale`/显示器/工作区）与场景接管引起的 zoom/serial/centerMode 变化不播种，弹簧保留 DIP 值继续推进，屏幕连续由显示过渡/放置动画负责；场景接管清零弹簧后置 `bottomDockProgrammaticHandoff`，在最后成功帧追上（交接元组一致）或新手势按下前，旧按住快照不能再触发播种。交接元组不一致的帧（`bottomDockHorizontalHandoffPending`）必须重收集内容外框，不得沿用旧倍率缓存。根 X 由 `workspaceEntryRootTween` 或 `displayTransitionActive` 持有且本帧未派生居中（`bottomDockCenteredRootApplied == false`）时，远端随根刚性移动（与 Free 相同），不能钉在最终居中边界。Centered 远端目标取居中姿态下主栏自身远端 `baseFar + placement.mainCenterDip - mainButton.x`，不取主按钮与主栏联合外框远端：稳定展开时二者相等，换向过渡中联合远端会落在主按钮边上而拉伸/压缩主栏。`app/bar-workspace-centering` 的进入矩阵与 `ProgrammaticRigidity`（缩放步进/逐帧滑动、非拖动 DPI 变化）逐成功帧断言 `horizontalMapping.scaleX == 1`。
 - 程序性、无活跃指针的纵向捕获只由最后成功呈现的 Floating -> BottomDocked 识别，继续以旧 `monitorOrigin + visualBottomDip * zoom + directTranslation` 和新基准底边反推 capture-bottom 初值；不得按上一候选 mode 消费捕获。首次成功捕获帧不推进该弹簧，跳帧或失败需从同一旧成功像素重新播入。20 DIP 输入阈值不能约束上一画面距 dock 的距离，故捕获底端初值可超出 24 DIP；生产 Docked/Recovering 映射须启用 `preserveCaptureBottomOffset`，弹簧用 `preservePresentedOffset` 连续恢复，并把实际捕获范围与原抓手范围纳入 capacity/viewport。
 - 手动 Down 通过同一最后成功 mapping 的逆映射和实际按钮可见高度计算交互阈值用的归一化抓点；顶边屏幕目标从该成功 `visualTopDip` 初始化，之后只累计有效指针增量。顶边目标、drag session、top-anchor-valid、两轴 mode/phase 和 translation 必须同一 seqlock 发布；渲染不再消费抓点比例。DPI/显示交接保留顶边屏幕目标，直移/布局吸收也不得再给它叠加一次位移。原生两轴位移分别以成功抓手/顶边减成功 T 为本地基准，目标 T 由连续有效抓手/顶边减该基准计算，不能在 mode 边界归零；显示环境确认时同源重基准，不能用未形变raw root中心放大再次起拖的首次位移。Down发现pending translation不同于成功值时须沿既有回滚分支对齐。MainButton/Logo/MainBar 共用实际竖向仿射，命中仍逆映射成功图像。
 - 手动模式/session/显示环境交接用 `ResolveBarBottomDockShiftedShape` 计算 `D = targetTopScreenY - presentedTopScreenY`，完整搬运成功顶/底端点，首张成功候选不积分弹簧；失败/跳过候选仍从同一成功形状重算。`ResolveBarBottomDockAnchoredVerticalMapping` 显式接受顶边和底边，禁止由固定抓点与底边反推高度或顶边。按住时顶边只随正常输入整体平移；底端弹簧独立恢复，形变后的实际抓点允许随该形变移动。
 - 手动恢复统一使用顶边偏移弹簧与独立形状弹簧：held Docked 的形状误差相对稳定世界底端目标，释放后重基到规范 baseBottom；Floating 是高度相对 baseHeight 偏移，不依抓点位置分支。正高度保护只推开底端并返回 `constrained`，重基形状弹簧及其速度，不能上推顶边。Floating 顶边偏移非零时 rigidGrip、rigidOverlay、绘制/dirty/光源/命中也使用该偏移，不能仍沿旧固定 baseTop 的零刚性偏移。成功快照 `dragActive` 只记录真实成功帧；Up/取消与其不同即先原样接住成功形状，两弹簧速度清零，下一成功帧后才恢复，失败重试不消费该交接。
 - 纵向脱离仅由最后成功的 BottomDocked -> Floating 触发 `SeedBarBottomDockDetach`，按成功屏幕顶/底和候选 base 反推普通/底端弹簧位置，保留当前指针正常平移后的完整高度。首个脱离候选不积分任一弹簧，失败/跳帧仍从同一成功形状重新播种；Recovering 的成功初值可用 `preserveElasticOffset` 超过 24 DIP，既有频率/阻尼及普通输入保护不变，真实范围进入容量预测。
 - 释放吸收将布局移动 A 像素、实际 residual translation 减去 A，成功快照必须同步移动两轴 base/visual/grip 绝对 DIP 端点 A/其成功 zoom。indicatorBounds 是布局像素，按钮/shape hit bounds 是绝对 DIP，二者随吸收平移；scale 和相对弹性/刚性 offset 不平移。吸收不改变屏幕中心；真实 `screenDelta` 才移动 main/raw/body/visual center。保持既有奇偶 serial 和几何锁到命中发布的事务，不用真实 HWND 移动补偿内部坐标。
-- 场景入口由渲染线程的 `BarWorkspaceSceneState` 统一处理：首次布局完成后，Desktop 首次进入 PPT/Whiteboard 才捕获位置、显示器、两种展开方向、fold、dock 和 center 基线。进入前主栏状态（底栏含居中底栏 / 底栏折叠 / 悬浮 / 悬浮折叠）由“通用 → 位置”的场景策略（`UI.Bar.Workspace.{Ppt,Whiteboard}.AutoDockMask` bit0..3，默认仅底栏）决定：命中则变为居中底栏、水平居中于目标屏、底沿距屏底 `5 DIP`，折叠态同时展开，`Direction`（0 不改变/1 向右展开/2 向左展开）改写展开方向并同步 `mainBarLayoutSide`；未命中沿用旧行为（仅已展开 BottomDocked 贴底并保留 Centered/Free，浮动或折叠不改变形态）。策略只在 Desktop→PPT/Whiteboard 的 Enter 边沿评估，PPT↔白板互切与 Leave 不重新套用，桌面基线先于接管捕获，退出整体还原。接管前若不是“展开的居中底栏”（折叠/悬浮/普通底栏）或展开方向被翻转，渲染线程置 `workspaceEntryRootTween`：根 X 只由 0.4 秒放置动画持有，期间暂停按当前宽度实时居中（`ShouldDeriveBarBottomDockCenteredRoot` 两处调用都以其作 farEdge 门禁），动画结束或下次场景边沿清除，否则展开宽度动画与放置动画每帧互相覆盖导致根 X 往返、主栏偏离中心。`--ui3-workspace-centering-test` 的进入矩阵断言进入动画期间根 X 无往返。纯函数 `ShouldTakeOverBarWorkspaceEntry` / `ResolveBarWorkspaceEntrySide` 位于 `Bar.BottomDock.h`。PPT↔Whiteboard 不覆盖桌面基线，最终离开恢复基线；Y 从最后成功屏幕位置沿既有 0.4 秒动画返回，关闭动画则当帧归位。返回期间复用场景动画所有权，禁止普通底栏归位截断 Y；返回尚未完成又进入工作区时不能把中间位置覆盖为新的桌面基线。原屏幕消失时按显示快照回退并钳制可见目标。此合同替代旧 PPT 进入/退出强制居中以及白板强制展开/退出折叠策略，用户拖动的水平捕获规则不变。
+- 场景入口由渲染线程的 `BarWorkspaceSceneState` 统一处理：首次布局完成后，Desktop 首次进入 PPT/Whiteboard 才捕获位置、显示器、两种展开方向、fold、dock 和 center 基线。进入前主栏状态（底栏含居中底栏 / 底栏折叠 / 悬浮 / 悬浮折叠）由“通用 → 位置”的场景策略（`UI.Bar.Workspace.{Ppt,Whiteboard}.AutoDockMask` bit0..3，默认仅底栏）决定：命中则变为居中底栏、水平居中于目标屏、底沿距屏底 `5 DIP`，折叠态同时展开，`Direction`（0 不改变/1 向右展开/2 向左展开）改写展开方向并同步 `mainBarLayoutSide`；未命中沿用旧行为（仅已展开 BottomDocked 贴底并保留 Centered/Free，浮动或折叠不改变形态）。策略只在 Desktop→PPT/Whiteboard 的 Enter 边沿评估，PPT↔白板互切与 Leave 不重新套用，桌面基线先于接管捕获，退出整体还原。接管前若不是“展开的居中底栏”（折叠/悬浮/普通底栏）或展开方向被翻转，渲染线程置 `workspaceEntryRootTween`：根 X 只由 0.4 秒放置动画持有，期间暂停按当前宽度实时居中（`ShouldDeriveBarBottomDockCenteredRoot` 两处调用都以其作 farEdge 门禁），动画结束或下次场景边沿清除，否则展开宽度动画与放置动画每帧互相覆盖导致根 X 往返、主栏偏离中心。`app/bar-workspace-centering` 的进入矩阵断言进入动画期间根 X 无往返。纯函数 `ShouldTakeOverBarWorkspaceEntry` / `ResolveBarWorkspaceEntrySide` 位于 `Bar.BottomDock.h`。PPT↔Whiteboard 不覆盖桌面基线，最终离开恢复基线；Y 从最后成功屏幕位置沿既有 0.4 秒动画返回，关闭动画则当帧归位。返回期间复用场景动画所有权，禁止普通底栏归位截断 Y；返回尚未完成又进入工作区时不能把中间位置覆盖为新的桌面基线。原屏幕消失时按显示快照回退并钳制可见目标。此合同替代旧 PPT 进入/退出强制居中以及白板强制展开/退出折叠策略，用户拖动的水平捕获规则不变。
 - 启动时已有的展开中置底栏发布为稳定居中。折叠时退出居中但不移动主按钮；底栏重新展开时只在最终展开联合外框仍位于 40 DIP 阈值内时无提示捕获。桌面首次放置必须在首次方向分类前初始化为向右展开（主按钮居左），白板入口保持既有方向。稳定居中展开时保持渲染线程当前布局方向，不得因动态 HWND 包络重新换边；离开居中后普通换向仍按既有关键帧执行。
 - 底栏 `PositionUpdate()` 只能把最后成功呈现的水平模式作为方向分类门禁：`Centered` 时保持当前布局方向；非居中时遵守 `UI.Bar.ExpandDirectionAdjustment`，中轴线模式只有有限且大于零的显示参考宽度才可按中轴分类，空间不足模式在完整稳定目标宽度可用后由主栏布局策略判定。首帧零宽、无效宽度或动态 HWND 包络都不得自行产生新方向。
 - `BottomDocked + Centered + Stable + Expanded` 且无拖拽、水平弹簧或普通显示环境切换时，主按钮 X 是稳定居中的唯一根位置。渲染线程必须在主栏、主按钮和按钮动画值推进后，同时在 Popup、颜色面板、粗细面板等下游绝对几何派生前，以主按钮、主栏及两者当前可见描边的联合外框反推 `mainButton.x`，同步 `displayCenterX`，再重新执行 `MainBar.Inherit(Center, MainButton)`；整个既有继承树必须在同一帧消费新根节点。主栏动画不得因每帧居中派生而重启，属性面板、More、Popup 和提示框不得参与中心计算。实际新的主栏布局批次必须同步重定向在途子按钮的位置动画，即使该子按钮目标未变，也不能继续旧批次的进度或曲线而与新父布局叠加成往返；独立按压、悬停与内容动画仍保持各自所有权。PPT/Whiteboard Enter/Switch/Leave 的竖直过渡由既有 `whiteboardDockAnimationActive` 识别，只把 Y 留给 `displayCenterY`；X 继续按当前联合几何反推。实际根反推和 viewport 根范围共用 `ShouldDeriveBarBottomDockCenteredRoot(..., displayTransitionActive, workspacePlacementActive)` 的完整门禁。捕获、拖拽、脱离、恢复、Free、浮动、折叠和普通显示切换继续由原状态机持有根位置；最终 Leave 保留既有独立恢复路径。
@@ -1177,8 +1177,8 @@ RECT ResolveBarBottomDockCapacityEnvelope(
 - 固定手势回归通过真实 Seek/RenderLoop 检查 Down 成功后 source/size/capacity/viewport 不变、跨带 T 连续、Docked/Centered 无旧图直移、partial dirty 保留，以及零 T Up/Cancel、失败重试与包络溢出取消。Up 首帧保持成功表面，随后125帧恢复尾段必须观察到 HWND 相对 held 预留严格缩小（含动画关闭）；同 owner 先3次真实手势warmup，再连续6次立即/静止释放覆盖 Docked/Centered/Floating，不重新 Initialize；严格验证末笔正常位移、每次最终收窗及重复同一稳定手势无尺寸递增。真实短重放每次重新核对 PID/Logo 命中并区分 endpoint cursor ack 与成功画面；离屏 PASS 不等于肉眼跳变已修复。
 - 折叠点击释放回归关闭动画，通过真实 Seek 的 `allowClick` 执行展开；微移与 Up 之间不得插入渲染。断言尾输入确实未提交、旧表面溢出帧不丢输入或推进成功快照，随后有真实释放提交，展开宽度超过旧预留，pending 归零且最终回 Idle。
 - 几何验收覆盖 `r=0、33/81、38/81、0.5、1` 的 Down 逆映射和成功形状交接；固定输入时底端从1820到1824 px，顶边须始终为1658 px，而非旧求解器的1654.465116 px。输入再前进4 px时顶边只前进4 px；跨 zoom/origin/base/translation、正高度冲突、松手/失败重试分别保持同一端点合同。按住时不要求恢复基准高度，松手后才恢复布局；真实可见边框仍需人工验证。
-- `--ui3-workspace-centering-test` 运行真实 RenderLoop/离屏 ULW，覆盖 Enter/Switch/Leave、快速反向、左右展开、合成 DPI/负原点以及有内容桌面→空 PPT 的 Freeze 成员（主栏定格按钮，非已删除的 Freeze 窗口）/隐藏锚点/渐隐。`--ui3-bottom-dock-transition-test` 用真实 mailbox/Pump/Seek 和同一 RenderLoop 覆盖成功形状交接、真实抓点与位置、失败重试、释放吸收与命中往返、PPT/Whiteboard 动画中拖动、提示及动画关闭；仅替换最终 ULW 与生产直移 sink，其余生产路径不变，并记录 SetWindowPos/ULW 顺序。两个入口在 harness 关闭时初始化产品窗口前返回 2。场景返回还须验证 dt=0 首帧不跳、多个成功 Y 移动帧、逐帧联合居中、返回中再次进入不污染桌面目标，以及动画关闭时首帧到位；仅终点有位移或宽度仍在动画不能证明 Y 动画存在。软件通过不代表真实 ULW/DWM、Office、最小化/恢复或手感已验收。
-- 完整构建 `InkeysRepo.sln` 的 `Debug | ARM64`，并完成完整 `InkeysHeadlessTests --no-window`；达到超时上限、只有选择集或缺少最终 PASS 都不能记为全量通过。手工检查横纵果冻叠加、脏区调试、动画关闭和多显示器切换。
+- `app/bar-workspace-centering` 运行真实 RenderLoop/离屏 ULW，覆盖 Enter/Switch/Leave、快速反向、左右展开、合成 DPI/负原点以及有内容桌面→空 PPT 的 Freeze 成员（主栏定格按钮，非已删除的 Freeze 窗口）/隐藏锚点/渐隐。`app/bar-bottom-dock-transition` 用真实 mailbox/Pump/Seek 和同一 RenderLoop 覆盖成功形状交接、真实抓点与位置、失败重试、释放吸收与命中往返、PPT/Whiteboard 动画中拖动、提示及动画关闭；仅替换最终 ULW 与生产直移 sink，其余生产路径不变，并记录 SetWindowPos/ULW 顺序。两个入口在 harness 关闭时初始化产品窗口前返回 2。场景返回还须验证 dt=0 首帧不跳、多个成功 Y 移动帧、逐帧联合居中、返回中再次进入不污染桌面目标，以及动画关闭时首帧到位；仅终点有位移或宽度仍在动画不能证明 Y 动画存在。软件通过不代表真实 ULW/DWM、Office、最小化/恢复或手感已验收。
+- 完整构建 `InkeysRepo.sln` 的 `Debug | ARM64`，并完成完整 `python Tests/run.py --all`；达到超时上限、只有选择集或缺少最终 PASS 都不能记为全量通过。手工检查横纵果冻叠加、脏区调试、动画关闭和多显示器切换。
 
 #### 7. Wrong vs Correct
 
@@ -1262,7 +1262,7 @@ RebaseBottomDockPresentedWindow(presentedAfterAbsorb, {}, absorbedLayoutPixels);
 **单一尺寸源**
 
 - `BarSizeMode` / `BarSizeMetrics` / `ResolveBarSizeMetrics(mode)`（`Bar.Metrics.cppm`）是唯一尺寸来源。
-- 大尺寸 `BarLargeSizeMetrics` 必须逐项等于原常量；以 `--ui3-golden-dump` 35 场景逐字节一致为回归门禁。
+- 大尺寸 `BarLargeSizeMetrics` 必须逐项等于原常量；以 `app.exe --tool ui3-golden` 35 场景逐字节一致为回归门禁。
 - 小尺寸 `BarCompactSizeMetrics` 取值（2026-11-20 实机反馈修正 1 由 35 DIP 网格改为 42.5 DIP 网格）：
   - 主栏高 42.5，圆角 8（与大尺寸一致）。
   - 1×1 按钮 32.5，四周与相邻间距 5（与大尺寸相同），两格跨度 70。
@@ -1725,7 +1725,7 @@ BarLaserPreviewLayerGeometry ResolveBarLaserPreviewLayerGeometry(
 #### 6. Tests Required
 
 - Headless 覆盖 0/25/50/75/100% 正反切换、六阶段首帧/中间帧/交接帧/终点、`Hold/Laser/NonLaser` 目标策略、锁存 target、芯/壳包络、共享端点圆心、细笔/粗笔切入 span 和 Slider endpoint morph、颜色端点/反向、Circle/Number 锁存、Circle -> Circle 直径、四种工具初始化语义和扩展入口资格/当前锚点/当前颜色。帧内 D2D brush 身份由绘制顺序静态审查和完整构建验证。
-- 完整构建 `InkeysRepo.sln` 的 `Debug | ARM64` 与 `Release | ARM64`；受限环境只运行 `InkeysHeadlessTests.exe --no-window`，不得启动 GUI。
+- 完整构建 `InkeysRepo.sln` 的 `Debug | ARM64` 与 `Release | ARM64`；受限环境只运行 `python Tests/run.py --all`，不得启动 GUI。
 
 #### 7. Wrong vs Correct
 
@@ -1902,7 +1902,7 @@ bool Window::UsesSettingOutsideResize() noexcept;
 - 动态 atlas 故障回归复用生产 DX11 后端与无 HWND FL11.0 WARP：真实非法纹理尺寸失败、两阶段 OOM/移除错误的明确故障注入、截图式 NULL/部分资源重复清理、Map 失败撤销及 backend 重建后的真实像素恢复。注入的 HRESULT 不能冒充实际 WARP device removal，独立离屏设备通过不能替代共享 native 窗口现场验证。
 - 完整 Solution `Debug|ARM64` 构建，静态审计旧 hardware device、24 FPS、`SettingMain`、`test.select`、运行时 `D3DCompile` 和 flip/DirectComposition 均不存在于活动路径。
 - Setting 页面样式迁移需静态审计导航/content、SplitView、Card/SettingsCard、ScrollView/WrapPanel/StackPanel 的 Begin/End 配对；产品路径不得重新引入 `imgui_toggle`、页面级原生 ImGui Button/Combo/Slider/Toggle 或 `ImFluent::ShowDemoWindow()`。
-- GUI 受限任务只运行 `InkeysHeadlessTests.exe --no-window`。Win7 SP1 + KB2670838 只可声明传统 CreateSwapChain/discard/FL11.0 fallback 的静态兼容，未经实机不得声称已验证。
+- GUI 受限任务只运行 `python Tests/run.py --all`。Win7 SP1 + KB2670838 只可声明传统 CreateSwapChain/discard/FL11.0 fallback 的静态兼容，未经实机不得声称已验证。
 
 #### 7. Wrong vs Correct
 
@@ -1999,7 +1999,7 @@ RequestWhiteboardWindowView(bool minimized) noexcept -> bool;
 ### 6. Tests Required
 
 - Headless 覆盖页码归一化、追加页、到末页、离开第一页、首次 switching、按钮 no-op、稳定实例、普通 Arrow SVG 身份、Arrow/Add 同批转换、PPT/Whiteboard 双向位置/布局、DragHandle 门禁、Whiteboard drag/wheel/long-press/persist 负向断言、反向重入、首次渐显、输入门禁与白板窗口状态机；静态审查 workspace 交接不显式隐藏共享底部 HWND。
-- 使用 ARM64 MSBuild 完整构建 `InkeysRepo.sln` 的 `Debug|ARM64`，并执行 ARM64 `InkeysHeadlessTests.exe --no-window`。
+- 使用 ARM64 MSBuild 完整构建 `InkeysRepo.sln` 的 `Debug|ARM64`，并执行 ARM64 `python Tests/run.py --all`。
 - GUI 环境另行执行连续 50 次 Enter/Exit、任务栏最小化/恢复、桌面首次点击穿透和辅助面板默认关闭验收；无窗口测试不得冒充这些结果。
 
 ### 7. Wrong vs Correct
@@ -2168,7 +2168,7 @@ Graphics::DibSurface::pixels() -> std::span<std::uint32_t>;
 
 - ARM64 host MSBuild 完整构建 `InkeysRepo.sln` 的 `Debug|ARM64 /m:1`。
 - Headless 覆盖 Surface 创建/复制/移动/resize/合成/加载保存/失败路径和 GDI handle 压力；HiMsg 覆盖过滤、clear、capacity、dropped、shutdown、并发及合成触摸字段往返。
-- Message 测试需覆盖 touch signature + touch flag、真实鼠标、笔兼容 mouse、wheel/hwheel 和 XButton；Window 测试需覆盖线程 ID、owner/style（包括 Setting resizable/system styles）、动态创建失败回滚与 stop 后无 HWND/jthread。Setting 纯 helper 测试覆盖 caption/RightHeader/主题/Debug/拖拽互斥、窄宽版本隐藏、八方向 frame 与整个 scrollbar client 区、不同 DPI 的最小尺寸、创建估计/实际边框差一像素时的客户区校正与工作区夹紧、真实 MINMAXINFO 的 max 字段保留，以及 DPI 建议矩形与响应式断点。禁止创建 HWND 的环境使用 `InkeysHeadlessTests.exe --no-window`，真实拖动/Snap/系统菜单仍需 GUI 验收。
+- Message 测试需覆盖 touch signature + touch flag、真实鼠标、笔兼容 mouse、wheel/hwheel 和 XButton；Window 测试需覆盖线程 ID、owner/style（包括 Setting resizable/system styles）、动态创建失败回滚与 stop 后无 HWND/jthread。Setting 纯 helper 测试覆盖 caption/RightHeader/主题/Debug/拖拽互斥、窄宽版本隐藏、八方向 frame 与整个 scrollbar client 区、不同 DPI 的最小尺寸、创建估计/实际边框差一像素时的客户区校正与工作区夹紧、真实 MINMAXINFO 的 max 字段保留，以及 DPI 建议矩形与响应式断点。禁止创建 HWND 的环境使用 `python Tests/run.py --all`，真实拖动/Snap/系统菜单仍需 GUI 验收。
 - 静态审查必须确认仅 Move guard 位于 swap-chain create/probe/resize 与 coroutine resume/Present 之前；Size 不经过该 guard，`WM_SIZE` 仍 `QueueResize + Request`。真实 resize 流畅度、Snap Layout、active/accent border 和多显示器 DPI 仍只能在允许 GUI 的阶段人工验收。
 - 手工 Z 序、Setting 任务栏/激活、Draw2/PPT/定格/Mag/DPI 回归必须在允许 GUI 的独立阶段执行，不能用静态构建冒充。
 - 根置顶无窗口测试调用生产策略，覆盖 band、flags、日志边沿和启动身份判定。回滚保留窗口代次约束，纯层级路径只恢复相关策略。详见 [Overlay 根窗口置顶](canvas-freeze-boundaries.md#overlay-根窗口置顶2026-12-02)。
@@ -2393,9 +2393,9 @@ Detail::ShellFullscreenState::WhiteboardTarget(Target, bool shown, bool visible,
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`CheckWhiteboardWindowState` 里的设置 owner 三态、工具重发、事务回滚与代次变化；Shell 全屏单目标断言组；根置顶策略的 `EnvironmentInactive` 分支。
-- `InkeysHeadlessTests.exe --window-contract-only`：白板显示时桌面根不执行抬升；逐个检查桌面组成员的显隐；可见设置窗口的 owner；上表的命名断言；有、无放大镜宿主两组 owner 链。
-- `Inkeys.exe --draw3-whiteboard-window-test`、`--state-mode-production-test`。
+- `python Tests/run.py --all`：`CheckWhiteboardWindowState` 里的设置 owner 三态、工具重发、事务回滚与代次变化；Shell 全屏单目标断言组；根置顶策略的 `EnvironmentInactive` 分支。
+- `platform/window`：白板显示时桌面根不执行抬升；逐个检查桌面组成员的显隐；可见设置窗口的 owner；上表的命名断言；有、无放大镜宿主两组 owner 链。
+- `app/draw3-whiteboard-window`、`app/bar-state-mode`。
 - 设置窗口在切换环境时保持可见、位置不变且在新画布之上，需要实机确认，尤其是装有常驻置顶程序的机器。
 
 ### 7. Wrong vs Correct
@@ -2507,7 +2507,7 @@ GeneralEvents RenderGeneral(GeneralDraft&);
 
 #### 6. Tests Required
 
-`RunSettingDesignTests` 复用实际 Design/Typography/Controls 和 ImGui/ImFluent CPU core，无 HWND、无 DX11 backend。多行说明回归用实际简/繁/英资源、浅深主题和六倍率连续帧，包含真实滑动条、按钮加下拉框、较高自然宽换行组及下一张卡片。说明顶点在action回调入口截取；Combo箭头也使用TextSecondary，不能在整卡结束后仅按颜色采样冒充说明字形。覆盖导航往返与 overlay、真实中英文测量、action 右锚/重排、SC/TC regular/bold 字形与多行 TextAt 顶点、NavItemEx 图标轴、真实控件 DrawData、末项 SettingRow 后 End。动态 atlas 纹理仅在 CPU 测试中模拟完成，不将测试纹理 ID 传入产品。EDID卡片回归须验证首次帧、文本/宽度变化及超视口完整高度、内部ScrollMax为0和整页滚动；字形采样同时限定实际TextPrimary颜色与字体纹理，纹理化抗锯齿卡片边框不能仅按非whiteUV当作字形。完整 Solution Debug|ARM64 后运行 `InkeysHeadlessTests.exe --no-window`，仍不声称验证了实际 DX11 呈现或窗口交互。
+`RunSettingDesignTests` 复用实际 Design/Typography/Controls 和 ImGui/ImFluent CPU core，无 HWND、无 DX11 backend。多行说明回归用实际简/繁/英资源、浅深主题和六倍率连续帧，包含真实滑动条、按钮加下拉框、较高自然宽换行组及下一张卡片。说明顶点在action回调入口截取；Combo箭头也使用TextSecondary，不能在整卡结束后仅按颜色采样冒充说明字形。覆盖导航往返与 overlay、真实中英文测量、action 右锚/重排、SC/TC regular/bold 字形与多行 TextAt 顶点、NavItemEx 图标轴、真实控件 DrawData、末项 SettingRow 后 End。动态 atlas 纹理仅在 CPU 测试中模拟完成，不将测试纹理 ID 传入产品。EDID卡片回归须验证首次帧、文本/宽度变化及超视口完整高度、内部ScrollMax为0和整页滚动；字形采样同时限定实际TextPrimary颜色与字体纹理，纹理化抗锯齿卡片边框不能仅按非whiteUV当作字形。完整 Solution Debug|ARM64 后运行 `python Tests/run.py --all`，仍不声称验证了实际 DX11 呈现或窗口交互。
 
 新增内容拖动/竖直条回归使用生产BeginDragScrolling/ApplyDragScrolling、RenderHome、RenderNavigationPane及本地滚动Begin/Combo/Details，观察真实ScrollbarRect、ItemBounds、thumb DrawData、Scroll/ScrollTarget、ActiveId/key owner和输入队列。Mouse/TouchScreen经既有ImGui输入队列，不声称实机触屏已验收。覆盖三pane模式/浅深/倍率/动态显隐与边缘稳定性、轨道及gap不路由、正文AutoResize与双range/fixed child、flyout/长Combo/已关闭Popup/释放屏障、主页header/hero/features/common/author跨child拖动和真实轻点业务、低速位移/上下界/快速反向/离窗/释放、Slider/Input/native轨道所有权，以及生产root flags。动画必须取实际DrawData alpha和item可用宽全过程，不能只查style值；性能用真实基线与当前输入到绘制帧对照及准确CPU采样，绝对耗时不作脆弱门槛，不因测到ScrollTarget就声称视觉已更新。不得在headless添加产品没有的NoMove或复制算法替身声称通过。
 
@@ -2711,7 +2711,7 @@ Solid 原样复制 `PaletteForTheme`。accent 材质下 appBase/pageSurface alph
 Good：浅深主题下大表面透出原生材质，浮层可读；Base：Solid 与原配色完全一致；Bad：只改 PopupBg，但 ComboBox 局部覆盖仍使用半透明 PageSurface token。
 
 ### 6. Tests Required
-现有 DPI 夹具覆盖 Acrylic/Solid 两个背景模式、RGB/alpha、前景边框不变、实际 popup 填充、材质与纯色往返；离屏 WARP 对真实 Acrylic 调色板执行缓存重放与完整渲染 RGBA 比较。完整 Debug ARM64 solution 与 --no-window --setting-home-only；GUI 仅在用户明确授权时运行。
+现有 DPI 夹具覆盖 Acrylic/Solid 两个背景模式、RGB/alpha、前景边框不变、实际 popup 填充、材质与纯色往返；离屏 WARP 对真实 Acrylic 调色板执行缓存重放与完整渲染 RGBA 比较。完整 Debug ARM64 solution 与 --no-window setting/design；GUI 仅在用户明确授权时运行。
 
 ### 7. Wrong vs Correct
 Wrong：`SolidBgQuarternary = GetPalette().pageSurface`，浮层随正文变透明。Correct：该 token 保持 `PaletteForTheme(IsDarkMode()).pageSurface`，正文仍用材质化表面。
@@ -2895,7 +2895,7 @@ Wrong：把测试CI值写进settingCICD或让renderer执行外链；Correct：�
 Good：不用 hover 即可扫描反馈卡，用户选择渠道后才触发外链；Bad：标题栏只画图标却未加入 Win32 命中，离开侧栏后旧选中条仍显示，或地区入口统改为同一链接。
 
 ### 6. Tests Required
-真实 ImGui item 注册/点击覆盖推荐顺序、四个 common 目的地、地区 Community、Issues/问卷/社区/邮箱四反馈动作与无 hover QR DrawData/比例/宽度；真实导航浮层激活标题栏反馈并清选中；纯几何覆盖三按钮顺序、完整顶边命中、系统 DIP 一次缩放及最小窗/极窄预算。移除链接的回归必须使用原真实 scoped item ID，不能用未注册的任意字符串断言不存在。当前 ImGui 的 NavRectRel 相对 DC.CursorStartPos，取点击矩形必须用 WindowRectRelToAbs，不能只加 window.Pos，避免 CardPadding/scroll 导致小链接点击偏移。CPU 纹理回归仅识别二维码/GitHub显式 user TexRef，不调用未上传动态字库的 ImDrawCmd::GetTexID；不得为检查图片伪造字体 backend 上传状态。复制测试替换 Platform_SetClipboardTextFn 为内存mock，检查准确内容、真实tooltip文案与连续悬停/移出/隐藏重置，不写用户系统剪贴板。按图片顶点之前最近的同DrawList描边primitive核对二维码三边内距，不能用宽Y范围混入相邻卡片；核对主题tint，按描边mesh核对Row/Card在各DPI下的相同物理宽度，不能只比较常量。复用完整 ARM64 Solution、适用 --no-window、i18n 与编码/diff检查；`--setting-copy-only` 可定向检查复制/描边，不替代完整适用设置回归。
+真实 ImGui item 注册/点击覆盖推荐顺序、四个 common 目的地、地区 Community、Issues/问卷/社区/邮箱四反馈动作与无 hover QR DrawData/比例/宽度；真实导航浮层激活标题栏反馈并清选中；纯几何覆盖三按钮顺序、完整顶边命中、系统 DIP 一次缩放及最小窗/极窄预算。移除链接的回归必须使用原真实 scoped item ID，不能用未注册的任意字符串断言不存在。当前 ImGui 的 NavRectRel 相对 DC.CursorStartPos，取点击矩形必须用 WindowRectRelToAbs，不能只加 window.Pos，避免 CardPadding/scroll 导致小链接点击偏移。CPU 纹理回归仅识别二维码/GitHub显式 user TexRef，不调用未上传动态字库的 ImDrawCmd::GetTexID；不得为检查图片伪造字体 backend 上传状态。复制测试替换 Platform_SetClipboardTextFn 为内存mock，检查准确内容、真实tooltip文案与连续悬停/移出/隐藏重置，不写用户系统剪贴板。按图片顶点之前最近的同DrawList描边primitive核对二维码三边内距，不能用宽Y范围混入相邻卡片；核对主题tint，按描边mesh核对Row/Card在各DPI下的相同物理宽度，不能只比较常量。复用完整 ARM64 Solution、适用 --no-window、i18n 与编码/diff检查；`setting/design` 可定向检查复制/描边，不替代完整适用设置回归。
 
 ### 7. Wrong vs Correct
 Wrong：反馈 HomeAction 继续直接打开问卷、二维码仅在 tooltip 出现；Correct：主页与标题栏进入同一专用页，真实两卡返回独立动作，原二维码在下方常驻。
@@ -2952,7 +2952,7 @@ Good：原始轨迹×连续目标修正，静止末态自动落到Q。Base：开
 
 ### 6. Tests Required
 
-真实生产修正动画覆盖中间小数/两端整数、dt=0重定向、重复目标/同帧、末帧至idle、禁动画与0目标退出再打开。真实D2D覆盖按压按住/释放、内容缩放、panel当前/目标pose、显示/分页目标倍率、DPI/PIXELS/非均匀变换及13px整数边界。生产调度验证c尾段Continue/damage，不能只测试helper返回值。开合式面板覆盖：More 开合/完整收起/反向重开逐帧等比（`--bar-eraser-offscreen-test`），`ResolveBarAttributePanelFrame` 开合全程 expandedPose 恒等展开态（headless eraser_attribute_tests），绘制属性窗收起后笔型/粗细显示/档位数字 fontTargetSize 仍为展开字号（`--ui3-attribute-dirty-test`）。复用完整Debug|ARM64 solution、Headless --no-window、既有无HWND字体离屏入口、三语及编码/diff检查；实机观感另行观察。
+真实生产修正动画覆盖中间小数/两端整数、dt=0重定向、重复目标/同帧、末帧至idle、禁动画与0目标退出再打开。真实D2D覆盖按压按住/释放、内容缩放、panel当前/目标pose、显示/分页目标倍率、DPI/PIXELS/非均匀变换及13px整数边界。生产调度验证c尾段Continue/damage，不能只测试helper返回值。开合式面板覆盖：More 开合/完整收起/反向重开逐帧等比（`app/bar-eraser-offscreen`），`ResolveBarAttributePanelFrame` 开合全程 expandedPose 恒等展开态（headless eraser_attribute_tests），绘制属性窗收起后笔型/粗细显示/档位数字 fontTargetSize 仍为展开字号（`app/bar-attribute-dirty`）。复用完整Debug|ARM64 solution、Headless --no-window、既有无HWND字体离屏入口、三语及编码/diff检查；实机观感另行观察。
 
 ### 7. Wrong vs Correct
 
@@ -2986,6 +2986,10 @@ fontSize = currentSize * coefficient;
 - 普通相同 bounds/Show/Hide 幂等；普通 Show 不隐式整组 Refresh 或 promote。明确 Pointer Down、workspace/topology/band/owner 改变及真实恢复才进入相应层级策略。
 - 像素在完整 GetDC/ULW/ReleaseDC/EndDraw 成功时已由场景内表面帧管线受理（任务 12-06 D Q-D1）；只有当前精确 native 回执也成功，才提交捕获的命中、几何及页码 UI-ready。回执不得提交后来计算的命中；回执失败时整窗重画，捕获后的新损伤留在管线里。
 - 新几何或业务身份正在等待 ACK 时不接纳对应新输入；已有合法手势及相同几何/身份的旧成功快照不因每个反馈像素刷新而取消。旧快照的保留不授予新身份权限。
+- （2026-12-24）只改变页码、目标或例行换页准备的发布不算新身份，点击保持开放：`SamePptClickMeaning` 判定，`inputPublicationRevision` 只在点击含义变化时推进。结束页切换、场次、布局、可见性、遮挡、真实故障仍须等 ACK。页码 UI-ready 与墨迹开放始终要求完整回执，不受此放宽影响。
+- （2026-12-24）翻页栏等待回执或锁定时，已确认轮廓内返回 `HTCLIENT` 吃掉点击，不得让点击落到画布；隐藏、透明圆角和阴影边距返回 `HTTRANSPARENT`。首次显现回执之前、淡出期间，以及新几何比已确认轮廓多出的部分仍会穿透。
+- （2026-12-24）画布显隐、穿透命令已是目标状态且画布策略也无变化时（`CanvasCommandChangesNothing`）不作废候选，也不把其他窗口的快照标为未知；执行后若失败，或翻页栏、主栏的显隐与位置有变，照常作废。状态循环每次唤醒都会提交这些命令，若重复确认也作废候选，唤醒频率超过约 60 次/秒翻页栏就永远等不到回执。
+- 输入屏障仍关闭时不得进入 Idle，须重新提交候选。等待超过 1 秒由 `[PagerInput] result=stalled` 记录。
 - 桌面覆盖层组因白板而整体隐藏期间，显示型候选（`visibility=Show`）不被接纳，调用方保留请求并 Retry；Hide 与保持显隐的候选不受影响。
 - pair 必须完整 mask 与两个实际身份都匹配；第二窗失败回滚第一窗，未完成的恢复继续持有原责任。停机/安全 Hide 的 generation 检查必须在安全覆盖锁存之前完成。
 
@@ -3005,7 +3009,7 @@ Good：ULW 四步成功即由表面帧管线受理像素，owner 精确核验后
 
 ### 6. Tests Required
 
-`--page-control-hidden-test` 覆盖真实生产 mailbox 红绿、owner 延迟时其他客户端推进、普通 Show 零整组提升、幂等显隐、过期/取消/代际、pair 第二窗失败回滚、完整 ACK 前命中/UI-ready 门禁。完整 Debug|ARM64 solution 与相关 no-window/hidden/offscreen/state 回归；性能使用屏外真实四 HWND 的生产 RenderSurface。实际结果及未覆盖项以任务 verification 为准，不能由本合同宣称已通过。
+`app/page-control-canvas-interference` 覆盖画布命令高频干扰、窗口线程繁忙、普通翻页不关闭点击、等待期间遮挡与自行恢复。`app/page-control-hidden` 覆盖真实生产 mailbox 红绿、owner 延迟时其他客户端推进、普通 Show 零整组提升、幂等显隐、过期/取消/代际、pair 第二窗失败回滚、完整 ACK 前命中/UI-ready 门禁。完整 Debug|ARM64 solution 与相关 no-window/hidden/offscreen/state 回归；性能使用屏外真实四 HWND 的生产 RenderSurface。实际结果及未覆盖项以任务 verification 为准，不能由本合同宣称已通过。
 
 ### 7. Wrong vs Correct
 
@@ -3102,7 +3106,7 @@ Correct：发布后保留 pending，非阻塞读取完整匹配回执；仅最�
 Good：真实 worker deadline 唤醒；环、文字、变浅像素 partial 与 full 相等；环与状态词只落在页码按钮内，其余控件与“仅变浅”参照一致。Base：短等待整段无像素变化。Bad：状态文字立即切换而变浅晚半秒；用 `content.switching` 直接驱动视觉；忘记给 `pageTotal` 设变浅；为环保留旧 `ringTrack`。
 
 ### 6. Tests Required
-`page_control_tests.cpp::TestPageLoadingRingClock`（门控、三轨道、终态失败、弧连续性）；`bar-eraser-offscreen-test`（真实 Scene 像素：门控、环仅在页码按钮内、变浅、四表面/三倍率、设备重建、同帧重启、禁动画、状态文字过渡、20 语言槽宽）；`i18n.ps1 check/sync`。
+`Tests/bar/page_control.test.cpp::TestPageLoadingRingClock`（门控、三轨道、终态失败、弧连续性）；`bar-eraser-offscreen-test`（真实 Scene 像素：门控、环仅在页码按钮内、变浅、四表面/三倍率、设备重建、同帧重启、禁动画、状态文字过渡、20 语言槽宽）；`i18n.ps1 check/sync`。
 
 ### 7. Wrong vs Correct
 Wrong：用动画dt数满1秒、沿共享Animated标记让窗口不退场，或借装饰初始化失败修改页面状态。
@@ -3152,8 +3156,8 @@ UI3 主按钮的状态胶囊、停靠方块轨道、同心弧展开、指示环/
 - Bad：设置线程改模型；以布局候选提前确认命中；给多个 key 每帧写单个进度状态；把 snapStack 留在已隐藏条目上。
 
 ### 6. Tests Required
-- `status_indicator_tests.cpp` 直接覆盖生产纯模型的去重、过滤、25 上限、队首计时、轨道补位、正常边界/Fan 镜像、滚动、进度、绘制门禁与首帧前取消后的 idle。
-- 完整 `InkeysRepo.sln Debug|ARM64`、`InkeysHeadlessTests.exe --no-window`、生产 Bar 离屏专项、20 语言 `i18n.ps1 check`、原编码/EOL 与 `git diff --check`。
+- `Tests/bar/status_indicator.test.cpp` 直接覆盖生产纯模型的去重、过滤、25 上限、队首计时、轨道补位、正常边界/Fan 镜像、滚动、进度、绘制门禁与首帧前取消后的 idle。
+- 完整 `InkeysRepo.sln Debug|ARM64`、`python Tests/run.py --all`、生产 Bar 离屏专项、20 语言 `i18n.ps1 check`、原编码/EOL 与 `git diff --check`。
 - 鼠标/笔/触摸、真实桌面透明度/光影和动画观感仍需人工验收；离屏通过不能替代设备与 HWND 视觉证据。
 
 ### 7. Wrong vs Correct
@@ -3178,7 +3182,7 @@ if (completePresentationSucceeded) statusIndicator.CommitPresented();
 - `Design::FreeTypeTextFontConfig(notoSource, TextFontRole, notoPrimary)`：真实字族/角色校准、LightHinting、源RasterizerDensity=1；动态字号已包含窗口倍率。Setting启用项目SnapAscentToPixelGrid标志，按baked RasterizerDensity将主脸ascent对齐物理像素；不改变em、advance、字形位图或行框。
 - `ImGuiFreeType::HasFontLoadFailure(ImFontAtlas*)`：本地维护的错误锁存接口；其他loader安全返回false。
 - `IDR_SETTING_IMGUI_ALPHA_PS = 322`：`imgui_alpha_ps.hlsl/.cso`；原RGBA PS继续用于普通图片。
-- Debug无窗口入口：`--setting-font-lifecycle-test`、Headless `--setting-font-benchmark-only`及真实Setting页面/控件/WARP回归。
+- Debug无窗口入口：`app/setting-font-lifecycle`、Headless `setting/font-benchmark`及真实Setting页面/控件/WARP回归。
 
 ### 3. Contracts
 
@@ -3243,7 +3247,7 @@ list->AddImage(image.GetTexRef(), topLeft, bottomRight);
 
 ### 6. Tests Required
 
-`--ui3-shape-editor-test`（首帧位置、出现/消失、分隔线参数与颜色、层级开关与外部点击、四角与小工作区钳制、深浅 × 1.0/1.5/2.0 截图）、`--ui3-geometry-attribute-test`（提示截图、按钮语义；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发））、`--state-mode-production-test`（自动收起暂停）、`--draw3-shape-core-test`（Back/Forward/Complete）。
+`app/bar-shape-editor`（首帧位置、出现/消失、分隔线参数与颜色、层级开关与外部点击、四角与小工作区钳制、深浅 × 1.0/1.5/2.0 截图）、`app/bar-geometry-attribute`（提示截图、按钮语义；键盘操作已移除（2026-11-15 第十一轮，仅保留全局快捷键与 PPT 转发））、`app/bar-state-mode`（自动收起暂停）、`app/draw3-shape-core`（Back/Forward/Complete）。
 
 ## 图形续轮 UI 与完成沿（2026-11-13）
 

@@ -42,8 +42,8 @@
 ## 验证要求
 
 - 生产分页适配器和主栏公共按钮的离屏像素/命中/包络测试，覆盖六色三纹理、动画反向/DPI/设备重建/透明区域；不能仅以公式测试代替。
-- 真实存储与Controller测试覆盖多页 roundtrip、Clear/Full 写入时机与盘上前缀拼接、冷读后的撤回分组与撤回 Clear、主题空页、写失败/写入器封闭/部分损坏读取、快速重入与stale completion（`--draw3-whiteboard-storage-test`、`--paged-ink-store-only`）。
-- 100 非空页保存遍历后非当前页内容/历史/CPU/GPU释放，不用失败warm页假冒正常回收通过；冷读性能用 `--draw3-whiteboard-load-benchmark` 无窗口基准。
+- 真实存储与Controller测试覆盖多页 roundtrip、Clear/Full 写入时机与盘上前缀拼接、冷读后的撤回分组与撤回 Clear、主题空页、写失败/写入器封闭/部分损坏读取、快速重入与stale completion（`app/draw3-whiteboard-storage`、`--paged-ink-store-only`）。
+- 100 非空页保存遍历后非当前页内容/历史/CPU/GPU释放，不用失败warm页假冒正常回收通过；冷读性能用 `app/draw3-whiteboard-load-benchmark` 无窗口基准。
 - 完整 InkeysRepo.sln Debug|ARM64 与相关无窗口测试。GUI验收必须另获明确授权；编译/headless不能代替真实PPT/任务栏/视觉验收。
 
 ## 截图反馈回归约束
@@ -70,7 +70,7 @@
 - 预览底色、边框、圆角和反馈复用 renderer 的 Shape/按钮能力，纹理仅绘制内容；不再维护 ThemeDrawingResources 及自有圆角裁剪缓存。一个属性每帧只有一个最终目标，禁止标准图标尺寸或 opacity 先写默认值再覆盖造成永久重定向。
 - 成功完成绘制/GDI/提交/必要窗口交接后才发布命中与几何、消费 dirty；失败保留旧已呈现快照和待绘制状态。PPT 成对拖动/布局 revision/pagePresented 门禁保持。
 - 一个主栏交互 worker 公平处理全部目标；手势等待采用非阻塞续接，WndProc 仅标准化/入队和即时原生捕获。Move 可合并但不能跨 Down/Up/Cancel；fixture 来源保留精确队列出处。输入发布反馈、render 独占视觉对象；长按计时不在 render 执行业务。对话框和保存采用异步结果或原服务队列。退出显式唤醒邮箱；生产 Hook 的100ms租约收包不请求渲染，离屏 worker 静置只等待邮箱或手势期限。
-- 无窗口 --ui3-multitarget-benchmark 运行实际主栏协调器及分页提交，保留 D2D/GetDC/ReleaseDC/EndDraw，仅替换最终 HWND sink；120 帧预热、600 活动帧、三轮、1/1.5/2 倍率，保存 raw callback/batch、时钟单位和丢样本计数。热态批次 P95≤16.67ms/P99≤33.4ms 为目标，另查成功主栏提交间隔及收起后静置。结果必须引用任务 validation，不能把此规范或公式测试当作性能通过。
+- 无窗口 app/bar-multitarget-benchmark 运行实际主栏协调器及分页提交，保留 D2D/GetDC/ReleaseDC/EndDraw，仅替换最终 HWND sink；120 帧预热、600 活动帧、三轮、1/1.5/2 倍率，保存 raw callback/batch、时钟单位和丢样本计数。热态批次 P95≤16.67ms/P99≤33.4ms 为目标，另查成功主栏提交间隔及收起后静置。结果必须引用任务 validation，不能把此规范或公式测试当作性能通过。
 - 默认不启动 GUI。无窗口像素/吞吐不证明真实 ULW/DWM、任务栏、跨屏或 Office 动画；这些仍须明确列人工未验证项。
 
 ### 分页菜单叠放与缩略预览
@@ -131,7 +131,7 @@
 
 ### 6. Tests Required
 
-`--draw3-whiteboard-storage-test` 使用实际 WindowController FIFO 和生产生成/消费 helper，无 HWND，覆盖同场补呈现、恰好一次终态、Desktop/PPT、退出重入、换页、新 loading、退出排在恢复前，以及实际 ProcessPresentationExitBarrier 最终 ACK 后拒绝恢复。完整 Debug|ARM64 构建及无窗口测试仍须通过；该测试不代替真实画布 Present 的 GUI 验收。
+`app/draw3-whiteboard-storage` 使用实际 WindowController FIFO 和生产生成/消费 helper，无 HWND，覆盖同场补呈现、恰好一次终态、Desktop/PPT、退出重入、换页、新 loading、退出排在恢复前，以及实际 ProcessPresentationExitBarrier 最终 ACK 后拒绝恢复。完整 Debug|ARM64 构建及无窗口测试仍须通过；该测试不代替真实画布 Present 的 GUI 验收。
 
 ### 7. Wrong vs Correct
 
@@ -352,11 +352,11 @@ Correct：实际当前页主题生成完整token；有效样式应用确认匹�
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`CheckWhiteboardWindowState`（六态、关闭优先、排队按最新意图、失活不切换、重入消息识别、设置 owner 三态与候选状态机）、`CheckWhiteboardCursorPolicy`（设备与模式组合、DPI 尺寸）、`RunWindowCommandCompletionTests`（事件日志字段顺序、空角色列表、失败边沿去重）、`WhiteboardWindowHandoffOrder`（两个方向的正常提交与 A／B／C，旧组退场前设置已离开会被最小化的白板，T3 之后只有新组可见，PPT 翻页使旧回执失效）、`RetargetShowFailureRollsBack`。
-- `InkeysHeadlessTests.exe --window-contract-only`：`RunIndependentWhiteboardWindowTests`（样式、无 owner、非 TOPMOST、经原生事务命令显示／最小化／还原／回滚／关闭、设置改挂与过时代次拒绝、任务栏入口数）。已知的环境相关失败见“S4 已知事项与未验证项”。
-- `Inkeys.exe --draw3-whiteboard-window-test`：驱动生产协调器的进入、最小化、还原、关闭往返，正向交接中两组不得同时可见（换窗重建仍要求任何时刻有可见窗口），回滚 A／B／C、Host 停止、DComp 建窗回退、PPT 翻页与结束；`failure restores T0 and retires candidate automatically`；各事件与各回滚分支各恰好一条对应事件日志且 `tx` 一致。
-- `Inkeys.exe --state-mode-production-test`：`queued-close-survives-following-restore-and-minimize`、最小化提交桌面并保留白板入口、回滚的实际恢复顺序。
-- `Inkeys.exe --page-control-hidden-test`：放映中最小化按钮可命中、保持正常像素与按压归属，最小化动作收起菜单。
+- `python Tests/run.py --all`：`CheckWhiteboardWindowState`（六态、关闭优先、排队按最新意图、失活不切换、重入消息识别、设置 owner 三态与候选状态机）、`CheckWhiteboardCursorPolicy`（设备与模式组合、DPI 尺寸）、`RunWindowCommandCompletionTests`（事件日志字段顺序、空角色列表、失败边沿去重）、`WhiteboardWindowHandoffOrder`（两个方向的正常提交与 A／B／C，旧组退场前设置已离开会被最小化的白板，T3 之后只有新组可见，PPT 翻页使旧回执失效）、`RetargetShowFailureRollsBack`。
+- `platform/window`：`RunIndependentWhiteboardWindowTests`（样式、无 owner、非 TOPMOST、经原生事务命令显示／最小化／还原／回滚／关闭、设置改挂与过时代次拒绝、任务栏入口数）。已知的环境相关失败见“S4 已知事项与未验证项”。
+- `app/draw3-whiteboard-window`：驱动生产协调器的进入、最小化、还原、关闭往返，正向交接中两组不得同时可见（换窗重建仍要求任何时刻有可见窗口），回滚 A／B／C、Host 停止、DComp 建窗回退、PPT 翻页与结束；`failure restores T0 and retires candidate automatically`；各事件与各回滚分支各恰好一条对应事件日志且 `tx` 一致。
+- `app/bar-state-mode`：`queued-close-survives-following-restore-and-minimize`、最小化提交桌面并保留白板入口、回滚的实际恢复顺序。
+- `app/page-control-hidden`：放映中最小化按钮可命中、保持正常像素与按压归属，最小化动作收起菜单。
 - 实机项不能由上述自检代替，见“S4 已知事项与未验证项”。
 
 ### 7. Wrong vs Correct
@@ -408,9 +408,9 @@ Correct：`隐藏建窗并准备首帧 → 隐藏桌面组、显示白板（同�
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`WhiteboardRecreationRequestIsGenerationScoped`（一次领取、代次隔离、领取后保持挂起）、`WhiteboardRecreationRollbackLeavesForPrimary`（回滚 A／B 后选择桌面或 PPT）、`NextEnvironmentTargetCommitsOrRollsBack`。
-- `InkeysHeadlessTests.exe --window-contract-only`：候选状态机、提交前角色查询、设置改挂与恢复、旧 HWND 销毁、按进程与窗口类枚举到恰好一个可见的 `WS_EX_APPWINDOW` 窗口。
-- `Inkeys.exe --draw3-whiteboard-window-test`：成功场景（写墨迹并平移 → 注入故障 → 换窗 → 与冷瓦片重放逐像素相等 → 撤回并等待新修订呈现）与失败场景（候选建链也失败 → 回到桌面、设置 owner 与任务栏入口正确、失败修订递增）；`active composition session recovers by switching to a new whiteboard generation`；`runtime composition failure preserves session and requests a new window`。
+- `python Tests/run.py --all`：`WhiteboardRecreationRequestIsGenerationScoped`（一次领取、代次隔离、领取后保持挂起）、`WhiteboardRecreationRollbackLeavesForPrimary`（回滚 A／B 后选择桌面或 PPT）、`NextEnvironmentTargetCommitsOrRollsBack`。
+- `platform/window`：候选状态机、提交前角色查询、设置改挂与恢复、旧 HWND 销毁、按进程与窗口类枚举到恰好一个可见的 `WS_EX_APPWINDOW` 窗口。
+- `app/draw3-whiteboard-window`：成功场景（写墨迹并平移 → 注入故障 → 换窗 → 与冷瓦片重放逐像素相等 → 撤回并等待新修订呈现）与失败场景（候选建链也失败 → 回到桌面、设置 owner 与任务栏入口正确、失败修订递增）；`active composition session recovers by switching to a new whiteboard generation`；`runtime composition failure preserves session and requests a new window`。
 - 真实设备上的运行期 DComp 故障（驱动重置、远程桌面切换）无法注入，属实机项。
 
 ### 7. Wrong vs Correct
@@ -486,7 +486,7 @@ Correct：`恢复返回重建请求 → 挂起呈现与新输入、结算已接�
 | --- | --- | --- |
 | 桌面、PPT | 栈为空，画布真透明，零背景像素 | `TestBackgroundStackUnder`、`TestCanvasFrameTraits` |
 | 白板空白主题 | 只垫底色 | `TestBackgroundStackUnder` |
-| 橡皮、荧光笔、冷页概览占位 | 橡皮露出背景；荧光笔与占位保持在不透明背景之上的混合结果 | `--draw3-whiteboard-window-test`：`eraser exposes background; highlighter and cold overview remain over opaque background` |
+| 橡皮、荧光笔、冷页概览占位 | 橡皮露出背景；荧光笔与占位保持在不透明背景之上的混合结果 | `app/draw3-whiteboard-window`：`eraser exposes background; highlighter and cold overview remain over opaque background` |
 | 主题底色、纹理种类或明暗类别变化 | 来源修订变化，整帧重画 | `TestBackgroundStackUnder` |
 | 三路建链 | 实际链的格式、缓冲数、缩放、alpha 与 waitable 符合选路表 | `opaque chain format, buffers, scaling and waitable contract`；`WhiteboardRouteCreationFailures` |
 | 注入 DComp 建链失败 | 请求普通窗口 | `injected DComp failure requests plain HWND` |
@@ -503,9 +503,9 @@ Correct：`恢复返回重建请求 → 挂起呈现与新输入、结算已接�
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`TestBackgroundStackUnder`（顺序与脏区调用）、`TestAnalyticPatternTranslation`（CPU 参考下多 DPI、多偏移的平移不变性）、`TestWhiteboardPatternGeometry`、`TestCanvasFrameTraits`、`WhiteboardRouteCreationFailures`、`NextEnvironmentTargetCommitsOrRollsBack`。
-- `Inkeys.exe --draw3-whiteboard-window-test`：DComp、HWND flip、Win7 sequential 三路都执行；上表的命名检查；18 种（三档 DPI × 两种底色 × 三种纹理）Draw3 截图输出。
-- 回归：`Inkeys.exe --draw3-whiteboard-pattern-test`、`--draw3-whiteboard-storage-test`、`--draw3-pan-scroll-swapchain-test`、`--draw3-cold-flip-benchmark`、`--draw3-layers-test`。
+- `python Tests/run.py --all`：`TestBackgroundStackUnder`（顺序与脏区调用）、`TestAnalyticPatternTranslation`（CPU 参考下多 DPI、多偏移的平移不变性）、`TestWhiteboardPatternGeometry`、`TestCanvasFrameTraits`、`WhiteboardRouteCreationFailures`、`NextEnvironmentTargetCommitsOrRollsBack`。
+- `app/draw3-whiteboard-window`：DComp、HWND flip、Win7 sequential 三路都执行；上表的命名检查；18 种（三档 DPI × 两种底色 × 三种纹理）Draw3 截图输出。
+- 回归：`app/draw3-whiteboard-pattern`、`app/draw3-whiteboard-storage`、`app/draw3-pan-scroll-swapchain`、`app/draw3-cold-flip-benchmark`、`app/draw3-layers`。
 - 完整 `InkeysRepo.sln` `Debug|ARM64` 构建。Win7 Aero 与 Basic 的实际选路、HWND flip 与 Win7 链的实机观感属实机项。
 
 ### 7. Wrong vs Correct
@@ -520,7 +520,7 @@ Correct：`解析墨迹 → 同一渲染目标上按同一视口垫背景栈（�
 
 ### 1. Scope / Trigger
 
-修改白板控件宿主的生命周期或批次接线、控件层的块划分与命中受理、D10 布局与贴底常量、白板实例的主题／透明度／尺寸来源、白板翻页的小尺寸或“更多”菜单尺寸、白板小尺寸悬停提示的计时，或 `--draw3-whiteboard-window-test` 的控件阶段时适用。
+修改白板控件宿主的生命周期或批次接线、控件层的块划分与命中受理、D10 布局与贴底常量、白板实例的主题／透明度／尺寸来源、白板翻页的小尺寸或“更多”菜单尺寸、白板小尺寸悬停提示的计时，或 `app/draw3-whiteboard-window` 的控件阶段时适用。
 
 ### 2. Signatures
 
@@ -634,11 +634,11 @@ Correct：`解析墨迹 → 同一渲染目标上按同一视口垫背景栈（�
 
 ### 6. Tests Required
 
-- `InkeysHeadlessTests.exe --no-window`：`whiteboard_ui_tests.cpp` 的 `TestWhiteboardControlsLayout`（恰好 `gap`、少 1 像素、极窄窗口）、`TestWhiteboardLegacyOutlines`（常规／小尺寸 × 100%／150% 与旧版贴底坐标一致，含 1.2 倍 UI 的整数底线）、`TestCommittedWhiteboardBarObstacle`。
-- `Inkeys.exe --ui3-host-offscreen-test`：`bar.batch.before-accept`、`accept-expanded`、`discard-keeps-presented`、`accept-folded`、`ignore-late`，`CheckFrozenPageHitLayout`，`CheckWhiteboardDevicePixels`（浅、深两组，硬件与 WARP）。
-- `Inkeys.exe --draw3-whiteboard-window-test`：`rejected commit preserves hits and the retry advances a fresh batch`、`a rejected controls batch retries exactly once in either synchronization order`、`expanded toolbar avoids only the committed body and returns to sleep`、`More/Minimize withdraws committed controls and hits at T5b`（实例级查询由命中变为未命中）、`restore shows an empty controls layer at T3 and never composes a frozen control version`、`restore accepts the closed pager bounds and sleeps after one controls batch`、`leave rollback settles More and theme in its first accepted controls batch`、`visible body edges occur at the legacy screen coordinates`、`accepted appearance reaches final frame with matching hit layout`（浅／深 × 常规／小尺寸，输出整窗 PNG 到 `%TEMP%\Inkeys-WhiteboardWindowTest-<PID>\`）。
+- `python Tests/run.py --all`：`Tests/bar/whiteboard_ui.test.cpp` 的 `TestWhiteboardControlsLayout`（恰好 `gap`、少 1 像素、极窄窗口）、`TestWhiteboardLegacyOutlines`（常规／小尺寸 × 100%／150% 与旧版贴底坐标一致，含 1.2 倍 UI 的整数底线）、`TestCommittedWhiteboardBarObstacle`。
+- `app/bar-host-offscreen`：`bar.batch.before-accept`、`accept-expanded`、`discard-keeps-presented`、`accept-folded`、`ignore-late`，`CheckFrozenPageHitLayout`，`CheckWhiteboardDevicePixels`（浅、深两组，硬件与 WARP）。
+- `app/draw3-whiteboard-window`：`rejected commit preserves hits and the retry advances a fresh batch`、`a rejected controls batch retries exactly once in either synchronization order`、`expanded toolbar avoids only the committed body and returns to sleep`、`More/Minimize withdraws committed controls and hits at T5b`（实例级查询由命中变为未命中）、`restore shows an empty controls layer at T3 and never composes a frozen control version`、`restore accepts the closed pager bounds and sleeps after one controls batch`、`leave rollback settles More and theme in its first accepted controls batch`、`visible body edges occur at the legacy screen coordinates`、`accepted appearance reaches final frame with matching hit layout`（浅／深 × 常规／小尺寸，输出整窗 PNG 到 `%TEMP%\Inkeys-WhiteboardWindowTest-<PID>\`）。
 - 该自检显示真实的顶层白板窗口并尝试前台激活，不能在用户使用电脑时循环运行；需要重复运行时先与用户约定时间。
-- “更多”菜单在小尺寸下保持标准尺寸：`--draw3-whiteboard-window-test` 外观阶段断言 `compact pager popup keeps the regular popup size`（与大尺寸弹层高度差 ≤ 1 DIP），并输出 `dark-compact-more`、`dark-compact-theme`、`light-regular-theme` 等 PNG 供抓图核对。
+- “更多”菜单在小尺寸下保持标准尺寸：`app/draw3-whiteboard-window` 外观阶段断言 `compact pager popup keeps the regular popup size`（与大尺寸弹层高度差 ≤ 1 DIP），并输出 `dark-compact-more`、`dark-compact-theme`、`light-regular-theme` 等 PNG 供抓图核对。
 
 ### 7. Wrong vs Correct
 
@@ -653,7 +653,7 @@ Correct：`准入 → 推进一次并整批绘制 → 层提交受理 → 发布
 - **白板窗口里没有控件**：S4 完成时主栏、翻页与“更多”菜单尚未进入白板窗口。已由 S5 补上（文末“白板控件层、D10 布局与外观”）。
 - **图案外观与旧 D2D 渲染的差异**（S4b 在删除 Freeze 之前采集；差异像素数／总像素数、最大通道差）：空白 0；点阵 100% 为 416／61440、maxDelta 12–13，150% 为 360／61440、maxDelta 6，200% 为 224／61440、maxDelta 6；网格 maxDelta ≤ 1。100% 下的点略深。对照图在任务 `research/pattern-compare.png`。主 Agent 判断可接受，留用户最终确认。删除 Freeze 后自检只保留 Draw3 截图输出，不再有双图统计。
 - **往返后的栅格差异**：返回环境后的帧与“独立读取 UInk、按瓦片尺寸离屏重放”的结果严格相等，连续两次离开并返回同一页的两帧也逐像素相等。但实时帧与重放帧在墨迹边缘可能差 1 个灰度级（夹具上限 3 个像素、单通道 1 级，且差异必须能由同一份落盘几何按实时视口尺寸独立重现）。成因：实时落定按视口尺寸栅格化，冷恢复按 256×256 合成瓦片栅格化；顶点着色器按目标宽高换算位置，像素着色器用插值距离与 `fwidth` 求覆盖率，边缘像素可能量化到相邻的 8 位值。这是第3步之前就有的行为（白板冷翻页、平移补块、PPT 冷撤回），墨迹栅格算法没有改；第3步让离开并返回桌面或 PPT 也经历冷读。要完全一致需另开任务统一实时与重放的栅格目标。
-- **窗口合同里设置窗口置顶类断言的环境敏感性**：`--window-contract-only` 中 `hidden setting attach to prepromoted root prepares ordering without show`、`visible selection setting immediately rises above both canvases on attach`、`owned setting reshow immediately stays above both canvases`、`root refresh preserves visible owned setting above both canvases`、`leave T5a keeps visible drawpad-owned setting above both canvases` 在验收机上随桌面环境时有时无，并曾与 `enter T5a keeps visible setting above whiteboard` 互相翻转。同一棵源码树在不同时刻结果不同，纯 Win32 最小实验在同一桌面上正常，原因未定位，结论是与代码无关，待用户确认。处理口径：门禁以这组为已知失败基线，其余断言不得新增失败；不得为此引入逐窗摆放或读回层级的做法。
-- **偶发**：`--draw3-whiteboard-window-test` 的 `initialize or drain rotating buffers` 在机器负载下偶发失败，重跑通过，待加固。另：桌面上有其他窗口完全盖住测试窗口时（测试进程未能抢到前台），该段会稳定报 `sentinel remained occluded`（DXGI 判遮挡超 15 秒）；最小化其他窗口后重跑即通过（2026-12-10 实测）。
+- **窗口合同里设置窗口置顶类断言的环境敏感性**：`platform/window` 中 `hidden setting attach to prepromoted root prepares ordering without show`、`visible selection setting immediately rises above both canvases on attach`、`owned setting reshow immediately stays above both canvases`、`root refresh preserves visible owned setting above both canvases`、`leave T5a keeps visible drawpad-owned setting above both canvases` 在验收机上随桌面环境时有时无，并曾与 `enter T5a keeps visible setting above whiteboard` 互相翻转。同一棵源码树在不同时刻结果不同，纯 Win32 最小实验在同一桌面上正常，原因未定位，结论是与代码无关，待用户确认。处理口径：门禁以这组为已知失败基线，其余断言不得新增失败；不得为此引入逐窗摆放或读回层级的做法。
+- **偶发**：`app/draw3-whiteboard-window` 的 `initialize or drain rotating buffers` 在机器负载下偶发失败，重跑通过，待加固。另：桌面上有其他窗口完全盖住测试窗口时（测试进程未能抢到前台），该段会稳定报 `sentinel remained occluded`（DXGI 判遮挡超 15 秒）；最小化其他窗口后重跑即通过（2026-12-10 实测）。
 - **现状限制**：白板固定在主显示器；放映窗口若为置顶窗口，非置顶的白板可能被它盖住；放映在副屏时白板仍在主屏。
 - **未实机验证**：Win7 Aero 与 Basic 的实际选路；HWND flip 回退与 Win7 链的观感；Win7 任务栏逐时点对照（冷启动、首次进入、后台、最小化、还原、关闭、再次进入）；Alt+Tab、Win 键、Win+D、任务栏切换与关闭、任务栏右键与 Shift＋右键窗口菜单；PPT 放映中进入与最小化；Explorer 重启；前台激活被系统拒绝时的表现；设置窗口在切换环境时保持可见、位置不变且在新画布之上；移动模式抓手光标与精确触控板拖动；真实设备上的运行期 DComp 故障（驱动重置、远程桌面切换）后的自动换窗、换窗期间的任务栏按钮数和失败通知的屏幕显示。

@@ -1301,7 +1301,7 @@ namespace Inkeys::UI::MessageBox::Detail
 				(void)removeCloak();
 				return false;
 			}
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 			if (session.request->automation.firstFrameReadyCallback)
 				session.request->automation.firstFrameReadyCallback(hwnd,
 					session.request->automation.firstFrameReadyContext);
@@ -1566,7 +1566,7 @@ namespace Inkeys::UI::MessageBox::Detail
 						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 					return 0;
 				}
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 				if (wParam == TestAutomationTimerId)
 				{
 					KillTimer(hwnd, TestAutomationTimerId);
@@ -1726,7 +1726,7 @@ namespace Inkeys::UI::MessageBox::Detail
 						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 					(void)SetTimer(hwnd, OwnerlessTopmostTimerId, OwnerlessTopmostIntervalMilliseconds, nullptr);
 				}
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 				if (session->request->automation.visibleCallback)
 					SetTimer(hwnd, TestAutomationTimerId,
 						std::max<UINT>(1, session->request->automation.delayMilliseconds), nullptr);
@@ -1952,7 +1952,7 @@ namespace Inkeys::UI::MessageBox::Detail
 	}
 }
 
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 namespace Inkeys::UI::MessageBox::Test
 {
 	bool VerifyDialogHideOwnerPolicy() noexcept

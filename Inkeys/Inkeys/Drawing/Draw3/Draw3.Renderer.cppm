@@ -477,7 +477,7 @@ export namespace Inkeys::Drawing::Draw3
 		bool SetLaserParticleLimit(LaserParticleLimit limit) noexcept;
 		uint32_t LaserParticleMaximumSeeds() const noexcept;
 		uint32_t PrepareLaserDriftPool() noexcept;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		bool LaserDriftPoolResourcesCreatedForTest() const noexcept
 		{
 			return laserParticleSystem_.ResourcesCreated(LaserParticlePass::UnderBody);
@@ -687,7 +687,7 @@ export namespace Inkeys::Drawing::Draw3
 		friend bool ValidateD2DInterop(D3D_DRIVER_TYPE driver, HWND recoveryWindow);
 		HRESULT injectedD2DEndDrawResult_ = S_OK;
 		friend int RunLaserResourceLifecycleValidation() noexcept;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		bool failLaserPreparationAfterColor_ = false;
 #endif
 		struct EraserCursorSprite

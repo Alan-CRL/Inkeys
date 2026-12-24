@@ -7,6 +7,7 @@
 ## 文档索引
 
 - [directory-structure.md](directory-structure.md)：Solution、目录、文件归属与第三方边界。
+- [testing.md](testing.md)：唯一的测试入口、标准流程、用例写法、标签、失败解读、批准与清理规则。写测试或验证改动前必读；每次运行测试前先用 `--board` 取得看板地址并发给用户。
 - [build-and-compatibility.md](build-and-compatibility.md)：构建入口、Harness 发布边界、artifact 交接合同和 Windows 兼容约束。
 - [cpp-conventions.md](cpp-conventions.md)：命名、模块、注释、共享状态和并发习惯。
 - [rendering-and-ui.md](rendering-and-ui.md)：Win32、D3D11、D2D、GDI/EasyX、ImGui 的实际分工及Setting FreeType动态图集。
@@ -54,7 +55,7 @@ PPT/WPS 的托管 COM 服务和原生边界另见 [../ppt-interop/index.md](../p
 2. 确认项目文件是否需要登记新源码、module、资源、shader 或 manifest。
 3. 对渲染和输入修改，先画清窗口线程、渲染线程与共享状态的所有权。
 4. 对配置修改，所有用户配置都在 `Inkeys/Config/main.json` 的 `Inkeys::Config` / `Inkeys::config`；Inkeys2 的 `opt/deploy.json`、`opt/pptcom_configuration.json` 完全不兼容，不读取、不迁移、不创建 `opt`（见 [configuration-i18n-and-assets.md](configuration-i18n-and-assets.md)）。
-5. 构建主程序时遵守仓库根 AGENTS.md 的完整 Solution 与 `Debug | 当前设备原生架构` 要求；跨平台风险按任务额外补充。
+5. 构建与验证统一用 `python Tests/run.py`（默认 `Test` 配置；需要可直接运行的主程序时加 `--product`）。**每次运行前先执行 `--board`，把看板地址发给用户**，流程见 [testing.md](./testing.md)；跨平台风险按任务额外补充。
 
 ## 实施前决策门（阻塞）
 
@@ -71,7 +72,7 @@ PPT/WPS 的托管 COM 服务和原生边界另见 [../ppt-interop/index.md](../p
 - 当前Draw3的RTS或Win32鼠标兼容输入构造ContactSnapshot并发布到ContactInputCoordinator；TouchMode、TouchPos、TouchList、TouchTemp仅属于保留的历史Draw2链。
 - 画布合成、撤销历史和按 PPT 页保存的墨迹彼此有关，不能只验证屏幕上的即时笔迹。
 - 主 Solution 中 Inkeys 与 PptCOM 无项目依赖或自动复制，DLL/TLB 保持跟踪供本地独立构建；发布 CI 交接同次 artifacts。Timeout 属于另一个 Solution，且本次未发现主产品引用。
-- `InkeysHeadlessTests` 覆盖 Surface、HiMsg、窗口合同和 UI3 算法；受限环境必须用 `--no-window` 跳过会创建 HWND 的窗口测试。
+- 所有自动测试从 `python Tests/run.py` 进入，写法、标签与批准规则见 [testing.md](./testing.md)；创建 HWND 的用例运行在隐藏桌面，不影响用户。
 
 ## 历史/兼容与待确认
 

@@ -49,7 +49,7 @@ IMGUI_IMPL_API void     ImGui_ImplDX11_InvalidateDeviceObjects();
 // (Advanced) Use e.g. if you need to precisely control the timing of texture updates (e.g. for staged rendering), by setting ImDrawData::Textures = nullptr to handle this manually.
 IMGUI_IMPL_API void     ImGui_ImplDX11_UpdateTexture(ImTextureData* tex);
 
-#if defined(INKEYS_IMGUI_DX11_TESTING) || (defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS)
+#if INKEYS_TESTING
 // 仅无窗口测试可注入一次故障；产品编译不含这些入口或状态。
 enum ImGui_ImplDX11_TestFailure { ImGui_ImplDX11_TestFailure_None, ImGui_ImplDX11_TestFailure_Texture,
     ImGui_ImplDX11_TestFailure_TextureView, ImGui_ImplDX11_TestFailure_IndexMap, ImGui_ImplDX11_TestFailure_TextureConversion, ImGui_ImplDX11_TestFailure_TextureUpdate };

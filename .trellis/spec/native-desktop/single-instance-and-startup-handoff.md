@@ -44,11 +44,11 @@ Base：普通缺键配置false、单份启动成功；不同物理目录独立�
 Bad：SuperTopComplete永久豁免；等固定2秒当精确退出；先Ready再检查物理guard；旧handoff参数转发到下一跳；将旧目标无Ready当作失败强杀。
 
 ## 6. Tests Required
-- `Inkeys.exe --single-instance-tests`：私有copy真实两跳、并发barrier、不同目录、allow/deny、坏包、最后引用释放、私有VERSIONINFO三态。
-- `Inkeys.exe --shutdown-supervisor-tests --instance-lease-only`：真实监督链接力，driver另持SYNCHRONIZE-only引用，替换不被误拦。
-- `Inkeys.exe --shutdown-supervisor-tests --ordinary-restart-only`：隐藏屏障前不拉起、旧父/helper仍存活时新child已Adopt、自然/强制退场只拉起一次、握手阻塞不延长外部监督截止；已知更新与崩溃均等旧父死亡。隐藏屏障为私有无窗口测试条件，不能代替GUI显隐顺序验收。
-- `--config-boundary-test`：严格默认、bool往返、readOnly Mini旧布局字节不变；`--supertop-token-failure-test`：原无UAC token/握手失败合同。
-- `InkeysHeadlessTests.exe --setting-general-only --no-window`：真实三语General安全条目位置和键盘开关事件。
+- `app/single-instance`：私有copy真实两跳、并发barrier、不同目录、allow/deny、坏包、最后引用释放、私有VERSIONINFO三态。
+- `launch/shutdown-supervisor-*` 中的 `restart-continuous-lease`：真实监督链接力，driver另持SYNCHRONIZE-only引用，替换不被误拦。
+- `launch/shutdown-restart`：隐藏屏障前不拉起、旧父/helper仍存活时新child已Adopt、自然/强制退场只拉起一次、握手阻塞不延长外部监督截止；已知更新与崩溃均等旧父死亡。隐藏屏障为私有无窗口测试条件，不能代替GUI显隐顺序验收。
+- `app/config-boundary`：严格默认、bool往返、readOnly Mini旧布局字节不变；`app/supertop-token-failure`：原无UAC token/握手失败合同。
+- `setting/design --no-window`：真实三语General安全条目位置和键盘开关事件。
 - GUI subsystem CLI必须显式进程等待并取真实ExitCode（例如Start-Process -Wait -PassThru -WindowStyle Hidden），不能用PowerShell直接&后旧LASTEXITCODE冒充成功。
 - 未实际测试的GUI/UAC/UIAccess、Win7、跨架构更新替换、旧版本后续内部重启需单列，不以同架构无窗口PASS替代。
 
@@ -98,7 +98,7 @@ Good：白板快捷方式唤醒原目录实例且不碰待更新文件；Base：
 
 ### 6. Tests Required
 
-`--single-instance-tests` 在原专项通过后追加白板管道专项；`--whiteboard-command-tests` 可独立定位。私有copy真实进程覆盖多监听、首份退出、启动排队/重复合并、并发冷启动唯一赢家、监听失败保留本地意图、原 presence 已释放但进程仍清理时拒白板重开、退出/超时、错误目录/抢注服务端、坏包/超长/版本、更新文件独占哨兵、参数白名单及真实handoff携带意图。`--state-mode-production-test` 覆盖活动幂等、最小化恢复与桌面/PPT沿原工作区入口。完整Debug ARM64 Solution、shutdown lease/config专项须记录真实退出码。
+`app/single-instance` 在原专项通过后追加白板管道专项；`app/whiteboard-command` 可独立定位。私有copy真实进程覆盖多监听、首份退出、启动排队/重复合并、并发冷启动唯一赢家、监听失败保留本地意图、原 presence 已释放但进程仍清理时拒白板重开、退出/超时、错误目录/抢注服务端、坏包/超长/版本、更新文件独占哨兵、参数白名单及真实handoff携带意图。`app/bar-state-mode` 覆盖活动幂等、最小化恢复与桌面/PPT沿原工作区入口。完整Debug ARM64 Solution、shutdown lease/config专项须记录真实退出码。
 
 不同用户、真实UIAccess/跨完整性、Win7和真实更新/回滚/SuperTop全链的运行证据须独立注明；同用户私有copy通过不能代替这些实机边界。
 

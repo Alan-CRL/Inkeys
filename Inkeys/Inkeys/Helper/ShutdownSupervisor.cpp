@@ -4,7 +4,8 @@
 #define NOMINMAX
 #endif
 #include "ShutdownSupervisor.h"
-#include "../../../Launch/IdtSingleInstance.h"
+#include "../../Launch/IdtSingleInstance.h"
+#include "../../../Tests/support/Shard.h"
 #include "FailedCleanupDeadline.h"
 #include "FailedCleanupRealCases.h"
 #include "Helper.Fatal.h"
@@ -556,6 +557,10 @@ namespace Inkeys::Shutdown
 		[[nodiscard]] int RunSupervisorChild(int argc, wchar_t* const argv[])
 		{
 			if (argc != 7 && argc != 8 && argc != 9 && argc != 10 && argc != 11) return 21;
+#if !INKEYS_TESTING
+			// 正式调用只会生成这两种参数；发布版不接受后面的测试专用后缀。
+			if (argc != 7 && (argc != 9 || wcsncmp(argv[7], L"--instance-lease=", 17) != 0)) return 21;
+#endif
 			unsigned long long pidValue = 0, parentValue = 0, acknowledgeValue = 0, deadlineValue = 0;
 			if (!ParseUnsigned(argv[2], pidValue) || pidValue == 0 || pidValue > MAXDWORD
 				|| !ParseUnsigned(argv[3], parentValue) || parentValue == 0
@@ -832,7 +837,8 @@ namespace Inkeys::Shutdown
 				if (!release.Valid() || WaitForSingleObject(release.value, INFINITE) != WAIT_OBJECT_0) return 48;
 				return 77;
 			}
-			if (natural) { Sleep(EqualNoCase(scenario, L"update-held") || EqualNoCase(scenario, L"crash-held") ? 600 : 100); return 77; }
+			// 这几项要求驱动端在本进程退出前完成观察或打开互斥体；机器满载时 0.1 秒不够，会误判。
+			if (natural) { Sleep(EqualNoCase(scenario, L"update-held") || EqualNoCase(scenario, L"crash-held") || EqualNoCase(scenario, L"restart-lease") ? 1500 : 100); return 77; }
 			Sleep(INFINITE); // 只在本次测试刚创建的进程内等待，交给精确 HANDLE 超时处理。
 			return 45;
 		}
@@ -1840,15 +1846,15 @@ namespace Inkeys::Shutdown
 				PrintTestResult(name, outcome);
 				passed = passed && outcome;
 			};
-			check("failed-arm-create-close", RunRealUefProcessTest(RealUefScenario::FailedArmCloseCreate));
-			check("failed-arm-create-restart", RunRealUefProcessTest(RealUefScenario::FailedArmRestartCreate));
-			check("failed-arm-handshake-close", RunRealUefProcessTest(RealUefScenario::FailedArmCloseHandshake));
-			check("failed-arm-handshake-restart", RunRealUefProcessTest(RealUefScenario::FailedArmRestartHandshake));
-			check("failed-arm-consumed-deadline", RunRealUefProcessTest(RealUefScenario::FailedArmCloseConsumed));
-			check("failed-arm-expired-deadline", RunRealUefProcessTest(RealUefScenario::FailedArmCloseExpired));
-			check("failed-arm-exact-parent-rejection",
+			if (Testing::TakeShard()) check("failed-arm-create-close", RunRealUefProcessTest(RealUefScenario::FailedArmCloseCreate));
+			if (Testing::TakeShard()) check("failed-arm-create-restart", RunRealUefProcessTest(RealUefScenario::FailedArmRestartCreate));
+			if (Testing::TakeShard()) check("failed-arm-handshake-close", RunRealUefProcessTest(RealUefScenario::FailedArmCloseHandshake));
+			if (Testing::TakeShard()) check("failed-arm-handshake-restart", RunRealUefProcessTest(RealUefScenario::FailedArmRestartHandshake));
+			if (Testing::TakeShard()) check("failed-arm-consumed-deadline", RunRealUefProcessTest(RealUefScenario::FailedArmCloseConsumed));
+			if (Testing::TakeShard()) check("failed-arm-expired-deadline", RunRealUefProcessTest(RealUefScenario::FailedArmCloseExpired));
+			if (Testing::TakeShard()) check("failed-arm-exact-parent-rejection",
 				RunRealUefProcessTest(RealUefScenario::FailedArmCloseCreate, true));
-			check("failed-arm-no-inherited-handles", RunFailedArmNoInheritedHandlesCase());
+			if (Testing::TakeShard()) check("failed-arm-no-inherited-handles", RunFailedArmNoInheritedHandlesCase());
 			return passed;
 		}
 
@@ -2373,7 +2379,7 @@ namespace Inkeys::Shutdown
 				CleanupPrimitiveScenario::Earlier, CleanupPrimitiveScenario::BeginCancel, CleanupPrimitiveScenario::ExpiryCancel };
 			for (const auto scenario : cases)
 			{
-				if (only != CleanupPrimitiveScenario::None && only != scenario) continue;
+				if (only != CleanupPrimitiveScenario::None ? only != scenario : !Testing::TakeShard()) continue;
 				check(scenario == CleanupPrimitiveScenario::Expiry ? "cleanup-expiry"
 					: scenario == CleanupPrimitiveScenario::Allocation ? "cleanup-allocation"
 					: scenario == CleanupPrimitiveScenario::Monitor ? "cleanup-monitor-create"
@@ -2385,8 +2391,8 @@ namespace Inkeys::Shutdown
 					: scenario == CleanupPrimitiveScenario::ExpiryCancel ? "cleanup-expiry-cas-complete" : "cleanup-dormant",
 					RunCleanupPrimitiveProcessTest(scenario));
 			}
-			check("cleanup-wrong-parent-rejected", RunCleanupPrimitiveProcessTest(CleanupPrimitiveScenario::Dormant, true));
-			check("cleanup-no-inherited-handles", RunCleanupPrimitiveProcessTest(CleanupPrimitiveScenario::Dormant, false, true));
+			if (Testing::TakeShard()) check("cleanup-wrong-parent-rejected", RunCleanupPrimitiveProcessTest(CleanupPrimitiveScenario::Dormant, true));
+			if (Testing::TakeShard()) check("cleanup-no-inherited-handles", RunCleanupPrimitiveProcessTest(CleanupPrimitiveScenario::Dormant, false, true));
 			return passed ? 0 : 64;
 		}
 
@@ -2888,29 +2894,29 @@ namespace Inkeys::Shutdown
 				PrintTestResult(name, outcome);
 				passed = passed && outcome;
 			};
-			check("natural-close", RunProcessCase(image, L"close-natural", 15000, true, false));
-			check("restart-continuous-lease", RunProcessCase(image, L"restart-lease", 15000, true, true));
-			check("natural-restart", RunProcessCase(image, L"restart-natural", 15000, true, true));
-			check("crash-restart-natural", RunProcessCase(image, L"crash-natural", 15000, true, true));
-			check("forced-restart", RunProcessCase(image, L"restart-hung-short", 3000, false, true));
-			check("crash-restart-forced", RunProcessCase(image, L"crash-hung-short", 3000, false, true));
-			check("duplicate-request", RunProcessCase(image, L"duplicate", 3000, false, false));
-			check("wrong-parent-pid", RunProcessCase(image, L"bad-pid", 3000, true, false));
-			check("manual-pending-close-wins", RunProcessCase(image, L"manual-pending-close", 6000, false, false));
-			check("late-death-restart", RunProcessCase(image, L"late-death-restart", 3000, true, true));
-			check("fallback-create-failure-close", RunProcessCase(image, L"create-fail-close", 3000, false, false));
-			check("fallback-create-failure-restart", RunProcessCase(image, L"create-fail-restart", 3000, false, false));
-			check("fallback-handshake-failure", RunProcessCase(image, L"bad-pid-hung", 6000, false, false));
-			check("fallback-helper-early-exit", RunProcessCase(image, L"helper-early-exit", 3000, false, false));
-			check("malformed-handshake", RunMalformedHandshakeCase(image));
-			check("quoted-unicode-path", RunQuotedUnicodePathCase());
-			check("real-uef-auto-restart", RunRealUefProcessTest());
-			check("manual-uef-report-deadline", RunRealUefProcessTest(RealUefScenario::ManualStall));
-			check("manual-uef-cancel-hold", RunRealUefProcessTest(RealUefScenario::ManualHold));
-			check("no-restart-uef-report-deadline", RunRealUefProcessTest(RealUefScenario::NoRestartStall));
-			check("report-disk-full-preserves-dump", RunRealUefProcessTest(RealUefScenario::ReportDiskFullOnce));
-			check("auto-lost-intent-report-deadline", RunRealUefProcessTest(RealUefScenario::AutoLostIntentStall));
-			check("forced-close-15-seconds", RunProcessCase(image, L"close-hung15", 15000, false, false));
+			if (Testing::TakeShard()) check("natural-close", RunProcessCase(image, L"close-natural", 15000, true, false));
+			if (Testing::TakeShard()) check("restart-continuous-lease", RunProcessCase(image, L"restart-lease", 15000, true, true));
+			if (Testing::TakeShard()) check("natural-restart", RunProcessCase(image, L"restart-natural", 15000, true, true));
+			if (Testing::TakeShard()) check("crash-restart-natural", RunProcessCase(image, L"crash-natural", 15000, true, true));
+			if (Testing::TakeShard()) check("forced-restart", RunProcessCase(image, L"restart-hung-short", 3000, false, true));
+			if (Testing::TakeShard()) check("crash-restart-forced", RunProcessCase(image, L"crash-hung-short", 3000, false, true));
+			if (Testing::TakeShard()) check("duplicate-request", RunProcessCase(image, L"duplicate", 3000, false, false));
+			if (Testing::TakeShard()) check("wrong-parent-pid", RunProcessCase(image, L"bad-pid", 3000, true, false));
+			if (Testing::TakeShard()) check("manual-pending-close-wins", RunProcessCase(image, L"manual-pending-close", 6000, false, false));
+			if (Testing::TakeShard()) check("late-death-restart", RunProcessCase(image, L"late-death-restart", 3000, true, true));
+			if (Testing::TakeShard()) check("fallback-create-failure-close", RunProcessCase(image, L"create-fail-close", 3000, false, false));
+			if (Testing::TakeShard()) check("fallback-create-failure-restart", RunProcessCase(image, L"create-fail-restart", 3000, false, false));
+			if (Testing::TakeShard()) check("fallback-handshake-failure", RunProcessCase(image, L"bad-pid-hung", 6000, false, false));
+			if (Testing::TakeShard()) check("fallback-helper-early-exit", RunProcessCase(image, L"helper-early-exit", 3000, false, false));
+			if (Testing::TakeShard()) check("malformed-handshake", RunMalformedHandshakeCase(image));
+			if (Testing::TakeShard()) check("quoted-unicode-path", RunQuotedUnicodePathCase());
+			if (Testing::TakeShard()) check("real-uef-auto-restart", RunRealUefProcessTest());
+			if (Testing::TakeShard()) check("manual-uef-report-deadline", RunRealUefProcessTest(RealUefScenario::ManualStall));
+			if (Testing::TakeShard()) check("manual-uef-cancel-hold", RunRealUefProcessTest(RealUefScenario::ManualHold));
+			if (Testing::TakeShard()) check("no-restart-uef-report-deadline", RunRealUefProcessTest(RealUefScenario::NoRestartStall));
+			if (Testing::TakeShard()) check("report-disk-full-preserves-dump", RunRealUefProcessTest(RealUefScenario::ReportDiskFullOnce));
+			if (Testing::TakeShard()) check("auto-lost-intent-report-deadline", RunRealUefProcessTest(RealUefScenario::AutoLostIntentStall));
+			if (Testing::TakeShard()) check("forced-close-15-seconds", RunProcessCase(image, L"close-hung15", 15000, false, false));
 			check("failed-arm-cases", RunFailedArmTests());
 			return passed ? 0 : 62;
 		}
@@ -3111,19 +3117,31 @@ namespace Inkeys::Shutdown
 		{
 			// 内部模式解析失败也不得落入正常 GUI 初始化路径。
 			if (wcsstr(fullCommandLine, kSupervisorMode)
+#if INKEYS_TESTING
 				|| wcsstr(fullCommandLine, kTestParentMode)
 				|| wcsstr(fullCommandLine, kTestRestartedMode)
 				|| wcsstr(fullCommandLine, kRealUefTestChildMode)
 				|| wcsstr(fullCommandLine, kStartupFailureChildMode)
 				|| wcsstr(fullCommandLine, kCleanupChildMode)
 				|| wcsstr(fullCommandLine, kCleanupRealChildMode)
-				|| wcsstr(fullCommandLine, kTestMode))
+				|| wcsstr(fullCommandLine, kTestMode)
+#endif
+				)
 			{
 				exitCode = 70;
 				return true;
 			}
 			return false;
 		}
+#if !INKEYS_TESTING
+		// 发布版只认正式的监督子进程；自检参数按普通未知参数处理，自检代码随之不进入发布版。
+		const bool recognized = argc >= 2 && EqualNoCase(argv[1], kSupervisorMode);
+		if (recognized)
+		{
+			try { exitCode = RunSupervisorChild(argc, argv); }
+			catch (...) { exitCode = 72; }
+		}
+#else
 		bool recognized = argc >= 2 && (EqualNoCase(argv[1], kSupervisorMode)
 			|| EqualNoCase(argv[1], kTestMode)
 			|| EqualNoCase(argv[1], kTestParentMode)
@@ -3198,7 +3216,7 @@ namespace Inkeys::Shutdown
 						bool passed = true, matched = false;
 						for (const auto& entry : kFatalEntryCases)
 						{
-							if (argc == 4 && !EqualNoCase(argv[3], entry.option + 2)) continue;
+							if (argc == 4 ? !EqualNoCase(argv[3], entry.option + 2) : !Testing::TakeShard()) continue;
 							matched = true;
 							const bool result = RunRealUefProcessTest(RealUefScenario::Auto, false, &entry);
 							PrintTestResult(entry.name, result);
@@ -3229,6 +3247,7 @@ namespace Inkeys::Shutdown
 			}
 			catch (...) { exitCode = 72; }
 		}
+#endif
 		LocalFree(argv);
 		return recognized;
 	}

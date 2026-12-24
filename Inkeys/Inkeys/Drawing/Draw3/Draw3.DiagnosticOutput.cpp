@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "Draw3.DiagnosticOutput.h"
+#include "../../../../Tests/support/Record.h"
 #include <windows.h>
 #include <process.h>
 #include <algorithm>
@@ -13,7 +14,7 @@
 #include <new>
 #include <optional>
 #include <string_view>
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 #include <string>
 #include <thread>
 #endif
@@ -49,7 +50,7 @@ namespace Inkeys::Drawing::Draw3::DiagnosticOutput
 			std::atomic<std::size_t> queued = 0, peak = 0;
 			std::atomic<DWORD> workerId = 0;
 			std::atomic<bool> writing = false;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 			// 仅自检借用；测试保持事件存活到真实 worker 已退出。
 			HANDLE beforeWrite = nullptr, resumeWrite = nullptr;
 			std::atomic<bool> pauseWrite = false;
@@ -66,7 +67,7 @@ namespace Inkeys::Drawing::Draw3::DiagnosticOutput
 		std::atomic<bool> accepting = false;
 		std::atomic<unsigned> available = 0;
 		std::atomic<std::uint64_t> contention = 0, closed = 0;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		int failInitialization = 0;
 #endif
 		unsigned Mask(Stream stream) noexcept { return stream == Stream::Output ? 1u : 2u; }
@@ -108,7 +109,7 @@ namespace Inkeys::Drawing::Draw3::DiagnosticOutput
 				while (offset < record.length)
 				{
 					if (state.cancel.load(std::memory_order_acquire)) return false;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 					if (state.pauseWrite.exchange(false, std::memory_order_acq_rel))
 					{
 						SetEvent(state.beforeWrite);
@@ -117,13 +118,13 @@ namespace Inkeys::Drawing::Draw3::DiagnosticOutput
 #endif
 					DWORD written = 0;
 					DWORD requested = static_cast<DWORD>(record.length - offset);
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 					requested = static_cast<DWORD>((std::min)(static_cast<std::size_t>(requested), state.writeChunkLimit));
 #endif
 					state.writing.store(true, std::memory_order_release);
 					state.writeCalls.fetch_add(1, std::memory_order_relaxed);
 					BOOL success;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 					if (state.zeroWrite) success = TRUE;
 					else
 #endif
@@ -340,7 +341,7 @@ namespace Inkeys::Drawing::Draw3::DiagnosticOutput
 		AcquireSRWLockExclusive(&routeLock);
 		if (lifecycleBusy.load(std::memory_order_acquire)) { ReleaseSRWLockExclusive(&routeLock); return false; }
 		HANDLE sinks[2]{};
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		if (failInitialization != 1)
 #endif
 		{
@@ -348,13 +349,13 @@ namespace Inkeys::Drawing::Draw3::DiagnosticOutput
 			sinks[1] = DuplicateSink(error);
 		}
 		unsigned mask = (sinks[0] ? 1u : 0u) | (sinks[1] ? 2u : 0u) | (IsDebuggerPresent() ? 4u : 0u);
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		if (failInitialization == 1) mask = 0;
 #endif
 		State* state = nullptr;
 		if (mask)
 		{
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 			if (failInitialization != 2)
 #endif
 				state = new(std::nothrow) State;
@@ -368,13 +369,13 @@ namespace Inkeys::Drawing::Draw3::DiagnosticOutput
 				DWORD mode = 0;
 				state->consoles[index] = sinks[index] && GetConsoleMode(sinks[index], &mode);
 			}
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 			if (failInitialization != 3)
 #endif
 				state->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 			if (state->wake)
 			{
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 				if (failInitialization != 4)
 #endif
 					state->thread = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, Worker, state, 0, nullptr));
@@ -504,14 +505,15 @@ namespace Inkeys::Drawing::Draw3::DiagnosticOutput
 		return *this; // flush 不执行外部 I/O；析构统一提交这一条记录。
 	}
 
-#if !INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if !INKEYS_TESTING
 	int RunProductionTest(void (*)() noexcept) noexcept { return 2; }
 #else
 	int RunProductionTest(void (*helpers)() noexcept) noexcept
 	{
 		int failures = 0;
-		const auto check = [&](bool value, const char* name)
+		const auto check = [&](bool value, const char* name, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(value, name, where);
 			if (!value) { ++failures; std::fprintf(stderr, "[Draw3DiagnosticOutput] FAIL %s\n", name); }
 		};
 		const auto waitUntil = [](auto&& condition, DWORD budget = 3000) noexcept

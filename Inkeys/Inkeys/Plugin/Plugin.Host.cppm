@@ -22,7 +22,6 @@ export namespace Inkeys::Plugin::Host
 	// 与插件有关的命令行参数（都是两段式：参数名 + 值）。
 	//   --plugin-dev-dir <目录>    开发加载：本次运行从该目录加载一个插件
 	//   --plugin-safe-mode         安全模式：本次运行不加载任何插件
-	//   --plugin-host-test <目录>  产品自检（由启动序列的自检分支处理）
 	struct Arguments
 	{
 		std::wstring developerDirectory;
@@ -30,7 +29,6 @@ export namespace Inkeys::Plugin::Host
 	};
 	inline constexpr wchar_t DeveloperDirectoryArgument[] = L"--plugin-dev-dir";
 	inline constexpr wchar_t SafeModeArgument[] = L"--plugin-safe-mode";
-	inline constexpr wchar_t SelfTestArgument[] = L"--plugin-host-test";
 	[[nodiscard]] Arguments ReadCommandLine();
 
 	// 启动阶段：处理上次会话留下的故障记录；组装内置插件（不看总开关）；总开关开着时再应用暂存更新、扫描第三方插件；

@@ -1,0 +1,55 @@
+Filters: ""window""
+Randomness seeded to: 2965067213
+window owner order phase=after-root-refresh policy=1 whiteboard=0 competitorZ=9 environment=overlay lastRaise=Executed/Diagnostic/topmost
+ hwnd=00000000003D0B4A owner=0000000000000000 z=13 topmost=0 visible=0
+ hwnd=0000000000D203CC owner=00000000003D0B4A z=6 topmost=1 visible=0
+ hwnd=0000000000251080 owner=0000000000D203CC z=5 topmost=1 visible=0
+ hwnd=0000000000490124 owner=0000000000251080 z=4 topmost=1 visible=0
+ hwnd=0000000000840FDC owner=0000000000251080 z=3 topmost=1 visible=0
+ hwnd=00000000009511D8 owner=0000000000251080 z=2 topmost=1 visible=0
+ hwnd=0000000000281538 owner=0000000000251080 z=1 topmost=1 visible=0
+ hwnd=0000000000DC148E owner=0000000000251080 z=0 topmost=1 visible=0
+ foreground=0000000000000000 foregroundPid=0 foregroundTid=0 overlayHkl=0000000008040804 settingHkl=0000000008040804 foregroundHkl=0000000008040804
+ auxiliary hwnd=0000000000F614C4 owner=00000000003D0B4A tid=34204 z=7 style=2348810240 exstyle=8 visible=0 class=[IME] title=[Default IME]
+ auxiliary hwnd=00000000002716EA owner=0000000000361542 tid=32492 z=8 style=2348810240 exstyle=8 visible=0 class=[IME] title=[Default IME]
+ auxiliary hwnd=0000000000361542 owner=0000000000000000 tid=32492 z=9 style=2214592512 exstyle=134217864 visible=0 class=[Static] title=[Window test competing topmost]
+ auxiliary hwnd=000000000039165E owner=00000000007B12A4 tid=40852 z=10 style=2348810240 exstyle=0 visible=0 class=[MSCTFIME UI] title=[MSCTFIME UI]
+ auxiliary hwnd=00000000007B12A4 owner=0000000000B51134 tid=40852 z=11 style=2348810240 exstyle=0 visible=0 class=[IME] title=[Default IME]
+ auxiliary hwnd=0000000000B51134 owner=0000000000000000 tid=40852 z=12 style=114229248 exstyle=262400 visible=0 class=[Inkeys.Window.Tests.Setting] title=[Window test Setting]
+ auxiliary hwnd=0000000000FE143E owner=0000000000000000 tid=34196 z=14 style=213909504 exstyle=256 visible=0 class=[CicLoaderWndClass] title=[]
+
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ is a Catch2 v3.14.0 host application.
+Run with -? for options
+
+-------------------------------------------------------------------------------
+window
+-------------------------------------------------------------------------------
+D:\Project\Inkeys\Repo\Inkeys-draw\Tests\platform\window.test.cpp(2479)
+...............................................................................
+
+D:\Project\Inkeys\Repo\Inkeys-draw\Tests\platform\window.test.cpp(2084): FAILED:
+explicitly with message:
+  overlay root receives topmost style
+
+FAILED window: overlay root receives topmost style
+D:\Project\Inkeys\Repo\Inkeys-draw\Tests\platform\window.test.cpp(2086): FAILED:
+explicitly with message:
+  root topmost refresh propagates band and owner order to every overlay
+
+FAILED window: root topmost refresh propagates band and owner order to every overlay
+D:\Project\Inkeys\Repo\Inkeys-draw\Tests\platform\window.test.cpp(2090): FAILED:
+explicitly with message:
+  hidden root refresh raises root above competitor
+
+FAILED window: hidden root refresh raises root above competitor
+[ExitVisibilityQueued] show=0 primaryVisible=0 presentationVisible=0
+[ExitVisibilityCallback] applied=0 primaryVisible=0 presentationVisible=0
+PASS exit visibility gate
+[NativeCaptureHide] owned=0 hidden=1 bar=0000000000850FDC capture=0000000000850FDC
+[NativeCaptureHide] owned=1 hidden=1 bar=0000000000850FDC capture=0000000000850FDC
+PASS setting capture ownership
+===============================================================================
+test cases:   1 |   0 passed | 1 failed
+assertions: 341 | 338 passed | 3 failed
+

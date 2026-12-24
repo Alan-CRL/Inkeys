@@ -136,7 +136,7 @@ export namespace Inkeys::UI::MessageBox
 	[[nodiscard]] bool IsShowing() noexcept;
 }
 
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 export namespace Inkeys::UI::MessageBox::Test
 {
 	using VisibleCallback = void(*)(HWND hwnd, void* context) noexcept;
@@ -241,7 +241,7 @@ namespace Inkeys::UI::MessageBox::Detail
 		OwnedIcon icon{};
 		std::stop_token cancellation{};
 		HANDLE interactiveEvent = nullptr;
-#ifdef INKEYS_MESSAGE_BOX_TESTING
+#if INKEYS_TESTING
 		Test::Automation automation{};
 #endif
 	};

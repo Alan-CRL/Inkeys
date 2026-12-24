@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include "Setting.Wrap.h"
 #include "Setting.Layout.h"
@@ -32,7 +32,7 @@ struct SettingTextureRecipe
 	SettingTextureConversion conversion = SettingTextureConversion::StraightBgra;
 };
 std::array<SettingTextureRecipe, 14> settingTextureRecipes;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 int settingTextureTestFailSlot = -1;
 bool settingTextureTestFailView = false;
 #endif
@@ -177,7 +177,7 @@ bool LoadTextureFromMemory(const unsigned char* image_data, int width, int heigh
 		try { iconPixels.assign(image_data, image_data + static_cast<std::size_t>(width) * height * 4); }
 		catch (...) { return false; }
 	}
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	if (settingTextureTestFailSlot == static_cast<int>(textureIndex) && !settingTextureTestFailView)
 		return false;
 #endif
@@ -205,7 +205,7 @@ bool LoadTextureFromMemory(const unsigned char* image_data, int width, int heigh
 	viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 	viewDesc.Texture2D.MipLevels = 1;
 	ID3D11ShaderResourceView* candidate = nullptr;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	const HRESULT hr = settingTextureTestFailSlot == static_cast<int>(textureIndex) && settingTextureTestFailView
 		? E_OUTOFMEMORY : g_pd3dDevice->CreateShaderResourceView(texture, &viewDesc, &candidate);
 #else

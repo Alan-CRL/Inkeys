@@ -141,12 +141,12 @@
 ## 6. Tests Required
 
 - ARM64原生MSBuild构建`InkeysRepo.sln Debug|ARM64`，同次PowerShell规范Path/PATH并禁node reuse，至少5分钟预算。
-- Headless `--no-window --canvas-pan-only`及完整`--no-window`：覆盖产品尾段/方向/摩擦/boost/帧率与有序/乱序输入等价；不为已移除旧曲线保留参考测试。
-- `--draw3-control-fence-test` / `--draw3-canvas-pan-feel-test`必须经过真实ContactInput→CanvasPanInput；覆盖末反向+Up、跨帧Down、overflow、短反拖、hitch后立即释放、stop与设备轮换。
+- Headless `--no-window draw3/canvas-pan`及完整`--no-window`：覆盖产品尾段/方向/摩擦/boost/帧率与有序/乱序输入等价；不为已移除旧曲线保留参考测试。
+- `app/draw3-control-fence` / `app/draw3-canvas-pan-feel`必须经过真实ContactInput→CanvasPanInput；覆盖末反向+Up、跨帧Down、overflow、短反拖、hitch后立即释放、stop与设备轮换。
 - Mouse唤醒回归通过真实`PublishHiddenTestMouseCursor`→生产publisher→Coordinator接线；1000次burst及持续位置流检查mailbox、pending/control wake与frame deadline（Sleep(1)不代表实测1kHz），另验Down/Up/clear/模式变化及非Pan cursor render。纯动力学/MouseInputState测试不能替代此接线。
-- `--draw3-diagnostic-output-test`验证生产gate启用/关闭、文件sink字节与LastError；config测试验证默认、往返、copy、ReadMini、非法bool、reset与NoUpload；i18n check覆盖20语。
+- `app/draw3-diagnostic-output`验证生产gate启用/关闭、文件sink字节与LastError；config测试验证默认、往返、copy、ReadMini、非法bool、reset与NoUpload；i18n check覆盖20语。
 - Pen/尾真实生产入环与生命周期、五类默认/同帧混源release门控、逆序非重叠/热禁真实末源、native历史/interval gap/同QPC/旧admission/接手裁剪及held热开必须经过生产probe；真实Event DuplicateHandle与retirement失败重试使用同一生产routine。Debug大型Rig用堆持有，不通过改工程栈或少测来绕过溢出。
-- 设置`--no-window --setting-general-only`及真实Config元数据覆盖六bool默认/往返/非法/ReadMini/Reset/NoUpload、父关保留子项/单击ID/显隐禁交互/窄宽布局；二十语言全部校验。
+- 设置`--no-window setting/design`及真实Config元数据覆盖六bool默认/往返/非法/ReadMini/Reset/NoUpload、父关保留子项/单击ID/显隐禁交互/窄宽布局；二十语言全部校验。
 - `RunTouchpadIngressProductionProbe` 现断言 Pointer 未就绪时 DM 初始化在创建 COM 资源前被拒（2026-11-20 前为永久 quarantine），并保留停用实现的setup/关联/interaction/状态测试及四类真实Coordinator接触回归；这些只防止RTS下误建DM，不证明PTP可用。宣称某系统组合可用前必须执行真实注册与接触探针；独立HWND初始化、直接PublishHiddenTestTouchpadNavigation或只断言选项位均不够。
 - 新增真实resolver/ContactInput→Pending→有序决策→窗口token路径回归：各轴/DPI/旋转、>16顺序Down、坏终态/重复逆frame、排队物理失效、双publisher配对及ABA。不能只测公式或空样本的否定断言。
 - 屏幕笔到达簇回归重放2026-11-14用户日志的五个完整手势（不补造截断key75）；覆盖毫米/回退profile的非零可靠释放、滑行实际推进、末端异常跳跃、同簇反向、全段压缩、stale Up及原Indirect/Touch行为。
@@ -209,7 +209,7 @@ Correct：有序Down唯一准入、逐段canonical DIP；重复帧在Drain前no-
 - 图案使用解析抗锯齿，对整数视口平移逐像素不变，见 `shaders/cpu-gpu-contracts.md`“Whiteboard Background Under Pass”。白板图案开启时，DirectComposition 路径的平移规划不因图案退回整帧：整数平移仍带滚动矩形提交，露出的条带按世界坐标重画背景与墨迹，滚动帧占比不因图案下降。
 - 白板的 HWND flip 回退链与 Win7 `SEQUENTIAL` 链不用滚动矩形，平移整帧。这两条链只要求像素正确，不断言滚动增量。
 - 活动墨迹的算子内容范围（L0／L1）仍要登记给平移规划：直接滚动的旧笔缘与在新视口重画的笔缘在边缘像素上不相同。自检夹具须经生产的 `CollectPanOverlayBounds` 登记这些范围，再比较“滚动复用加露出条带”与“同一视口完整重画”。
-- 验证：`Inkeys.exe --draw3-whiteboard-window-test` 的 `integer viewport translation is scrollable at each limit`、`only DComp moving frames submit a scroll rectangle`、`pattern retains DComp scroll frame ratio`、`restored marker stays on same world grid line through drag, coast, settle and page flip`；回归 `--draw3-pan-scroll-swapchain-test`。HWND flip 回退与 Win7 链的实机观感未验证。
+- 验证：`app/draw3-whiteboard-window` 的 `integer viewport translation is scrollable at each limit`、`only DComp moving frames submit a scroll rectangle`、`pattern retains DComp scroll frame ratio`、`restored marker stays on same world grid line through drag, coast, settle and page flip`；回归 `app/draw3-pan-scroll-swapchain`。HWND flip 回退与 Win7 链的实机观感未验证。
 
 ## 平移与缓存驻留边界（2026-12-04 第3步 S6）
 

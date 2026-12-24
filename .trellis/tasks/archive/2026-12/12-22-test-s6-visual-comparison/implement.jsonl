@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "离屏与窗口用例涉及的渲染合同"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "质量门禁与 Win7 静态检查"}
+{"file": ".trellis/tasks/12-22-test-architecture-rebuild/research/current-test-flow.md", "reason": "现有测试的组成、流程与问题"}
+{"file": ".trellis/tasks/12-22-test-architecture-rebuild/research/baseline-timing.md", "reason": "耗时基线、隐藏桌面适用边界"}
+{"file": ".trellis/tasks/12-22-test-architecture-rebuild/prd.md", "reason": "需求编号与用户裁定"}
+{"file": ".trellis/tasks/12-22-test-architecture-rebuild/design.md", "reason": "总体设计"}

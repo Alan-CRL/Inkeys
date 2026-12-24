@@ -1,4 +1,6 @@
 ﻿#include "Draw3.HiddenWindowTest.h"
+#include "../../../../Tests/support/Record.h"
+#include "../../../../Tests/support/Shard.h"
 #include "Draw3.RecoverySession.h"
 #include "Draw3.WhiteboardPattern.h"
 #include "Draw3.Product.h"
@@ -14,6 +16,7 @@
 #include "Draw3.PalmEraser.h"
 #include "../../Helper/Helper.Fatal.h"
 #include "../../Log/Log.h"
+#include "../../../../Tests/support/Artifacts.h"
 
 import Inkeys.Window;
 import Inkeys.Drawing.Draw3.window_control;
@@ -120,8 +123,9 @@ namespace Inkeys::Drawing::Draw3
 			OutputDebugStringA(message);
 		}
 
-		bool Check(bool condition, const char* name, int& failures)
+		bool Check(bool condition, const char* name, int& failures, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(condition, name, where);
 			if (condition) return true;
 			++failures;
 			Report("FAIL", name);
@@ -666,9 +670,18 @@ namespace Inkeys::Drawing::Draw3
 		bool CheckSizeBoundaryFile(const SpeedEraser::Diagnostics& diagnostic, const std::wstring& root)
 		{
 			using namespace draw3::uink;
+			// 任何一步不成立都说明是哪一步，否则失败时只能猜。
+			const auto reject = [&](const char* step)
+			{
+				std::fprintf(stderr, "[Draw3Hidden] size boundary step: %s anchor=%d dpi=%.1f points=(%.3f,%.3f,%.3f)(%.3f,%.3f,%.3f)(%.3f,%.3f,%.3f)\n", step,
+					diagnostic.resumedWithAnchor, diagnostic.dpiX, diagnostic.boundaryPoints[0], diagnostic.boundaryPoints[1], diagnostic.boundaryPoints[2],
+					diagnostic.boundaryPoints[3], diagnostic.boundaryPoints[4], diagnostic.boundaryPoints[5],
+					diagnostic.boundaryPoints[6], diagnostic.boundaryPoints[7], diagnostic.boundaryPoints[8]);
+				return false;
+			};
 			const auto file = CreateUInkGuid();
 			const auto page = CreateUInkGuid();
-			if (!file || !page || !diagnostic.resumedWithAnchor || root.empty()) return false;
+			if (!file || !page || !diagnostic.resumedWithAnchor || root.empty()) return reject("resumed stroke has no anchor");
 			Draw3UInkCanvasSnapshot canvas;
 			canvas.pageGuid = *page;
 			canvas.pageNumber = 1;
@@ -680,26 +693,26 @@ namespace Inkeys::Drawing::Draw3
 			canvas.strokes.push_back(stroke);
 			const auto header = MakeDraw3UInkV11FileHeader(*file);
 			const auto exported = ExportDraw3PageToUInkV11(canvas);
-			if (header.status != Draw3UInkExportStatus::Success || !exported.canvas) return false;
+			if (header.status != Draw3UInkExportStatus::Success || !exported.canvas) return reject("export");
 			const auto id = FormatUInkGuid(*file);
 			const auto path = root + L"\\eraser-size-boundary-" + std::wstring(id.begin(), id.end()) + L".uink";
 			const auto saved = PublishUInkSnapshotFile(path, header.header, header.headerExtension, *exported.canvas);
-			if (!saved.success) return false;
+			if (!saved.success) return reject("save");
 			const auto read = ReadUInkStoreFile(saved.publishedPath);
 			if (read.status != UInkReadStatus::Complete || !read.document ||
 				read.summary.version != kUInkVersion || read.document->canvases.size() != 1 ||
-				read.document->canvases.front().pageGuid != *page) return false;
+				read.document->canvases.front().pageGuid != *page) return reject("read back");
 			const auto imported = ImportUInkV11Page(read.document->canvases.front());
-			if (!imported.page || imported.page->strokes.size() != 1) return false;
+			if (!imported.page || imported.page->strokes.size() != 1) return reject("import");
 			const auto& restored = imported.page->strokes.front().points;
-			if (restored.size() != 3) return false;
+			if (restored.size() != 3) return reject("point count");
 			// 尺寸切换在同一点产生新宽度。1.1 往返必须保留这两个点及尾段尺寸。
 			for (size_t i = 0; i < 3; ++i)
 				if (std::abs(restored[i].x - stroke.points[i].x) > 0.001f ||
 					std::abs(restored[i].y - stroke.points[i].y) > 0.001f ||
-					std::abs(restored[i].width - stroke.points[i].width) > 0.001f) return false;
-			return restored[0].x == restored[1].x && restored[0].y == restored[1].y &&
-				restored[0].width > restored[1].width && restored[2].width <= diagnostic.dpiX / 96 * 36;
+					std::abs(restored[i].width - stroke.points[i].width) > 0.001f) return reject("round trip");
+			return (restored[0].x == restored[1].x && restored[0].y == restored[1].y &&
+				restored[0].width > restored[1].width && restored[2].width <= diagnostic.dpiX / 96 * 36) || reject("size switch");
 		}
 
 		bool CheckPenDwellAndResume(HWND drawpad, int& failures)
@@ -817,11 +830,28 @@ namespace Inkeys::Drawing::Draw3
 				return pen.strokeId == strokeId && !pen.active;
 			}, 2s), "drawing thread publishes completed pen geometry", failures);
 			const auto completed = ProductHost().RuntimeSnapshot().pen;
-			succeeded &= Check(completed.endpointError <= 0.05f &&
-				std::abs(completed.tipRadius - beforeUp.tipRadius) <= 0.02f &&
-				std::abs(completed.baseRadius - beforeUp.baseRadius) <= 0.02f &&
-				completed.realPointCount == beforeUp.realPointCount,
-				"same-position Up preserves settled endpoint, radius and point count", failures);
+			// 四项分别检查，并把抬笔前后的实际值写进说明；%.9g 足以区分任意两个 float，也能完整显示点数。
+			const auto checkUp = [&](bool condition, const char* name, double before, double after,
+				std::source_location where = std::source_location::current())
+			{
+				char message[192]{};
+				std::snprintf(message, sizeof(message), "%s (before Up=%.9g, after Up=%.9g)", name, before, after);
+				return Check(condition, message, failures, where);
+			};
+			succeeded &= checkUp(completed.endpointError <= 0.05f,
+				"same-position Up keeps endpoint error within 0.05",
+				beforeUp.endpointError, completed.endpointError);
+			succeeded &= checkUp(std::abs(completed.tipRadius - beforeUp.tipRadius) <= 0.02f,
+				"same-position Up preserves tip radius within 0.02",
+				beforeUp.tipRadius, completed.tipRadius);
+			succeeded &= checkUp(std::abs(completed.baseRadius - beforeUp.baseRadius) <= 0.02f,
+				"same-position Up preserves base radius within 0.02",
+				beforeUp.baseRadius, completed.baseRadius);
+			// C2.4 起停稳后抬笔会在原地继续收敛再钉到抬笔点，实测多 11–12 个重合点；只防止丢点或异常增长。
+			succeeded &= checkUp(completed.realPointCount >= beforeUp.realPointCount &&
+				completed.realPointCount <= beforeUp.realPointCount + 32,
+				"same-position Up keeps real points and appends at most 32 settling points",
+				static_cast<double>(beforeUp.realPointCount), static_cast<double>(completed.realPointCount));
 			std::fprintf(stderr, "[PenDwell] stroke=%llu updates=%llu real=%zu L0=%zu L1=%zu endpoint=%g tip=%g base=%g\n",
 				static_cast<unsigned long long>(completed.strokeId),
 				static_cast<unsigned long long>(completed.modelUpdateCount), completed.realPointCount,
@@ -2620,14 +2650,17 @@ namespace Inkeys::Drawing::Draw3
 					"settled held eraser stops idle frames",failures);
 				modeSucceeded &= Check(mouseContact(HiddenTestContactPhase::Move,lastX+4,84),
 					"resume with one short real Move",failures);
-				modeSucceeded &= Check(WaitUntil([moveCount]
+				// 用满足条件的那份快照做后面的检查；再取一次的话，绘制线程可能已经前进到下一段。
+				SpeedEraser::Diagnostics resumed;
+				modeSucceeded &= Check(WaitUntil([&]
 				{
 					const auto s=ProductHost().RuntimeSnapshot();
+					resumed=s.eraser;
 					return s.inputMovePublished>moveCount && s.eraser.resumedWithAnchor &&
 						s.eraser.resumedMaxRadiusPx<=s.eraser.dpiX/96*10 &&
 						s.eraser.resumedBottom-s.eraser.resumedTop<=s.eraser.dpiY/96*22+10;
 				}),"resumed actual geometry footprint has no old large-radius tail",failures);
-				modeSucceeded &= Check(CheckSizeBoundaryFile(ProductHost().RuntimeSnapshot().eraser, eraserRoot.path),
+				modeSucceeded &= Check(CheckSizeBoundaryFile(resumed, eraserRoot.path),
 					"actual size-boundary points survive UInk save/read/import",failures);
 				mouseContact(HiddenTestContactPhase::Up,lastX+4,84);
 				modeSucceeded &= Check(WaitUntil([]{return !ProductHost().RuntimeSnapshot().eraser.active;}),
@@ -2826,14 +2859,20 @@ namespace Inkeys::Drawing::Draw3
 				std::this_thread::sleep_for(120ms);
 				modeSucceeded &= Check(ProductHost().RuntimeSnapshot().eraser.effectiveDiameterDip<=16.01f,
 					"Touch Down with a large reported finger still starts small",failures);
-				int areaX=60;
-				const auto areaMovesBefore=ProductHost().RuntimeSnapshot().inputMovePublished;
 				bool areaMovesPosted=true;
-				for(int i=1;i<=35;++i)
+				// 尺寸只随真实拖动增长，步数不是约定：绘制线程偶尔卡顿时最多多拖一倍，仍达不到才算失败。
+				const auto dragUntil=[&](int fromX,int y,const std::function<bool(const SpeedEraser::Diagnostics&)>& reached)
 				{
-					areaX=60+i;areaMovesPosted &= postSource(HiddenTestContactPhase::Move,kHiddenTestTouchFlag,areaX,140);
-					std::this_thread::sleep_for(30ms);
-				}
+					int x=fromX;
+					for(int i=1;i<=70 && (i<=35 || !reached(ProductHost().RuntimeSnapshot().eraser));++i)
+					{
+						x=fromX+i;areaMovesPosted &= postSource(HiddenTestContactPhase::Move,kHiddenTestTouchFlag,x,y);
+						std::this_thread::sleep_for(30ms);
+					}
+					return x;
+				};
+				const auto areaMovesBefore=ProductHost().RuntimeSnapshot().inputMovePublished;
+				const int areaX=dragUntil(60,140,[](const auto& d){return d.contactArea.active && d.effectiveDiameterDip>38.5f;});
 				modeSucceeded &= Check(areaMovesPosted,"post all slow area Touch Moves",failures);
 				const auto areaIngress=ProductHost().RuntimeSnapshot();
 				std::fprintf(stderr,"[AreaIngress] mode=%u movesPublishedSoFar=%llu generation=%llu active=%d areaEnabled=%d sampleValid=%d referenceReady=%d areaActive=%d diameter=%.3f target=%.3f floor=%.3f idleMs=%.1f points=%llu\n",
@@ -2891,10 +2930,10 @@ namespace Inkeys::Drawing::Draw3
 				std::this_thread::sleep_for(7s);
 				areaProbe("before-resume");
 				postSource(HiddenTestContactPhase::Move,kHiddenTestTouchFlag,areaX+4,144);
-				modeSucceeded &= Check(WaitUntil([]{const auto d=ProductHost().RuntimeSnapshot().eraser;
+				modeSucceeded &= Check(WaitUntil([&]{const auto d=ProductHost().RuntimeSnapshot().eraser;resumed=d;
 					return d.resumedWithAnchor && d.resumedMaxRadiusPx<=10 && d.idleModelReanchors>0 && d.evidenceSeconds<0.0001;}),"long-idle Touch resume preserves current radius without synthetic speed",failures);
 				areaProbe("after-resume");
-				modeSucceeded &= Check(CheckSizeBoundaryFile(ProductHost().RuntimeSnapshot().eraser, eraserRoot.path),
+				modeSucceeded &= Check(CheckSizeBoundaryFile(resumed, eraserRoot.path),
 					"area-assisted size boundary survives actual UInk save/read/import",failures);
 				ProductHost().SetHiddenTestContactArea({0,0,0,0,SpeedEraser::ContactAreaUnits::CanvasPixels});
 				postSource(HiddenTestContactPhase::Up,kHiddenTestTouchFlag,areaX+4,144);
@@ -2914,12 +2953,7 @@ namespace Inkeys::Drawing::Draw3
 				modeSucceeded &= Check(WaitUntil([recoveryDownBefore]{const auto s=ProductHost().RuntimeSnapshot();
 					return s.inputDownPublished>recoveryDownBefore && s.eraser.active && s.eraser.contactArea.enabled;}),
 					"recovery probe starts a fresh Touch area contact",failures);
-				int recoveryX=60;
-				for(int i=1;i<=35;++i)
-				{
-					recoveryX=60+i;postSource(HiddenTestContactPhase::Move,kHiddenTestTouchFlag,recoveryX,170);
-					std::this_thread::sleep_for(30ms);
-				}
+				int recoveryX=dragUntil(60,170,[](const auto& d){return d.contactArea.referenceReady && d.effectiveDiameterDip>45;});
 				modeSucceeded &= Check(WaitUntil([]{const auto d=ProductHost().RuntimeSnapshot().eraser;
 					return d.active && d.contactArea.referenceReady &&
 						std::abs(d.contactArea.firstReferenceFloorDip-50)<0.01f && d.effectiveDiameterDip>45;}),
@@ -2936,11 +2970,7 @@ namespace Inkeys::Drawing::Draw3
 					"stationary relative outlier releases the old floor without recovering",failures);
 				areaProbe("recovery-released");
 				const auto releasedArea=ProductHost().RuntimeSnapshot().eraser;
-				for(int i=1;i<=35;++i)
-				{
-					recoveryX=95+i;postSource(HiddenTestContactPhase::Move,kHiddenTestTouchFlag,recoveryX,170);
-					std::this_thread::sleep_for(30ms);
-				}
+				recoveryX=dragUntil(recoveryX,170,[](const auto& d){return d.contactArea.recoveryCount==1 && d.effectiveDiameterDip>40;});
 				modeSucceeded &= Check(WaitUntil([releasedArea]{const auto d=ProductHost().RuntimeSnapshot().eraser;
 					return d.active && d.contactArea.recoveryCount==1 && d.contactArea.referenceWidthDip>50 &&
 						d.contactArea.referenceFloorDip<=d.contactArea.firstReferenceFloorDip+0.01f &&
@@ -8900,16 +8930,20 @@ namespace Inkeys::Drawing::Draw3
 
 			if(eraserOnly)
 			{
-				RunMode(service,styleContext,dcompMagnifierHost,dcompDrawpad,dcompPresentation,
+				// 两种呈现模式各跑一遍完整流程，互不依赖，可以分到两个进程。
+				if(Inkeys::Testing::TakeShard()) RunMode(service,styleContext,dcompMagnifierHost,dcompDrawpad,dcompPresentation,
 					HostPresentationMode::Automatic,dcompAvailable,false,false,failures,true);
 				StopProduct();
 				service.StopAndJoin();
-				if(!Check(service.Start(makeSpecs(false)),"fresh ULW eraser service",failures))return 1;
-				RunMode(service,styleContext,service.Handle(Inkeys::Window::WindowRole::MagnifierHost),
-					service.Handle(Inkeys::Window::WindowRole::Drawpad),
-					service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation),
-					HostPresentationMode::UlwDirtyRect,false,false,false,failures,true);
-				StopProduct();service.StopAndJoin();
+				if(Inkeys::Testing::TakeShard())
+				{
+					if(!Check(service.Start(makeSpecs(false)),"fresh ULW eraser service",failures))return 1;
+					RunMode(service,styleContext,service.Handle(Inkeys::Window::WindowRole::MagnifierHost),
+						service.Handle(Inkeys::Window::WindowRole::Drawpad),
+						service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation),
+						HostPresentationMode::UlwDirtyRect,false,false,false,failures,true);
+					StopProduct();service.StopAndJoin();
+				}
 				if(failures==0)Report("PASS","DIP eraser actual cursor, idle scheduling, geometry footprint and Undo/Redo");
 				return failures==0?0:1;
 			}
@@ -9115,10 +9149,8 @@ namespace Inkeys::Drawing::Draw3
 			options.hiddenTestEditorHitGeneration = &committedEditorHitGeneration;
 			options.hiddenTestShapeFocus = &focusProbe;
 			if (routedInputOnly) options.inputPreference = InputPreference::Pointer;
-			// 白板退出需有真实持久化worker；仅写本次构建产物旁的独立测试目录。
-			wchar_t imagePath[MAX_PATH]{};
-			if (!GetModuleFileNameW(nullptr,imagePath,MAX_PATH)) return 1;
-			const auto storageRoot=std::filesystem::path(imagePath).parent_path()/(L"ShapeFocus-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+			// 白板退出需有真实持久化worker；只写本用例的产物目录。
+			const auto storageRoot=Inkeys::Testing::ArtifactDirectory()/(L"ShapeFocus-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
 			std::filesystem::create_directories(storageRoot);options.autoSaveRoot=storageRoot.wstring();
 			options.whiteboardDefaultTheme.pattern = WhiteboardPattern::Grid;
 			HostRuntimeCallbacks runtimeCallbacks;

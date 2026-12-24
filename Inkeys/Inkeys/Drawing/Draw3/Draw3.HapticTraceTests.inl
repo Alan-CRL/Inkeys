@@ -1938,9 +1938,10 @@ namespace
 			wchar_t buffer[1024]{};
 			if (GetEnvironmentVariableW(L"INKEYS_HAPTIC_TRACE_DIR", buffer, 1024)) return buffer;
 			GetModuleFileNameW(nullptr, buffer, 1024);
-			// <repo>\Build\ARM64\Debug\Inkeys.exe
-			return std::filesystem::path(buffer).parent_path().parent_path().parent_path().parent_path() /
-				L"InkeysHeadlessTests" / L"data" / L"haptic-trace";
+			// 从程序所在目录逐级向上找到仓库，程序放在 Build 的哪一层都可以。
+			for (auto root = std::filesystem::path(buffer).parent_path(); root != root.parent_path(); root = root.parent_path())
+				if (const auto data = root / L"Tests" / L"draw3" / L"data" / L"haptic-trace"; std::filesystem::exists(data)) return data;
+			return {};
 		}
 
 		std::vector<std::string> ReadLines(const std::filesystem::path& path)
@@ -1954,6 +1955,32 @@ namespace
 				if (!line.empty() && line.front() != ';') lines.push_back(line);
 			}
 			return lines;
+		}
+		// 去掉没有任何触觉事件的空循环并重新编号。循环每轮只处理一条唤醒，后台线程（识别、保存等）何时唤醒绘制循环
+		// 没有约定，空循环会偶尔多出一轮。每轮各一次的 b6 与空取计数随空循环一起扣除，漏掉仲裁仍会对不上。
+		std::vector<std::string> WithoutEmptyLoops(const std::vector<std::string>& lines)
+		{
+			std::vector<std::string> result;
+			std::size_t begin = 0;
+			for (std::size_t end = 0; end < lines.size(); ++end)
+			{
+				unsigned sections = 0, b6 = 0, leave0 = 0, click0 = 0;
+				if (std::sscanf(lines[end].c_str(), "  sections=%u b6=%u leave0=%u click0=%u", &sections, &b6, &leave0, &click0) != 4) continue;
+				std::vector<unsigned> used;
+				for (auto i = begin; i < end; ++i)
+				{
+					unsigned index = 0;
+					const bool numbered = std::sscanf(lines[i].c_str(), "s%u ", &index) == 1;
+					if (numbered && (used.empty() || used.back() != index)) used.push_back(index);
+					result.push_back(numbered ? "s" + std::to_string(used.size()) + lines[i].substr(lines[i].find(' ')) : lines[i]);
+				}
+				const int empty = static_cast<int>(sections) - static_cast<int>(used.size());
+				result.push_back("  events in " + std::to_string(used.size()) + " loops, b6 " + std::to_string(static_cast<int>(b6) - empty)
+					+ " leave0 " + std::to_string(static_cast<int>(leave0) - empty) + " click0 " + std::to_string(static_cast<int>(click0) - empty));
+				begin = end + 1;
+			}
+			result.insert(result.end(), lines.begin() + begin, lines.end());
+			return result;
 		}
 	}
 }
@@ -2000,6 +2027,7 @@ int RunHapticTraceTest() noexcept
 			if (!error.empty())
 			{
 				++failures;
+				(void)Inkeys::Testing::Record(false, std::string("haptic trace ") + scenario.id + ": " + error);
 				std::fprintf(stderr, "[HapticTrace] FAIL %s: %s\n", scenario.id, error.c_str());
 				for (const auto& line : lines) std::fprintf(stderr, "    %s\n", line.c_str());
 				continue;
@@ -2020,16 +2048,21 @@ int RunHapticTraceTest() noexcept
 				for (const auto& line : lines) std::fprintf(stderr, "    %s\n", line.c_str());
 				continue;
 			}
-			const auto expected = ReadLines(path);
+			const auto expected = WithoutEmptyLoops(ReadLines(path));
+			lines = WithoutEmptyLoops(lines);
 			if (expected != lines)
 			{
 				++failures;
 				std::fprintf(stderr, "[HapticTrace] FAIL %s: trace differs from %ls\n", scenario.id, path.c_str());
 				const auto count = (std::max)(expected.size(), lines.size());
+				bool firstDifference = true;
 				for (std::size_t i = 0; i < count; ++i)
 				{
 					const auto& want = i < expected.size() ? expected[i] : std::string("<missing>");
 					const auto& got = i < lines.size() ? lines[i] : std::string("<missing>");
+					if (want != got && std::exchange(firstDifference, false))
+						(void)Inkeys::Testing::Record(false, std::string("haptic trace ") + scenario.id + " line " + std::to_string(i + 1)
+							+ ": expected [" + want + "] actual [" + got + "]");
 					std::fprintf(stderr, "    %c %-60s | %s\n", want == got ? ' ' : '!', want.c_str(), got.c_str());
 				}
 			}

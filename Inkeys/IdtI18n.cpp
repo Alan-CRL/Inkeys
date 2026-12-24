@@ -2,6 +2,7 @@
 import Inkeys.Conv.Text;
 
 #include "IdtI18n.h"
+#include "../Tests/support/Record.h"
 #include <filesystem>
 #include <format>
 #include <iostream>
@@ -271,13 +272,14 @@ void IdtTest::PrintI18nMap()
 	cout << "-------- End --------" << endl;
 }
 
-#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 int IdtTest::RunI18nLocaleTests()
 {
 	// 无窗口入口直接验证内嵌资源和真实格式化，不能经过生产的异常兜底。
 	int failures = 0;
-	auto expect = [&](bool ok, const char* why)
+	auto expect = [&](bool ok, const char* why, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(ok, why, where);
 			if (!ok) { ++failures; std::cerr << "[I18n] FAIL " << why << '\n'; }
 		};
 	using namespace Inkeys::Localization;

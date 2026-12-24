@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "../../Helper/Ui3PresentationFixtureAuth.h"
+#include "../../../../Tests/support/Record.h"
 #include "../../../IdtMain.h"
 
 #include "../../../IdtConfiguration.h"
@@ -2564,7 +2565,7 @@ void PrepareBarPanelVisuals(BarRenderLoopState& state, BarUISetClass& owner, dou
 
 namespace Inkeys::UI::Bar
 {
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	// 离屏直接调用协调器，没有调度器的采样作用域。只在测试线程借用现有分段计时器。
 	thread_local Inkeys::UI::RenderPipeline::FrameDiagnostics* capacityTestDiagnostics = nullptr;
 	thread_local bool indicatorWidthChanged=false,indicatorRootMoved=false,indicatorPartialRoot=false;
@@ -2732,7 +2733,7 @@ public:
 	FrameTransactionResult Submit(FrameTransaction& transaction) override
 	{
 		auto* diagnostics = Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics();
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		if (present_ && !diagnostics) diagnostics = Inkeys::UI::Bar::capacityTestDiagnostics;
 #endif
 		if (deferWindowPresentation)
@@ -9574,7 +9575,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 {
 	const auto& stateMode = state.stateModeSnapshot;
 	auto* diagnostics = Inkeys::UI::RenderPipeline::CurrentFrameDiagnostics();
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	if (present_ && !diagnostics) diagnostics = Inkeys::UI::Bar::capacityTestDiagnostics;
 #endif
 	FrameStageTimer dirtyAndPrepareTimer(diagnostics, FrameStage::DirtyAndPrepare);
@@ -9964,7 +9965,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 			&& !frame.bottomDockRecoveryActive && !state.bottomDockElasticActive && !state.displayTransitionActive
 			&& !state.mainBarBatch.timeline.IsActive() && !state.sizeScaleBlendActive && !debugModeEnabled;
 		const bool replaceRoot = state.bottomDockRootLayoutChanged && !compactRootMove;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		// 与 CompactIndicator 日志取同帧判定，避免把下一帧才消费的文字宽度误算到当前提交。
 		if (present_ && Inkeys::UI::Bar::capacityTestDiagnostics)
 		{
@@ -10502,7 +10503,7 @@ BarRenderLoopStageResult BarRenderLoopCoordinator::CalculateDirtyAndDrawPresent(
 		candidateViewport = Inkeys::UI::Bar::ClipBarViewportForTaskbarEdge(
 			candidateViewport, state.monitorOrigin, state.bottomDockFrameTransitionTranslation,
 			state.activeMonitorBounds.bottom, protectBottomEdge);
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		// 固定拖动只在首次准备及释放交接记录几何，保留旧窗口和实际内容以便核对重复预留。
 		if (present_ && ((frame.bottomDockDragActive && !fixedDragGeometry)
 			|| (fixedReleaseGeometry && owner_.BottomDockPresentedSnapshot().dragActive)))
@@ -12184,11 +12185,12 @@ namespace Inkeys::UI::Bar
 {
 	int RunIdleBackingResourceLifecycleTest() noexcept
 	{
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 		namespace Pipeline = Inkeys::UI::RenderPipeline;
 		int failures = 0;
-		const auto check = [&](bool value, const char* message)
+		const auto check = [&](bool value, const char* message, std::source_location where = std::source_location::current())
 		{
+			(void)Inkeys::Testing::Record(value, message, where);
 			if (!value) { ++failures; std::fprintf(stderr, "[BarIdleBacking] FAIL %s\n", message); }
 		};
 		const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);

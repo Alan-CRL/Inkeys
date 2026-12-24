@@ -1,4 +1,5 @@
-#include "Draw3.PerformanceProbe.h"
+﻿#include "Draw3.PerformanceProbe.h"
+#include "../../../../Tests/support/Record.h"
 
 #include <algorithm>
 #include <array>
@@ -35,8 +36,9 @@ namespace Inkeys::Drawing::Draw3
 			{ "long_changing", 4096, 2, true }
 		} };
 
-		bool Require(bool condition, const char* caseName, const char* invariant) noexcept
+		bool Require(bool condition, const char* caseName, const char* invariant, std::source_location where = std::source_location::current()) noexcept
 		{
+			(void)Inkeys::Testing::Record(condition, caseName, where);
 			if (condition) return true;
 			std::fprintf(stderr, "Draw3GeometryBenchmark failed: %s: %s\n",
 				caseName, invariant);

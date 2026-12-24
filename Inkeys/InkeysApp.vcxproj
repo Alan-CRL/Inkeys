@@ -1,0 +1,421 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Test|ARM64">
+      <Configuration>Test</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Test|x64">
+      <Configuration>Test</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|ARM64">
+      <Configuration>Debug</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|ARM64">
+      <Configuration>Release</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>16.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{8E6F4A37-2C5B-4F0D-A1C9-0B7D93E4F202}</ProjectGuid>
+    <RootNamespace>InkeysApp</RootNamespace>
+    <SolutionDir Condition="'$(SolutionDir)'=='' or '$(SolutionDir)'=='*Undefined*'">$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</SolutionDir>
+    <PreferredToolArchitecture Condition="'$(PreferredToolArchitecture)'=='' and ('$(PROCESSOR_ARCHITECTURE)'=='AMD64' or '$(PROCESSOR_ARCHITEW6432)'=='AMD64')">x64</PreferredToolArchitecture>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+  </PropertyGroup>
+  <Import Project="Inkeys.Configuration.props" />
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup>
+    <VcpkgConfiguration Condition="'$(Configuration)'!='Release'">Release</VcpkgConfiguration>
+    <!-- 库只是中间产物，和目标文件一起放在 Cache，不进 Build。 -->
+    <IntDir>Cache\$(Platform)\$(Configuration)$(InkeysFlavor)\InkeysApp\</IntDir>
+    <OutDir>$(ProjectDir)$(IntDir)</OutDir>
+  </PropertyGroup>
+  <Import Project="Inkeys.Compile.props" />
+  <ItemGroup>
+    <ProjectReference Include="InkeysBase.vcxproj">
+      <Project>{3D0C1E52-6B0E-4C38-9D8B-5F2B7C1A6E01}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Inkeys\Graphics\Surface.cppm" />
+    <ClCompile Include="Inkeys\Business\ComponentActions.cpp" />
+    <ClCompile Include="Inkeys\Business\ComponentActions.cppm" />
+    <ClCompile Include="Inkeys\Business\LegacyDrawState.cpp" />
+    <ClCompile Include="Inkeys\Input\MouseHook.cpp" />
+    <ClCompile Include="Inkeys\Input\KeyboardShortcuts.cpp" />
+    <ClCompile Include="Inkeys\Input\MouseHook.cppm" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.Managed.cppm" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.Managed.cpp" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cppm" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.Runtime.cpp" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.Host.cppm" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.Host.cpp" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cppm" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.Builtin.cpp" />
+    <ClCompile Include="Inkeys\UI\PageControl\PageControl.cpp" />
+    <ClCompile Include="Inkeys\UI\Ppt\Ppt.cpp" />
+    <ClCompile Include="Inkeys\Window\Window.Legacy.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_md5.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_md5wrapper.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_sha1.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_sha1wrapper.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_sha256.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_sha256wrapper.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_sha2ext.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_sha384wrapper.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_sha512wrapper.cpp" />
+    <ClCompile Include="additional\hashlib++\hl_wrapperfactory.cpp" />
+    <ClCompile Include="additional\imgui\imgui_impl_win32.cpp" />
+    <ClCompile Include="additional\wintoastlib\wintoastlib.cpp" />
+    <ClCompile Include="additional\ziputils\unzip.cpp" />
+    <ClCompile Include="additional\ziputils\zip.cpp" />
+    <ClCompile Include="IdtConfiguration.cpp" />
+    <ClCompile Include="IdtDraw.cpp" />
+    <ClCompile Include="IdtGuid.cpp" />
+    <ClCompile Include="IdtI18n.cpp" />
+    <ClCompile Include="IdtImage.cpp" />
+    <ClCompile Include="IdtStart.cpp" />
+    <ClCompile Include="IdtState.cpp" />
+    <ClCompile Include="IdtMagnification.cpp" />
+    <ClCompile Include="IdtOther.cpp" />
+    <ClCompile Include="IdtPlug-in.cpp" />
+    <ClCompile Include="IdtTime.cpp" />
+    <ClCompile Include="Inkeys\Conv\Conv.Color.cppm" />
+    <ClCompile Include="Inkeys\Helper\Helper.CrashHandler.cpp" />
+    <ClCompile Include="Inkeys\Helper\Helper.CrashHandler.cppm" />
+    <ClCompile Include="Inkeys\Helper\ShutdownSupervisor.cpp" />
+    <ClCompile Include="Inkeys\Helper\Helper.Fatal.cpp" />
+    <ClCompile Include="Inkeys\Helper\Ui3PresentationFixtureAuth.cpp" />
+    <ClCompile Include="Inkeys\Helper\Helper.Enum.cppm" />
+    <ClCompile Include="Inkeys\Helper\Helper.Thread.cppm" />
+    <ClCompile Include="Inkeys\Load\Load.cppm" />
+    <ClCompile Include="Inkeys\Net\Net.Update.cpp" />
+    <ClCompile Include="Inkeys\Net\Net.Update.cppm" />
+    <ClCompile Include="Inkeys\Net\Net.Update.Download.cpp" />
+    <ClCompile Include="Inkeys\Net\Net.Update.Download.cppm" />
+    <ClCompile Include="Inkeys\Other\Other.Gesture.cppm" />
+    <ClCompile Include="Inkeys\Other\Other.Inputs.cppm" />
+    <ClCompile Include="Inkeys\Other\Other.Json.cppm" />
+    <ClCompile Include="Inkeys\Text\Text.Font.cpp" />
+    <ClCompile Include="Inkeys\Text\Text.Font.cppm" />
+    <ClCompile Include="Inkeys\Text\Text.Split.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Button.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.List.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Panel.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Panel.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Button.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.ColorPicker.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.ColorPicker.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Theme.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Theme.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.VisualDirtySampler.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.FrameRing.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Button.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Button.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Scene.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Scene.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.ContentInstance.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.MainContent.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.ContentInstance.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.MainContent.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.ShapeEditor.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.ConstructionPrompt.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Format.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Initialization.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Interaction.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.MultiTarget.Test.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Layout.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.GeometryAttribute.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.GeometryAttribute.Test.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Golden.Test.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Host.Test.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.AttributeDirty.Test.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.EraserAttribute.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.StatusIndicator.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.EraserAttribute.Test.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.RecallAttribute.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Main.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Presentation.Test.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Main.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.RenderLoop.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.DrawAttribute.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.DrawAttribute.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PenPreviewRendering.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PenPreviewRendering.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Lighting.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Lighting.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Renderer.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Renderer.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Host.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Host.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.HostInput.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.HostInput.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Envelope.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.State.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.State.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Theme.cppm" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Primitive.cpp" />
+    <ClCompile Include="Inkeys\UI\UI3\UI3.Primitive.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Zoom.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.Haptics.Pointer.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.ShapeGesture.cppm" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.KeyboardShortcuts.cppm">
+      <CompileAs>CompileAsCppModuleInternalPartition</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Base.cppm" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Search.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.ComponentEditor.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Plugins.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.IconTextures.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.PerformanceDashboard.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.cpp">
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">INKEYS_SETTING_ENTRY_PROFILE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.cppm" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Widgets.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.Widgets.cppm" />
+    <ClCompile Include="Launch\IdtLaunchState.cpp" />
+    <ClCompile Include="SuperTop\IdtSuperTop.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationPages.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationPages.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactMeasurementSession.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Diagnostics.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Diagnostics.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DrawingController.cpp">
+      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DrawingController.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.GraphicsInitialization.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.GraphicsInitialization.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkHistoryGpu.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkHistoryGpu.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkPrediction.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkPrediction.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.LaserParticles.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.LaserParticles.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.LaserParticleSystem.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RealtimeStylus.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RealtimeStylus.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Renderer.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Renderer.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererLaser.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererPrimitives.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererShapes.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ShapeRendererTests.cpp" />
+    <ClCompile Include="..\inkStrokeModelerTestTests\shape_core_tests.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererDebugOverlay.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererPattern.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.D2DInteropTest.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererSnapshot.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RuntimeMetrics.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RuntimeMetrics.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.StrokeGeometry.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardControlsHost.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WindowControl.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WindowControl.cppm">
+      <CompileAs>CompileAsCppModule</CompileAs>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CacheBudgetBenchmark.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.FailedCleanupFixture.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PerformanceProbe.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HistoryProbe.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Host.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Product.cpp" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RecoverySession.cpp" />
+    <ClCompile Include="IdtOffSignal.cpp" />
+  </ItemGroup>
+  <Import Project="additional\ink_stroke_modeler\ink_stroke_modeler.props" />
+  <!-- 着色器与引导程序集在这里生成到源码目录：主程序和场景测试都要把它们嵌进资源，只应生成一次。 -->
+  <ItemGroup>
+    <FxCompile Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_ps.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <ObjectFileOutput>$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_alpha_ps.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <ObjectFileOutput>$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_eraser_demo_ps.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <ObjectFileOutput>$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_vs.hlsl">
+      <ShaderType>Vertex</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <ObjectFileOutput>$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
+    </FxCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\shapePixelShader.hlsl">
+      <ShaderModel>5.0</ShaderModel>
+      <ShaderType>Pixel</ShaderType>
+      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\shapePixelShader.cso</ObjectFileOutput>
+      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <Visible>false</Visible>
+    </FxCompile>
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\shapeVertexShader.hlsl">
+      <ShaderModel>5.0</ShaderModel>
+      <ShaderType>Vertex</ShaderType>
+      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\shapeVertexShader.cso</ObjectFileOutput>
+      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <Visible>false</Visible>
+    </FxCompile>
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\inkPixelShader.hlsl">
+      <ShaderModel>5.0</ShaderModel>
+      <ShaderType>Pixel</ShaderType>
+      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkPixelShader.cso</ObjectFileOutput>
+      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <Visible>false</Visible>
+    </FxCompile>
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\inkVertexShader.hlsl">
+      <ShaderModel>5.0</ShaderModel>
+      <ShaderType>Vertex</ShaderType>
+      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkVertexShader.cso</ObjectFileOutput>
+      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <Visible>false</Visible>
+    </FxCompile>
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticleVS.hlsl">
+      <ShaderModel>5.0</ShaderModel>
+      <ShaderType>Vertex</ShaderType>
+      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleVS.cso</ObjectFileOutput>
+      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <Visible>false</Visible>
+    </FxCompile>
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticleSpawnCS.hlsl">
+      <ShaderModel>5.0</ShaderModel>
+      <ShaderType>Compute</ShaderType>
+      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleSpawnCS.cso</ObjectFileOutput>
+      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <Visible>false</Visible>
+    </FxCompile>
+    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticlePS.hlsl">
+      <ShaderModel>5.0</ShaderModel>
+      <ShaderType>Pixel</ShaderType>
+      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticlePS.cso</ObjectFileOutput>
+      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <Visible>false</Visible>
+    </FxCompile>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- 托管插件的引导程序集（net10.0）：用 .NET SDK 生成，产物由主程序和场景测试的 Inkeys.rc 以 RCDATA 嵌入。
+       构建机需要 .NET SDK 10 或更高版本（dotnet 在 PATH 上），找不到时报错说明。 -->
+  <Target Name="BuildPluginBootstrap" BeforeTargets="ClCompile"
+          Inputs="$(ProjectDir)PluginBootstrap\Inkeys.PluginBootstrap.csproj;$(ProjectDir)PluginBootstrap\Bootstrap.cs"
+          Outputs="$(ProjectDir)PluginBootstrap\bin\Inkeys.PluginBootstrap.dll;$(ProjectDir)PluginBootstrap\bin\Inkeys.PluginBootstrap.runtimeconfig.json">
+    <!-- 先确认能找到 dotnet，找不到时给出明确原因，而不是让后面的 dotnet build 报一句“不是内部或外部命令”。 -->
+    <Exec Command="dotnet --version" ConsoleToMSBuild="true" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_InkeysDotnetExitCode" />
+    </Exec>
+    <Error Condition="'$(_InkeysDotnetExitCode)' != '0'"
+           Text="Building the managed plugin bootstrap (Inkeys\PluginBootstrap) requires the .NET SDK 10 or later with dotnet on PATH. 构建托管插件引导程序集需要 .NET SDK 10 或更高版本，且 dotnet 在 PATH 上：https://dotnet.microsoft.com/download/dotnet/10.0" />
+    <Exec Command="dotnet build &quot;$(ProjectDir)PluginBootstrap\Inkeys.PluginBootstrap.csproj&quot; -c Release -nologo -v:minimal" />
+    <Touch Files="$(ProjectDir)PluginBootstrap\bin\Inkeys.PluginBootstrap.dll;$(ProjectDir)PluginBootstrap\bin\Inkeys.PluginBootstrap.runtimeconfig.json" />
+  </Target>
+  <!-- FXC 10.1 不接受 BOM；只在中间目录生成 Draw3 的无 BOM 副本。 -->
+  <Target Name="PrepareDraw3FxcCompatibleHlsl" BeforeTargets="FxCompile"
+          Inputs="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\EraserGripVisual.h;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\ink.hlsli;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleCommon.hlsli;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkPixelShader.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkVertexShader.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleVS.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleSpawnCS.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticlePS.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\shape.hlsli;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\shapeVertexShader.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\shapePixelShader.hlsl"
+          Outputs="$(IntDir)fxc_utf8\draw3\EraserGripVisual.h;$(IntDir)fxc_utf8\draw3\ink.hlsli;$(IntDir)fxc_utf8\draw3\laserParticleCommon.hlsli;$(IntDir)fxc_utf8\draw3\inkPixelShader.hlsl;$(IntDir)fxc_utf8\draw3\inkVertexShader.hlsl;$(IntDir)fxc_utf8\draw3\laserParticleVS.hlsl;$(IntDir)fxc_utf8\draw3\laserParticleSpawnCS.hlsl;$(IntDir)fxc_utf8\draw3\laserParticlePS.hlsl;$(IntDir)fxc_utf8\draw3\shape.hlsli;$(IntDir)fxc_utf8\draw3\shapeVertexShader.hlsl;$(IntDir)fxc_utf8\draw3\shapePixelShader.hlsl">
+    <MakeDir Directories="$(IntDir)fxc_utf8\draw3" />
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\EraserGripVisual.h">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcEraserVisualLines" />
+    </ReadLinesFromFile>
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\EraserGripVisual.h" Lines="@(_Draw3FxcEraserVisualLines)" Overwrite="true" Encoding="ASCII" />
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\ink.hlsli">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcInkLines" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleCommon.hlsli">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcLaserCommonLines" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkPixelShader.hlsl">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcPixelLines" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkVertexShader.hlsl">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcVertexLines" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleVS.hlsl">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcLaserParticleVSLines" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleSpawnCS.hlsl">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcLaserParticleSpawnCSLines" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticlePS.hlsl">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcLaserParticlePSLines" />
+    </ReadLinesFromFile>
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\shape.hlsli">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcshapeLines" />
+    </ReadLinesFromFile>
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\shape.hlsli" Lines="@(_Draw3FxcshapeLines)" Overwrite="true" Encoding="ASCII" />
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\shapeVertexShader.hlsl">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcshapeVertexShaderLines" />
+    </ReadLinesFromFile>
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\shapeVertexShader.hlsl" Lines="@(_Draw3FxcshapeVertexShaderLines)" Overwrite="true" Encoding="ASCII" />
+    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\shapePixelShader.hlsl">
+      <Output TaskParameter="Lines" ItemName="_Draw3FxcshapePixelShaderLines" />
+    </ReadLinesFromFile>
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\shapePixelShader.hlsl" Lines="@(_Draw3FxcshapePixelShaderLines)" Overwrite="true" Encoding="ASCII" />
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\ink.hlsli" Lines="@(_Draw3FxcInkLines)" Overwrite="true" Encoding="ASCII" />
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\laserParticleCommon.hlsli" Lines="@(_Draw3FxcLaserCommonLines)" Overwrite="true" Encoding="ASCII" />
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\inkPixelShader.hlsl" Lines="@(_Draw3FxcPixelLines)" Overwrite="true" Encoding="ASCII" />
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\inkVertexShader.hlsl" Lines="@(_Draw3FxcVertexLines)" Overwrite="true" Encoding="ASCII" />
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\laserParticleVS.hlsl" Lines="@(_Draw3FxcLaserParticleVSLines)" Overwrite="true" Encoding="ASCII" />
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\laserParticleSpawnCS.hlsl" Lines="@(_Draw3FxcLaserParticleSpawnCSLines)" Overwrite="true" Encoding="ASCII" />
+    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\laserParticlePS.hlsl" Lines="@(_Draw3FxcLaserParticlePSLines)" Overwrite="true" Encoding="ASCII" />
+  </Target>
+</Project>
