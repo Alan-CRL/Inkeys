@@ -159,6 +159,7 @@ Draw3 输入/橡皮诊断仅在显式开关启用时发布：显示/EDID 信息�
 
 - 进程级退出入口：`SetOffSignal(int)`。
 - C++20 线程入口：接收并观察 `std::stop_token`，或观察全局 `offSignal`。
+- 会话结束（2026-12-25）：`Inkeys.Helper.SessionEndGuard` 在独立线程的隐藏顶层窗口接收 `WM_QUERYENDSESSION` / `WM_ENDSESSION`。询问时只登记阻止原因，不改变当前工具；确认后调用 `SetOffSignal(1)`，等 `wWinMain` 走完退出流程调用 `Finish()` 才返回，程序侧的上限即正常退出的 15 秒强制结束（用户强制关机或系统策略可能更早结束进程）。退出流程走完不等于保存成功：保存失败时同样放行，由会话记录保留恢复状态。不得在画布、主栏或设置的窗口过程里等待退出（会互相卡住），也不得改用 `HWND_MESSAGE` 窗口（收不到该消息）。`ENDSESSION_CLOSEAPP` 不触发退出。用例：`platform/关机时等退出完成才放行`。
 - 共享 UI3 调度器：发布退出标志时同步调用 `Inkeys::UI::RenderPipeline::WakeForStop()`。
 
 ### 3. Contracts

@@ -303,6 +303,10 @@
       "Whiteboard": "Inkeys ne s'est pas fermé normalement la dernière fois. Restaurer l'encre du tableau blanc ?\nDernier enregistrement : {}",
       "Yes": "Restaurer",
       "No": "Ne pas restaurer"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Enregistrement de l'encre"
     }
   },
   "SettingsUI":

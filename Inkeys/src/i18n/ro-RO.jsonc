@@ -303,6 +303,10 @@
       "Whiteboard": "Ultima dată Inkeys nu s-a închis normal. Restabiliți cerneala de pe tablă?\nUltima salvare: {}",
       "Yes": "Restabilește",
       "No": "Nu restabili"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Se salvează cerneala"
     }
   },
   "SettingsUI":

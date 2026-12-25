@@ -303,6 +303,10 @@
       "Whiteboard": "Inkeys son kez normal şekilde kapanmadı. Beyaz tahtadaki mürekkep kurtarılsın mı?\nSon kayıt: {}",
       "Yes": "Kurtar",
       "No": "Kurtarma"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Mürekkep kaydediliyor"
     }
   },
   "SettingsUI":
