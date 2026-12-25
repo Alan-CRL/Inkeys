@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、标准流程与看板地址要求"}
+{"file": ".trellis/spec/native-desktop/uink-storage.md", "reason": "会话记录、clean 与崩溃恢复合同"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "日志级别、落盘与退出合同"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "编码、换行与注释约定"}
