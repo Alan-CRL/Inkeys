@@ -303,6 +303,10 @@
       "Whiteboard": "O Inkeys não foi encerrado normalmente da última vez. Restaurar a tinta do quadro branco?\nÚltimo salvamento: {}",
       "Yes": "Restaurar",
       "No": "Não restaurar"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Salvando a tinta"
     }
   },
   "SettingsUI":

@@ -32,6 +32,7 @@ import Inkeys.UI.UI3;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Helper.Thread;
 import Inkeys.Helper.ProcessScheduling;
+import Inkeys.Helper.SessionEndGuard;
 import Inkeys.Net.Update;
 import Inkeys.Load;
 import Inkeys.Other.Gesture;
@@ -3015,6 +3016,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	jthread pptLinkageThread;
 	if (!isolatedStartupFailure) pptLinkageThread = jthread(PPTLinkageMain);
 
+	// 关机、注销时走一次正常退出，自动保存墨迹后才放行。没保存完就被系统结束，仍按非正常结束恢复。
+	Inkeys::Helper::SessionEndGuard sessionEndGuard;
+	if (!isolatedStartupFailure && !sessionEndGuard.Start({
+		.end = []
+		{
+			Inkeys::Log::Info(Inkeys::Log::Module::Main, "Windows 会话结束，开始正常退出");
+			SetOffSignal(1);
+		},
+		.reason = [] { return IW(I18nKey.Dialogs.SessionEnd.SavingInk); } }))
+		Inkeys::Log::Warn(Inkeys::Log::Module::Main, "关机守护窗口创建失败，错误码={}", GetLastError());
+
 	Inkeys::Log::Info(Inkeys::Log::Module::Main, "线程初始化完成");
 
 #pragma endregion
@@ -3226,6 +3238,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	{ ShutdownTrace::Scope trace("main-finished-log"); Inkeys::Log::Info(Inkeys::Log::Module::Main, "已结束智绘教所有线程并关闭程序"); }
 	// 所有业务线程已 join、窗口/渲染/COM 已排空；仍可能残留的 detached 线程此后写入会被丢弃。
 	{ ShutdownTrace::Scope trace("main-log-flush"); Inkeys::Log::FlushAndStop(); }
+	// 退出流程已全部走完，此时才放行仍在等待的关机。保存失败时存储也已关闭，继续等没有意义，会话记录会保留恢复状态。
+	sessionEndGuard.Finish();
 
 	return developerModeExitCode;
 }

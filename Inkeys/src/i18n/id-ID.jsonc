@@ -303,6 +303,10 @@
       "Whiteboard": "Inkeys tidak keluar dengan normal terakhir kali. Pulihkan tinta di papan tulis?\nTerakhir disimpan: {}",
       "Yes": "Pulihkan",
       "No": "Jangan pulihkan"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Menyimpan tinta"
     }
   },
   "SettingsUI":

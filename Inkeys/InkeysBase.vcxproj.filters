@@ -247,6 +247,9 @@
     <ClCompile Include="Inkeys\Helper\Helper.ProcessScheduling.cppm">
       <Filter>Modules\Inkeys\Helper</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Helper\Helper.SessionEndGuard.cppm">
+      <Filter>Modules\Inkeys\Helper</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Other\Other.Config.cpp">
       <Filter>Modules\Inkeys\Other</Filter>
     </ClCompile>

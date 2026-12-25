@@ -303,6 +303,10 @@
       "Whiteboard": "Inkeys wurde zuletzt nicht normal beendet. Freihand im Whiteboard wiederherstellen?\nZuletzt gespeichert: {}",
       "Yes": "Wiederherstellen",
       "No": "Nicht wiederherstellen"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Freihand wird gespeichert"
     }
   },
   "SettingsUI":

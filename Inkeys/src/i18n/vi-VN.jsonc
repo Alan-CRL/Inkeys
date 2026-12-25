@@ -303,6 +303,10 @@
       "Whiteboard": "Lần trước Inkeys không thoát bình thường. Khôi phục nét mực trên bảng trắng?\nLưu lần cuối: {}",
       "Yes": "Khôi phục",
       "No": "Không khôi phục"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Đang lưu nét mực"
     }
   },
   "SettingsUI":

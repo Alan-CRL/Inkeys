@@ -307,6 +307,10 @@ inline constexpr struct I18nKeyRoot
             const char* Yes = "Dialogs/InkRecovery/Yes";
             const char* No = "Dialogs/InkRecovery/No";
         } InkRecovery{};
+        struct Node__Dialogs__SessionEnd
+        {
+            const char* SavingInk = "Dialogs/SessionEnd/SavingInk";
+        } SessionEnd{};
     } Dialogs{};
     struct Node__SettingsUI
     {

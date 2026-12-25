@@ -303,6 +303,10 @@
       "Whiteboard": "Inkeys did not exit normally last time. Recover the ink in the whiteboard?\nLast saved: {}",
       "Yes": "Recover",
       "No": "Don't recover"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Saving ink"
     }
   },
   "SettingsUI":

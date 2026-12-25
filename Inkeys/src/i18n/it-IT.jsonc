@@ -303,6 +303,10 @@
       "Whiteboard": "L'ultima volta Inkeys non si è chiuso correttamente. Ripristinare l'inchiostro della lavagna?\nUltimo salvataggio: {}",
       "Yes": "Ripristina",
       "No": "Non ripristinare"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Salvataggio dell'inchiostro"
     }
   },
   "SettingsUI":

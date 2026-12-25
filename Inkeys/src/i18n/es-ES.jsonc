@@ -303,6 +303,10 @@
       "Whiteboard": "Inkeys no se cerró correctamente la última vez. ¿Recuperar la tinta de la pizarra?\nÚltimo guardado: {}",
       "Yes": "Recuperar",
       "No": "No recuperar"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Guardando la tinta"
     }
   },
   "SettingsUI":
