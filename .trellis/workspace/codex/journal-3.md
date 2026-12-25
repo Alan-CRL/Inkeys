@@ -1480,3 +1480,26 @@ Root cause: attaching the settings window to the canvas fails with error 87 on s
 ### Status
 
 [OK] **Completed**
+
+
+## Session 225: 关机时自动保存墨迹并正常退出
+<!-- trellis-session: v=2 fp=8de79bb474ef805a -->
+
+**Date**: 2026-12-25
+**Task**: 关机时自动保存墨迹并正常退出
+**Branch**: `feature/flod`
+
+### Summary
+
+带着 Inkeys 关机、注销或重启电脑时走一次正常退出，保存完再放行，下次启动不再恢复旧墨迹。全量 262 通过，仅 modeler/contact 既有失败；Codex Sol 两轮复审已处理。真实关机与放映中注销尚未实机。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `1eba2ef2d` | fix(shutdown): save ink and exit normally when Windows ends the session |
+| `e4eaf92ef` | docs(trellis): record the shutdown ink saving task and its reviews |
+
+### Status
+
+[OK] **Completed**
