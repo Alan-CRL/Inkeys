@@ -303,6 +303,10 @@
       "Whiteboard": "Ostatnio Inkeys nie zamknął się prawidłowo. Przywrócić atrament na tablicy?\nOstatni zapis: {}",
       "Yes": "Przywróć",
       "No": "Nie przywracaj"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "Zapisywanie atramentu"
     }
   },
   "SettingsUI":

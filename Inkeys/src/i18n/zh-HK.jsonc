@@ -303,6 +303,10 @@
       "Whiteboard": "上次 Inkeys 沒有正常結束。是否恢復白板中的墨跡？\n最後儲存時間：{}",
       "Yes": "恢復",
       "No": "不恢復"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "正在儲存墨跡"
     }
   },
   "SettingsUI":

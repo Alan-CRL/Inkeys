@@ -303,6 +303,10 @@
       "Whiteboard": "지난번 Inkeys가 정상적으로 종료되지 않았습니다. 화이트보드의 잉크를 복원하시겠습니까?\n마지막 저장: {}",
       "Yes": "복원",
       "No": "복원 안 함"
+    },
+    "SessionEnd":
+    {
+      "SavingInk": "잉크 저장 중"
     }
   },
   "SettingsUI":
