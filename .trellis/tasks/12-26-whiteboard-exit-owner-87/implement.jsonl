@@ -1,0 +1,5 @@
+{"file":".trellis/spec/native-desktop/whiteboard.md","reason":"白板显示顺序、原窗口销毁与回滚"}
+{"file":".trellis/spec/native-desktop/canvas-freeze-boundaries.md","reason":"设置归属退避与窗口置顶限制"}
+{"file":".trellis/spec/native-desktop/rendering-and-ui.md","reason":"可见设置窗口层级合同"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"环境事务及输入恢复"}
+{"file":".trellis/spec/native-desktop/testing.md","reason":"测试命令、看板与前台授权"}

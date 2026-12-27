@@ -4541,6 +4541,18 @@ namespace Inkeys::Window
 				const HWND desiredOwner = command.settingOwner.value_or(
 					command.enabled ? drawpad : nullptr);
 				const HWND previousOwner = GetWindow(hwnd, GW_OWNER);
+#if INKEYS_TESTING
+				// 在改挂前取样。窗口置顶标志与 Window Band 是两个独立的观测值。
+				const auto band = [](HWND window) noexcept
+				{
+					using ReadBand = BOOL(WINAPI*)(HWND, DWORD*);
+					static const auto read = reinterpret_cast<ReadBand>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowBand"));
+					DWORD value = 0;
+					return window && read && read(window, &value) ? static_cast<int>(value) : -1;
+				};
+				const int bandBefore = band(hwnd), targetBand = band(desiredOwner);
+				const auto styleBefore = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+#endif
 				bool succeeded = true;
 				DWORD error = ERROR_SUCCESS;
 				if (previousOwner != desiredOwner)
@@ -4587,6 +4599,29 @@ namespace Inkeys::Window
 				}
 				if (!succeeded && !commandFailureActive_[static_cast<std::size_t>(command.type)][RoleIndex(command.role)])
 					LogSettingOwnerFailure(hwnd, desiredOwner, error);
+#if INKEYS_TESTING
+				// 从本进程只读实际 UIAccess。区分回滚后仍属白板和真正改挂成功，连续失败只记首次。
+				if (succeeded || !commandFailureActive_[static_cast<std::size_t>(command.type)][RoleIndex(command.role)])
+				{
+					static const int uiAccess = []() noexcept
+					{
+						HANDLE token = nullptr;
+						if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return -1;
+						DWORD value = 0, size = 0;
+						const BOOL read = GetTokenInformation(token, TokenUIAccess, &value, sizeof(value), &size);
+						CloseHandle(token);
+						return read ? static_cast<int>(value) : -1;
+					}();
+					const HWND actual = GetWindow(hwnd, GW_OWNER);
+					Log::TryFormat(Log::Level::Info, Log::Module::Window,
+						"[SettingOwnerProbe] uiAccess={} setting=0x{:X} visible={} from=0x{:X} target=0x{:X} actual=0x{:X} "
+						"bandBefore={} targetBand={} bandAfter={} changed={} success={} error={} exBefore=0x{:X} exAfter=0x{:X}",
+						uiAccess, reinterpret_cast<UINT_PTR>(hwnd), IsWindowVisible(hwnd) != FALSE,
+						reinterpret_cast<UINT_PTR>(previousOwner), reinterpret_cast<UINT_PTR>(desiredOwner),
+						reinterpret_cast<UINT_PTR>(actual), bandBefore, targetBand, band(hwnd), previousOwner != actual,
+						succeeded, succeeded ? ERROR_SUCCESS : error, styleBefore, GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+				}
+#endif
 				ReportCommandResult(command, succeeded, error, hwnd);
 				return succeeded;
 			}
