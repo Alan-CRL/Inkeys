@@ -1,0 +1,4 @@
+{"file": ".trellis/tasks/12-21-draw3-zhaoxin-shape-correction-tiles/research/findings.md", "reason": "复现证据、D3D11 调用链、根因假设和离屏探针复跑方式"}
+{"file": ".trellis/spec/native-desktop/index.md", "reason": "桌面层规范入口与 Draw3 集成指南索引"}
+{"file": ".trellis/spec/native-desktop/draw3-shaders.md", "reason": "主产品的着色器资源、编译流程与透明像素约束"}
+{"file": ".trellis/tasks/12-21-draw3-zhaoxin-shape-correction-tiles/research/zhaoxin-probe/README.md", "reason": "兆芯暂存池探针的测试项、判读方式与本机验证结果"}
