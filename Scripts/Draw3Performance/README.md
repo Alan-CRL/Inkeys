@@ -1,5 +1,12 @@
 # Draw3 与 UI3 联合性能诊断包 v5
 
+## 兆芯专项（仅 x64）
+
+1. 完整解压到独立可写目录，退出所有 Inkeys，双击 **Run-Zhaoxin.cmd**，等同于运行 `Run-Draw3-Performance.cmd -ZhaoxinProbe -Zip`。包内没有 Inkeys/Config/main.json 时仅首次初始化 Draw3 硬件加速（兼容一），其余使用程序默认值。硬件设备强制兼容上传，硬件初始化失败可回退 WARP，WARP 不启用兼容上传。
+2. 如需其他模式，先打开同目录 Inkeys.exe，修改绘图加速和兼容选项，正常退出后再双击专用 CMD。已有配置不会被脚本覆盖。对照普通上传时选硬件加速并关闭兆芯兼容。不同轮次尽量保持动作一致。
+3. 手动绘制并纠正独立圆和相交圆，记下异常出现的顺序。正常退出，等待离屏探针和压缩结束，回传 Inkeys-Draw3-Diagnostics 下本轮 ZIP。默认不自动书写、不加压、不跑资源矩阵。
+4. report.md 区分启动偏好与 Host 实际路径。draw3-settings.json 只记录启动前和退出后保存的 Draw3 选项（RenderAcceleration 为 0 自动、1 硬件、2 软件、3 兼容一），不复制完整配置。ordinary-logs 保存本轮统一日志，缺失原因见 ordinary-log-index.json。压缩失败请手动压缩完整结果目录。
+
 ## 手动书写与结果收集
 
 1. 将匹配设备的 x64 或 ARM64 包完整解压到本地可写的短路径。正常退出所有已运行的 Inkeys，再双击 **`Run-Draw3-Performance.cmd`**。先收集硬件快照，随后按原有 SuperTop/UIAccess 流程启动软件。请保留 CMD 窗口。

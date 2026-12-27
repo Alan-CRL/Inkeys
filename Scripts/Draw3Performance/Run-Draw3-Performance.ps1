@@ -192,6 +192,11 @@ try {
     Write-Host '请保留本窗口，直到中文报告生成。'
     Write-Host ('结果目录: ' + $resultRoot)
     $argumentText='--draw3-performance "' + $resultRoot.TrimEnd('\') + '"'
+    $configPath=Join-Path ([IO.Path]::GetDirectoryName($ExePath)) 'Inkeys\Config\main.json'
+    $seeded=$ZhaoxinProbe -and (Initialize-PerfZhaoxinConfig $configPath)
+    $settings=@{zhaoxin_probe=[bool]$ZhaoxinProbe; initialized_compatibility=[bool]$seeded; startup=(Get-PerfDrawSettings $configPath); shutdown=@{status='pending'}}
+    Write-PerfJson (Join-Path $resultRoot 'draw3-settings.json') $settings
+    Write-Host ('Draw3 启动配置：'+$settings.startup.mode+'。实际设备及兼容上传见报告。')
     # 硬件采集可能持续较长时间，启动前再次按清单核验并持有只读句柄，防止目标中途被替换。
     $lockedExe=[IO.File]::OpenRead($ExePath)
     try {
@@ -206,6 +211,10 @@ try {
     Write-PerfJson (Join-Path $resultRoot 'collector-status.json') $collectorStatus
     $logCopied=Copy-CurrentLogs $resultRoot $ExePath $collectorStatus['completion']
     $stopped=$collectorStatus['product_stopped_confirmed'] -eq $true
+    if ($stopped) { $settings.shutdown=Get-PerfDrawSettings $configPath }
+    else { $settings.shutdown=@{status='stop_unconfirmed'} }
+    $settings.log_copied=$logCopied
+    Write-PerfJson (Join-Path $resultRoot 'draw3-settings.json') $settings
     $normalShutdown=$false
     if ($collectorStatus['completion'] -and $collectorStatus['completion']['normal_shutdown'] -is [bool]) {
         $normalShutdown=$collectorStatus['completion']['normal_shutdown'] -and $collectorStatus['product_exit_code'] -eq 0 -and $collectorStatus['status'] -ne 'failed' -and $collectorStatus['reason'] -ne 'restart_requested'
@@ -227,14 +236,16 @@ try {
     # 软件仍运行时不读尚未封口的原始数据，离线报告只能保留 incomplete。
     & (Join-Path $scriptDirectory 'Analyze-Draw3-Performance.ps1') -CaptureRoot $resultRoot
     $analysisExit=$LASTEXITCODE
+    $zipOk=-not $Zip
     if ($Zip) {
         if (Get-Command Compress-Archive -ErrorAction SilentlyContinue) {
-            try { Compress-Archive -LiteralPath $resultRoot -DestinationPath ($resultRoot + '.zip') -ErrorAction Stop; Write-Host ('压缩包: ' + $resultRoot + '.zip') }
+            try { Compress-Archive -LiteralPath $resultRoot -DestinationPath ($resultRoot + '.zip') -ErrorAction Stop; $zipOk=$true; Write-Host ('压缩包: ' + $resultRoot + '.zip') }
             catch { Write-PerfJson (Join-Path $resultRoot 'zip-status.json') @{status='unavailable'; reason=$_.Exception.Message} }
         } else { Write-PerfJson (Join-Path $resultRoot 'zip-status.json') @{status='unavailable'; reason='此 PowerShell 没有 Archive 模块；完整结果目录仍可手动压缩'} }
     }
     Write-Host ('软件握手状态为 ' + $collectorStatus['status'] + '，采集结果请查看 report.md')
-    if ($collectorStatus['status'] -ne 'completed' -or -not $logCopied -or $analysisExit -ne 0 -or $postTestFailed) { exit 2 }
+    if (-not $zipOk) { Write-Warning ('压缩失败，请手动压缩结果目录：'+$resultRoot) }
+    if (-not $zipOk -or $settings.startup.status -eq 'unavailable' -or $settings.shutdown.status -eq 'unavailable' -or $collectorStatus['status'] -ne 'completed' -or -not $logCopied -or $analysisExit -ne 0 -or $postTestFailed) { exit 2 }
     exit 0
 } catch {
     Write-Host ('诊断包错误: ' + $_.Exception.Message)

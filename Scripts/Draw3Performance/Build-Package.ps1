@@ -43,7 +43,7 @@ foreach ($name in $sources.Keys) {
     Test-PerfPackageTool $target $architecture $toolHashes[$name]
 }
 $hashes=@{}
-foreach ($name in @('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')) {
+foreach ($name in @(Get-PerfPackageScripts $architecture)) {
     [IO.File]::Copy((Join-Path $scriptDirectory $name),(Join-Path $folder $name),$false)
     $hashes[$name]=Get-PerfSha256 (Join-Path $folder $name)
 }

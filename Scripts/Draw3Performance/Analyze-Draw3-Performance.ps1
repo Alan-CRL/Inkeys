@@ -1480,6 +1480,14 @@ $report=New-Object Text.StringBuilder
 [void]$report.AppendLine('# Draw3 与 UI3 联合性能诊断包 5 分析报告（兼容旧版）')
 [void]$report.AppendLine('')
 [void]$report.AppendLine('采集完整性：**' + $status + '**。这是数据完整性状态，不是性能 PASS。')
+$settingsPath=Join-Path $CaptureRoot 'draw3-settings.json'
+if ([IO.File]::Exists($settingsPath)) {
+    try {
+        $prefs=Read-PerfJson $settingsPath
+        [void]$report.AppendLine('Draw3 启动偏好：'+$prefs['startup']['mode']+'，本轮首次写入兼容一：'+$prefs['initialized_compatibility']+'，退出保存偏好：'+$prefs['shutdown']['mode']+'（'+$prefs['shutdown']['status']+'）。')
+        [void]$report.AppendLine('统一日志已复制：'+$prefs['log_copied']+'。选项快照见 draw3-settings.json，未保存项使用程序默认值。实际设备与上传策略见各 Host。')
+    } catch { [void]$report.AppendLine('配置快照不可读。') }
+}
 if ($hasV5) { Append-JointReport $report $joint }
 else { [void]$report.AppendLine('旧包未采集 UI3 与纠正时间线，不提供对应延迟或重叠结论。') }
 [void]$report.AppendLine('帧分母 seen/retained/dropped：' + $totals.frames_seen + '/' + $totals.frames_retained + '/' + $totals.frames_dropped + '；CSV 有效/非法：' + $totals.frames_valid + '/' + $totals.frames_invalid + '。')

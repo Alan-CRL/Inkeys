@@ -122,6 +122,17 @@ function Analyze([string]$Root) {
     return $result
 }
 try {
+    $cfg=Join-Path $testRoot '配置测试\main.json'
+    Assert ((Get-PerfDrawSettings $cfg).status -eq 'missing' -and -not [IO.File]::Exists($cfg)) 'ordinary capture does not seed settings'
+    Assert ((Initialize-PerfZhaoxinConfig $cfg) -and (Get-PerfDrawSettings $cfg).mode -eq '硬件加速（兼容一）') 'fresh Zhaoxin compatibility'
+    foreach ($choice in 0..3) {
+        Write-PerfJson $cfg @{Experimental=@{Inkeys3=@{Draw3=@{RenderAcceleration=$choice;EnableZhaoxinCompatibility=$false;Private='secret'}}}}
+        $before=Get-PerfSha256 $cfg
+        $snap=Get-PerfDrawSettings $cfg
+        Assert (-not (Initialize-PerfZhaoxinConfig $cfg) -and (Get-PerfSha256 $cfg) -eq $before -and $snap.options.Count -eq 2 -and $snap.options.RenderAcceleration -eq $choice -and $snap.options.EnableZhaoxinCompatibility -eq $false) ('preserve mode and filter settings '+$choice)
+    }
+    [IO.File]::WriteAllText($cfg,'broken')
+    Assert (-not (Initialize-PerfZhaoxinConfig $cfg) -and (Get-PerfDrawSettings $cfg).status -eq 'unavailable') 'preserve invalid settings'
     $round=[Draw3PerfWire]::Parse([Draw3PerfWire]::Json(@{text="中文`r`n引号`"反斜杠\";number=1.25;empty=$null;list=@(1,2)}))
     Assert ($round['text'] -eq "中文`r`n引号`"反斜杠\" -and $round['list'].Count -eq 2) 'JSON Unicode/escape/null roundtrip'
     $rejected=$false; try { [void][Draw3PerfWire]::Parse('{"final_pid":1,"final_pid":2}') } catch {$rejected=$true}; Assert $rejected 'JSON duplicate identity rejected'
@@ -322,6 +333,7 @@ try {
             Assert ($pack['raw_schemas'][$name] -eq 1) ('v5 raw schema '+$name)
         }
         $scripts=@('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')
+        if ($arch -eq 'x64') { $scripts+='Run-Zhaoxin.cmd' }
         foreach ($name in $scripts) { Assert ($pack['script_sha256'][$name] -ceq (Get-PerfSha256 (Join-Path $scriptDirectory $name))) ('package script source SHA '+$name) }
         $tools=@('LatencyDiag.exe','StressLoad.exe','d3dcompiler_47.dll')
         if ($arch -eq 'x64') { $tools+='zhaoxin-probe.exe' }

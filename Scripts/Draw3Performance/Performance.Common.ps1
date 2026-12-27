@@ -190,10 +190,10 @@ public static class Draw3PerfWire {
 '@
 }
 
-function Read-PerfJson([string]$Path) {
+function Read-PerfJson([string]$Path,[long]$Limit=4194304) {
     $info = New-Object IO.FileInfo($Path)
     if (-not $info.Exists) { throw "缺少 JSON: $Path" }
-    if ($info.Length -gt 4194304) { throw "JSON 超过 4 MiB: $Path" }
+    if ($info.Length -gt $Limit) { throw "JSON 超过 $Limit 字节: $Path" }
     $value=[Draw3PerfWire]::Parse([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8))
     if ($value -isnot [Collections.IDictionary]) { throw "JSON 根必须是对象: $Path" }
     return $value
@@ -350,6 +350,46 @@ function Test-PerfV5Capability([string]$Path) {
     } finally { $stream.Dispose() }
 }
 
+function Get-PerfPackageScripts([string]$Architecture) {
+    @('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')
+    if ($Architecture -eq 'x64') { 'Run-Zhaoxin.cmd' }
+}
+
+# 仅首次创建。原子移动不会替换并发写入的用户设置。
+function Initialize-PerfZhaoxinConfig([string]$Path) {
+    if ([IO.File]::Exists($Path)) { return $false }
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+    $tmp=$Path+'.'+[Guid]::NewGuid().ToString('N')
+    try {
+        Write-PerfJson $tmp @{Experimental=@{Inkeys3=@{Draw3=@{RenderAcceleration=3}}}}
+        [IO.File]::Move($tmp,$Path)
+        return $true
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+
+function Get-PerfDrawSettings([string]$Path) {
+    # 仅回传绘制开关和数值，避免复制整份用户配置。
+    $record=@{status='missing'; options=@{}; mode='未保存（程序默认自动）'}
+    if (-not [IO.File]::Exists($Path)) { return $record }
+    try {
+        $node=Read-PerfJson $Path 16777216
+        foreach ($group in @('Experimental','Inkeys3','Draw3')) {
+            if (-not $node.ContainsKey($group)) { return $record }
+            $node=$node[$group]
+            if ($node -isnot [Collections.IDictionary]) { throw '配置组格式异常' }
+        }
+        $record.status='read'
+        foreach ($key in @('RenderAcceleration','EnableZhaoxinCompatibility','AdapterPreference','PresentationMode','WhiteboardPresentationMode','InputMode','EnableWaitableWait','EnableUlwAsyncReadback','EnableUlwMultiStepCommit','UlwCompositionAlign','Win7DwmCompositionAlign','DcompCompositionAlign','UnthrottledMouseMoveWhileDrawing','GpuSchedulingPriority','DisablePowerThrottling','InterruptedStrokeReconnect','InterruptedStrokeReconnectTouch','InterruptedStrokeReconnectPenTail','TouchContactAreaAssistance','EnableHardwareAcceleration')) {
+            if ($node[$key] -is [long] -or $node[$key] -is [bool]) { $record.options[$key]=$node[$key] }
+        }
+        if ($node.ContainsKey('RenderAcceleration')) {
+            $mode=Get-PerfJsonInteger $node 'RenderAcceleration' 0 3
+            $record.mode=@('自动','硬件加速','软件加速','硬件加速（兼容一）')[$mode]
+        } elseif ($node['EnableHardwareAcceleration'] -is [bool] -and -not $node['EnableHardwareAcceleration']) { $record.mode='软件加速（旧配置）' }
+    } catch { $record.status='unavailable'; $record.mode='配置读取异常，实际路径见 Host' }
+    return $record
+}
+
 function Get-PerfPackageTools([string]$Architecture) {
     'LatencyDiag.exe'; 'StressLoad.exe'; 'd3dcompiler_47.dll'
     if ($Architecture -ceq 'x64') { 'zhaoxin-probe.exe' }
@@ -406,8 +446,9 @@ function Test-PerfPackageManifest($Manifest,[string]$Executable,[string]$ScriptD
     foreach ($name in $tools) {
         Test-PerfPackageTool (Join-Path $ScriptDirectory $name) $Manifest['exe_architecture'] (Get-PerfJsonString $toolHashes $name)
     }
-    $hashes=$Manifest['script_sha256']; if ($hashes -isnot [Collections.IDictionary] -or $hashes.Count -ne 5) { throw '用户文件 SHA256 清单不完整' }
-    foreach ($name in @('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')) {
+    $scripts=@(Get-PerfPackageScripts $Manifest['exe_architecture'])
+    $hashes=$Manifest['script_sha256']; if ($hashes -isnot [Collections.IDictionary] -or $hashes.Count -ne $scripts.Count) { throw '用户文件 SHA256 清单不完整' }
+    foreach ($name in $scripts) {
         if ((Get-PerfJsonString $hashes $name) -cne (Get-PerfSha256 (Join-Path $ScriptDirectory $name))) { throw ('用户文件 SHA256 不符: '+$name) }
     }
     $expected=Get-PerfRawSchemas
