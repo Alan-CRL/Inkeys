@@ -1,0 +1,45 @@
+; W7a haptic trace baseline (E2b W7: canvas preset stops over a control and restores on canvas)
+#setup
+s- B1 SetEnabled 1
+#1 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 hover 100,100
+s1 hover hit 100,100 -> canvas
+  sections=1 b6=1 leave0=1 click0=1
+#3 hover 200,50
+s1 hover hit 200,50 -> control
+s1 hover control cursor=7 reason=hit
+s1 B24 Stop
+  sections=1 b6=1 leave0=1 click0=1
+#4 hover 200,50
+  sections=1 b6=1 leave0=1 click0=1
+#5 wake
+  sections=1 b6=1 leave0=1 click0=1
+#6 hover 100,100
+s1 hover hit 100,100 -> canvas
+s1 hover canvas cursor=7 reason=hit
+s1 B25 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#7 down
+s1 route canvas-hit cid=7
+s1 mb Begin cursor=7 cid=7 -> 1 matched_range
+s1 route stroke cid=7
+s2 mb Take p1 cursor=7 rev=1 hint=0
+s2 B12 Tick Ink -> 1
+s2 B13 Tick Ink -> 1
+s3 B13 Tick Ink -> 1
+  sections=3 b6=3 leave0=3 click0=3
+#8 up
+s1 B13 Tick Ink -> 1
+s1 consume cid=7 Up
+s1 mb End cid=7 cancelled=0 -> 1
+s1 B3 Stop
+s1 retire cid=7
+  sections=2 b6=2 leave0=2 click0=2
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

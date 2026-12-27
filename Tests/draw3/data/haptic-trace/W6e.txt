@@ -1,0 +1,16 @@
+; W6e haptic trace baseline (E2b: step 2 no longer counts frame-scheduled sections)
+#setup
+s- B1 SetEnabled 1
+#1 click c1
+s1 click take c1
+s1 B16 Detach
+s1 B17 Attach p201 -> 1
+s1 B18 Play Click 0.50 -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 idle wait reaches the protection deadline
+#3 deadline round
+s1 B8 Detach
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

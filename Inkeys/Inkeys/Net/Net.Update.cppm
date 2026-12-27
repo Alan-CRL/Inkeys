@@ -65,7 +65,10 @@ export enum class AutomaticUpdateStateEnum : int
 	UpdateNewer = 10, // 软件相对最新版本更新
 	UpdateNew = 11, // 发现软件新版本
 };
-export extern AutomaticUpdateStateEnum AutomaticUpdateState;
+export extern IdtAtomic<AutomaticUpdateStateEnum> AutomaticUpdateState;
+// 比较结果独立于下载阶段，未确认或目标已变化时返回 UpdateNotStarted。
+export AutomaticUpdateStateEnum GetVersionComparison(const string& channel, const string& architecture);
+export void RequestVersionCheck();
 
 export class DownloadNewProgramStateClass
 {

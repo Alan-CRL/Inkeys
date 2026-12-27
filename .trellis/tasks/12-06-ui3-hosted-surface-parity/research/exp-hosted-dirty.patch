@@ -1,0 +1,185 @@
+diff --git a/Inkeys/Inkeys/UI/Bar/Bar.Host.Test.cpp b/Inkeys/Inkeys/UI/Bar/Bar.Host.Test.cpp
+index 0e51643d..16eb7ac4 100644
+--- a/Inkeys/Inkeys/UI/Bar/Bar.Host.Test.cpp
++++ b/Inkeys/Inkeys/UI/Bar/Bar.Host.Test.cpp
+@@ -4170,6 +4170,135 @@ namespace Inkeys::UI::Bar
+ 			report.Check(true, "bar.hosted.partial-damage-stats " + stats);
+ 		}
+ 
++		// EXP-HOSTED-DIRTY：临时实验，测完还原。
++		void ExperimentHostedDirty()
++		{
++			struct RestoreOptions
++			{
++				bool animation = UiAnimationEnabled, edge = BarUiEdgeLightingEnabled, dynamic = BarUiDynamicEdgeLightingEnabled;
++				~RestoreOptions() { UiAnimationEnabled = animation; BarUiEdgeLightingEnabled = edge; BarUiDynamicEdgeLightingEnabled = dynamic; }
++			} restore;
++			UiAnimationEnabled = BarUiEdgeLightingEnabled = BarUiDynamicEdgeLightingEnabled = true;
++			const std::wstring logPath = std::wstring(_wgetenv(L"TEMP")) + L"\\inkeys-codex\\texture\\hosted-dirty.log";
++			const auto mark = [&](const std::string& text) {
++				if (FILE* f = _wfopen(logPath.c_str(), L"ab")) { std::fprintf(f, "=== %s\n", text.c_str()); std::fclose(f); }
++			};
++			auto owner = std::make_unique<BarUISetClass>(BarInstancePolicy::Whiteboard());
++			owner->barButtonSet.PresetInitialization();
++			owner->barButtonSet.RegisterBuiltInComponents();
++			owner->barButtonSet.Load();
++			owner->barState.fold = false;
++			owner->barState.widgetPosition.mainBar = true;
++			owner->PublishExternalRenderSnapshot({});
++			const auto epoch = Pipeline::GetDeviceEpoch();
++			const RECT client{0,0,1920,1080};
++			const auto interval = std::chrono::milliseconds(16);
++			FrameTarget target(FrameTargetKind::PlainBitmap);
++			RECT bounds{};
++			auto time = std::chrono::steady_clock::now();
++			std::uint64_t serial = 0;
++			const auto run = [&](std::optional<POINT> cursor, bool republish)
++			{
++				if (republish) owner->PublishExternalRenderSnapshot({});
++				HostedBarFrame hosted;
++				if (cursor) ++serial;
++				hosted.cursorSerial = serial;
++				hosted.cursorLayout = cursor;
++				time += interval;
++				Pipeline::FrameContext context{epoch, Pipeline::GetSharedAssets(), time};
++				if (owner->RenderExternalFrame(context,nullptr,client,interval,&hosted) != Pipeline::FrameResult::Continue) { mark("not-continue"); return; }
++				if (!EqualRect(&bounds,&hosted.bounds))
++				{
++					bounds = hosted.bounds;
++					(void)target.Ensure(epoch,bounds.right-bounds.left,bounds.bottom-bounds.top);
++				}
++				auto* dc = target.DeviceContext();
++				dc->BeginDraw();
++				dc->Clear(D2D1::ColorF(0,0.f));
++				HRESULT hr = hosted.paint(dc,epoch.generation);
++				const HRESULT end = dc->EndDraw();
++				owner->CompleteExternalFrame(FAILED(hr) ? hr : end,false);
++			};
++			mark("S0 settle");
++			for (int i = 0; i < 90; ++i) run(std::nullopt, false);
++			mark("S1 republish identical snapshot, no cursor");
++			for (int i = 0; i < 4; ++i) run(std::nullopt, true);
++			mark("S1b idle no republish");
++			for (int i = 0; i < 3; ++i) run(std::nullopt, false);
++			// 逐个按钮：悬停 Showing + 鼠标在按钮内小幅移动。
++			const double zoom = 1.0;
++			int index = 0;
++			for (const auto& button : owner->barButtonSet.buttonList.Snapshot())
++			{
++				if (!button || button->preset == BarButtonPresetEnum::Divider || !button->IsVisible()) { ++index; continue; }
++				const auto& shape = button->button;
++				const LONG cx = static_cast<LONG>((shape.inhX + shape.w.val / 2) * zoom), cy = static_cast<LONG>((shape.inhY + shape.h.val / 2) * zoom);
++				mark("S2 button#" + std::to_string(index) + " id=" + button->id + " emph=" + std::to_string(int(button->state->emph.load()))
++					+ " center=" + std::to_string(cx) + "," + std::to_string(cy));
++				button->hoverStage = ButtonHoverStageEnum::Showing;
++				const Frame beforeMain = [&] { Frame f; (void)ReadBitmap(target.DeviceContext(), target.TargetBitmap(), f); return f; }();
++				run(POINT{cx, cy}, true);
++				for (int i = 0; i < 30; ++i) run(POINT{cx, cy}, false); // 悬停进入动画落定
++				{
++					Frame after; (void)ReadBitmap(target.DeviceContext(), target.TargetBitmap(), after);
++					size_t n = 0;
++					if (after.bytes.size() == beforeMain.bytes.size())
++						for (size_t i = 0; i < after.bytes.size(); i += 4) if (std::memcmp(&after.bytes[i], &beforeMain.bytes[i], 4)) ++n;
++					mark("S2 main hover pixels changed = " + std::to_string(n));
++				}
++				mark("S2a same-batch: cursor +2px & republish");
++				for (int i = 0; i < 3; ++i) run(POINT{cx + 2 * (i + 1), cy}, true);
++				mark("S2b split: cursor-only then republish-only");
++				for (int i = 0; i < 3; ++i) { run(POINT{cx - 2 * (i + 1), cy}, false); run(POINT{cx - 2 * (i + 1), cy}, true); }
++				mark("S2c cursor steady, republish only");
++				for (int i = 0; i < 3; ++i) run(POINT{cx - 6, cy}, true);
++				button->hoverStage = ButtonHoverStageEnum::None;
++				run(std::nullopt, true);
++				for (int i = 0; i < 30; ++i) run(std::nullopt, false);
++				if (++index > 6) break;
++			}
++			mark("S3 open draw attribute");
++			owner->barState.drawAttribute = true;
++			run(std::nullopt, true);
++			for (int i = 0; i < 120; ++i) run(std::nullopt, false);
++			mark("S3a idle republish with panel open");
++			for (int i = 0; i < 3; ++i) run(std::nullopt, true);
++			const auto snap = [&] { Frame f; (void)ReadBitmap(target.DeviceContext(), target.TargetBitmap(), f); return f; };
++			const auto diff = [](const Frame& a, const Frame& b) {
++				if (a.bytes.size() != b.bytes.size()) return std::string("size-mismatch");
++				size_t n = 0; for (size_t i = 0; i < a.bytes.size(); i += 4) if (std::memcmp(&a.bytes[i], &b.bytes[i], 4)) ++n;
++				return std::to_string(n);
++			};
++			const Frame beforeHover = snap();
++			mark("S3b swatch[3] hover Showing");
++			owner->drawAttributeSwatchFeedback[3].hoverStage = ButtonHoverStageEnum::Showing;
++			run(std::nullopt, true);
++			mark("S3b pixels changed after first frame = " + diff(beforeHover, snap()));
++			for (int i = 0; i < 25; ++i) run(std::nullopt, false);
++			mark("S3b pixels changed after 25 frames = " + diff(beforeHover, snap()));
++			mark("S3c swatch[3] hover None");
++			owner->drawAttributeSwatchFeedback[3].hoverStage = ButtonHoverStageEnum::None;
++			run(std::nullopt, true);
++			for (int i = 0; i < 25; ++i) run(std::nullopt, false);
++			mark("S3d softpen hover Showing");
++			const Frame beforeSoft = snap();
++			owner->drawAttributeSoftPenHoverStage = ButtonHoverStageEnum::Showing;
++			run(std::nullopt, true);
++			for (int i = 0; i < 25; ++i) run(std::nullopt, false);
++			mark("S3d pixels changed after 25 frames = " + diff(beforeSoft, snap()));
++			mark("S3e thickness medium hover Showing");
++			owner->drawAttributeSoftPenHoverStage = ButtonHoverStageEnum::None;
++			owner->drawAttributeThicknessMediumHoverStage = ButtonHoverStageEnum::Showing;
++			run(std::nullopt, true);
++			for (int i = 0; i < 25; ++i) run(std::nullopt, false);
++			mark("S3f swatch[5] pressed");
++			owner->drawAttributeThicknessMediumHoverStage = ButtonHoverStageEnum::None;
++			owner->drawAttributeSwatchFeedback[5].pressed = true;
++			run(std::nullopt, true);
++			for (int i = 0; i < 25; ++i) run(std::nullopt, false);
++			mark("END");
++		}
++
+ 		void CheckExternalFrames(Report& report)
+ 		{
+ 			using Result = Pipeline::FrameResult;
+@@ -4903,6 +5032,7 @@ namespace Inkeys::UI::Bar
+ 					IdtFontCollectionLoader::GetLoader(), fonts));
+ 				report.Check(assets, "font-collection", "font collection initialization failed");
+ 				std::array<Frame,2> lightSamples;
++				if (assets && _wgetenv(L"INKEYS_EXP_HOSTED_DIRTY")) { ExperimentHostedDirty(); throw std::runtime_error("experiment done"); } // EXP-HOSTED-DIRTY
+ 				if (assets)
+ 					for (const auto& scene : HostScenes)
+ 					{
+diff --git a/Inkeys/Inkeys/UI/Bar/Bar.RenderLoop.cpp b/Inkeys/Inkeys/UI/Bar/Bar.RenderLoop.cpp
+index 3b5b623a..b9cfce7a 100644
+--- a/Inkeys/Inkeys/UI/Bar/Bar.RenderLoop.cpp
++++ b/Inkeys/Inkeys/UI/Bar/Bar.RenderLoop.cpp
+@@ -7661,6 +7661,8 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
+ 					tracker.MarkChanged(GetBarDirtyVisualKey(BarDirtyFixedVisual::CursorLight));
+ 			}
+ 			// 首帧、重试、样式或结构替换、场景投影整块；其余活动没有登记到视觉键时同桌面按未分类整块兜底。
++			const bool expPendingBefore = tracker.HasPendingDamage(); // EXP-HOSTED-DIRTY
++			const bool expUnclassifiedBefore = state.unclassifiedDamagePending; // EXP-HOSTED-DIRTY
+ 			if (externalRetry_ || styleChanged || hostedStructural || sceneChanged || fontPolicyChanged || frame.settleAnimations
+ 				|| (active && !tracker.HasPendingDamage()))
+ 				state.unclassifiedDamagePending = true;
+@@ -7672,6 +7674,23 @@ Inkeys::UI::RenderPipeline::FrameResult BarRenderLoopCoordinator::RenderExternal
+ 			hosted->damage.full = tracker.ResolvedFullDamage();
+ 			OffsetRect(&business, -bounds.left, -bounds.top);
+ 			hosted->damage.local = Inkeys::UI::UI3::IntersectDirtyRect(business, RECT{ 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top });
++			if (const wchar_t* expTemp = _wgetenv(L"TEMP")) // EXP-HOSTED-DIRTY
++			{
++				const std::wstring expPath = std::wstring(expTemp) + L"\\inkeys-codex\\texture\\hosted-dirty.log";
++				if (FILE* f = _wfopen(expPath.c_str(), L"ab"))
++				{
++					const RECT pd = state.visualPanelsAttempt.damage;
++					std::fprintf(f, "frame upd=%d scene=%d anim=%d light=%d(p%d c%d) font=%d style=%d struct=%d fpol=%d settle=%d retry=%d uncBefore=%d pendBefore=%d reg=%d regProg=%d regDmg=%ld,%ld,%ld,%ld -> full=%d local=%ld,%ld,%ld,%ld size=%ldx%ld\n",
++						updated, sceneChanged, animated, lightChanged,
++						owner_.lightingStateMachine.DidFramePrimaryLightChange(), owner_.lightingStateMachine.DidFrameCursorLightChange(),
++						fontPending, styleChanged, hostedStructural, fontPolicyChanged, frame.settleAnimations, externalRetry_,
++						expUnclassifiedBefore, expPendingBefore, state.visualPanelsPrepared && state.visualPanelsAttempt.HasDamage(),
++						state.visualPanelsProgressOnly, pd.left, pd.top, pd.right, pd.bottom,
++						hosted->damage.full, hosted->damage.local.left, hosted->damage.local.top, hosted->damage.local.right, hosted->damage.local.bottom,
++						bounds.right - bounds.left, bounds.bottom - bounds.top);
++					std::fclose(f);
++				}
++			}
+ 		}
+ 		hosted->lighting = state.spec.SnapshotFrameLighting();
+ 		hosted->finalFrame = frame.settleAnimations || finalFrame || (!active && !externalRetry_);

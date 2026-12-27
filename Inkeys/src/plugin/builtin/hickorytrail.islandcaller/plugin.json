@@ -1,0 +1,27 @@
+{
+  "$schema": "../SDK/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "id": "hickorytrail.islandcaller",
+  "name": "IslandCaller",
+  "description": "Adds a roll call button to the main bar that picks students at random through IslandCaller's IpcLite interface. Requires ClassIsland and IslandCaller 2.1.0.4 or later with IpcLite enabled.",
+  "version": "1.0.1",
+  "authors": [
+    { "name": "AlanCRL" },
+    { "name": "HickoryTrail" }
+  ],
+  "icon": "icon.png",
+  "sdk": "0.2.0",
+  "settings": "settings.json",
+  "entry": {
+    "type": "native",
+    "win32": "bin/x86/IslandCaller.dll",
+    "x64": "bin/x64/IslandCaller.dll",
+    "arm64": "bin/arm64/IslandCaller.dll"
+  },
+  "locales": {
+    "zh-CN": {
+      "name": "IslandCaller",
+      "description": "在主栏上添加一个点名按钮，通过 IslandCaller 的 IpcLite 接口随机抽取学生。需要 ClassIsland 与 2.1.0.4 或更高版本的 IslandCaller，并在 IslandCaller 里开启 IpcLite。"
+    }
+  }
+}

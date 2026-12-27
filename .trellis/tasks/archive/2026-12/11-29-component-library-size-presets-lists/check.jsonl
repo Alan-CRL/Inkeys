@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "UI3 Bar 分区布局配置合同：A 区严校验、启动初始化与保存、ApplyBarLayout 不写盘"}
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "设置预览与真实主栏边界、Redo/Recall 编辑槽、ReadBarLayout/ApplyBarLayout 用法"}
+{"file": ".trellis/spec/native-desktop/eraser-attributes.md", "reason": "橡皮属性面板布局与分割线合同"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "形状属性面板分页、目录与网格合同"}
+{"file": ".trellis/spec/native-desktop/pen-width.md", "reason": "快捷粗细笔族与档位语义"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "主栏按钮状态派生、渲染线程写盘禁令"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 Bar 模块表，新增 PanelLayoutModel 模块需登记"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 模块与编码约定"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "构建与测试门禁"}

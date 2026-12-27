@@ -5,9 +5,12 @@
 #endif
 
 #include "Draw3.DiagnosticOutput.h"
+#include "Draw3.Bridge.h"
+#include "Draw3.EraserCursor.h"
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +29,188 @@ namespace Inkeys::Drawing::Draw3
 		std::mutex drawingCursorTraceMutex;
 		DrawingCursorDiagnosticVisualState drawingCursorDiagnosticVisual = {};
 
+		SIZE SystemCursorSizeForDpi(UINT dpi) noexcept
+		{
+			using MetricsForDpi = int (WINAPI*)(int, UINT);
+			static const auto metrics = reinterpret_cast<MetricsForDpi>(
+				GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+			if (!metrics) return {};
+			return { metrics(SM_CXCURSOR, dpi), metrics(SM_CYCURSOR, dpi) };
+		}
+
+		bool ReadArrowGeometry(HCURSOR cursor, SystemArrowRaster& raster) noexcept
+		{
+			ICONINFO info{};
+			if (!GetIconInfo(cursor, &info)) return false;
+			BITMAP bitmap{};
+			const bool ok = GetObjectW(info.hbmColor ? info.hbmColor : info.hbmMask,
+				sizeof(bitmap), &bitmap) == sizeof(bitmap);
+			if (info.hbmColor) DeleteObject(info.hbmColor);
+			if (info.hbmMask) DeleteObject(info.hbmMask);
+			raster.size = { bitmap.bmWidth, info.hbmColor ? bitmap.bmHeight : bitmap.bmHeight / 2 };
+			raster.hotspot = { static_cast<LONG>(info.xHotspot), static_cast<LONG>(info.yHotspot) };
+			return ok && raster.size.cx > 0 && raster.size.cy > 0 &&
+				raster.size.cx <= kMaximumCursorExtentPx && raster.size.cy <= kMaximumCursorExtentPx;
+		}
+
+		bool RasterizeArrow(HCURSOR cursor, SystemArrowRaster& raster)
+		{
+			if (!ReadArrowGeometry(cursor, raster)) return false;
+			const auto [width, height] = raster.size;
+			const size_t pixelCount = static_cast<size_t>(width) * height;
+			try { raster.bgra.resize(pixelCount); }
+			catch (...) { return false; }
+			BITMAPINFO info{};
+			info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+			info.bmiHeader.biWidth = width;
+			info.bmiHeader.biHeight = -height;
+			info.bmiHeader.biPlanes = 1;
+			info.bmiHeader.biBitCount = 32;
+			info.bmiHeader.biCompression = BI_RGB;
+			HDC dc = CreateCompatibleDC(nullptr);
+			if (!dc) return false;
+			void* bits = nullptr;
+			HBITMAP dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+			auto* pixels = static_cast<uint32_t*>(bits);
+			HGDIOBJ previous = dib ? SelectObject(dc, dib) : nullptr;
+			bool drawn = false;
+			if (previous && previous != HGDI_ERROR)
+			{
+				std::fill_n(pixels, pixelCount, 0u);
+				if (DrawIconEx(dc, 0, 0, cursor, width, height, 0, nullptr, DI_NORMAL))
+				{
+					GdiFlush();
+					std::copy_n(pixels, pixelCount, raster.bgra.begin());
+					std::fill_n(pixels, pixelCount, 0x00ffffffu);
+					drawn = DrawIconEx(dc, 0, 0, cursor, width, height, 0, nullptr, DI_NORMAL) != FALSE;
+					GdiFlush();
+					if (drawn)
+					{
+						// 黑底得到预乘颜色，黑白底差值给出透明度，兼容带 AND 掩码的传统光标。
+						for (size_t i = 0; i < pixelCount; ++i)
+						{
+							const uint32_t black = raster.bgra[i] & 0x00ffffffu;
+							const int remaining = static_cast<int>(pixels[i] & 0xffu) - static_cast<int>(black & 0xffu);
+							const auto alpha = static_cast<uint32_t>(255 - std::clamp(remaining, 0, 255));
+							raster.bgra[i] = black | (alpha << 24);
+						}
+					}
+				}
+				SelectObject(dc, previous);
+			}
+			if (dib) DeleteObject(dib);
+			DeleteDC(dc);
+			return drawn;
+		}
+
+		std::shared_ptr<const SystemArrowRaster> CaptureSystemArrow(UINT dpi)
+		{
+			const HCURSOR sharedArrow = LoadCursorW(nullptr, IDC_ARROW);
+			auto raster = std::make_shared<SystemArrowRaster>();
+			if (!ReadArrowGeometry(sharedArrow, *raster)) return {};
+			const SIZE metric = SystemCursorSizeForDpi(dpi);
+			DWORD baseSize = 0;
+			DWORD sizeBytes = sizeof(baseSize);
+			RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", L"CursorBaseSize",
+				RRF_RT_REG_DWORD, nullptr, &baseSize, &sizeBytes);
+			if (metric.cx > 0 && metric.cy > 0)
+			{
+				// GetSystemMetricsForDpi 给出系统的离散 DPI 档，CursorBaseSize 是辅助功能的 96 DPI 基准。
+				const int width = baseSize ? MulDiv(metric.cx, static_cast<int>(baseSize), 32) : metric.cx;
+				const int height = baseSize ? MulDiv(metric.cy, static_cast<int>(baseSize), 32) : metric.cy;
+				if (width > 0 && height > 0 && width <= kMaximumCursorExtentPx && height <= kMaximumCursorExtentPx &&
+					(width != raster->size.cx || height != raster->size.cy))
+				{
+					if (auto copy = static_cast<HCURSOR>(CopyImage(sharedArrow, IMAGE_CURSOR, width, height, LR_COPYFROMRESOURCE)))
+					{
+						const auto result = RasterizeArrow(copy, *raster);
+						DestroyCursor(copy);
+						if (result) return raster;
+					}
+				}
+			}
+			return RasterizeArrow(sharedArrow, *raster) ? raster : nullptr;
+		}
+
+		std::shared_ptr<const SystemArrowRaster> SystemArrowAtScale(float scale) noexcept
+		{
+			struct CacheEntry
+			{
+				UINT dpi = 0;
+				ULONGLONG nextCheck = 0;
+				std::shared_ptr<const SystemArrowRaster> raster;
+			};
+			static thread_local std::array<CacheEntry, 4> cache;
+			static thread_local size_t nextSlot = 0;
+			const UINT dpi = static_cast<UINT>(std::lround(scale * USER_DEFAULT_SCREEN_DPI));
+			auto entry = std::find_if(cache.begin(), cache.end(), [dpi](const CacheEntry& item) { return item.dpi == dpi; });
+			if (entry == cache.end())
+			{
+				entry = cache.begin() + nextSlot;
+				nextSlot = (nextSlot + 1) % cache.size();
+				*entry = { dpi };
+			}
+			const ULONGLONG now = GetTickCount64();
+			if (now >= entry->nextCheck)
+			{
+				// Windows 改指针设置时可能复用共享 HCURSOR。低频读回像素，只在图像变化时更新纹理。
+				entry->nextCheck = now + 1000;
+				try
+				{
+					auto next = CaptureSystemArrow(dpi);
+					const auto& old = entry->raster;
+					if (next && (!old || next->size.cx != old->size.cx || next->size.cy != old->size.cy ||
+						next->hotspot.x != old->hotspot.x || next->hotspot.y != old->hotspot.y || next->bgra != old->bgra))
+						entry->raster = std::move(next);
+				}
+				catch (...) {} // 读取失败时沿用上一张可用的系统箭头。
+			}
+			return entry->raster;
+		}
+
+		// 把设备样式应用到软/硬笔的光标外观：不改变热点，只改变几何与描边。
+		// 笔设备的「鼠标」样式使用系统箭头的像素和热点。
+		void ApplyCursorStyle(DrawingCursorAppearance& appearance, CursorStyle style, float scale,
+			int opacityPercent) noexcept
+		{
+			if (style == CursorStyle::Arrow)
+			{
+				appearance.shape = DrawingCursorShape::Arrow;
+				appearance.systemArrow = SystemArrowAtScale(scale);
+				const auto* arrow = appearance.systemArrow.get();
+				appearance.width = arrow ? static_cast<float>(arrow->size.cx) : kCursorArrowWidthDip;
+				appearance.height = arrow ? static_cast<float>(arrow->size.cy) : kCursorArrowHeightDip;
+				appearance.centerOffsetX = appearance.width * 0.5f - (arrow ? arrow->hotspot.x : 0);
+				appearance.centerOffsetY = appearance.height * 0.5f - (arrow ? arrow->hotspot.y : 0);
+				appearance.red = appearance.green = appearance.blue = 1.0f;
+				appearance.opacity = 1.0f;
+				appearance.fillAlpha = 1.0f;
+				appearance.outlineWidth = CursorArrowOutlineWidthPx(1.0f);
+				appearance.outerOutlineWidth = 0.0f;
+				appearance.outlineOpacity = 1.0f;
+				appearance.outlineRed = appearance.outlineGreen = appearance.outlineBlue = 0.0f;
+				return;
+			}
+			if (IsPenCursorStyle(style))
+			{
+				appearance.shape = DrawingCursorShape::PenIcon;
+				appearance.width = appearance.height = kCursorPenIconDip * scale;
+				appearance.centerOffsetX = appearance.width * 0.5f;
+				appearance.centerOffsetY = appearance.height * 0.5f;
+			}
+			const bool highlight = IsHighlightedCursorStyle(style);
+			const float opacity = NormalizeCursorOpacityPercent(style, opacityPercent) / 100.0f;
+			appearance.outlineWidth = style == CursorStyle::HighlightDot
+				? CursorHighlightDotEdgeWidthPx(appearance.width, scale)
+				: (highlight ? kCursorHighlightEdgeDip : kCursorPlainEdgeDip) * scale;
+			appearance.outerOutlineWidth = highlight ? kCursorHighlightOuterEdgePx : 0.0f;
+			appearance.opacity = highlight ? 1.0f : opacity;
+			appearance.fillAlpha = highlight ? opacity : 1.0f;
+			appearance.outlineOpacity = highlight ? 1.0f : opacity;
+			appearance.outlineRed = appearance.outlineGreen = appearance.outlineBlue =
+				highlight ? 0.96f : 184.0f / 255.0f;
+		}
+
 		bool FloatEqual(float left, float right) noexcept
 		{
 			return std::abs(left - right) <= 0.0001f;
@@ -34,18 +219,23 @@ namespace Inkeys::Drawing::Draw3
 		bool AppearanceEqual(const DrawingCursorAppearance& left,
 			const DrawingCursorAppearance& right) noexcept
 		{
-			return left.shape == right.shape &&
+			return left.shape == right.shape && left.systemArrow == right.systemArrow &&
 				FloatEqual(left.width, right.width) && FloatEqual(left.height, right.height) &&
 				FloatEqual(left.red, right.red) && FloatEqual(left.green, right.green) &&
 				FloatEqual(left.blue, right.blue) && FloatEqual(left.opacity, right.opacity) &&
 				FloatEqual(left.fillAlpha, right.fillAlpha) &&
 				FloatEqual(left.outlineWidth, right.outlineWidth) &&
+				FloatEqual(left.outerOutlineWidth, right.outerOutlineWidth) &&
 				FloatEqual(left.outlineRed, right.outlineRed) &&
 				FloatEqual(left.outlineGreen, right.outlineGreen) &&
 				FloatEqual(left.outlineBlue, right.outlineBlue) &&
 				FloatEqual(left.outlineOpacity, right.outlineOpacity) &&
 				FloatEqual(left.centerOffsetX, right.centerOffsetX) &&
-				FloatEqual(left.centerOffsetY, right.centerOffsetY);
+				FloatEqual(left.centerOffsetY, right.centerOffsetY) &&
+				(left.shape != DrawingCursorShape::EraserSprite ||
+					(left.eraserCursor == right.eraserCursor &&
+					FloatEqual(left.eraserBaseShortSide, right.eraserBaseShortSide) &&
+					FloatEqual(left.eraserDpiScale, right.eraserDpiScale)));
 		}
 
 		const DrawingCursorSample* SelectPrimarySample(
@@ -263,6 +453,8 @@ namespace Inkeys::Drawing::Draw3
 			std::isfinite(appearance.red) && std::isfinite(appearance.green) &&
 			std::isfinite(appearance.blue) && std::isfinite(appearance.opacity) &&
 			std::isfinite(appearance.fillAlpha) && std::isfinite(appearance.outlineWidth) &&
+			std::isfinite(appearance.outerOutlineWidth) && appearance.outerOutlineWidth >= 0.0f &&
+			appearance.outerOutlineWidth <= kMaximumCursorExtentPx &&
 			std::isfinite(appearance.outlineRed) && std::isfinite(appearance.outlineGreen) &&
 			std::isfinite(appearance.outlineBlue) &&
 			std::isfinite(appearance.outlineOpacity) &&
@@ -273,7 +465,26 @@ namespace Inkeys::Drawing::Draw3
 			std::abs(appearance.centerOffsetY) <= kMaximumCursorExtentPx &&
 			appearance.width > 0.0f && appearance.height > 0.0f &&
 			appearance.width <= kMaximumCursorExtentPx &&
-			appearance.height <= kMaximumCursorExtentPx;
+			appearance.height <= kMaximumCursorExtentPx &&
+			(appearance.shape != DrawingCursorShape::EraserSprite ||
+				(std::isfinite(appearance.eraserBaseShortSide) && appearance.eraserBaseShortSide > 0.0f &&
+				std::isfinite(appearance.eraserDpiScale) && appearance.eraserDpiScale > 0.0f));
+	}
+
+	CursorPresentation ResolveCursorPresentation(Bridge::Workspace workspace, bool selectionMode,
+		DrawingCursorPointerAuthority owner, bool mouseDragging, bool pointerOnControls, bool hideSystemDrawingCursor) noexcept
+	{
+		// 主指针在控件登记范围内：交还 Windows 真实光标（鼠标箭头、笔指示器），绘制态与移动模式相同；触摸仍无光标。
+		if (pointerOnControls && owner != DrawingCursorPointerAuthority::Touch) return CursorPresentation::SystemDefault;
+		if (!selectionMode)
+			return workspace == Bridge::Workspace::Whiteboard && !hideSystemDrawingCursor
+				? CursorPresentation::SystemDefault : CursorPresentation::Canvas;
+		if (workspace != Bridge::Workspace::Whiteboard) return CursorPresentation::None;
+		if (owner == DrawingCursorPointerAuthority::Pen) return CursorPresentation::SystemDefault;
+		if (owner == DrawingCursorPointerAuthority::Touch) return CursorPresentation::None;
+		// 首次输入前按停驻鼠标显示张开手；只有已确认鼠标拖动才握拳。
+		return owner == DrawingCursorPointerAuthority::Mouse && mouseDragging
+			? CursorPresentation::SystemHandGrab : CursorPresentation::SystemHandOpen;
 	}
 
 	DrawingCursorVisual ResolvePrimaryDrawingCursorVisual(
@@ -289,7 +500,7 @@ namespace Inkeys::Drawing::Draw3
 		bool penIconAllowed, float dpiScale) noexcept
 	{
 		if (productSettings)
-			mouseUsesSystemCursor = productSettings->mouseStyle == MouseCursorStyle::System;
+			mouseUsesSystemCursor = productSettings->mouse == CursorStyle::Arrow;
 		DrawingCursorVisual visual;
 		const DrawingCursorSample* sample = SelectPrimarySample(
 			penSample, mouseSample, pointerAuthority);
@@ -302,18 +513,33 @@ namespace Inkeys::Drawing::Draw3
 			return visual;
 		}
 		const bool pen = sample == &penSample;
+		// 非 Windows Ink 数位板以驱动注入的鼠标到达；窗口已按开关把它标记为 ExternalPen 来源。
+		const bool tabletMouse = !pen && productSettings && productSettings->injectedMouseAsTablet &&
+			sample->source.kind == SpeedEraser::SourceKind::ExternalPen;
+		// Conflict/Unknown 只回退视觉场景，绝不改写样本身份或橡皮响应。
+		const bool screenPen = pen &&
+			sample->source.recognition != SpeedEraser::SourceRecognition::Conflict &&
+			sample->source.kind == SpeedEraser::SourceKind::IntegratedPen;
+		const CursorDevice device = !pen && !tabletMouse ? CursorDevice::Mouse
+			: screenPen ? CursorDevice::ScreenPen : CursorDevice::Tablet;
+		const CursorStyle style = !productSettings ? CursorStyle::None
+			: device == CursorDevice::Mouse ? productSettings->mouse
+			: screenPen ? productSettings->screenPen : productSettings->tablet;
 		const bool eraser = selectedToolIsEraser || (pen && sample->inverted);
 		if (!eraser)
 		{
-			if (!pen && mouseUsesSystemCursor)
+			if (!pen && !tabletMouse && mouseUsesSystemCursor)
 			{
 				TraceResolvedDrawingCursor(penSample, mouseSample, pointerAuthority,
 					false, false,
 					DrawingCursorDiagnosticVisualReason::MouseUsesSystemCursor);
 				return visual;
 			}
-			// Contact 开关只放开普通 Pen/Highlighter；Mouse 应用光标不进入该语义。
-			if (pen && sample->inContact && !drawingCursorDuringContactEnabled)
+			// 产品仅按设备隐藏软/硬笔的小圆点；独立 API 保留旧 Contact 开关。
+			const bool hideContact = productSettings
+				? penIconAllowed && ShouldHideDotCursorOnContact(device, style, productSettings->dotHideOnContact)
+				: !drawingCursorDuringContactEnabled;
+			if ((pen || tabletMouse) && sample->inContact && hideContact)
 			{
 				TraceResolvedDrawingCursor(penSample, mouseSample, pointerAuthority,
 					false, false,
@@ -327,30 +553,25 @@ namespace Inkeys::Drawing::Draw3
 		visual.y = sample->y;
 		visual.appearance = eraser ? eraserAppearance : selectedAppearance;
 		if (eraser && sample->inContact) visual.appearance.opacity = 1.0f;
-		if (productSettings && !eraser)
+		if (!eraser && productSettings)
 		{
-			// Conflict/Unknown 只回退视觉场景，绝不改写样本身份或橡皮响应。
-			const bool screenPen = pen &&
-				sample->source.recognition != SpeedEraser::SourceRecognition::Conflict &&
-				sample->source.kind == SpeedEraser::SourceKind::IntegratedPen;
-			const bool highlight = !screenPen;
 			const float scale = std::isfinite(dpiScale) && dpiScale > 0.0f
 				? std::clamp(dpiScale, 0.25f, 8.0f) : 1.0f;
-			// 类型选择只允许改变软/硬笔，荧光笔矩形和图形圆形保持原几何。
-			if (penIconAllowed && (pen ? productSettings->penStyle == PenCursorStyle::PenIcon
-				: productSettings->mouseStyle == MouseCursorStyle::Drawing))
+			if (penIconAllowed)
 			{
-				visual.appearance.shape = DrawingCursorShape::PenIcon;
-				visual.appearance.width = visual.appearance.height = 24.0f * scale;
-				visual.appearance.centerOffsetX = visual.appearance.width * 0.5f;
-				visual.appearance.centerOffsetY = visual.appearance.height * 0.5f;
+				// 设备样式只作用于软/硬笔；荧光笔矩形、图形圆形和其它工具保持原几何与原高亮规则。
+				ApplyCursorStyle(visual.appearance, style, scale,
+					CursorOpacityPercent(*productSettings, style));
 			}
-			visual.appearance.outlineWidth = (highlight ? 1.25f : 0.5f) * scale;
-			visual.appearance.outlineOpacity = highlight ? 1.0f :
-				visual.appearance.opacity * visual.appearance.fillAlpha;
-			const float outline = highlight ? 0.96f : 184.0f / 255.0f;
-			visual.appearance.outlineRed = visual.appearance.outlineGreen =
-				visual.appearance.outlineBlue = outline;
+			else
+			{
+				const bool highlight = !screenPen;
+				visual.appearance.outlineWidth = (highlight ? kCursorHighlightEdgeDip : kCursorPlainEdgeDip) * scale;
+				visual.appearance.outlineOpacity = highlight ? 1.0f :
+					visual.appearance.opacity * visual.appearance.fillAlpha;
+				visual.appearance.outlineRed = visual.appearance.outlineGreen =
+					visual.appearance.outlineBlue = highlight ? 0.96f : 184.0f / 255.0f;
+			}
 		}
 		else if (pen && !eraser && !translucentInkCursorEnabled &&
 			visual.appearance.opacity >= 1.0f)
@@ -417,8 +638,13 @@ namespace Inkeys::Drawing::Draw3
 		bool selectedToolIsEraser, bool selectedToolIsLaser,
 		bool penSampleValid, bool mouseSampleValid,
 		bool mouseUsesSystemCursor, bool touchPanActive,
-		bool realMouseTakeoverDuringTouchPan) noexcept
+		bool realMouseTakeoverDuringTouchPan, bool mouseSampleIsTablet, bool canvasPanMode) noexcept
 	{
+		// 白板移动不画应用光标；仍保留 Touch 的隐藏与真实鼠标接管优先级。
+		if (canvasPanMode && (!touchPanActive || realMouseTakeoverDuringTouchPan) &&
+			(pointerAuthority != DrawingCursorPointerAuthority::Touch || realMouseTakeoverDuringTouchPan)) return false;
+		// 开关开启时驱动注入的数位板鼠标按数位板行绘制应用光标，系统箭头必须隐藏。
+		if (mouseSampleIsTablet) mouseUsesSystemCursor = false;
 		// Eraser/Laser 始终由 Draw3 绘制专用光标，不依赖 event-only Touch owner 或 Hover sample。
 		if (selectedToolIsEraser || selectedToolIsLaser) return true;
 		if (touchPanActive)
@@ -581,6 +807,25 @@ namespace Inkeys::Drawing::Draw3
 		return visual;
 	}
 
+	DrawingCursorVisual MakeTouchPenDrawingCursorVisual(float x, float y,
+		const DrawingCursorAppearance& penAppearance, CursorStyle style,
+		float dpiScale, const CursorSettings* productSettings) noexcept
+	{
+		DrawingCursorVisual visual;
+		if (style == CursorStyle::None || !std::isfinite(x) || !std::isfinite(y) ||
+			!IsValidDrawingCursorAppearance(penAppearance)) return visual;
+		const float scale = std::isfinite(dpiScale) && dpiScale > 0.0f
+			? std::clamp(dpiScale, 0.25f, 8.0f) : 1.0f;
+		visual.visible = true;
+		visual.x = x;
+		visual.y = y;
+		visual.appearance = penAppearance;
+		ApplyCursorStyle(visual.appearance, style, scale,
+			productSettings ? CursorOpacityPercent(*productSettings, style) : DefaultCursorOpacityPercent(style));
+		if (!IsValidDrawingCursorAppearance(visual.appearance)) visual.visible = false;
+		return visual;
+	}
+
 	RECT DrawingCursorVisualBounds(const DrawingCursorVisual& visual,
 		int canvasWidth, int canvasHeight) noexcept
 	{
@@ -589,10 +834,12 @@ namespace Inkeys::Drawing::Draw3
 			canvasWidth <= 0 || canvasHeight <= 0) return {};
 		const double centerX = static_cast<double>(visual.x) + visual.appearance.centerOffsetX;
 		const double centerY = static_cast<double>(visual.y) + visual.appearance.centerOffsetY;
-		const double halfWidth = static_cast<double>(visual.appearance.width) * 0.5 +
-			kCursorBoundsPaddingPx;
-		const double halfHeight = static_cast<double>(visual.appearance.height) * 0.5 +
-			kCursorBoundsPaddingPx;
+		// 档内最多放大 1.25 倍；超过 1024 档时仍包含同比放大的透明 AA 边缘。
+		const double padding = visual.appearance.shape == DrawingCursorShape::EraserSprite
+			? std::max(2.5, 2.0 * std::min(visual.appearance.width, visual.appearance.height) / 1024.0)
+			: static_cast<double>(kCursorBoundsPaddingPx);
+		const double halfWidth = static_cast<double>(visual.appearance.width) * 0.5 + padding;
+		const double halfHeight = static_cast<double>(visual.appearance.height) * 0.5 + padding;
 		// 先在 double 域裁到画布，再转换为 LONG，避免极大有限坐标触发未定义行为。
 		RECT bounds = {
 			static_cast<LONG>(std::clamp(std::floor(centerX - halfWidth),

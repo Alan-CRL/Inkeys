@@ -1,0 +1,80 @@
+exit=0
+Trying transparent present mode: UlwDirtyRect
+Draw3 created UlwDirtyRect without swapchain: final target is an offscreen texture 96x96.
+Active transparent present mode: UlwDirtyRect ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Diag][ulw-dwm] reason=initialize composing=1 refreshMs=16.6666 source=dwm asyncReadback=1 align=1
+[Draw3Diag][ulw] event=success role=Drawpad hwnd=0x150ad0 valid=1 visible=0 style=0x84000000 exStyle=0x8080080 windowRectOk=1 window=(0,0,96,96) dib=96x96 staging=96x96 texture=96x96 dirty=(0,0,96,96) full=1 dirtyParameter=null fullUpdateOverride=0 dst=(0,0) dstSize=96x96 src=(0,0) blend=0,0,255,1 hdcSrc=0xffffffffac010123 flags=0x2 ulwCalls=1 committedArea=9216 copiedArea=9216 hresult=0x0 error=0
+[Draw3Diag][ulw-align] aligned=1 reason=aligned frameIntervalMs=8.33333 refreshMs=16.6666
+[Draw3Diag][layers] created=9 grown=3 released=9 cleanCreated=1 cleanReleased=1 present1=0 commit=0 sleepFrames=3 upperMaxDelayMs=53.9715 activityWakes=3 controlWakes[general,command,layer]=0,0,0 tileCostMs[<=1,<=2,<=4,<=8,>8]=82,1,1,1,0 wholeBatchMs[<=1,<=2,<=4,<=8,>8]=15,0,0,1,0 d2dTargets=24 rtvs=10
+Trying transparent present mode: UlwDirtyRect
+Draw3 created UlwDirtyRect without swapchain: final target is an offscreen texture 96x96.
+Active transparent present mode: UlwDirtyRect ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Diag][ulw-dwm] reason=initialize composing=1 refreshMs=16.6666 source=dwm asyncReadback=1 align=1
+[Draw3Diag][ulw] event=success role=Drawpad hwnd=0x150ad0 valid=1 visible=0 style=0x84000000 exStyle=0x8080080 windowRectOk=1 window=(0,0,96,96) dib=96x96 staging=96x96 texture=96x96 dirty=(0,0,96,96) full=1 dirtyParameter=null fullUpdateOverride=0 dst=(0,0) dstSize=96x96 src=(0,0) blend=0,0,255,1 hdcSrc=0xffffffffad010123 flags=0x2 ulwCalls=1 committedArea=9216 copiedArea=9216 hresult=0x0 error=0
+[Draw3Diag][ulw-align] aligned=1 reason=aligned frameIntervalMs=8.33333 refreshMs=16.6666
+[Draw3Diag][layers] created=0 grown=1 released=2 cleanCreated=1 cleanReleased=2 present1=0 commit=0 sleepFrames=0 upperMaxDelayMs=0 activityWakes=2 controlWakes[general,command,layer]=0,0,0 tileCostMs[<=1,<=2,<=4,<=8,>8]=30,0,0,0,0 wholeBatchMs[<=1,<=2,<=4,<=8,>8]=1,0,0,0,0 d2dTargets=3 rtvs=2
+Trying transparent present mode: UlwDirtyRect
+Draw3 created UlwDirtyRect without swapchain: final target is an offscreen texture 96x96.
+Active transparent present mode: UlwDirtyRect ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Diag][ulw-dwm] reason=initialize composing=1 refreshMs=16.6666 source=dwm asyncReadback=1 align=1
+[Draw3Diag][ulw-align] aligned=1 reason=aligned frameIntervalMs=8.33333 refreshMs=16.6666
+[Draw3Diag][ulw] event=success role=Drawpad hwnd=0x150ad0 valid=1 visible=0 style=0x84000000 exStyle=0x8080080 windowRectOk=1 window=(0,0,96,96) dib=96x96 staging=96x96 texture=96x96 dirty=(0,0,96,96) full=1 dirtyParameter=null fullUpdateOverride=0 dst=(0,0) dstSize=96x96 src=(0,0) blend=0,0,255,1 hdcSrc=0xffffffffae010123 flags=0x2 ulwCalls=1 committedArea=9216 copiedArea=9216 hresult=0x0 error=0
+[Draw3Diag][cache-budget] phase=applied generation=1 undoTarget=67108864 undoRetiring=0 undoHeld=0 compositionTarget=201326592 compositionRetiring=0 compositionHeld=0
+[StrokeReconnect] enabled=false window_ms=80 prediction_endpoint_base_px=4 prediction_relative=0.35 beyond_horizon_ratio=0.75 extrapolation_angle_deg=35 terminal_direction_corridor_angle_deg=35 in_horizon_terminal_gap_ms=35 in_horizon_terminal_angle_deg=15 in_horizon_terminal_speed_ratio=[0.5,2] comparison_epsilon_px=0.5 predicted_base_max_px=64 predicted_adaptive_max_px=256 adaptive_distance_speed_ratio=1.75 adaptive_relative=0.5 fallback_angle_deg=35 fallback_max_distance_px=32 fallback_speed_ratio=[0.35,2.75] candidates=8 manual_test=false simulation=false simulation_interval_ms=[180,520] simulation_drop_ms=[20,70] inverted_pen_eraser=true
+[Draw3Diag][canvas-view] revision=1 workspace=0 page=0 canvas=1 device=0 pageGuid=87eb8d7c
+Trying transparent present mode: UlwDirtyRect
+Draw3 created UlwDirtyRect without swapchain: final target is an offscreen texture 96x96.
+Active transparent present mode: UlwDirtyRect ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Diag][ulw-dwm] reason=initialize composing=1 refreshMs=16.6666 source=dwm asyncReadback=1 align=1
+[Draw3Diag][ulw-align] aligned=1 reason=aligned frameIntervalMs=8.33333 refreshMs=16.6666
+[Draw3Diag][ulw] event=success role=Drawpad hwnd=0x150ad0 valid=1 visible=0 style=0x84000000 exStyle=0x8080080 windowRectOk=1 window=(0,0,96,96) dib=96x96 staging=96x96 texture=96x96 dirty=(0,0,96,96) full=1 dirtyParameter=null fullUpdateOverride=0 dst=(0,0) dstSize=96x96 src=(0,0) blend=0,0,255,1 hdcSrc=0xfffffffff3012057 flags=0x2 ulwCalls=1 committedArea=9216 copiedArea=9216 hresult=0x0 error=0
+Trying transparent present mode: UlwDirtyRect
+Draw3 created UlwDirtyRect without swapchain: final target is an offscreen texture 96x96.
+Active transparent present mode: UlwDirtyRect ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Diag][ulw-dwm] reason=initialize composing=1 refreshMs=16.6666 source=dwm asyncReadback=1 align=1
+[Draw3Diag][ulw] event=success role=Drawpad hwnd=0x150ad0 valid=1 visible=0 style=0x84000000 exStyle=0x8080080 windowRectOk=1 window=(0,0,96,96) dib=96x96 staging=96x96 texture=96x96 dirty=(0,0,96,96) full=1 dirtyParameter=null fullUpdateOverride=0 dst=(0,0) dstSize=96x96 src=(0,0) blend=0,0,255,1 hdcSrc=0xfffffffff5012057 flags=0x2 ulwCalls=1 committedArea=9216 copiedArea=9216 hresult=0x0 error=0
+Trying transparent present mode: DirectCompositionVisualTree
+[Draw3Diag][latency] waitable disabled by setting; using ordinary swapchain.
+[DirectCompositionVisualTree] Created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+[DirectCompositionVisualTree] Draw3 created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+Active transparent present mode: DirectCompositionVisualTree ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Diag][layers] created=9 grown=2 released=9 cleanCreated=0 cleanReleased=0 present1=3 commit=87 sleepFrames=2 upperMaxDelayMs=0 activityWakes=3 controlWakes[general,command,layer]=0,0,0 tileCostMs[<=1,<=2,<=4,<=8,>8]=96,1,2,0,0 wholeBatchMs[<=1,<=2,<=4,<=8,>8]=13,0,0,0,0 d2dTargets=75 rtvs=12
+Trying transparent present mode: DirectCompositionVisualTree
+[Draw3Diag][latency] waitable disabled by setting; using ordinary swapchain.
+[DirectCompositionVisualTree] Created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+[DirectCompositionVisualTree] Draw3 created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+Active transparent present mode: DirectCompositionVisualTree ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+Trying transparent present mode: DirectCompositionVisualTree
+[Draw3Diag][latency] waitable disabled by setting; using ordinary swapchain.
+[DirectCompositionVisualTree] Created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+[DirectCompositionVisualTree] Draw3 created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+Active transparent present mode: DirectCompositionVisualTree ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+Trying transparent present mode: DirectCompositionVisualTree
+[Draw3Diag][latency] waitable disabled by setting; using ordinary swapchain.
+[DirectCompositionVisualTree] Created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+[DirectCompositionVisualTree] Draw3 created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+Active transparent present mode: DirectCompositionVisualTree ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Diag][layers] created=0 grown=2 released=3 cleanCreated=0 cleanReleased=0 present1=0 commit=18 sleepFrames=4 upperMaxDelayMs=0 activityWakes=2 controlWakes[general,command,layer]=0,0,0 tileCostMs[<=1,<=2,<=4,<=8,>8]=22,0,1,0,0 wholeBatchMs[<=1,<=2,<=4,<=8,>8]=15,0,0,0,0 d2dTargets=23 rtvs=0
+Trying transparent present mode: DirectCompositionVisualTree
+Trying waitable swapchain in mode DirectCompositionVisualTree.
+[Draw3Diag][latency] waitable wait enabled refreshMs=16.6666 timeoutMs=24.9999
+Waitable swapchain enabled in mode DirectCompositionVisualTree.
+[DirectCompositionVisualTree] Created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x40
+[DirectCompositionVisualTree] Draw3 created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x40
+Active transparent present mode: DirectCompositionVisualTree ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Diag][cache-budget] phase=applied generation=1 undoTarget=67108864 undoRetiring=0 undoHeld=0 compositionTarget=201326592 compositionRetiring=0 compositionHeld=0
+[StrokeReconnect] enabled=false window_ms=80 prediction_endpoint_base_px=4 prediction_relative=0.35 beyond_horizon_ratio=0.75 extrapolation_angle_deg=35 terminal_direction_corridor_angle_deg=35 in_horizon_terminal_gap_ms=35 in_horizon_terminal_angle_deg=15 in_horizon_terminal_speed_ratio=[0.5,2] comparison_epsilon_px=0.5 predicted_base_max_px=64 predicted_adaptive_max_px=256 adaptive_distance_speed_ratio=1.75 adaptive_relative=0.5 fallback_angle_deg=35 fallback_max_distance_px=32 fallback_speed_ratio=[0.35,2.75] candidates=8 manual_test=false simulation=false simulation_interval_ms=[180,520] simulation_drop_ms=[20,70] inverted_pen_eraser=true
+[Draw3Diag][canvas-view] revision=1 workspace=0 page=0 canvas=1 device=0 pageGuid=7ebaf85e
+[Draw3Diag][dcomp-align] valid=1 hr=0 periodMs=16.6666 frameIntervalMs=8.33333 shiftMs=0.833333
+Trying transparent present mode: DirectCompositionVisualTree
+[Draw3Diag][latency] waitable disabled by setting; using ordinary swapchain.
+[DirectCompositionVisualTree] Created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+[DirectCompositionVisualTree] Draw3 created swapchain desc: size=96x96 format=B8G8R8A8_UNORM(87) bufferCount=2 swapEffect=FLIP_SEQUENTIAL alphaMode=PREMULTIPLIED scaling=0 flags=0x0
+Active transparent present mode: DirectCompositionVisualTree ulwAlignSetting=1 dcompAlignSetting=1 win7DwmAlignSetting=1
+[Draw3Layers] whiteboard UlwDirtyRect cycles=10 growth=1 surfaces=6 retry=1 compact=64x32
+[Draw3Layers] whiteboard moving pixels UlwDirtyRect accepted=5 cancelled=1 newAfterWarmup=0
+[Draw3Layers] PASS UlwDirtyRect manual composition
+[Draw3Layers] SKIP Win7Dwm Win7 SP1 (covered by ULW)
+[Draw3Layers] whiteboard DirectCompositionVisualTree cycles=10 growth=1 surfaces=7 retry=1 compact=64x32
+[Draw3Layers] whiteboard moving pixels DirectCompositionVisualTree accepted=5 cancelled=1 newAfterWarmup=0
+[Draw3Layers] PASS DComp

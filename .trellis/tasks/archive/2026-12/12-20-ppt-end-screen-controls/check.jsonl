@@ -1,0 +1,6 @@
+{"file":".trellis/spec/ppt-interop/com-contract.md","reason":"核对 COM 对象身份、直连导航和异常处理"}
+{"file":".trellis/spec/ppt-interop/native-session-ui3.md","reason":"核对场次、显示、分页动作与 UI 回执"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"区分正常画布准备、重试和呈现确认"}
+{"file":".trellis/spec/native-desktop/ui3-layers.md","reason":"核对按钮命中与离屏像素验证"}
+{"file":".trellis/tasks/12-19-ppt-dynamic-end-loading/research/diagnosis.md","reason":"比对首版日志与父任务回归基线"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"核实构建、资源及无窗口验证"}

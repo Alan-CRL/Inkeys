@@ -1,0 +1,12 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"产品 C++ module、Draw3 所有权与完整 Solution 构建边界。"}
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"图形识别、条件渲染修正与后台识别的现行合同；直线与多组再识别在其上扩展。"}
+{"file":".trellis/spec/native-desktop/input-and-ink.md","reason":"接触状态、输入来源与标尺；运动采集挂接在输入路径上。"}
+{"file":".trellis/spec/native-desktop/errors-logging-and-resources.md","reason":"诊断通道与后台线程的日志写法。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"模块命名、中文关键注释、BOM+CRLF 与最小改动规则。"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"ARM64 原生 MSBuild 与 Win7 兼容边界。"}
+{"file":".trellis/spec/native/runtime-and-rendering.md","reason":"runtime history、热前像与普通笔抬笔收尾合同；采集不得改变收尾行为。"}
+{"file":".trellis/tasks/12-09-line-straightening/research/early-research-memo.md","reason":"用户的需求来源与候选算法。"}
+{"file":".trellis/tasks/12-09-line-straightening/research/motion-data-lifecycle.md","reason":"运动数据缺段路径、挂接点、坐标与时间基的事实。"}
+{"file":".trellis/tasks/archive/2026-12/12-09-recognition-background-worker/design.md","reason":"记录、窗口、提案与单组再识别事务；本任务推广到多组。"}
+{"file":".trellis/tasks/archive/2026-12/12-09-recognition-background-worker/handoff.md","reason":"构建与回放命令、用户日志基线、踩过的坑。"}
+{"file":".trellis/tasks/archive/2026-12/12-09-recognition-background-worker/research/history-journal-storage.md","reason":"撤回登记、画面前像与存储的事实，多组事务的推导依据。"}

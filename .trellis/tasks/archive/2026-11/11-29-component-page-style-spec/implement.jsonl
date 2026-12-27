@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "组件页现行合同：固定区、内层滚动 child、幽灵与跟随提示、放置判定"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "主栏悬停提示定位与小尺寸合同（圆角改动影响真实主栏）"}
+{"file": ".trellis/spec/native-desktop/setting-motion.md", "reason": "页面块动效与滚动宿主，分割线与库 child 宽度需兼容"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 分层与 BarContentInstance 接口边界"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 约定、BOM+CRLF"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "构建与 Win7 兼容约束"}

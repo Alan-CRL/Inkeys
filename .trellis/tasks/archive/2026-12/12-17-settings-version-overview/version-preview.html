@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inkeys · 软件版本设计稿</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;color:var(--foreground,#222)}
+body{margin:0} [hidden]{display:none!important}
+button,select{font:inherit;color:inherit;cursor:pointer}
+button,a,select,input{outline-offset:3px}
+button{border:0;background:none;padding:0}
+a{text-decoration:none;color:inherit}
+p,h1,h2,dl,dd{margin:0}
+svg{display:block;flex-shrink:0}
+.i{width:20px;height:20px;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round;fill:none}
+main{margin:auto;max-width:940px;min-width:0}
+aside,aside label,aside button,.bar,.bar label{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+aside{font-size:12px;gap:8px 12px;padding:4px 0 13px;color:var(--foreground,#444);border-bottom:1px solid var(--border,#ddd);margin-bottom:16px}
+aside>span{font-weight:600}
+aside select,aside button{border:1px solid var(--border,#d6d6d6);background:var(--card,#fff);border-radius:5px;padding:4px 6px;min-height:29px;color:inherit;max-width:100%}
+aside label{cursor:pointer;gap:4px}
+aside button{margin-left:auto;padding-inline:9px}
+aside .i{width:15px;height:15px}
+aside input{margin:0 2px 0 0}
+article{--surface:#fafafa;--panel:#fff;--edge:#e5e5e5;--ink:#202020;--sub:#616161;--accent-color:#0067c0;--tint:#e0efff;--good:#106b3a;--green:#daf2e3;--warn-bg:#fff8df;--warn-ink:#8e5700;--warn-edge:#f0e3be;--hero-color:#182f43;--shade:#4e6070;--line:#becfdb99;--mint:#ddf2ef;--sky:#eaf2f9;--lilac:#eee8f9;--link:#085f9f;--soft:#ffffffaa;--control:#fdfdfd;--button-edge:#d4d4d4;--actionText:white;--error:#b93422;--track:#d6dce0;color-scheme:light;color:var(--ink);font:14px/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;container-type:inline-size}
+article.dark{--surface:#272727;--panel:#2d2d2d;--edge:#424242;--ink:#f2f2f2;--sub:#bebebe;--accent-color:#60cdff;--tint:#244d65;--good:#8be5b2;--green:#224b3b;--warn-bg:#40381f;--warn-ink:#ffda87;--warn-edge:#5c5031;--hero-color:#eff7ff;--shade:#bcceed;--line:#89b3ce42;--mint:#1d3b3e;--sky:#1d2c3a;--lilac:#2f2b42;--link:#87d4ff;--soft:#15263288;--control:#383838;--button-edge:#525252;--actionText:#142435;--error:#ff998e;--track:#545a5e;color-scheme:dark}
+.page{background:var(--surface);padding:20px 22px 24px;border-radius:var(--radius,8px)}
+h1{font-size:25px;line-height:1.35;letter-spacing:.01em;font-weight:600;margin:0 0 18px}
+h2{font-size:15px;line-height:22px;font-weight:600;margin:28px 0 9px}
+.hero{padding:22px 25px 0;border:1px solid var(--line);border-radius:6px;color:var(--hero-color);background:radial-gradient(ellipse 87% 114% at 101% 4%,var(--lilac),transparent 91%),radial-gradient(ellipse 70% 120% at -3% 3%,var(--mint),transparent 93%),var(--sky)}
+.head{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.identity{min-width:0}
+.number{overflow-wrap:anywhere;font:600 54px/1.13 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;letter-spacing:-.04em;font-variant-numeric:lining-nums}
+#tail{font-size:18px;font-weight:450;letter-spacing:.01em;color:var(--shade)}
+.byline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-top:9px;color:var(--shade);font-size:12px;font-variant-numeric:tabular-nums;min-height:24px}
+#badge{background:var(--soft);color:var(--link);border-radius:16px;display:inline-flex;max-width:100%;gap:5px;align-items:center;line-height:18px;font-weight:600;padding:3px 10px 3px 8px}
+#badge[data-kind="latest"]{color:var(--good);background:var(--green)}
+#badge[data-kind="new"]{background:var(--tint);color:var(--accent-color)}
+#badge .i{width:15px;height:15px;stroke-width:2.1}
+.byline:has(#badge[hidden]):has(#dateLabel[hidden]){display:none}
+.brand{width:clamp(100px,23cqw,175px);margin-right:1.8%;margin-top:5px}
+.dark .brand{filter:brightness(1.28) saturate(.85)}
+dl{display:grid;grid-template-columns:1.05fr 1fr 1.12fr 1.2fr;gap:14px 12px;margin:23px 0 19px}
+dt{font-size:12px;color:var(--shade);margin-bottom:3px}
+dd{font-weight:500;font-size:14px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+nav{display:flex;gap:8px 24px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line);padding:14px 0}
+nav a,nav button,.text-button{color:var(--link);display:inline-flex;gap:6px;align-items:center;font-size:13px;font-weight:500;line-height:21px}
+nav .i{height:16px;width:16px}nav .i:last-child{height:13px;width:13px}
+nav a:hover,nav button:hover,.text-button:hover{text-decoration:underline}
+nav button{margin-left:auto;gap:4px}
+#ci{padding:12px 0 14px;border-top:1px solid var(--line);color:var(--shade);font-size:13px}
+.row{display:flex;align-items:center;gap:15px;padding:14px 17px;min-height:63px;background:var(--panel);border:1px solid var(--edge);border-radius:5px}
+.row+.row{margin-top:4px}
+.row>.i{width:21px;height:21px}
+.copy{flex:1;min-width:0;overflow-wrap:anywhere}
+.copy p{font-size:12px;color:var(--sub);margin-top:3px;line-height:1.55}
+.copy strong{font-weight:500}
+.uid{font-family:"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.02em}
+#warning{background:var(--warn-bg);border-color:var(--warn-edge);margin-top:10px}
+#warning .i,#warning strong{color:var(--warn-ink)}
+.row button:not(.text-button,.switch),.row select{padding:5px 15px;background:var(--control);min-width:94px;border:1px solid var(--button-edge);border-radius:5px;font-size:13px;min-height:32px;box-shadow:0 1px 1px #00000008;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.row button:hover,.row select:hover,aside button:hover{filter:brightness(.96)}
+.dark .row button:hover,.dark .row select:hover{filter:brightness(1.12)}
+.row button:active{transform:translateY(1px)}
+.row select{min-width:163px;padding:5px 8px;max-width:100%}
+.row button .i{width:15px;height:15px}
+.row .switch:after{content:attr(data-label);position:absolute;right:51px;top:50%;transform:translateY(-50%);white-space:nowrap;color:var(--ink)}
+.row .switch{position:relative;margin-left:32px;width:40px;min-width:40px;display:flex;align-items:center;padding:3px;border:1px solid var(--sub);border-radius:12px;height:20px;background:none}
+.switch:before{content:"";width:12px;height:12px;background:var(--sub);border-radius:50%;transition:transform .15s}
+.switch[aria-checked=true]{background:var(--accent-color);border-color:var(--accent-color)}
+.switch[aria-checked=true]:before{background:var(--actionText);transform:translateX(20px)}
+.actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.row button.primary{color:var(--actionText);background:var(--accent-color);border-color:transparent}
+.row button:disabled{opacity:.57;cursor:default}
+#operation.error>.i,#operation.error strong{color:var(--error)}
+.bar{flex-wrap:nowrap;margin-top:5px;color:var(--accent-color);gap:12px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.track{height:4px;flex:1;overflow:hidden;background:var(--track);border-radius:4px}
+.track div{height:100%;width:46.8%;background:var(--accent-color);border-radius:4px}
+#operation{min-height:76px}
+#channelNotice{background:#f1f6fb}
+.dark #channelNotice{background:#26333e}
+.copy .description{font-size:12px;line-height:16px;margin-top:3px;color:var(--sub)}
+.copy .description span{display:block}
+.copy .note{display:flex;gap:5px;align-items:flex-start;color:var(--ink);font-size:12px;line-height:16px;margin-top:4px}
+.note svg{margin-top:2px;width:12px;height:12px;flex:none;color:var(--accent-color)}
+.row select{appearance:none;padding:5px 35px 5px 11px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23616161' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' d='m3 6 5 5 5-5'/%3E%3C/svg%3E");background-size:14px 14px;background-position:right 11px center;background-repeat:no-repeat}
+.dark .row select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23d0d0d0' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' d='m3 6 5 5 5-5'/%3E%3C/svg%3E")}
+.actions a.text-button{padding:5px 13px;border-radius:5px;background:var(--control);border:1px solid var(--button-edge);color:var(--ink);line-height:20px;font-size:13px;font-weight:400}
+.actions a.text-button:hover{text-decoration:none;filter:brightness(.96)}
+@media(forced-colors:active){.row select,.dark .row select{appearance:auto;background-image:none}}
+footer{margin:9px 0;font-size:12px;opacity:.72}
+@container (max-width:673px){
+ dl{grid-template-columns:1fr 1fr}
+ .brand{width:22cqw;margin-right:0}
+ .row{gap:12px;padding:13px 14px}
+ .hero{padding:18px 20px 0}
+ .page{padding:16px}
+ .number{font-size:47px}
+ #tail{font-size:16px}
+}
+@container (max-width:510px){
+ .page{padding:14px 12px 18px}
+ .hero{padding:16px 15px 0}
+ .number{font-size:40px}
+ #tail{font-size:14px}
+ .brand{width:21cqw;position:absolute;right:0;top:0}
+ .number{padding-right:22cqw}
+ .byline{gap:7px 10px}
+ nav{gap:8px 15px}
+ dl{margin:18px 0;gap:12px 8px}
+ dd{font-size:13px}
+ .row{gap:8px 11px;padding:12px;min-height:55px}
+ .row>.i{height:18px;width:18px}
+ .wide{display:grid;grid-template-columns:18px minmax(0,1fr);align-items:start}
+ .wide>.i{margin-top:2px}
+ .wide>.actions,.wide>select,.wide>button{grid-column:2;justify-self:start;min-width:0;justify-content:start}
+ h2{margin-top:18px}
+}
+@container (max-width:365px){.brand{display:none}.number{padding-right:0}nav button{margin-left:0}dl{column-gap:12px}.page{padding-inline:8px}nav{gap:7px 12px}.hero{padding-inline:12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<path id="i-release" d="M5 3h10l4 4v14H5z M14 3v5h5 M8.5 12h7m-7 4h5"/>
+<path id="i-external" d="M6 18 18 6M7 6h11v11"/>
+<path id="i-download" d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/>
+<path id="i-right" d="M9 5l7 7-7 7"/>
+<path id="i-check" d="M5 12l4.5 4.5L19 7"/>
+<path id="i-new" d="M12 19V5m-6 6 6-6 6 6"/>
+<path id="i-ahead" d="M4 17 12 9l3 3 6-7m-6 0h6v6"/>
+<path id="i-warn" d="M10.3 4a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3zM12 9v5m0 3v.2"/>
+<path id="i-user" d="M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM3.5 17a2.5 2.5 0 0 1 2.5-2.5h12a2.5 2.5 0 0 1 2.5 2.5c0 6-17 6-17 0z"/>
+<path id="i-repair" d="M14.2 13.5 7 20.7a2.6 2.6 0 1 1-3.7-3.7l7.2-7.2A5.9 5.9 0 0 1 18 2.5l-4 4 .9 2.6 2.6.9 4-4a5.9 5.9 0 0 1-7.3 7.5z"/>
+<path id="i-chip" d="M6 5h12q1 0 1 1v12q0 1-1 1H6q-1 0-1-1V6q0-1 1-1zM9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>
+<path id="i-sync" d="M3 11a9 9 0 0 1 15.4-5.4L21 8m0-5v5h-5M21 13a9 9 0 0 1-15.4 5.4L3 16m0 5v-5h5"/>
+<path id="i-cloud" d="M7 18a5 5 0 0 1-.8-10A6.5 6.5 0 0 1 19 10a4 4 0 0 1 0 8h-1m-6-7v10m-4-4 4 4 4-4"/>
+<path id="i-channel" d="M6 8a2.5 2.5 0 1 0-.01 0M18 8a2.5 2.5 0 1 0-.01 0M6 21a2.5 2.5 0 1 0-.01 0M6 8v8m0 0c0-6 12-1 12-8"/>
+<path id="i-moon" d="M20 15.5A9 9 0 0 1 8.5 4 9 9 0 1 0 20 15.5z"/>
+<path id="i-sun" d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.6 1.6m12.8 12.8L20 20M4 20l1.6-1.6M18.4 5.6 20 4"/>
+</defs></svg>
+<main>
+<aside aria-label="仅供设计预览的控件">
+  <span>预览</span>
+  <select id="sample" aria-label="示例版本">
+    <option value="dev">3.0.0-dev.14163</option>
+    <option value="release">3.1.0</option>
+    <option value="nodate">3.1.0（无日期）</option>
+  </select>
+  <select id="scene" aria-label="更新场景">
+    <option value="latest">已是最新</option><option value="new">发现新版本</option>
+    <option value="ahead">新于服务器</option><option value="fail">获取失败</option>
+    <option value="checking">检查中</option><option value="progress" selected>正在下载</option>
+    <option value="unknown">总大小未知</option><option value="broken">下载失败</option>
+    <option value="restart">等待重启</option><option value="offline">模块未启动</option>
+    <option value="fix">修复下载中</option>
+  </select>
+  <label><input id="mismatch" type="checkbox" checked>架构警告</label>
+  <label><input id="manual" type="checkbox">手动构建</label>
+  <button id="theme" aria-label="切换明暗主题" aria-pressed="false"><svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-moon"/></svg>深色</button>
+</aside>
+<article>
+<div class="page">
+  <h1>软件版本</h1>
+  <div class="hero">
+    <div class="head">
+      <div class="identity">
+        <div class="number"><span id="primary"></span><span id="tail"></span></div>
+        <div class="byline">
+          <span id="dateLabel">版本日期　<time id="date"></time></span>
+          <span id="badge" aria-live="polite"></span>
+        </div>
+      </div>
+      <!-- 按 Setting.HomeBrand.h 中的六组笔画简化为静态 SVG。 -->
+      <svg class="brand" role="img" aria-label="Inkeys" viewBox="-10 -177 625 260">
+  <defs><linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" x2="590" y1="0" y2="0">
+  <stop stop-color="#008697"/><stop offset=".17" stop-color="#47b8a3"/><stop offset=".29" stop-color="#bfce23"/><stop offset=".4" stop-color="#ffc100"/><stop offset=".53" stop-color="#ff7831"/><stop offset=".64" stop-color="#f5536e"/><stop offset=".76" stop-color="#b671bd"/><stop offset=".88" stop-color="#665bbf"/><stop offset="1" stop-color="#20a5d8"/></linearGradient></defs>
+  <path transform="matrix(1 0 -.14 1 0 0)" fill="none" stroke="url(#ink)" stroke-width="17.5" stroke-linecap="round" stroke-linejoin="round"
+    d="M6 -157C20 -161 49 -160 61 -157 51 -154 41 -154 33 -154 33 -105 28 -49 24 -4 16 -4 8 -3 4 0 22 2 45 2 64 0
+    M103 -100C101 -72 99 -29 99 0 104 -39 117 -98 148 -99 179 -100 161 -40 165 -16 168 4 182 2 194 -12
+    M217 0C218 -46 224 -130 236 -151 251 -178 271 -141 248 -99 231 -65 220 -28 217 0
+    M281 -95C269 -82 249 -60 235 -49 252 -50 262 -7 287 -2 300 0 310 -15 321 -26 343 -39 375 -54 375 -77 375 -109 336 -111 326 -78 315 -42 324 -9 349 -2 369 4 384 -9 392 -24
+    M426 -100C420 -67 410 -18 429 -5 454 14 476 -61 479 -100 477 -46 470 23 454 56 439 84 413 67 422 45 432 22 459 13 486 -6
+    M578 -88C564 -110 528 -102 525 -78 522 -59 547 -52 562 -39 592 -12 559 13 527 -4 520 -8 516 -13 514 -18"/></svg>
+    </div>
+    <dl>
+      <div><dt>更新通道</dt><dd id="target">早期通道 · Canary</dd></div>
+      <div><dt>软件 / 系统架构</dt><dd id="architectures">x64 / ARM64</dd></div>
+      <div><dt>构建模式 / 来源</dt><dd id="build">发布版 · CI/CD</dd></div>
+      <div><dt>构建时间</dt><dd id="timestamp">2026-11-09 18:26:43</dd></div>
+    </dl>
+    <nav aria-label="版本相关链接">
+      <a href="https://inkeys.top/version/" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-release"/></svg>更新日志<svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-external"/></svg></a>
+      <a href="https://inkeys.top/download" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-download"/></svg>官网下载<svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-external"/></svg></a>
+      <button id="ciLink" aria-expanded="false" aria-controls="ci">构建详情<svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-right"/></svg></button>
+    </nav>
+    <div id="ci" hidden>自动构建详情预览 · Inkeys　/　Windows ARM64 构建流水线</div>
+  </div>
+  <div class="row" id="warning">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-warn"/></svg>
+    <div class="copy"><strong>软件架构与系统不匹配</strong>
+    <p>当前运行的是 x64 版，系统为 ARM64。可通过下方的「修复时修正软件架构」切换到匹配的版本。</p></div>
+  </div>
+  <h2>用户信息</h2>
+  <div class="row wide">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-user"/></svg><div class="copy"><strong>用户 ID</strong><p class="uid">5C4A91BD-89DE-4F27-A3C6-7A1B0D2039F6</p></div>
+    <button id="copy"><span>复制</span></button>
+  </div>
+  <h2>软件修复</h2>
+  <div class="row wide">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-repair"/></svg><div class="copy"><strong>修复软件</strong><p id="repairText">重新安装所选通道的最新版本。</p></div>
+    <button id="repair">修复</button>
+  </div>
+  <div class="row">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-chip"/></svg><div class="copy"><strong>修复时修正软件架构</strong></div>
+    <button class="switch" data-label="开" role="switch" aria-checked="true" aria-label="修复时修正软件架构" id="correct"></button>
+  </div>
+  <h2>更新偏好</h2>
+  <div class="row wide" id="operation" aria-live="polite">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-sync"/></svg><div class="copy"><strong id="status"></strong><p id="detail"></p>
+      <div class="bar" id="progress" hidden>
+        <div class="track" role="progressbar" aria-label="下载进度" aria-valuenow="46.8" aria-valuemin="0" aria-valuemax="100"><div></div></div><span>46.8%</span>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="retry" hidden>尝试修复</button>
+      <a class="text-button" id="manualLink" href="https://inkeys.top/download" target="_blank" rel="noopener noreferrer" hidden>手动下载</a>
+      <button id="install" class="primary" hidden>立即更新</button>
+      <button id="check">检查更新</button>
+    </div>
+  </div>
+  <div class="row">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-cloud"/></svg><div class="copy"><strong>自动更新</strong><p>在后台静默下载新版本。</p><p class="note"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7.5" fill="currentColor"/><path fill="var(--actionText)" d="M7.15 7h1.7v5.1h-1.7z"/><circle cx="8" cy="4.6" r="1" fill="var(--actionText)"/></svg><span>重启软件后完成更新。</span></p></div>
+    <button class="switch" data-label="开" role="switch" aria-checked="true" aria-label="自动更新" id="auto"></button>
+  </div>
+  <div class="row" id="channelNotice" role="note">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M10.5 11.25H12V17m-1.5 0h3M12 7v.4"/></svg>
+    <div class="copy"><strong>目标更新通道</strong>
+      <div class="description" id="channelText">
+        <span>正式通道（LTS）：最新稳定版本，推荐日常使用。</span>
+        <span>预览通道（Insider）：预览版本，稳定性可能较低，安全软件可能发出告警。</span>
+        <span>早期通道（Canary）：Inkeys 3 早期版本，不建议日常使用。</span>
+      </div>
+    </div>
+  </div>
+  <div class="row wide">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-channel"/></svg><div class="copy"><strong>目标更新通道</strong></div>
+    <select id="channel" aria-label="目标更新通道" aria-describedby="channelText">
+      <option value="LTS">正式通道 · LTS</option><option value="Insider">预览通道 · Insider</option><option value="Canary" selected>早期通道 · Canary</option>
+    </select>
+  </div>
+  <div class="row wide">
+    <svg aria-hidden="true" class="i" viewBox="0 0 24 24"><use href="#i-chip"/></svg><div class="copy"><strong>目标更新架构</strong><p>选择要下载的软件架构。</p><p class="note"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7.5" fill="currentColor"/><path fill="var(--actionText)" d="M7.15 7h1.7v5.1h-1.7z"/><circle cx="8" cy="4.6" r="1" fill="var(--actionText)"/></svg><span id="archText"></span></p></div>
+    <select id="arch" aria-label="目标更新架构" aria-describedby="archText"><option>x64</option><option>x86</option><option selected>ARM64</option></select>
+  </div>
+</div>
+</article>
+<footer>交互设计稿 · 顶部为预览控件。示例数据和操作仅供演示，官网链接可打开。</footer>
+</main>
+<script>
+const el = id => document.getElementById(id)
+const glyph = name => '<svg class="i" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-'+name+'"/></svg>'
+function splitVersion(value) {
+  const parts = /^(\d+\.\d+\.\d+)([-+].+)?$/.exec(value.trim())
+  return parts ? [parts[1],parts[2] || ''] : [value.trim(),'']
+}
+function dateOnly(value) {
+  const found = /^(?:\d+\.\d+\.\d+-)?(\d{4})(\d{2})(\d{2})[a-z]*$/i.exec(value.trim())
+  if (!found || found[1] === '0000') return ''
+  const date = found.slice(1,4).join('-')
+  const stamp = Date.parse(date+'T00:00:00Z')
+  return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0,10) === date ? date : ''
+}
+const samples = {
+  dev: ['3.0.0-dev.14163','3.0.0-20261109a','2026-11-09 18:26:43'],
+  release: ['3.1.0','3.1.0-20261216b','2026-12-16 09:32:05'],
+  nodate: ['3.1.0','3.1.0','2026-12-16 09:32:05']
+}
+const badges = {
+  latest: ['check','已是最新版本'],
+  new: ['new','发现新版本'],
+  ahead: ['ahead','当前版本新于服务器最新版']
+}
+// 下载场景的比较结果来自独立的示例数据，不能仅凭下载状态推断。
+const scenes = {
+  latest: ['latest','已完成检查','当前通道暂无可用更新。'],
+  new: ['new','有新版本可用','可立即下载，重启软件后完成更新。'],
+  ahead: ['ahead','已完成检查','所选通道暂无更高版本，无需更新。'],
+  fail: ['','无法获取版本信息','请检查网络连接后重试，或从官网下载。'],
+  checking: ['','正在检查更新','正在获取所选通道的版本信息。'],
+  progress: ['new','正在下载新版本','线路 1'],
+  unknown: ['new','正在下载新版本','线路 1 · 暂时无法获取文件总大小'],
+  broken: ['new','下载未完成','请重新检查更新，或从官网下载。'],
+  restart: ['new','新版本已下载','重启软件后完成更新。'],
+  offline: ['','自动更新模块未启动','可尝试修复软件，或从官网手动下载。'],
+  fix: ['','正在下载修复包','线路 1']
+}
+function version() {
+  const [raw, value, stamp] = samples[el('sample').value]
+  const [main, tail] = splitVersion(raw)
+  el('primary').textContent = main
+  el('tail').textContent = tail
+  el('tail').hidden = !tail
+  const date = dateOnly(value)
+  el('date').textContent = date
+  el('dateLabel').hidden = !date
+  el('timestamp').textContent = stamp
+  el('warning').hidden = !el('mismatch').checked
+  el('architectures').textContent = el('mismatch').checked ? 'x64 / ARM64' : 'ARM64 / ARM64'
+  const manual = el('manual').checked
+  el('build').textContent = manual ? '发布版 · 手动构建' : '发布版 · CI/CD'
+  el('ciLink').hidden = manual
+  if(manual) { el('ci').hidden = true; el('ciLink').setAttribute('aria-expanded','false') }
+  el('ci').textContent = '构建详情示例 · '+raw+'　/　Windows '+(el('mismatch').checked?'x64':'ARM64')+'　/　'+stamp
+}
+function renderScene() {
+  const scene = el('scene').value
+  const [kind, label, detail] = scenes[scene]
+  const badge = el('badge')
+  badge.hidden = !kind
+  badge.dataset.kind = kind
+  badge.innerHTML = kind ? glyph(badges[kind][0])+badges[kind][1] : ''
+  el('status').textContent = label
+  el('detail').textContent = detail
+  el('progress').hidden = !['progress','fix'].includes(scene)
+  el('operation').classList.toggle('error',['fail','broken'].includes(scene))
+  el('manualLink').hidden = !['fail','broken','offline','checking'].includes(scene)
+  el('retry').hidden = scene !== 'offline'
+  el('install').hidden = scene !== 'new'
+  el('check').textContent = scene === 'checking' ? '检查中…' : '检查更新'
+  el('check').disabled = scene === 'checking'
+  el('repairText').textContent = scene === 'fix' ? '正在准备修复，可在下方查看下载进度。' : '重新安装所选通道的最新版本。'
+}
+let timer
+function show(scene) {
+  clearTimeout(timer)
+  el('scene').value = scene
+  renderScene()
+}
+function check() {
+  if(el('scene').value === 'offline') {
+    el('detail').textContent = '当前构建未启用自动更新，请使用上方「修复软件」。'
+    return
+  }
+  const end = ['latest','new','ahead'].includes(el('scene').value) ? el('scene').value : 'latest'
+  show('checking')
+  timer = setTimeout(()=>show(end),1000)
+}
+function preferences() {
+  const channel = el('channel')
+  el('target').textContent = channel.selectedOptions[0].text
+  el('archText').textContent = el('arch').value === 'ARM64' ? '架构不匹配可能导致软件无法启动或运行缓慢。' : '所选架构与系统不匹配，可能导致软件无法启动或运行缓慢。'
+}
+el('sample').onchange = version
+el('manual').onchange = version
+el('mismatch').onchange = version
+el('scene').onchange = () => show(el('scene').value)
+el('check').onclick = check
+el('retry').onclick = check
+el('install').onclick = () => show('progress')
+el('repair').onclick = () => show('fix')
+el('channel').onchange = el('arch').onchange = () => {preferences();check()}
+el('ciLink').onclick = () => {
+  el('ci').hidden = !el('ci').hidden
+  el('ciLink').setAttribute('aria-expanded',String(!el('ci').hidden))
+}
+el('theme').onclick = () => {
+  const dark = document.querySelector('article').classList.toggle('dark')
+  el('theme').setAttribute('aria-pressed',String(dark))
+  el('theme').innerHTML = dark ? glyph('sun')+'浅色' : glyph('moon')+'深色'
+}
+el('copy').onclick = () => {
+  const label = el('copy').querySelector('span')
+  label.textContent = '已复制（演示）'
+  setTimeout(()=>label.textContent='复制',1300)
+}
+document.querySelectorAll('.switch').forEach(button => button.onclick = () => {
+  const enabled = button.getAttribute('aria-checked') !== 'true'
+  button.setAttribute('aria-checked',String(enabled))
+  button.dataset.label = enabled ? '开' : '关'
+  if(button.id === 'auto' && enabled && el('scene').value === 'new') show('progress')
+})
+version()
+preferences()
+renderScene()
+</script>
+</body>
+</html>

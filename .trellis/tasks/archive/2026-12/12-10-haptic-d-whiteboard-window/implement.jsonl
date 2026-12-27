@@ -1,0 +1,12 @@
+{"file": ".trellis/tasks/12-10-haptic-d-whiteboard-window/prd.md", "reason": "本子任务需求"}
+{"file": ".trellis/tasks/12-10-haptic-d-whiteboard-window/design.md", "reason": "本子任务设计"}
+{"file": ".trellis/tasks/12-10-haptic-d-whiteboard-window/implement.md", "reason": "本子任务执行计划"}
+{"file": ".trellis/tasks/12-09-whiteboard-pager-pen-haptics/prd.md", "reason": "父任务需求、用户决策 D1–D4、任务地图"}
+{"file": ".trellis/tasks/12-09-whiteboard-pager-pen-haptics/design.md", "reason": "跨子任务设计：UI3 激活反馈、Draw3 合同、宿主接收者、凭据生成"}
+{"file": ".trellis/tasks/12-09-whiteboard-pager-pen-haptics/research/investigation.md", "reason": "调查证据与行号"}
+{"file": ".trellis/spec/native-desktop/pen-haptics.md", "reason": "笔触觉合同（本任务修订对象）"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 约定、BOM/CRLF、注释"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板窗口与控件宿主"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "Draw3 上层控件路由与 IInputHitProvider"}
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "Draw3 Host/线程边界"}
+{"file": ".trellis/spec/native-desktop/ui-pointer-session.md", "reason": "UI Pointer 会话、来源仲裁与 PageControl 输入合同"}

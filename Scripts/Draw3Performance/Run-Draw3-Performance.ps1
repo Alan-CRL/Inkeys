@@ -116,9 +116,11 @@ function Copy-CurrentLogs([string]$Root, [string]$Executable, [DateTime]$Started
     if ($OwnerLog) {
         try {
             $ownerPath=[IO.Path]::GetFullPath($OwnerLog)
-            $allowed=$false
-            foreach ($parent in @((Join-Path $exeDirectory 'log'),(Join-Path $exeDirectory 'Inkeys\log'))) { if ($ownerPath.StartsWith($parent.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) { $allowed=$true } }
-            if (-not $allowed -or [IO.Path]::GetFileName($ownerPath) -notlike 'idt*.log') { throw 'owner 日志路径不在软件日志目录' }
+            $parent=[IO.Path]::GetDirectoryName($ownerPath)
+            $file=[IO.Path]::GetFileName($ownerPath)
+            $current=($parent -eq (Join-Path $exeDirectory 'Inkeys\Logs') -and $file -match '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}(_[0-9]+)?[.]log$')
+            $legacy=(@((Join-Path $exeDirectory 'log'),(Join-Path $exeDirectory 'Inkeys\log')) -contains $parent -and $file -like 'idt*.log')
+            if (-not ($current -or $legacy)) { throw 'owner 日志路径不在软件日志目录' }
             $info=New-Object IO.FileInfo($ownerPath)
             if (-not $info.Exists -or $info.Length -gt $budget) { throw 'owner 日志缺失或超过复制预算' }
             [IO.File]::Copy($ownerPath,(Join-Path $destination ('00-'+$info.Name)),$false)

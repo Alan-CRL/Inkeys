@@ -1,0 +1,7 @@
+{"file": ".trellis/tasks/12-15-component-page-second-round/research/current-state.md", "reason": "上一轮组件页现状、闪烁根因与行号"}
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "组件页编辑器层级、More 交互、面板拖放与预览合同"}
+{"file": ".trellis/spec/native-desktop/setting-motion.md", "reason": "PageBlockScope 入场透明度组与子窗口合并语义"}
+{"file": ".trellis/spec/native-desktop/bar-theme-material.md", "reason": "常驻表面与弹出面板透明度规则"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板翻页“更多”菜单与主题面板布局"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "常驻透明度配置与 i18n 约定"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 命名、模块与注释约定"}

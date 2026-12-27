@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "主栏布局模型、可实例化内容层、预览与真实主栏共用编排、ResolveMainBarPresentation 输入"}
+{"file": ".trellis/spec/native-desktop/ui-pointer-session.md", "reason": "主栏/分页指针会话、五窗 TouchContext、主栏触摸准入"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 宿主边界、ExternalContext、contentInstance"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板页、主题、翻页与菜单"}
+{"file": ".trellis/spec/native-desktop/ui3-render-diagnostics.md", "reason": "红绿蓝框与休眠最终帧"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "删除白板位置选项的配置与 i18n"}
+{"file": ".trellis/tasks/12-02-step3-s5-whiteboard-controls/research/s4-s5-whiteboard-window-controls-current-state.md", "reason": "UI3 绘制对 D2D 假设、主栏运行状态拆分、输入链、翻页与菜单现状"}
+{"file": ".trellis/tasks/12-02-midterm-step3-whiteboard-window/research/step3-whiteboard-ui-bar-current-state.md", "reason": "主栏单例、BarContentInstance、白板裁剪现状"}

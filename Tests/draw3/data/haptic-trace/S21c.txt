@@ -1,0 +1,8 @@
+; S21c haptic trace baseline (E0, generated from current behavior)
+#setup
+s- B1 SetEnabled 1
+#1 publish revoked click
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

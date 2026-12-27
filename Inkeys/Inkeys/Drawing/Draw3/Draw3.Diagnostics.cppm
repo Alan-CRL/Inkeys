@@ -84,7 +84,10 @@ export namespace Inkeys::Drawing::Draw3
 	// Debug 限频输出墨迹建模和绘制耗时；Release 中为空操作。
 	void LogFrameTiming(size_t committedIndex, size_t realPointCount, size_t predictedPointCount,
 		size_t l0PointCount, double workMs, double previousFrameMs, bool idleFrozen);
-	// 输出带统一前缀的画布平移诊断；调用方负责只在关键状态或限频采样时调用。
+	// 独立产品开关；查询同时检查输出端，供热路径避开诊断字段构造。
+	void SetCanvasPanDiagnosticsEnabled(bool enabled) noexcept;
+	bool CanvasPanDiagnosticsEnabled() noexcept;
+	// 输出带序号/QPC前缀的平移诊断；调用方仅在输入、活动帧或状态边界调用。
 	void LogCanvasPan(const char* format, ...) noexcept;
 	// 光标输入回调只尝试提交有界记录，由独立输出线程处理 sink，避免阻塞 RTS/绘制。
 	void SetCursorDiagnosticsEnabled(bool enabled) noexcept;
@@ -94,6 +97,18 @@ export namespace Inkeys::Drawing::Draw3
 	void RecordCursorRawInput(LPARAM rawInputHandle) noexcept;
 	// 兼容调用点：只尝试唤醒输出线程，不等待队列或 sink。
 	void FlushCursorDiagnostics() noexcept;
+	// 设置页的只读摘要使用完整 SDK 名称；纯值格式化不查询设备或改变日志格式。
+	std::string FormatDiagnosticFeatureLevel(D3D_FEATURE_LEVEL value);
+	std::string FormatDiagnosticFormat(DXGI_FORMAT value);
+	std::string FormatDiagnosticSwapEffect(DXGI_SWAP_EFFECT value);
+	std::string FormatDiagnosticAlphaMode(DXGI_ALPHA_MODE value);
+	std::string FormatDiagnosticScaling(DXGI_SCALING value);
+	std::string FormatDiagnosticSwapChainFlags(UINT flags);
+	std::string FormatDiagnosticSampleDesc(DXGI_SAMPLE_DESC value);
+	std::string FormatDiagnosticHResult(HRESULT value);
+	std::string FormatDiagnosticSwapChain(const DXGI_SWAP_CHAIN_DESC1& value, bool waitable);
+	std::string FormatDiagnosticRtsAttempt(const char* profile, const char* stage, HRESULT result);
+	int RunDiagnosticFormattingProductionTest() noexcept;
 	// 输出 HRESULT 失败信息。
 	void LogHResult(const char* step, HRESULT result);
 	// 输出 Win32 错误码。

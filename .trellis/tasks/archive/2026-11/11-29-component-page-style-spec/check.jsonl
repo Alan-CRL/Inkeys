@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "验收组件页合同是否同步更新"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "验收悬停提示圆角与定位合同"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "检查编码、换行与注释约定"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "检查构建与兼容性"}

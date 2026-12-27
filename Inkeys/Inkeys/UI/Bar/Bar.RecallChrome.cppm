@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 export module Inkeys.UI.Bar.RecallChrome;
 
@@ -36,18 +36,21 @@ export namespace Inkeys::UI::Bar
 		Dismiss,
 		ReturnToDesktop,
 		SuppressPopup,
+		YieldToPanel,
 	};
 
 	struct RecallChromeState
 	{
 		RecallChromeHold hold = RecallChromeHold::None;
 		bool popupSuppressed = false;
+		bool drawingStarted = false;
 		RecallHistoryAvailability availability{};
 		// 几何独立锁存，实时可用性只改变颜色和动作门禁。
 		RecallChromeLayout layout = RecallChromeLayout::Undo;
 		RecallChromeLayout pendingLayout = RecallChromeLayout::Undo;
 		bool settlePending = false;
 		unsigned long long idleResetSerial = 0;
+		bool yieldPending = false;
 	};
 
 	struct RecallChromeView
@@ -85,7 +88,22 @@ export namespace Inkeys::UI::Bar
 					? RecallChromeLayout::Redo : RecallChromeLayout::Undo;
 			}
 			state.popupSuppressed = false;
+			state.drawingStarted = false;
+			state.yieldPending = false;
 			state.settlePending = true;
+			++state.idleResetSerial;
+			break;
+		case RecallChromeEvent::YieldToPanel:
+			// 新面板接替弹窗，立即解除单键保护。普通关闭和落笔仍走各自的保护规则。
+			if (state.hold == RecallChromeHold::None || state.popupSuppressed) break;
+			state.hold = RecallChromeHold::None;
+			state.popupSuppressed = false;
+			state.drawingStarted = false;
+			state.availability = availability;
+			state.layout = RecallChromeLayout::Compact;
+			state.pendingLayout = RecallChromeRestingLayout(availability);
+			state.settlePending = state.layout != state.pendingLayout;
+			state.yieldPending = state.settlePending;
 			++state.idleResetSerial;
 			break;
 		case RecallChromeEvent::IdleElapsed:
@@ -94,18 +112,33 @@ export namespace Inkeys::UI::Bar
 			state.hold = RecallChromeHold::None;
 			state.popupSuppressed = false;
 			state.settlePending = false;
+			state.yieldPending = false;
 			break;
 		case RecallChromeEvent::Dismiss:
 		case RecallChromeEvent::ReturnToDesktop:
+			if (event == RecallChromeEvent::ReturnToDesktop) state.drawingStarted = false;
+			state.popupSuppressed = true;
+			break;
 		case RecallChromeEvent::SuppressPopup:
-			// 关闭面板不清保护期，尺寸/身份仍等最后一次点击后的 3 秒。
+			// 落笔只关闭浮窗，等新内容真正取代重做历史再解除连点保护。
+			if (state.yieldPending) ++state.idleResetSerial;
+			state.drawingStarted = true;
 			state.popupSuppressed = true;
 			break;
 		case RecallChromeEvent::Availability:
+			// 清空末步后仍可能以 Undo 为静止布局，不能沿用清空前的期限。
+			if (state.yieldPending && (state.availability.canUndo != availability.canUndo
+				|| state.availability.canRedo != availability.canRedo)) ++state.idleResetSerial;
 			state.availability = availability;
 			state.pendingLayout = RecallChromeRestingLayout(availability);
+			if (state.drawingStarted && availability.canUndo && !availability.canRedo)
+			{
+				state.drawingStarted = false;
+				return ApplyRecallChromeEvent(state, RecallChromeEvent::IdleElapsed);
+			}
 			state.settlePending = state.hold != RecallChromeHold::None
 				|| state.layout != state.pendingLayout;
+			if (!state.settlePending) state.yieldPending = false;
 			break;
 		}
 		return state;
@@ -136,11 +169,22 @@ export namespace Inkeys::UI::Bar
 			|| (after.hold == RecallChromeHold::None && before.pendingLayout != after.pendingLayout));
 	}
 
-	inline RecallChromeView ResolveRecallChrome(RecallChromeState state, bool compactSelection = false) noexcept
+	inline RecallChromeView ResolveRecallChrome(RecallChromeState state, bool compactSelection = false,
+		bool compactSize = false) noexcept
 	{
 		RecallChromeView view;
 		view.undoEnabled = state.availability.canUndo;
 		view.redoEnabled = state.availability.canRedo;
+		if (compactSize)
+		{
+			// 小尺寸没有撤回属性弹窗：撤回与重做同时显示在主栏，不可用时由主栏绘制为灰色；
+			// 精简选择态（选择且无墨迹）与大尺寸一致，两者都隐藏。
+			view.popupOpen = false;
+			view.popupShowsRedo = state.hold != RecallChromeHold::Redo;
+			view.mainUndoVisible = view.mainRedoVisible = !compactSelection;
+			view.undoExpanded = view.redoExpanded = false;
+			return view;
+		}
 		// 精简选择态只覆盖显隐，不丢弃历史布局和 3 秒保护。
 		view.popupOpen = !compactSelection && state.hold != RecallChromeHold::None && !state.popupSuppressed;
 		view.popupShowsRedo = state.hold != RecallChromeHold::Redo;

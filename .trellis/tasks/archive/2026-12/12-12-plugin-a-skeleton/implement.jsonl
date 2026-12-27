@@ -1,0 +1,16 @@
+{"file": ".trellis/tasks/12-12-plugin-framework/prd.md", "reason": "父任务需求、用户裁定、任务划分"}
+{"file": ".trellis/tasks/12-12-plugin-framework/design.md", "reason": "框架方向：进程模型、二进制边界、生命周期、服务中心、裁定记录（第 5 节）"}
+{"file": ".trellis/tasks/12-12-plugin-framework/research/inkeys-current-state.md", "reason": "现状调查：启动序列、配置、日志、设置页、崩溃与退出的 file:line 证据与硬约束"}
+{"file": ".trellis/tasks/12-12-plugin-framework/research/classisland-plugin-system.md", "reason": "ClassIsland 对照：可借鉴与不可照搬的做法"}
+{"file": ".trellis/tasks/12-12-plugin-a-skeleton/prd.md", "reason": "骨架需求与验收标准"}
+{"file": ".trellis/tasks/12-12-plugin-a-skeleton/design.md", "reason": "骨架设计：接口、清单、目录、启用、接入点、故障守卫、设置页、SDK"}
+{"file": ".trellis/tasks/12-12-plugin-a-skeleton/implement.md", "reason": "步骤、通用规则、手工验收清单、回滚点"}
+{"file": ".trellis/spec/native-desktop/index.md", "reason": "原生桌面规范索引"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "构建入口、静态 CRT、v143、C++20、Win7 基线"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 编码约定"}
+{"file": ".trellis/spec/native-desktop/directory-structure.md", "reason": "新目录 Inkeys/Inkeys/Plugin/ 的放置规则"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "配置 schema、唯一保存入口、多语言 sync/check；本任务要修订独立 JSON 条款"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "统一日志服务与 Plugin 模块标签"}
+{"file": ".trellis/spec/native-desktop/single-instance-and-startup-handoff.md", "reason": "启动序列、崩溃重启与 SuperTop 三段式合同，接入启动时不得破坏"}
+{"file": ".trellis/spec/native-desktop/settings-navigation.md", "reason": "设置侧栏与插件页的既有约定，导航测试耦合"}
+{"file": ".trellis/spec/native-desktop/memory-resource-lifecycle.md", "reason": "线程与资源的创建、退出顺序约定"}

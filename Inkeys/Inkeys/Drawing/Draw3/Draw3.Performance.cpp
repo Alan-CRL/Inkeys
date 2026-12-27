@@ -315,7 +315,8 @@ namespace Inkeys::Drawing::Draw3
 		Overhead metadataOverhead, bookkeepingOverhead, queryIssueOverhead, queryPollOverhead;
 		std::atomic_uint64_t inputsSeen = 0, bundledPackets = 0;
 		std::uint64_t receiptsSeen = 0, framesSeen = 0, proofOverflow = 0, invalidIntervals = 0, confirmedInputs = 0;
-		std::size_t frameCount = 0, receiptCount = 0, gpuCount = 0, initCount = 0;
+		std::size_t frameCount = 0, receiptCount = 0, gpuCount = 0;
+		std::atomic_size_t initCount = 0;
 		std::uint64_t gpuRingFull = 0, gpuPendingStop = 0, gpuPendingReplaced = 0, gpuEpoch = 0, activeChain = 1;
 		std::uint64_t gpuWorkCandidates = 0, gpuSelected = 0, gpuSlotsBusy = 0, gpuCapacitySkips = 0, gpuFailures = 0;
 		std::uint64_t gpuDrawFrames = 0, gpuLoop = 0, gpuLoopEpoch = 0, lastDrawLoop = 0, gpuEpochCandidates = 0;
@@ -997,8 +998,10 @@ namespace Inkeys::Drawing::Draw3
 		bool succeeded, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d) noexcept
 	{
 		auto& p = *impl_;
-		if (p.initCount < p.initialization.size())
-			p.initialization[p.initCount++] = { stage, start, Clock(), result, succeeded, { a, b, c, d } };
+		// 换窗重建输入后端时，输入 owner 与绘制 owner 可分别记录初始化步骤。停产后才读取。
+		const auto index = p.initCount.fetch_add(1, std::memory_order_relaxed);
+		if (index < p.initialization.size())
+			p.initialization[index] = { stage, start, Clock(), result, succeeded, { a, b, c, d } };
 	}
 	std::uint64_t PerformanceSession::ConfirmedInputs() const noexcept { return impl_->confirmedInputs; }
 	void PerformanceSession::CaptureDisplay(double dpi, std::uint32_t width, std::uint32_t height,
@@ -1231,10 +1234,10 @@ namespace Inkeys::Drawing::Draw3
 			{
 				OutputFile f(path(L"admission-events.csv"));
 				f.Text("event_id,qpc,source,requested_blocked,old_revision,new_revision,base_blocked,shortcut_blocked,consumer_fatal\r\n");
-				const char* sources[] = { "initial", "base", "shortcut", "fatal" };
+				constexpr const char* sources[] = { "initial", "base", "shortcut", "fatal", "target" };
 				const auto count = (std::min)(p.admissionSeen.load(), static_cast<std::uint64_t>(p.capacity.admission));
 				for (std::size_t i = 0; i < count; ++i) { const auto& v = p.admission[i];
-					f.Row(i + 1, v.qpc, v.source < 4 ? sources[v.source] : "unknown", v.requested, v.previous, v.current, v.base, v.shortcut, v.fatal); }
+					f.Row(i + 1, v.qpc, EnumName(sources, v.source), v.requested, v.previous, v.current, v.base, v.shortcut, v.fatal); }
 				filesSucceeded &= f.Finish();
 			}
 			for (bool slow : { false, true })
@@ -1303,9 +1306,13 @@ namespace Inkeys::Drawing::Draw3
 			{
 				Json::Value init;
 				init["schema_version"] = 1; init["events"] = Json::Value(Json::arrayValue);
-				for (const char* field : { "hardware_acceleration_requested", "zhaoxin_compatibility_requested",
+				for (const char* field : { "hardware_acceleration_requested", "force_compatible_upload_requested", "zhaoxin_compatibility_requested",
 					"zhaoxin_compatibility_effective", "upload_policy_adapter_available", "structured_upload_policy" }) init[field] = Json::Value();
-				for (std::size_t i = 0; i < p.initCount; ++i)
+				const auto seen = p.initCount.load(std::memory_order_relaxed);
+				const auto retained = (std::min)(seen, p.initialization.size());
+				init["events_seen"] = U64(seen);
+				init["events_dropped"] = U64(seen - retained);
+				for (std::size_t i = 0; i < retained; ++i)
 				{
 					const auto& v = p.initialization[i]; Json::Value event;
 					event["stage"] = v.stage ? v.stage : "unknown"; event["start_qpc"] = Json::Int64(v.start);
@@ -1316,6 +1323,9 @@ namespace Inkeys::Drawing::Draw3
 					// 启动请求与实际策略分别导出；旧包缺事件时保持未知，不能猜成默认开启。
 					if (v.stage && std::strcmp(v.stage, "hardware_acceleration_preference") == 0)
 						init["hardware_acceleration_requested"] = v.detail[0] != 0;
+					// “兼容一”对任意硬件生效，不能根据 DEFAULT 上传反推出显卡为兆芯。
+					if (v.stage && std::strcmp(v.stage, "graphics_ready") == 0)
+						init["force_compatible_upload_requested"] = v.detail[0] != 0;
 					if (v.stage && std::strcmp(v.stage, "structured_upload_policy") == 0)
 					{
 						init["zhaoxin_compatibility_requested"] = v.detail[0] != 0;
@@ -1327,8 +1337,9 @@ namespace Inkeys::Drawing::Draw3
 				init["actual_driver_type"] = p.driver; init["feature_level"] = p.feature;
 				init["zhaoxin_compatibility_reason"] = Json::Value();
 				if (init["zhaoxin_compatibility_requested"].isBool())
-					init["zhaoxin_compatibility_reason"] = init["zhaoxin_compatibility_effective"].asBool() ? "enabled_for_zhaoxin_hardware" :
-					!init["zhaoxin_compatibility_requested"].asBool() ? "disabled_by_user" :
+					init["zhaoxin_compatibility_reason"] = init["zhaoxin_compatibility_effective"].asBool() ?
+					(init["force_compatible_upload_requested"].asBool() ? "forced_for_hardware" : "enabled_for_zhaoxin_hardware") :
+					!init["zhaoxin_compatibility_requested"].asBool() && !init["force_compatible_upload_requested"].asBool() ? "disabled_by_user" :
 					p.driver != D3D_DRIVER_TYPE_HARDWARE ? "software_or_nonhardware_backend" :
 					!init["upload_policy_adapter_available"].asBool() ? "adapter_identity_unavailable" : "adapter_vendor_not_zhaoxin";
 				init["adapter_available"] = p.adapterAvailable;
@@ -1526,7 +1537,7 @@ namespace Inkeys::Drawing::Draw3
 			check(disabledResult == E_OUTOFMEMORY && disabledCalls == 2 && disabledMetadata == 0 && clock.calls == calls &&
 				allocationCount.load() == allocations && queryCreateCount.load() == queries, "disabled lazy builders and exactly once original calls");
 			{
-				PerformanceCapacities limits{ 2, 2, 4, 1 }; limits.lifecycle = 2; limits.admission = 8;
+				PerformanceCapacities limits{ 2, 2, 4, 1 }; limits.lifecycle = 2; limits.admission = 10;
 				PerformanceSession evidence(limits, injected);
 				ContactInputCoordinator input;
 				input.SetAdmissionDiagnosticSink(&evidence, +[](void* context, uint32_t source, bool requested,
@@ -1571,15 +1582,26 @@ namespace Inkeys::Drawing::Draw3
 					!std::strcmp(evidence.impl_->lifecycle[1].disposition, "accepted"), "lifecycle prefix is not overwritten by reused record generation");
 				input.SetAdmissionBlocked(true); input.SetShortcutAdmissionBlocked(true); input.SetAdmissionBlocked(false);
 				input.SetConsumerFatal(); input.SetShortcutAdmissionBlocked(false);
+				// 致命门禁仍关闭时，换窗门禁的独立开关必须各留一行，同值重设不重复。
+				input.SetTargetAdmissionBlocked(true); input.SetTargetAdmissionBlocked(true); input.SetTargetAdmissionBlocked(false);
 				input.SetAdmissionDiagnosticSink(nullptr, nullptr);
 				const auto gateCount = evidence.impl_->admissionSeen.load(); input.SetAdmissionBlocked(true);
-				check(evidence.impl_->admissionSeen == gateCount && gateCount == 8 && evidence.impl_->admission[1].source == 2 &&
+				check(evidence.impl_->admissionSeen == gateCount && gateCount == 10 && evidence.impl_->admission[1].source == 2 &&
 					evidence.impl_->admission[5].previous == evidence.impl_->admission[5].current &&
 					evidence.impl_->admission[6].fatal, "gate source changes retained even when merged revision unchanged; detach before export");
 				// 多写者只写各自槽位，采集饱和后不覆盖先前门禁证据。
+				limits.admission = 8;
 				PerformanceSession concurrent(limits);
-				std::thread first([&] { for (int i = 0; i < 8; ++i) concurrent.Admission(1, true, i, i + 1, true, false, false); });
-				std::thread second([&] { for (int i = 0; i < 8; ++i) concurrent.Admission(2, true, i, i + 1, false, true, false); });
+				concurrent.Initialization("graphics_ready", 0, S_OK, true, 1);
+				concurrent.Initialization("structured_upload_policy", 0, S_OK, true, 0, 1, 1, 1);
+				std::thread first([&] {
+					for (int i = 0; i < 8; ++i) concurrent.Admission(1, true, i, i + 1, true, false, false);
+					for (int i = 0; i < 64; ++i) concurrent.Initialization("rts_ready", 0, S_OK, true);
+				});
+				std::thread second([&] {
+					for (int i = 0; i < 8; ++i) concurrent.Admission(2, true, i, i + 1, false, true, false);
+					for (int i = 0; i < 64; ++i) concurrent.Initialization("presenter_attempt", 0, S_OK, true);
+				});
 				first.join(); second.join();
 				check(concurrent.impl_->admissionSeen == 16 && concurrent.impl_->admission[0].qpc > 0 && concurrent.impl_->admission[7].qpc > 0,
 					"admission multiwriter bounded prefix and drop accounting");
@@ -1609,13 +1631,16 @@ namespace Inkeys::Drawing::Draw3
 				const auto lifecycleRows = csv(lifecycleCsv), admissionRows = csv(admissionCsv), inputRows = csv(inputsCsv);
 				check(lifecycleCsv.starts_with("record_id,generation,sequence,tablet_context_id,contact_id,source_qpc,down_admission_revision,current_admission_revision,dequeue_qpc,decision_qpc,gate_flags,workspace,disposition,reason,related_record_id,related_generation\r\n") &&
 					admissionCsv.starts_with("event_id,qpc,source,requested_blocked,old_revision,new_revision,base_blocked,shortcut_blocked,consumer_fatal\r\n") &&
-					lifecycleRows.size() == 3 && admissionRows.size() == 9 && inputRows.size() == 3,
+					lifecycleRows.size() == 3 && admissionRows.size() == 11 && inputRows.size() == 3,
 					"real exporter CSV headers and retained row counts");
 				check(!field(inputRows, 1, "record_id").empty() && field(inputRows, 1, "record_id") == field(lifecycleRows, 1, "record_id") &&
 					field(inputRows, 2, "record_id") == field(lifecycleRows, 2, "record_id") &&
 					field(lifecycleRows, 1, "reason") == "admission_changed" && field(lifecycleRows, 2, "disposition") == "accepted" &&
 					field(inputRows, 1, "invalidation_reason") == "0" && field(inputRows, 1, "publication_succeeded") == "1" &&
-					field(admissionRows, 7, "source") == "fatal",
+					field(admissionRows, 7, "source") == "fatal" &&
+					field(admissionRows, 9, "source") == "target" && field(admissionRows, 9, "requested_blocked") == "1" &&
+					field(admissionRows, 10, "source") == "target" && field(admissionRows, 10, "requested_blocked") == "0" &&
+					field(admissionRows, 9, "old_revision") == field(admissionRows, 10, "new_revision"),
 					"real exporter shares anonymous identities and preserves rejection and gate facts");
 				Json::Value exported; Json::CharReaderBuilder reader; std::string errors;
 				std::istringstream json(readText(L"session.json"));
@@ -1623,7 +1648,7 @@ namespace Inkeys::Drawing::Draw3
 					exported["raw_schemas"]["input-events.csv"].asUInt() == 2 && exported["raw_schemas"]["input-lifecycle.csv"].asUInt() == 1 &&
 					exported["raw_schemas"]["admission-events.csv"].asUInt() == 1 && exported["inputs_seen"].asUInt64() == 3 &&
 					exported["inputs_dropped"].asUInt64() == 1 && exported["lifecycle_seen"].asUInt64() == 3 && exported["lifecycle_retained"].asUInt64() == 2 &&
-					exported["lifecycle_dropped"].asUInt64() == 1 && exported["admission_retained"].asUInt64() == 8 && exported["admission_dropped"].asUInt64() == 0,
+					exported["lifecycle_dropped"].asUInt64() == 1 && exported["admission_retained"].asUInt64() == 10 && exported["admission_dropped"].asUInt64() == 0,
 					"real exporter schema and independent prefix drop accounting");
 				const auto concurrentDirectory = exportDirectory / L"concurrent"; std::filesystem::create_directory(concurrentDirectory);
 				concurrent.impl_->output = concurrentDirectory.wstring(); concurrent.ExportHost(false, false, 0);
@@ -1631,6 +1656,12 @@ namespace Inkeys::Drawing::Draw3
 				check(Json::parseFromStream(reader, concurrentJson, &gateExport, &errors) && gateExport["admission_seen"].asUInt64() == 16 &&
 					gateExport["admission_retained"].asUInt64() == 8 && gateExport["admission_dropped"].asUInt64() == 8,
 					"real exporter concurrent admission drop accounting");
+				std::ifstream initJson(concurrentDirectory / L"initialization.json", std::ios::binary); Json::Value initialized;
+				check(Json::parseFromStream(reader, initJson, &initialized, &errors) && initialized["events_seen"].asUInt64() == 130 &&
+					initialized["events"].size() == 128 && initialized["events_dropped"].asUInt64() == 2 &&
+					initialized["force_compatible_upload_requested"].asBool() &&
+					initialized["zhaoxin_compatibility_reason"].asString() == "forced_for_hardware",
+					"concurrent initialization retains a bounded prefix and distinguishes forced hardware upload");
 				std::printf("[Draw3.Performance.Test] export_probe=%s\n", Utf8(exportDirectory.c_str()).c_str());
 			}
 			session.BeginFrame(1, 100, 1);

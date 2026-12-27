@@ -1,23 +1,13 @@
-module;
+﻿module;
 
 #include <windows.h>
 #include <exdisp.h>
 #include <shldisp.h>
 
-#include <atomic>
-#include <mutex>
-#include <thread>
-
 module Inkeys.Business.ComponentActions;
-import Inkeys.Helper.SecRandom;
 
 namespace
 {
-	std::mutex quickDrawMutex;
-	std::jthread quickDrawThread;
-	std::atomic_bool quickDrawRunning = false;
-	bool quickDrawStopping = false;
-
 	void OpenComponentUri(const wchar_t* uri)
 	{
 		SHELLEXECUTEINFO info{ sizeof(info) };
@@ -26,29 +16,6 @@ namespace
 		info.lpFile = uri;
 		info.nShow = SW_SHOWNORMAL;
 		ShellExecuteExW(&info);
-	}
-
-	void OpenSecRandomQuickDrawAsync()
-	{
-		std::jthread retired;
-		{
-			std::scoped_lock lock(quickDrawMutex);
-			if (quickDrawStopping || quickDrawRunning.load(std::memory_order_acquire)) return;
-			retired = std::move(quickDrawThread);
-			quickDrawRunning.store(true, std::memory_order_release);
-			try
-			{
-				quickDrawThread = std::jthread([](std::stop_token token)
-				{
-					try { (void)Inkeys::SecRandom::OpenQuickDraw(nullptr, 5000, token); }
-					catch (...) {} // 外部组件失败不能使业务线程终止进程。
-					quickDrawRunning.store(false, std::memory_order_release);
-				});
-			}
-			catch (...) { quickDrawRunning.store(false, std::memory_order_release); throw; }
-		}
-		// 已完成的旧线程也在状态锁外 join；停止入口可随时取得锁并请求取消新线程。
-		if (retired.joinable()) retired.join();
 	}
 
 }
@@ -97,21 +64,6 @@ namespace Inkeys::Business
 			keybd_event(VK_F4, 0, KEYEVENTF_KEYUP, 0);
 			keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
 			return;
-		case BuiltInComponentAction::IslandCaller:
-			OpenComponentUri(L"classisland://plugins/IslandCaller/Run");
-			return;
-		case BuiltInComponentAction::IslandCallerSimple:
-			OpenComponentUri(L"classisland://plugins/IslandCaller/Simple/1");
-			return;
-		case BuiltInComponentAction::SecRandomDirect:
-			OpenComponentUri(L"secrandom://direct_extraction");
-			return;
-		case BuiltInComponentAction::SecRandomQuickDraw:
-			OpenSecRandomQuickDrawAsync();
-			return;
-		case BuiltInComponentAction::SecRandomQuickDrawCompat:
-			OpenComponentUri(L"secrandom://roll_call/quick_draw");
-			return;
 		case BuiltInComponentAction::NamePicker:
 			OpenComponentUri(L"namepicker://");
 			return;
@@ -125,19 +77,5 @@ namespace Inkeys::Business
 			OpenComponentUri(L"classisland://app/class-swap");
 			return;
 		}
-	}
-
-	void ShutdownComponentActions()
-	{
-		std::jthread stopping;
-		{
-			std::scoped_lock lock(quickDrawMutex);
-			quickDrawStopping = true;
-			stopping = std::move(quickDrawThread);
-		}
-		// 管道等待观察同一个 token；不在 mutex 内等待线程或取消回调。
-		stopping.request_stop();
-		if (stopping.joinable()) stopping.join();
-		quickDrawRunning.store(false, std::memory_order_release);
 	}
 }

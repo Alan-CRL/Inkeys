@@ -1,0 +1,15 @@
+{"file": ".trellis/tasks/12-06-surface-f-preview/prd.md", "reason": "本子任务需求"}
+{"file": ".trellis/tasks/12-06-surface-f-preview/design.md", "reason": "本子任务设计"}
+{"file": ".trellis/tasks/12-06-surface-f-preview/implement.md", "reason": "本子任务执行计划"}
+{"file": ".trellis/tasks/12-06-ui3-hosted-surface-parity/prd.md", "reason": "父任务需求、用户裁定、待确认 Q1–Q4、任务地图"}
+{"file": ".trellis/tasks/12-06-ui3-hosted-surface-parity/design.md", "reason": "跨子任务架构：管线合同、交互反馈合同、修订确认链、迁移原则"}
+{"file": ".trellis/tasks/12-06-ui3-hosted-surface-parity/handoff.md", "reason": "开工步骤、当前状态、踩坑"}
+{"file": ".trellis/tasks/12-06-ui3-hosted-surface-parity/research/ui3-encapsulation-audit.md", "reason": "封装审计：表面 × 能力矩阵、9 处分叉"}
+{"file": ".trellis/tasks/12-06-ui3-hosted-surface-parity/research/findings.md", "reason": "R1/R2 根因与离屏实验证据"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 分层、宿主合同、§7 表面封装硬约束"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "单一权威实现、复用检查清单"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 约定（BOM + CRLF、模块）"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "脏区事务、自动登记表、按钮状态派生、光照合同"}
+{"file": ".trellis/spec/native-desktop/ui3-render-diagnostics.md", "reason": "调试框与帧损伤诊断"}
+{"file": ".trellis/tasks/12-04-step3-layer-texture-size/research/tooling.md", "reason": "构建、自检、快照、变异、Codex 脚本"}
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "组件页预览合同 §3.1"}

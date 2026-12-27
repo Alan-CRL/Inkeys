@@ -1,4 +1,4 @@
-/*
+﻿/*
  * @file		IdtPlug-in.h
  * @brief		IDT plugin linkage | 智绘教插件联动
  * @note		PPT linkage components and other plugins | PPT联动组件和其他插件等
@@ -37,13 +37,12 @@ struct PptInfoStateStruct
 extern PptInfoStateStruct PptInfoStateBuffer;
 extern PptInfoStateStruct PptInfoState;
 
-extern wstring pptComVersion;
+// 线程安全地取得 PptCOM 版本串（未加载时为空，失败时以 "Error: " 开头）。
+wstring GetPptComVersion();
 
 // -------------------------
 // Ppt 主项
 
-void NextPptSlides(int check);
-void PreviousPptSlides();
 void EndPptShow();
 void FocusPptShow();
 // 初始化前无窗口生产探针，焦点/COM sink 仅在本次探针中替换。
@@ -54,6 +53,8 @@ bool PptSessionActive();
 void PPTLinkageMain();
 
 bool IsPowerPointRunAsAdminSet();
+// PowerPoint 是否被设置为以管理员身份运行；运行时探测结果，不进入配置。
+extern IdtAtomic<bool> pptRunAsAdminDetected;
 
 // --------------------------------------------------
 // 其他插件
@@ -61,11 +62,23 @@ bool IsPowerPointRunAsAdminSet();
 void StartDesktopDrawpadBlocker();
 bool LaunchVerifiedDesktopDrawpadBlocker(bool runAsAdmin);
 
+#include "Inkeys/Business/DesktopShortcut.h"
+
+Inkeys::Business::DesktopShortcut::NameOptions CaptureDesktopShortcutNames(Inkeys::Business::DesktopShortcut::Kind kind = Inkeys::Business::DesktopShortcut::Kind::App);
+std::wstring GetDesktopShortcutDirectory();
+
 class ShortcutAssistantClass
 {
 public:
-	void SetShortcut();
+	bool SetShortcut();
+	bool SetShortcut(const std::wstring& name, bool correct, bool create, const std::wstring& desktopDirectory,
+		Inkeys::Business::DesktopShortcut::Kind kind = Inkeys::Business::DesktopShortcut::Kind::App, const std::wstring& targetExePath = {});
+	enum class Classification { NotOurs, App, Whiteboard };
+	Classification ClassifyShortcut(const std::wstring& shortcutPath, const std::wstring& targetExePath);
+	bool MatchesShortcut(const std::wstring& shortcutPath, const std::wstring& targetExePath,
+		Inkeys::Business::DesktopShortcut::Kind kind = Inkeys::Business::DesktopShortcut::Kind::App);
 	bool IsShortcutPointingToDirectory(const std::wstring& shortcutPath, const std::wstring& targetDirectory);
-	bool CreateShortcut(const std::wstring& shortcutPath, const std::wstring& targetExePath);
+	bool CreateShortcut(const std::wstring& shortcutPath, const std::wstring& targetExePath,
+		Inkeys::Business::DesktopShortcut::Kind kind = Inkeys::Business::DesktopShortcut::Kind::App);
 };
 extern ShortcutAssistantClass shortcutAssistant;

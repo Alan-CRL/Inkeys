@@ -1,0 +1,4 @@
+{"reason":"确认活动的设置与资源边界","file":".trellis/spec/native-desktop/index.md"}
+{"reason":"20 个语言地区、切换事务、字体合并、资源归属与字形验证","file":".trellis/spec/native-desktop/configuration-i18n-and-assets.md"}
+{"reason":"解决方案依赖、构建与无窗口检查","file":".trellis/spec/native-desktop/build-and-compatibility.md"}
+{"reason":"对照资源清单、实际加载、界面、测试和许可说明","file":".trellis/spec/guides/cross-layer-thinking-guide.md"}

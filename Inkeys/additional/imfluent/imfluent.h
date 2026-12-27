@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "imgui.h"
 
@@ -428,6 +428,20 @@ struct ImFluentActions
 
 typedef int ( *ImFluentAutoSuggestPredicate )( const char * item, const char * filter, void * user_data );
 
+// 文本和命中区间由调用方持有，至少保持到本帧 SearchBox 返回。
+struct ImFluentSuggestion
+{
+    const char * Title;
+    const char * Path;
+    const char * Glyph;
+    // 同名同路径的候选被替换时，阻止旧的点击或回车提交到新目标。
+    const char * Key = nullptr;
+    // 原文 UTF-8 字节下标，标题每个 [start, end) 占两个 int，副标题只标记前缀。
+    const int * TitleHighlights = nullptr;
+    int TitleHighlightCount = 0;
+    int SubtitleHighlightBytes = 0;
+};
+
 namespace ImFluent
 {
     IMGUI_API ImFluentStyle & GetStyle();
@@ -459,8 +473,12 @@ namespace ImFluent
     IMGUI_API void SetFluentTextStyleFont( ImFluentTextStyle style, ImFont * font, float size );
     IMGUI_API void ResetContext();
     // INKEYS PATCH: 独立图标字体及显式 pane 中的导航条目复用同一控件实现。
-    IMGUI_API void SetIconFont( ImFont * font );
+    // glyph_scale 补偿图标字体 em 内的留白，使 DrawIcon 的 size_dip 对应字形可见尺寸。
+    IMGUI_API void SetIconFont( ImFont * font, float glyph_scale = 1.0f );
     IMGUI_API void DrawIcon( const char * glyph, const ImVec2 & min, const ImVec2 & max, float size_dip, ImU32 color );
+    IMGUI_API void DrawIcon( ImDrawList * draw_list, const char * glyph, const ImVec2 & min, const ImVec2 & max, float size_dip, ImU32 color );
+    // INKEYS PATCH: 按字图集里的实际像素求字形墨迹范围（坐标同 ImFontGlyph::X0/Y0），失败时退回字形包围盒。
+    IMGUI_API bool GetGlyphInkBounds( ImFont * font, float size, unsigned int codepoint, ImVec2 * out_min, ImVec2 * out_max );
     IMGUI_API bool NavItemEx( const char * id, const char * label, bool selected, const char * glyph, bool compact );
 
     IMGUI_API void PushFluentStyle();
@@ -528,6 +546,9 @@ namespace ImFluent
     IMGUI_API void SetNextAutoSuggestBoxPredicate( ImFluentAutoSuggestPredicate predicate, void * user_data = NULL );
     IMGUI_API bool AutoSuggestBox( const char * label, char * buf, size_t buf_size, const char * const items[], int items_count, int * selected_index = NULL, const char * hint = NULL, ImGuiInputTextFlags flags = 0, ImGuiComboFlags combo_flags = 0 );
     IMGUI_API bool AutoSuggestBox( const char * label, std::string & str, const char * const items[], int items_count, int * selected_index = NULL, const char * hint = NULL, ImGuiInputTextFlags flags = 0, ImGuiComboFlags combo_flags = 0 );
+
+    // 在输入更新后收集已排序的非空查询结果。确认只返回本次结果下标，未选择返回 -1，保留用户原词。
+    IMGUI_API int SearchBox( const char * label, std::string & query, const char * hint, const char * empty_text, bool request_focus, void ( *collect )( const char *, void *, ImVector< ImFluentSuggestion > & ), void * user_data );
 
     IMGUI_API void TextBlock( const char * text, ImFluentTextStyle style = ImFluentTextStyle_Body );
     IMGUI_API void TextBlockColored( const char * text, ImU32 color_u32, ImFluentTextStyle style = ImFluentTextStyle_Body );

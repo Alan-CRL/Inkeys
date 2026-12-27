@@ -1,0 +1,8 @@
+; W9b haptic trace baseline (E3 W9: window-level cleanup revokes a pending click)
+#setup
+s- B1 SetEnabled 1
+#1 window-level cleanup of a pending click
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

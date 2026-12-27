@@ -111,7 +111,7 @@ function Analyze-InputLifecycle([string]$Directory,[string]$HostName,$Session) {
         foreach ($field in @('event_id','qpc','old_revision','new_revision')) {[void](Number $row $field)}
         foreach ($field in @('requested_blocked','base_blocked','shortcut_blocked','consumer_fatal')) {[void](Flag $row $field)}
         if ((Number $row 'event_id') -eq 0 -or (Number $row 'qpc') -eq 0 -or $gateIds.ContainsKey([string]$row.event_id) -or (Number $row 'new_revision') -lt (Number $row 'old_revision')) {throw '门禁事件身份/版本非法'}
-        if (@('initial','base','shortcut','fatal') -cnotcontains [string]$row.source) {throw '门禁来源非法'}
+        if (@('initial','base','shortcut','fatal','target') -cnotcontains [string]$row.source) {throw '门禁来源非法'}
         $gateIds[[string]$row.event_id]=$true;Count-Key $lc.gate_sources ([string]$row.source);Count-Key $inputLifecycle.gate_sources ([string]$row.source)
     }
     $lc.gates=Csv-Rows (Join-Path $Directory 'admission-events.csv') $gateColumns $gateAction 1024

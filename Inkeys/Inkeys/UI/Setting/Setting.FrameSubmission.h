@@ -1,6 +1,7 @@
-#pragma once
+﻿#pragma once
 
 #include "Setting.Pages.h"
+#include "imgui/imgui_impl_dx11.h"
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -13,7 +14,8 @@ namespace Inkeys::UI::Setting::Design
 	{
 		HomeEntryFrameKey output;
 		std::array<float,4> clear{};
-		std::uint64_t showSerial=0, hideSerial=0, themeSerial=0, cacheRevision=0, demoRevision=0;
+		// previewRevision：组件页预览纹理内容的修订号（纹理像素可在绘制数据不变时改变）。
+		std::uint64_t showSerial=0, hideSerial=0, themeSerial=0, cacheRevision=0, demoRevision=0, previewRevision=0;
 		std::uintptr_t target=0;
 		bool operator==(const FrameSubmissionKey&) const = default;
 	};
@@ -58,9 +60,14 @@ namespace Inkeys::UI::Setting::Design
 					|| !consume(list->IdxBuffer.Data,list->IdxBuffer.Size*sizeof(ImDrawIdx))) return false;
 				for (const auto& command : list->CmdBuffer)
 				{
-					if (command.UserCallback || (command.TexRef._TexData
+					// 只切换后端混合状态的回调（组件页预览的预乘贴图）没有其他副作用，按值参与比较；
+					// 其余回调可能读写任意状态，一律强制实际提交。
+					const bool stateOnlyCallback = command.UserCallback == ImGui_ImplDX11_PremultipliedBegin
+						|| command.UserCallback == ImGui_ImplDX11_PremultipliedEnd;
+					if ((command.UserCallback && !stateOnlyCallback) || (command.TexRef._TexData
 						&& (command.TexRef._TexData->Status!=ImTextureStatus_OK
 							|| command.TexRef._TexData->GetTexID()==ImTextureID_Invalid))) return false;
+					if (stateOnlyCallback && (!value(command.UserCallback) || !value(command.UserCallbackData))) return false;
 					const auto texture=command.GetTexID();
 					if (!value(command.ClipRect) || !value(texture) || !value(command.VtxOffset)
 						|| !value(command.IdxOffset) || !value(command.ElemCount)) return false;

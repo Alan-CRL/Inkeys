@@ -1,0 +1,10 @@
+{"file": ".trellis/tasks/12-12-plugin-a-skeleton/prd.md", "reason": "验收标准：逐条核对"}
+{"file": ".trellis/tasks/12-12-plugin-a-skeleton/design.md", "reason": "设计约定：接口只传数据、握手顺序、线程规则、故障守卫"}
+{"file": ".trellis/tasks/12-12-plugin-a-skeleton/implement.md", "reason": "通用规则与手工验收清单"}
+{"file": ".trellis/tasks/12-12-plugin-framework/design.md", "reason": "裁定记录：检查实现没有偏离用户裁定与预留项"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "构建与 Win7 兼容基线"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 编码约定"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "配置与多语言规则，20 个语言 check"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "日志规则：诊断走日志"}
+{"file": ".trellis/spec/native-desktop/single-instance-and-startup-handoff.md", "reason": "启动与崩溃重启合同未被破坏"}
+{"file": ".trellis/spec/native-desktop/settings-navigation.md", "reason": "设置页导航与测试耦合"}

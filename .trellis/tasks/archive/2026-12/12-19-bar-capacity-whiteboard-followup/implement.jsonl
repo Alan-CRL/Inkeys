@@ -1,0 +1,9 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"Native desktop pre-development checklist and quality gates"}
+{"file":".trellis/spec/native-desktop/uink-storage.md","reason":"Paged ink append, revision, recovery and cold-read contracts"}
+{"file":".trellis/spec/native-desktop/whiteboard.md","reason":"Whiteboard page storage, controls host and interaction contracts"}
+{"file":".trellis/spec/native-desktop/rendering-and-ui.md","reason":"UI3 capacity, frame mapping and full/partial present rules"}
+{"file":".trellis/spec/native-desktop/ui3-layers.md","reason":"UI3 layer, frame target, input and diagnostics ownership"}
+{"file":".trellis/spec/native-desktop/memory-resource-lifecycle.md","reason":"Backing resource retirement and reuse contracts"}
+{"file":".trellis/tasks/12-18-bar-bitmap-capacity/handoff.md","reason":"Prior handoff with R22-R27 evidence and unresolved scenarios"}
+{"file":".trellis/tasks/12-18-bar-bitmap-capacity/research/evidence.md","reason":"Round 5 logs and observed failure evidence"}
+{"file": ".trellis/tasks/12-19-bar-capacity-whiteboard-followup/research/baseline.md", "reason": "第一阶段无窗口基线结果与未覆盖项"}

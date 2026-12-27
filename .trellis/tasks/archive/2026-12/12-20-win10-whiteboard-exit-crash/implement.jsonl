@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native-desktop/directory-structure.md", "reason": "确认 Draw3 生产代码、模块和测试的文件归属。"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "遵守 C++ module 并发状态和最小改动约定。"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "使用仓库已有 solution 与当前 ARM64 原生构建入口验证。"}
+{"file": ".trellis/tasks/archive/2026-11/11-08-chromium-touch-fling/research/dm-rts-registration-contracts.md", "reason": "避免把 DM、RTS 与 USER32 registration API 合同混为一谈。"}
+{"file": ".trellis/tasks/12-20-win10-whiteboard-exit-crash/research/pointer-notification-registration.md", "reason": "输入路径、日志边界和 Pointer HWND 重复注册探针的任务研究。"}

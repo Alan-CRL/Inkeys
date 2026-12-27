@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Test|ARM64">
+      <Configuration>Test</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Test|x64">
+      <Configuration>Test</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
     <ProjectConfiguration Include="Debug|ARM64">
       <Configuration>Debug</Configuration>
       <Platform>ARM64</Platform>
@@ -37,55 +45,10 @@
     <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+  <PropertyGroup Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
-    <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
-    <WholeProgramOptimization>true</WholeProgramOptimization>
-    <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
-    <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
-    <WholeProgramOptimization>false</WholeProgramOptimization>
-    <CharacterSet>Unicode</CharacterSet>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
-    <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
-    <WholeProgramOptimization>true</WholeProgramOptimization>
-    <CharacterSet>Unicode</CharacterSet>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
-    <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
-    <WholeProgramOptimization>false</WholeProgramOptimization>
-    <CharacterSet>Unicode</CharacterSet>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
-    <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
-    <WholeProgramOptimization>true</WholeProgramOptimization>
-    <CharacterSet>Unicode</CharacterSet>
-  </PropertyGroup>
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'" Label="Configuration">
-    <ConfigurationType>Application</ConfigurationType>
-    <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
-    <WholeProgramOptimization>false</WholeProgramOptimization>
-    <CharacterSet>Unicode</CharacterSet>
-  </PropertyGroup>
-  <PropertyGroup>
-    <!-- 发布默认不编译内嵌 Harness；测试构建可显式传入 true。 -->
-    <EnableUi3PresentationHarness Condition="'$(EnableUi3PresentationHarness)'=='' and '$(Configuration)'=='Debug'">true</EnableUi3PresentationHarness>
-    <EnableUi3PresentationHarness Condition="'$(EnableUi3PresentationHarness)'==''">false</EnableUi3PresentationHarness>
-    <Ui3PresentationHarnessDefinition Condition="'$(EnableUi3PresentationHarness)'=='true'">1</Ui3PresentationHarnessDefinition>
-    <Ui3PresentationHarnessDefinition Condition="'$(Ui3PresentationHarnessDefinition)'==''">0</Ui3PresentationHarnessDefinition>
-  </PropertyGroup>
+  <Import Project="Inkeys.Configuration.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
   </ImportGroup>
@@ -109,13 +72,23 @@
   <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'" Label="PropertySheets">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
+  <ImportGroup Condition="'$(Configuration)'=='Test'" Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
     <!-- 沿用 Draw3 固定版本库，并按目标架构选择对应二进制。 -->
-    <VcpkgConfiguration Condition="'$(Configuration)'=='Debug'">Release</VcpkgConfiguration>
+    <VcpkgConfiguration Condition="'$(Configuration)'!='Release'">Release</VcpkgConfiguration>
     <InkStrokeModelerLibraryDirectory Condition="'$(Platform)'=='Win32'">..\inkStrokeModelerTest\lib\lib32</InkStrokeModelerLibraryDirectory>
     <InkStrokeModelerLibraryDirectory Condition="'$(Platform)'=='x64'">..\inkStrokeModelerTest\lib\lib64</InkStrokeModelerLibraryDirectory>
     <InkStrokeModelerLibraryDirectory Condition="'$(Platform)'=='ARM64'">..\inkStrokeModelerTest\lib\libArm64</InkStrokeModelerLibraryDirectory>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Test'">
+    <GenerateManifest>false</GenerateManifest>
+    <LinkIncremental />
+    <TargetName>Inkeys</TargetName>
+    <OutDir>$(SolutionDir)Build\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>Cache\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <IncludePath>$(IncludePath)</IncludePath>
@@ -172,40 +145,21 @@
     <OutDir>$(SolutionDir)Build\$(Platform)\$(Configuration)\</OutDir>
     <IntDir>Cache\$(Platform)\$(Configuration)\</IntDir>
   </PropertyGroup>
+  <Import Project="Inkeys.Compile.props" />
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
-    <ClCompile>
-      <WarningLevel>Level3</WarningLevel>
-      <FunctionLevelLinking>true</FunctionLevelLinking>
-      <IntrinsicFunctions>true</IntrinsicFunctions>
-      <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>INKEYS_ENABLE_UI3_PRESENTATION_HARNESS=$(Ui3PresentationHarnessDefinition);WIN32;NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <UndefinePreprocessorDefinitions>_DEBUG;%(UndefinePreprocessorDefinitions)</UndefinePreprocessorDefinitions>
-      <ConformanceMode>true</ConformanceMode>
-      <Optimization>Full</Optimization>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.\additional;.\additional\imgui;$(IntDir)</AdditionalIncludeDirectories>
-      <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
-      <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
-      <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
-      <LanguageStandard>stdcpp20</LanguageStandard>
-      <CompileAsManaged>
-      </CompileAsManaged>
-      <GenerateSourceDependencies>true</GenerateSourceDependencies>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <ScanSourceForModuleDependencies>true</ScanSourceForModuleDependencies>
-    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>freetype.lib;winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalManifestDependencies>%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
       <AdditionalOptions>/IGNORE:4042 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalLibraryDirectories>$(InkStrokeModelerLibraryDirectory);.\additional;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <LargeAddressAware>true</LargeAddressAware>
       <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <MinimumRequiredVersion>6.01</MinimumRequiredVersion>
+      <DelayLoadDLLs>Magnification.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
     <Manifest>
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
@@ -213,34 +167,12 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
-    <ClCompile>
-      <WarningLevel>Level3</WarningLevel>
-      <FunctionLevelLinking>true</FunctionLevelLinking>
-      <IntrinsicFunctions>true</IntrinsicFunctions>
-      <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>INKEYS_ENABLE_UI3_PRESENTATION_HARNESS=$(Ui3PresentationHarnessDefinition);WIN32;NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <UndefinePreprocessorDefinitions>_DEBUG;%(UndefinePreprocessorDefinitions)</UndefinePreprocessorDefinitions>
-      <ConformanceMode>true</ConformanceMode>
-      <Optimization>Disabled</Optimization>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.\additional;.\additional\imgui;$(IntDir)</AdditionalIncludeDirectories>
-      <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
-      <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
-      <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
-      <LanguageStandard>stdcpp20</LanguageStandard>
-      <CompileAsManaged>
-      </CompileAsManaged>
-      <GenerateSourceDependencies>true</GenerateSourceDependencies>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <ScanSourceForModuleDependencies>true</ScanSourceForModuleDependencies>
-      <InlineFunctionExpansion>Disabled</InlineFunctionExpansion>
-    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>freetype.lib;winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalManifestDependencies>%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
       <AdditionalOptions>/IGNORE:4042 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalLibraryDirectories>$(InkStrokeModelerLibraryDirectory);.\additional;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -254,71 +186,30 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <ClCompile>
-      <WarningLevel>Level3</WarningLevel>
-      <FunctionLevelLinking>true</FunctionLevelLinking>
-      <IntrinsicFunctions>true</IntrinsicFunctions>
-      <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>INKEYS_ENABLE_UI3_PRESENTATION_HARNESS=$(Ui3PresentationHarnessDefinition);WIN32;NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <ConformanceMode>true</ConformanceMode>
-      <Optimization>Full</Optimization>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.\additional;.\additional\imgui;$(IntDir)</AdditionalIncludeDirectories>
-      <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
-      <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
-      <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
-      <LanguageStandard>stdcpp20</LanguageStandard>
-      <CompileAsManaged>
-      </CompileAsManaged>
-      <GenerateSourceDependencies>true</GenerateSourceDependencies>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <ScanSourceForModuleDependencies>true</ScanSourceForModuleDependencies>
-    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>freetype.lib;winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalManifestDependencies>%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
       <AdditionalOptions>/IGNORE:4042 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalLibraryDirectories>$(InkStrokeModelerLibraryDirectory);.\additional;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <LargeAddressAware>true</LargeAddressAware>
       <MinimumRequiredVersion>6.01</MinimumRequiredVersion>
+      <DelayLoadDLLs>Magnification.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
     <Manifest>
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <ClCompile>
-      <WarningLevel>Level3</WarningLevel>
-      <FunctionLevelLinking>true</FunctionLevelLinking>
-      <IntrinsicFunctions>true</IntrinsicFunctions>
-      <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>INKEYS_ENABLE_UI3_PRESENTATION_HARNESS=$(Ui3PresentationHarnessDefinition);WIN32;NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <ConformanceMode>true</ConformanceMode>
-      <Optimization>Disabled</Optimization>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.\additional;.\additional\imgui;$(IntDir)</AdditionalIncludeDirectories>
-      <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
-      <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
-      <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
-      <LanguageStandard>stdcpp20</LanguageStandard>
-      <CompileAsManaged>
-      </CompileAsManaged>
-      <GenerateSourceDependencies>true</GenerateSourceDependencies>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <ScanSourceForModuleDependencies>true</ScanSourceForModuleDependencies>
-      <InlineFunctionExpansion>Disabled</InlineFunctionExpansion>
-      <OmitFramePointers>false</OmitFramePointers>
-    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>freetype.lib;winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalManifestDependencies>%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
       <AdditionalOptions>/IGNORE:4042 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalLibraryDirectories>$(InkStrokeModelerLibraryDirectory);.\additional;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -330,68 +221,42 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
-    <ClCompile>
-      <WarningLevel>Level3</WarningLevel>
-      <FunctionLevelLinking>true</FunctionLevelLinking>
-      <IntrinsicFunctions>true</IntrinsicFunctions>
-      <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>INKEYS_ENABLE_UI3_PRESENTATION_HARNESS=$(Ui3PresentationHarnessDefinition);WIN32;NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;IMGUI_DISABLE_SSE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <UndefinePreprocessorDefinitions>_DEBUG;%(UndefinePreprocessorDefinitions)</UndefinePreprocessorDefinitions>
-      <ConformanceMode>true</ConformanceMode>
-      <Optimization>Full</Optimization>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.\additional;.\additional\imgui;$(IntDir)</AdditionalIncludeDirectories>
-      <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
-      <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
-      <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
-      <LanguageStandard>stdcpp20</LanguageStandard>
-      <CompileAsManaged>
-      </CompileAsManaged>
-      <GenerateSourceDependencies>true</GenerateSourceDependencies>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
-      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
-      <ScanSourceForModuleDependencies>true</ScanSourceForModuleDependencies>
-    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>freetype.lib;winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalManifestDependencies>%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
       <AdditionalOptions>/IGNORE:4042 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalLibraryDirectories>$(InkStrokeModelerLibraryDirectory);.\additional;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <LargeAddressAware>true</LargeAddressAware>
       <MinimumRequiredVersion>6.02</MinimumRequiredVersion>
+      <DelayLoadDLLs>Magnification.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+    </Link>
+    <Manifest>
+      <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
+    </Manifest>
+  </ItemDefinitionGroup>
+  <!-- 测试配置：开优化、带符号、无插桩、无 LTCG、编入测试代码。agent 日常构建用它，既跑自动测试也能直接运行。 -->
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Test'">
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>freetype.lib;winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalManifestDependencies>%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
+      <AdditionalOptions>/IGNORE:4042 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalLibraryDirectories>$(InkStrokeModelerLibraryDirectory);.\additional;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <LargeAddressAware>true</LargeAddressAware>
+      <DelayLoadDLLs>Magnification.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
     <Manifest>
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
-    <ClCompile>
-      <WarningLevel>Level3</WarningLevel>
-      <FunctionLevelLinking>true</FunctionLevelLinking>
-      <IntrinsicFunctions>true</IntrinsicFunctions>
-      <SDLCheck>
-      </SDLCheck>
-      <PreprocessorDefinitions>INKEYS_ENABLE_UI3_PRESENTATION_HARNESS=$(Ui3PresentationHarnessDefinition);WIN32;NDEBUG;_CONSOLE;_CRT_SECURE_NO_WARNINGS;_SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING;IMGUI_DISABLE_SSE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <ConformanceMode>true</ConformanceMode>
-      <Optimization>Disabled</Optimization>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.\additional;.\additional\imgui;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(IntDir)</AdditionalIncludeDirectories>
-      <ModuleDependenciesFile>$(IntDir)</ModuleDependenciesFile>
-      <ModuleOutputFile>$(IntDir)</ModuleOutputFile>
-      <AdditionalBMIDirectories>$(IntDir);%(AdditionalBMIDirectories)</AdditionalBMIDirectories>
-      <LanguageStandard>stdcpp20</LanguageStandard>
-      <CompileAsManaged>
-      </CompileAsManaged>
-      <GenerateSourceDependencies>true</GenerateSourceDependencies>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <InlineFunctionExpansion>Disabled</InlineFunctionExpansion>
-      <ScanSourceForModuleDependencies>true</ScanSourceForModuleDependencies>
-    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>
@@ -399,7 +264,7 @@
       <OptimizeReferences>
       </OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>$(VcpkgInstalledDir)$(VcpkgTriplet)\lib\*.lib;winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>freetype.lib;$(VcpkgInstalledDir)$(VcpkgTriplet)\lib\*.lib;winmm.lib;d3d11.lib;dxgi.lib;dcomp.lib;dwmapi.lib;ole32.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalManifestDependencies>%(AdditionalManifestDependencies)</AdditionalManifestDependencies>
       <AdditionalOptions>/IGNORE:4042 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalLibraryDirectories>$(InkStrokeModelerLibraryDirectory);.\additional;$(VcpkgInstalledDir)$(VcpkgTriplet)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -410,10 +275,38 @@
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
   </ItemDefinitionGroup>
+  <!-- 托管插件：nethost 静态库（Inkeys.Plugin.Managed 用它按需启动 .NET 10），六个配置按平台取对应架构。放在各配置的定义之后，追加而不覆盖。 -->
+  <PropertyGroup>
+    <InkeysNethostArch Condition="'$(Platform)'=='ARM64'">arm64</InkeysNethostArch>
+    <InkeysNethostArch Condition="'$(Platform)'=='x64'">x64</InkeysNethostArch>
+    <InkeysNethostArch Condition="'$(Platform)'=='Win32'">x86</InkeysNethostArch>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>$(ProjectDir)additional\nethost\$(InkeysNethostArch)\libnethost.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemGroup>
-	<ClInclude Include="Inkeys\UI\Bar\Bar.PresentationAlpha.h" />
+    <ClCompile Include="IdtMain.cpp" />
+    <ClCompile Include="..\Tests\support\RecordStderr.cpp" Condition="'$(EnableUi3PresentationHarness)'=='true'" />
+    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Win7Compat.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="InkeysBase.vcxproj">
+      <Project>{3D0C1E52-6B0E-4C38-9D8B-5F2B7C1A6E01}</Project>
+      <!-- 直接链接库里的目标文件，与原来全部编进本工程时的链接输入相同，不会因未被引用而漏掉。 -->
+      <UseLibraryDependencyInputs>true</UseLibraryDependencyInputs>
+    </ProjectReference>
+    <ProjectReference Include="InkeysApp.vcxproj">
+      <Project>{8E6F4A37-2C5B-4F0D-A1C9-0B7D93E4F202}</Project>
+      <!-- 直接链接库里的目标文件，与原来全部编进本工程时的链接输入相同，不会因未被引用而漏掉。 -->
+      <UseLibraryDependencyInputs>true</UseLibraryDependencyInputs>
+    </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
 	<ClInclude Include="Inkeys\UI\Whiteboard\Whiteboard.Theme.h" />
 	<ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardModel.h" />
+	<ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardPattern.h" />
 	<ClInclude Include="Inkeys\UI\Freeze\Freeze.MagnifierCoordinator.h" />
 	<ClInclude Include="Inkeys\Graphics\Surface.Core.hpp" />
 	<ClInclude Include="Inkeys\Graphics\Surface.hpp" />
@@ -423,19 +316,11 @@
 	<ClInclude Include="Inkeys\Business\PenWidthPreferences.hpp" />
 	<ClInclude Include="Inkeys\Window\Window.Legacy.hpp" />
     <ClInclude Include="IdtAtomic.h" />
-	<ClInclude Include="Inkeys\UI\Bar\Bar.BottomDock.h" />
-	<ClInclude Include="Inkeys\UI\Bar\Bar.A2.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.AutoCollapse.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.AutoCollapseInteraction.h" />
     <ClInclude Include="Inkeys\Input\MouseHook.Transport.h" />
     <ClInclude Include="Inkeys\Input\KeyboardShortcuts.h" />
     <ClInclude Include="Inkeys\Input\KeyboardShortcuts.Transport.h" />
     <ClInclude Include="Inkeys\Business\PptSessionToken.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.DirtyRegion.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.DisplayTransition.h" />
-	<ClInclude Include="Inkeys\UI\Bar\Bar.I18nFormat.h" />
     <ClInclude Include="Inkeys\UI\RenderPipeline\RenderPipeline.Diagnostics.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.PresentDecision.h" />
     <ClInclude Include="additional\hashlib++\hashlibpp.h" />
     <ClInclude Include="additional\hashlib++\hl_exception.h" />
     <ClInclude Include="additional\hashlib++\hl_hashwrapper.h" />
@@ -470,69 +355,131 @@
     <ClInclude Include="additional\ziputils\unzip.h" />
     <ClInclude Include="additional\ziputils\zip.h" />
     <ClInclude Include="IdtConfiguration.h" />
-    <ClInclude Include="IdtDrawpad.h" />
-    <ClInclude Include="IdtFreezeFrame.h" />
     <ClInclude Include="IdtGuid.h" />
-    <ClInclude Include="IdtHistoricalDrawpad.h" />
     <ClInclude Include="IdtI18n.h" />
+    <ClInclude Include="IdtI18nLocales.h" />
     <ClInclude Include="IdtImage.h" />
     <ClInclude Include="IdtMagnification.h" />
     <ClInclude Include="IdtMain.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.InteractionWorker.h" />
+    <ClInclude Include="EmbeddedResourceFile.h" />
     <ClInclude Include="Inkeys\Input\UiPointerInput.h" />
+    <ClInclude Include="Inkeys\Input\UiPointerDiagnostics.h" />
+    <ClInclude Include="Inkeys\Input\UiTouchRouting.h" />
+    <ClInclude Include="Inkeys\UI\Bar\Bar.RoutedInput.h" />
     <ClInclude Include="Inkeys\Window\Window.MessageDispatch.h" />
+    <ClInclude Include="Inkeys\Window\Window.CandidateMailbox.h" />
+    <ClInclude Include="Inkeys\Window\Window.CanvasPolicy.h" />
+    <ClInclude Include="Inkeys\Window\Window.CommandCompletion.h" />
+    <ClInclude Include="Inkeys\Window\Window.NativeEventMailbox.h" />
+    <ClInclude Include="Inkeys\Window\Window.PresentationLease.h" />
+    <ClInclude Include="Inkeys\Window\Window.SafetyOverride.h" />
+    <ClInclude Include="Inkeys\Window\Window.ShellFullscreen.h" />
+    <ClInclude Include="Inkeys\Window\Window.Whiteboard.inl" />
+    <ClInclude Include="Inkeys\Window\Window.ZOrderPolicy.h" />
+    <ClInclude Include="Inkeys\Window\Window.DiagnosticSnapshot.h" />
     <ClInclude Include="Inkeys\Helper\ShutdownSupervisor.h" />
     <ClInclude Include="Inkeys\Helper\FailedCleanupDeadline.h" />
+    <ClInclude Include="Inkeys\Helper\Helper.Fatal.h" />
     <ClInclude Include="Inkeys\Helper\Ui3PresentationFixtureAuth.h" />
     <ClInclude Include="Inkeys\Helper\FailedCleanupRealCases.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.PresentationProbe.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.Presentation.Source.h" />
+    <ClInclude Include="Inkeys\Plugin\Builtin\BuiltinEntries.h" />
     <ClInclude Include="IdtOther.h" />
     <ClInclude Include="IdtPlug-in.h" />
     <ClInclude Include="IdtStart.h" />
     <ClInclude Include="IdtState.h" />
-    <ClInclude Include="IdtSysNotifications.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.SessionState.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Wrap.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Design.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Typography.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Controls.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Search.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Search.Match.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.ComponentEditor.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Plugins.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.IconTextures.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.PointerInput.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Scroll.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Motion.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.PageTransition.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.HomeBrand.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Pages.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.PerformanceDashboard.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.EraserDemo.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.EraserDemoGpu.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.EraserDemoData.g.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Layout.h" />
     <ClInclude Include="Inkeys\UI\Setting\Setting.Theme.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.FrameSubmission.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.HomeEntryCache.h" />
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Navigation.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Bridge.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CacheRetirement.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CursorSettings.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HighlighterNib.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.SpeedEraser.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EraserCursor.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.FrameOverlay.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasFrameView.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTarget.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationLayers.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTransaction.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PalmEraser.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.FrameLatencyGate.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Win7DwmPolicy.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationFallbackReport.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.UlwReadbackPacing.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CompositionClock.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.LoopStallTrace.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceModel.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceJson.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceLedger.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Assets\EraserGripVisual.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeEditorLayer.inl" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardControlsHost.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationStorageTests.inl" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardWindowTests.inl" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeRendererTests.h" />
+    <ClInclude Include="..\inkStrokeModelerTest\draw3\shape_core.h" />
+    <ClInclude Include="..\inkStrokeModelerTest\draw3\shape_uink_v11.inl" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PerformanceProbe.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Performance.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ResourceProbe.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HistoryProbe.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Host.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HapticRequest.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.Haptics.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DwellDetector.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.RtsStartup.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.MouseInput.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Presentation.h" />
     <ClInclude Include="Inkeys\Business\PptSession.h" />
+    <ClInclude Include="Inkeys\Business\DesktopShortcut.h" />
     <ClInclude Include="PptSettingsPersistence.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PptTiming.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DiagnosticOutput.h" />
+    <ClInclude Include="Inkeys\Log\Log.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationState.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Product.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.RecoverySession.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Shortcut.h" />
-    <ClInclude Include="Inkeys\UI\Bar\Bar.KeyboardShortcuts.h" />
     <ClInclude Include="Inkeys\Net\UpdatePathSafety.h" />
     <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.TimerPeriod.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasPanSettings.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HapticDiagnostics.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PenDiagnostics.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PixelDiagnosticShaders.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Recovery.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShaderCompatibility.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeInteraction.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasPanDiagnostics.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.TouchpadInput.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.TouchpadNavigation.h" />
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Win7GuardedShader.h" />
+    <ClInclude Include="Launch\IdtCommandPipe.h" />
     <ClInclude Include="Launch\IdtLaunchState.h" />
     <ClInclude Include="Launch\IdtPerformanceLaunch.h" />
+    <ClInclude Include="Launch\IdtSingleInstance.h" />
     <ClInclude Include="resource.h" />
-    <ClInclude Include="IdtRts.h" />
     <ClInclude Include="IdtTime.h" />
     <ClInclude Include="SuperTop\IdtSuperTop.h" />
     <ClInclude Include="SuperTop\IdtToken.h" />
@@ -884,348 +831,166 @@
     <ClInclude Include="additional\ink_stroke_modeler\types.h" />
   </ItemGroup>
   <ItemGroup>
-	<ClCompile Include="Inkeys\Graphics\Surface.cpp" />
-	<ClCompile Include="Inkeys\Graphics\Surface.cppm" />
-	<ClCompile Include="Inkeys\Business\ComponentActions.cpp" />
-	<ClCompile Include="Inkeys\Business\ComponentActions.cppm" />
-	<ClCompile Include="Inkeys\Business\LegacyDrawState.cpp" />
-	<ClCompile Include="Inkeys\Input\UiPointerInput.cpp" />
-	<ClCompile Include="Inkeys\Input\MouseHook.cpp" />
-	<ClCompile Include="Inkeys\Input\KeyboardShortcuts.cpp" />
-	<ClCompile Include="Inkeys\Input\MouseHook.cppm" />
-	<ClCompile Include="Inkeys\Message\Message.cpp" />
-	<ClCompile Include="Inkeys\Message\Message.cppm" />
-	<ClCompile Include="Inkeys\Display\Display.cppm" />
-	<ClCompile Include="Inkeys\Display\Display.cpp" />
-	<ClCompile Include="Inkeys\Window\Window.cpp" />
-	<ClCompile Include="Inkeys\Window\Window.cppm" />
-	<ClCompile Include="Inkeys\UI\RenderPipeline\RenderPipeline.cppm" />
-	<ClCompile Include="Inkeys\UI\RenderPipeline\RenderPipeline.cpp" />
-	<ClCompile Include="Inkeys\Startup\Startup.Progress.cppm" />
-	<ClCompile Include="Inkeys\Startup\Startup.Progress.cpp" />
-	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm" />
-	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cpp" />
-	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.cppm" />
-	<ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.cpp" />
-	<ClCompile Include="Inkeys\UI\PageControl\PageControl.cppm" />
-	<ClCompile Include="Inkeys\UI\PageControl\PageControl.cpp" />
-	<ClCompile Include="Inkeys\UI\Ppt\Ppt.cppm" />
-	<ClCompile Include="Inkeys\UI\Ppt\Ppt.cpp" />
-	<ClCompile Include="Inkeys\UI\Whiteboard\Whiteboard.cppm" />
-	<ClCompile Include="Inkeys\UI\Whiteboard\Whiteboard.cpp" />
-	<ClCompile Include="Inkeys\UI\MessageBox\MessageBox.cppm" />
-	<ClCompile Include="Inkeys\UI\MessageBox\MessageBox.cpp" />
-	<ClCompile Include="Inkeys\UI\MessageBox\MessageBox.Layout.cpp" />
-	<ClCompile Include="Inkeys\UI\MessageBox\MessageBox.Window.cpp" />
-	<ClCompile Include="Inkeys\Window\Window.Legacy.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_md5.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_md5wrapper.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_sha1.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_sha1wrapper.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_sha256.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_sha256wrapper.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_sha2ext.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_sha384wrapper.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_sha512wrapper.cpp" />
-    <ClCompile Include="additional\hashlib++\hl_wrapperfactory.cpp" />
-    <ClCompile Include="additional\imgui\imgui.cpp" />
-    <ClCompile Include="additional\imgui\imgui_draw.cpp" />
-    <ClCompile Include="additional\imgui\imgui_impl_dx11.cpp" />
-    <ClCompile Include="additional\imgui\imgui_impl_win32.cpp" />
-    <ClCompile Include="additional\imgui\imgui_tables.cpp" />
-    <ClCompile Include="additional\imgui\imgui_widgets.cpp" />
-    <ClCompile Include="additional\imfluent\imfluent.cpp" />
-    <ClCompile Include="additional\wintoastlib\wintoastlib.cpp" />
-    <ClCompile Include="additional\ziputils\unzip.cpp" />
-    <ClCompile Include="additional\ziputils\zip.cpp" />
-    <ClCompile Include="ExtraInclude.cpp" />
-    <ClCompile Include="IdtConfiguration.cpp" />
-    <ClCompile Include="IdtDraw.cpp" />
-    <ClCompile Include="IdtDraw.h" />
-    <None Include="IdtDrawpad.cpp" />
-    <None Include="IdtDrawpadList.cpp" />
-    <ClCompile Include="IdtFreezeFrame.cpp" />
-    <ClCompile Include="IdtGuid.cpp" />
-    <None Include="IdtHistoricalDrawpad.cpp" />
-    <ClCompile Include="IdtI18n.cpp" />
-    <ClCompile Include="IdtImage.cpp" />
-    <None Include="IdtRts.cpp" />
-    <ClCompile Include="IdtStart.cpp" />
-    <ClCompile Include="IdtState.cpp" />
-    <ClCompile Include="IdtDrawpadFacade.cpp" />
-    <ClCompile Include="IdtSysNotifications.cpp" />
-    <ClCompile Include="IdtMagnification.cpp" />
-    <ClCompile Include="IdtMain.cpp" />
-    <ClCompile Include="IdtOther.cpp" />
-    <ClCompile Include="IdtPlug-in.cpp" />
-    <ClCompile Include="IdtTime.cpp" />
-    <ClCompile Include="Inkeys\Conv\Conv.Color.cppm" />
-    <ClCompile Include="Inkeys\Conv\Conv.Text.cppm" />
-    <ClCompile Include="Inkeys\Helper\Helper.CrashHandler.cpp" />
-    <ClCompile Include="Inkeys\Helper\Helper.CrashHandler.cppm" />
-    <ClCompile Include="Inkeys\Helper\ShutdownSupervisor.cpp" />
-    <ClCompile Include="Inkeys\Helper\FailedCleanupDeadline.cpp" />
-    <ClCompile Include="Inkeys\Helper\Ui3PresentationFixtureAuth.cpp" />
-    <ClCompile Include="Inkeys\Helper\Helper.Enum.cppm" />
-    <ClCompile Include="Inkeys\Helper\Helper.SecRandom.cppm" />
-    <ClCompile Include="Inkeys\Helper\Helper.Thread.cppm" />
-    <ClCompile Include="Inkeys\Load\Load.cppm" />
-    <ClCompile Include="Inkeys\Net\Net.Update.cpp" />
-    <ClCompile Include="Inkeys\Net\Net.Update.cppm" />
-    <ClCompile Include="Inkeys\Net\Net.Update.Download.cpp" />
-    <ClCompile Include="Inkeys\Net\Net.Update.Download.cppm" />
-    <ClCompile Include="Inkeys\Other\Other.Config.cpp" />
-    <ClCompile Include="Inkeys\Other\Other.Config.cppm" />
-    <ClCompile Include="Inkeys\Other\Other.Gesture.cppm" />
-    <ClCompile Include="Inkeys\Other\Other.Inputs.cppm" />
-    <ClCompile Include="Inkeys\Other\Other.Json.cppm" />
-    <ClCompile Include="Inkeys\Text\Text.Font.cpp" />
-    <ClCompile Include="Inkeys\Text\Text.Font.cppm" />
-    <ClCompile Include="Inkeys\Text\Text.Split.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Atomic.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Animation.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Animation.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.FramePacing.cppm" />
-	<ClCompile Include="Inkeys\UI\Bar\Bar.ToggleClickCoalescer.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.WakeSignal.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Button.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Button.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.SurfaceLayout.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Scene.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Scene.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Format.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Initialization.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Interaction.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.MultiTarget.Test.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Layout.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.EraserAttributeLayout.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.EraserAttributeMotion.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.EraserAttribute.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.EraserAttribute.Test.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.RecallAttributeLayout.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.RecallChrome.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.RecallAttributeMotion.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.RecallAttribute.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Metrics.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Main.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.PresentationProbe.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Presentation.Source.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Presentation.Test.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Main.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.RenderLoop.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Rendering.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Rendering.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.RenderingAttribute.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.State.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.State.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Theme.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.UI.cpp" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.UI.cppm" />
-    <ClCompile Include="Inkeys\UI\Bar\Bar.Zoom.cppm" />
-    <ClCompile Include="Inkeys\UI\Freeze\Freeze.cppm" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.Base.cppm" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.Controls.cpp" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.Pages.cpp" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.EraserDemoGpu.cpp" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.Shell.cpp" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.cpp">
-      <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">INKEYS_SETTING_ENTRY_PROFILE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-    </ClCompile>
-    <ClCompile Include="Inkeys\UI\Setting\Setting.cppm" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.Widgets.cpp" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.Widgets.cppm" />
-    <ClCompile Include="Launch\IdtLaunchState.cpp" />
-    <ClCompile Include="Launch\IdtPerformanceLaunch.cpp" />
-    <ClCompile Include="SuperTop\IdtSuperTop.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasNavigation.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.CanvasNavigation.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_model.cpp" Link="Inkeys\Drawing\Draw3\Shared\uink_model.cpp" />
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_model.cppm" Link="Inkeys\Drawing\Draw3\Shared\uink_model.cppm">
-	  <CompileAs>CompileAsCppModule</CompileAs>
-	</ClCompile>
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec.cpp" Link="Inkeys\Drawing\Draw3\Shared\uink_codec.cpp" />
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec_encode.cpp" Link="Inkeys\Drawing\Draw3\Shared\uink_codec_encode.cpp" />
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_codec.cppm" Link="Inkeys\Drawing\Draw3\Shared\uink_codec.cppm">
-	  <CompileAs>CompileAsCppModule</CompileAs>
-	</ClCompile>
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_page_file.cpp" />
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_page_file.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_file.cpp" Link="Inkeys\Drawing\Draw3\Shared\uink_file.cpp" />
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_file.cppm" Link="Inkeys\Drawing\Draw3\Shared\uink_file.cppm">
-	  <CompileAs>CompileAsCppModule</CompileAs>
-	</ClCompile>
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_export.cpp" Link="Inkeys\Drawing\Draw3\Shared\uink_draw3_export.cpp" />
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_export.cppm" Link="Inkeys\Drawing\Draw3\Shared\uink_draw3_export.cppm">
-	  <CompileAs>CompileAsCppModule</CompileAs>
-	</ClCompile>
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_import.cpp" Link="Inkeys\Drawing\Draw3\Shared\uink_draw3_import.cpp" />
-	<ClCompile Include="..\inkStrokeModelerTest\draw3\uink_draw3_import.cppm" Link="Inkeys\Drawing\Draw3\Shared\uink_draw3_import.cppm">
-	  <CompileAs>CompileAsCppModule</CompileAs>
-	</ClCompile>
-	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.AutoSave.cpp" />
-	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.AutoSave.cppm">
-	  <CompileAs>CompileAsCppModule</CompileAs>
-	</ClCompile>
-	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardStore.cpp" />
-	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardStore.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>
-	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationAutoSave.cpp" />
-	<ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PresentationAutoSave.cppm">
-	  <CompileAs>CompileAsCppModule</CompileAs>
-	</ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactInput.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ContactInput.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DiagnosticOutput.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Diagnostics.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Diagnostics.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DrawingController.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.DrawingController.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.GraphicsInitialization.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.GraphicsInitialization.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HapticFeedback.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HapticFeedback.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkDocument.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkDocument.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkHistory.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkHistory.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkHistoryGpu.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkHistoryGpu.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkPrediction.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.InkPrediction.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.LaserParticles.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.LaserParticles.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.LaserParticleSystem.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PenCursor.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PenCursor.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RealtimeStylus.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RealtimeStylus.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Renderer.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Renderer.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererLaser.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererPrimitives.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RendererSnapshot.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RuntimeMetrics.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.RuntimeMetrics.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.SpeedEraser.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.StrokeGeometry.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.TransparentPresentation.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Win7Compat.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WindowControl.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.WindowControl.cppm">
-      <CompileAs>CompileAsCppModule</CompileAs>
-    </ClCompile>
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Bridge.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HiddenWindowTest.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.FailedCleanupFixture.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.PerformanceProbe.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Performance.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.ResourceProbe.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.HistoryProbe.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Host.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Presentation.cpp" />
-    <ClCompile Include="Inkeys\Business\PptSession.cpp" />
-    <ClCompile Include="Inkeys\Drawing\Draw3\Draw3.Product.cpp" />
+    <ClInclude Include="IdtDraw.h" />
+    <ClInclude Include="PptNavigationDiagnostics.h" />
+    <ClInclude Include="PptWaitingDiagnostics.h" />
+    <ClInclude Include="ShutdownProgressTrace.h" />
+    <ClInclude Include="Inkeys\Message\Message.Legacy.hpp" />
+    <ClInclude Include="Inkeys\UI\Ppt\Ppt.Recovery.h" />
+    <ClInclude Include="Inkeys\UI\StartupPreview.Effect.h" />
+    <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Drawing.h" />
+    <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Effects.Drawing.h" />
+    <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Effects.Policy.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="Inkeys.rc" />
   </ItemGroup>
+  <!-- Inkeys.rc 按平台只嵌入本架构的内置第三方插件 DLL：INKEYS_RC_PLATFORM_Win32 / _x64 / _ARM64。 -->
+  <ItemDefinitionGroup>
+    <ResourceCompile>
+      <PreprocessorDefinitions>INKEYS_RC_PLATFORM_$(Platform);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
 	<Image Include="src\message_box\error.png" />
-    <Image Include="src\ClassIsland.png" />
     <Image Include="src\icon.ico" />
-    <Image Include="src\IslandCaller.png" />
-    <Image Include="src\NamePicker.png" />
+    <Image Include="src\whiteboard.ico" />
+    <Image Include="src\cursor\handOpen.cur" />
+    <Image Include="src\cursor\handGrab.cur" />
     <Image Include="src\PluginFlag1.png" />
     <Image Include="src\PluginFlag2.png" />
     <Image Include="src\PluginFlag3.png" />
     <Image Include="src\PluginFlag4.png" />
-    <Image Include="src\quick\altf4.png" />
-    <Image Include="src\quick\control.png" />
-    <Image Include="src\quick\desktop.png" />
-    <Image Include="src\quick\explorer.png" />
-    <Image Include="src\quick\keyboardesc.png" />
-    <Image Include="src\quick\lockworkstation.png" />
-    <Image Include="src\quick\taskmgr.png" />
-    <Image Include="src\SecRandom.png" />
     <Image Include="src\setting\Home_Feedback.png" />
     <Image Include="src\setting\GitHubMark.png" />
     <Image Include="src\setting\EraserDemoFine.png" />
     <Image Include="src\setting\EraserDemoSweep.png" />
     <Image Include="src\setting\Profile_Picture.png" />
     <Image Include="src\setting\SettingSponsor.png" />
-    <Image Include="src\sign3.png" />
   </ItemGroup>
   <ItemGroup>
-	<None Include="IdtFloating.cpp" />
-	<None Include="IdtFloating.h" />
-	<None Include="IdtWindow.cpp" />
-	<None Include="IdtWindow.h" />
 	<None Include="additional\imfluent\LICENSE" />
 	<None Include="additional\imfluent\UPSTREAM.md" />
     <None Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_common.hlsli" />
     <None Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_eraser_demo.hlsli" />
     <None Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_ps.cso" />
+    <None Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_alpha_ps.cso" />
     <None Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_eraser_demo_ps.cso" />
     <None Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_vs.cso" />
     <None Include="Inkeys\Drawing\Draw3\Assets\ink.hlsli" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\shape.hlsli" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\shapeVertexShader.hlsl" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\shapePixelShader.hlsl" />
     <None Include="Inkeys\Drawing\Draw3\Assets\inkPixelShader.hlsl" />
     <None Include="Inkeys\Drawing\Draw3\Assets\inkPixelShader.cso" />
     <None Include="Inkeys\Drawing\Draw3\Assets\inkVertexShader.hlsl" />
     <None Include="Inkeys\Drawing\Draw3\Assets\inkVertexShader.cso" />
     <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleCommon.hlsli" />
-    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleEmitCS.hlsl" />
-    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleEmitCS.cso" />
-    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleUpdateCS.hlsl" />
-    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleUpdateCS.cso" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticlePS.hlsl" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticlePS.cso" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleVS.hlsl" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleVS.cso" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleSpawnCS.hlsl" />
+    <None Include="Inkeys\Drawing\Draw3\Assets\laserParticleSpawnCS.cso" />
     <None Include="additional\ink_stroke_modeler\README.md" />
     <None Include="exe\DesktopDrawpadBlocker.exe" />
     <None Include="PptCOM.dll" />
     <None Include="src\i18n\en-US.jsonc" />
     <None Include="src\i18n\zh-CN.jsonc" />
+    <None Include="src\setting\SearchAliases.jsonc" />
+    <None Include="src\setting\SearchSynonyms.jsonc" />
+    <None Include="Inkeys\UI\Setting\Setting.Search.def" />
+    <None Include="Inkeys\UI\Setting\Setting.Search.Pages.def" />
     <None Include="src\i18n\zh-TW.jsonc" />
+    <None Include="src\i18n\id-ID.jsonc" />
+    <None Include="src\i18n\vi-VN.jsonc" />
+    <None Include="src\i18n\tr-TR.jsonc" />
+    <None Include="src\i18n\it-IT.jsonc" />
+    <None Include="src\i18n\pl-PL.jsonc" />
+    <None Include="src\i18n\uk-UA.jsonc" />
+    <None Include="src\i18n\es-MX.jsonc" />
+    <None Include="src\i18n\ro-RO.jsonc" />
+    <None Include="src\i18n\en-GB.jsonc" />
     <None Include="src\UI\barBrush1.svg" />
     <None Include="src\UI\barBrush2.svg" />
     <None Include="src\UI\barPaintBrush.svg" />
     <None Include="src\UI\barLaser.svg" />
     <None Include="src\UI\barClean.svg" />
-    <None Include="src\UI\barDivider.svg" />
     <None Include="src\UI\barEraser.svg" />
     <None Include="src\UI\barAutoEraser.svg" />
+    <None Include="src\UI\barStatusSlideshow.svg" />
+    <None Include="src\UI\barStatusPin.svg" />
+    <None Include="src\UI\barStatusNewVersion.svg" />
+    <None Include="src\UI\barStatusStar.svg" />
+    <None Include="src\UI\barStatusBell.svg" />
+    <None Include="src\UI\barStatusInfo.svg" />
+    <None Include="src\UI\barStatusBolt.svg" />
+    <None Include="src\UI\barPalmEraser.svg" />
     <None Include="src\UI\barShapeStraightLine.svg" />
+    <None Include="src\UI\barShapeAngle.svg" />
+    <None Include="src\UI\barShapeArc.svg" />
+    <None Include="src\UI\barShapeArrow.svg" />
+    <None Include="src\UI\barShapeAuxCenter.svg" />
+    <None Include="src\UI\barShapeAuxDiagonals.svg" />
+    <None Include="src\UI\barShapeAuxFoci.svg" />
+    <None Include="src\UI\barShapeCartesian.svg" />
+    <None Include="src\UI\barShapeCircleBounds.svg" />
+    <None Include="src\UI\barShapeCircleCenter.svg" />
+    <None Include="src\UI\barShapeCone.svg" />
+    <None Include="src\UI\barShapeCoordinatePoint.svg" />
+    <None Include="src\UI\barShapeCosine.svg" />
+    <None Include="src\UI\barShapeCube.svg" />
+    <None Include="src\UI\barShapeCuboid.svg" />
+    <None Include="src\UI\barShapeCylinder.svg" />
+    <None Include="src\UI\barShapeDashDot.svg" />
+    <None Include="src\UI\barShapeDashed.svg" />
+    <None Include="src\UI\barShapeDotted.svg" />
+    <None Include="src\UI\barShapeEllipse.svg" />
+    <None Include="src\UI\barShapeExponential.svg" />
+    <None Include="src\UI\barShapeFill.svg" />
+    <None Include="src\UI\barShapeGrid.svg" />
+    <None Include="src\UI\barShapeHyperbola.svg" />
+    <None Include="src\UI\barShapeLogarithmic.svg" />
+    <None Include="src\UI\barShapeMove.svg" />
+    <None Include="src\UI\barShapeNumberLine.svg" />
+    <None Include="src\UI\barShapeOutline.svg" />
+    <None Include="src\UI\barShapeOutlineFill.svg" />
+    <None Include="src\UI\barShapeParabola.svg" />
+    <None Include="src\UI\barShapeParallel.svg" />
+    <None Include="src\UI\barShapeParallelogram.svg" />
+    <None Include="src\UI\barShapePerpendicular.svg" />
+    <None Include="src\UI\barShapePolygon.svg" />
+    <None Include="src\UI\barShapePolygon10.svg" />
+    <None Include="src\UI\barShapePolygon11.svg" />
+    <None Include="src\UI\barShapePolygon12.svg" />
+    <None Include="src\UI\barShapePolygon13.svg" />
+    <None Include="src\UI\barShapePolygon14.svg" />
+    <None Include="src\UI\barShapePolygon3.svg" />
+    <None Include="src\UI\barShapePolygon4.svg" />
+    <None Include="src\UI\barShapePolygon5.svg" />
+    <None Include="src\UI\barShapePolygon6.svg" />
+    <None Include="src\UI\barShapePolygon7.svg" />
+    <None Include="src\UI\barShapePolygon8.svg" />
+    <None Include="src\UI\barShapePolygon9.svg" />
+    <None Include="src\UI\barShapePolyline.svg" />
+    <None Include="src\UI\barShapePrism.svg" />
+    <None Include="src\UI\barShapePyramid.svg" />
+    <None Include="src\UI\barShapeReciprocal.svg" />
+    <None Include="src\UI\barShapeRhombus.svg" />
+    <None Include="src\UI\barShapeRotate.svg" />
+    <None Include="src\UI\barShapeRoundedRectangle.svg" />
+    <None Include="src\UI\barShapeSector.svg" />
+    <None Include="src\UI\barShapeSine.svg" />
+    <None Include="src\UI\barShapeSolid.svg" />
+    <None Include="src\UI\barShapeTangent.svg" />
+    <None Include="src\UI\barShapeTrapezoid.svg" />
+    <None Include="src\UI\barShapeTriangle.svg" />
+    <None Include="src\UI\barStepBack.svg" />
+    <None Include="src\UI\barStepForward.svg" />
+    <None Include="src\UI\barShapeFlipHorizontal.svg" />
+    <None Include="src\UI\barShapeFlipVertical.svg" />
+    <None Include="src\UI\barShapeRotate45.svg" />
+    <None Include="src\UI\barShapeRotate90.svg" />
     <None Include="src\UI\barShapeRectangle.svg" />
     <None Include="src\UI\color\colorSun.svg" />
     <None Include="src\UI\color\colorMoon.svg" />
@@ -1234,18 +999,36 @@
     <None Include="src\UI\barPalette.svg" />
     <None Include="src\UI\barEndShow.svg" />
     <None Include="src\UI\barAdd.svg" />
+    <None Include="src\UI\barReturnShow.svg" />
+    <None Include="src\UI\barResumeWhiteboard.svg" />
+    <None Include="src\UI\barMove.svg" />
+    <None Include="src\UI\barEraserSpeedSetting.svg" />
+    <None Include="src\UI\compExplorer.svg" />
+    <None Include="src\UI\compTaskManager.svg" />
+    <None Include="src\UI\compControlPanel.svg" />
+    <None Include="src\UI\compShowDesktop.svg" />
+    <None Include="src\UI\compLockScreen.svg" />
+    <None Include="src\UI\compEscape.svg" />
+    <None Include="src\UI\compAltF4.svg" />
+    <None Include="src\UI\compNamePicker.svg" />
+    <None Include="src\UI\compClassSettings.svg" />
+    <None Include="src\UI\compClassProfile.svg" />
+    <None Include="src\UI\compClassSwap.svg" />
+    <None Include="PluginBootstrap\Inkeys.PluginBootstrap.csproj" />
+    <None Include="PluginBootstrap\Bootstrap.cs" />
     <None Include="src\UI\barFreeze.svg" />
     <None Include="src\UI\barWhiteboard.svg" />
     <None Include="src\UI\barMenu.svg" />
-    <None Include="src\UI\barDismiss.svg" />
     <None Include="src\UI\barGeometry.svg" />
     <None Include="src\UI\barHighlighter1.svg" />
     <None Include="src\UI\barInfo.svg" />
     <None Include="src\UI\barQuestion.svg" />
     <None Include="src\UI\barCloseSmall.svg" />
+    <None Include="src\UI\barCloseWhiteboard.svg" />
     <None Include="src\UI\barThicknessAdjust.svg" />
     <None Include="src\UI\fluentCheckmark12Filled.svg" />
     <None Include="src\UI\barPierce.svg" />
+    <None Include="src\UI\barCanvasDebug.svg" />
     <None Include="src\UI\barRecall.svg" />
     <None Include="src\UI\barRedo.svg" />
     <None Include="src\UI\barSelect.svg" />
@@ -1254,9 +1037,8 @@
     <Image Include="src\UI\color\colorCustom.png" />
     <None Include="src\UI\Frame 94.svg" />
     <None Include="src\UI\logo1.svg" />
-    <None Include="src\UI\logo2.svg" />
+    <None Include="src\UI\whiteboardLnk.svg" />
   </ItemGroup>
-  <Import Project="additional\ink_stroke_modeler\ink_stroke_modeler.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
@@ -1266,104 +1048,13 @@
   <ItemGroup>
     <Font Include="src\ttf\HarmonyOS_SansSC_Bold.ttf" />
     <Font Include="src\ttf\HarmonyOS_SansTC_Bold.ttf" />
-    <Font Include="src\ttf\HarmonyOS_Sans_Condensed_Bold.ttf" />
-    <Font Include="src\ttf\HarmonyOS_Sans_Condensed_Regular.ttf" />
     <Font Include="src\ttf\HarmonyOS_Sans_SC_Regular.ttf" />
     <Font Include="src\ttf\HarmonyOS_Sans_TC_Regular.ttf" />
-    <Font Include="src\ttf\icomoon.ttf" />
-    <Font Include="src\ttf\Segoe Fluent Icons.ttf" />
-  </ItemGroup>
-  <ItemGroup>
-    <FxCompile Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_ps.hlsl">
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64'">4.0</ShaderModel>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-    </FxCompile>
-    <FxCompile Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_eraser_demo_ps.hlsl">
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Pixel</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64'">4.0</ShaderModel>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-    </FxCompile>
-    <FxCompile Include="Inkeys\UI\RenderPipeline\Assets\ImGui\imgui_vs.hlsl">
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Vertex</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Vertex</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">Vertex</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">Vertex</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Vertex</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">4.0</ShaderModel>
-      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Vertex</ShaderType>
-      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64'">4.0</ShaderModel>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-      <ObjectFileOutput Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(ProjectDir)%(RelativeDir)%(Filename).cso</ObjectFileOutput>
-    </FxCompile>
-  </ItemGroup>
-  <ItemGroup>
-    <FxCompile Include="$(IntDir)fxc_utf8\draw3\inkPixelShader.hlsl">
-      <ShaderModel>5.0</ShaderModel>
-      <ShaderType>Pixel</ShaderType>
-      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkPixelShader.cso</ObjectFileOutput>
-      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <Visible>false</Visible>
-    </FxCompile>
-    <FxCompile Include="$(IntDir)fxc_utf8\draw3\inkVertexShader.hlsl">
-      <ShaderModel>5.0</ShaderModel>
-      <ShaderType>Vertex</ShaderType>
-      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkVertexShader.cso</ObjectFileOutput>
-      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <Visible>false</Visible>
-    </FxCompile>
-    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticleUpdateCS.hlsl">
-      <ShaderModel>5.0</ShaderModel>
-      <ShaderType>Compute</ShaderType>
-      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleUpdateCS.cso</ObjectFileOutput>
-      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <Visible>false</Visible>
-    </FxCompile>
-    <FxCompile Include="$(IntDir)fxc_utf8\draw3\laserParticleEmitCS.hlsl">
-      <ShaderModel>5.0</ShaderModel>
-      <ShaderType>Compute</ShaderType>
-      <ObjectFileOutput>$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleEmitCS.cso</ObjectFileOutput>
-      <AdditionalIncludeDirectories>$(IntDir)fxc_utf8\draw3;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <Visible>false</Visible>
-    </FxCompile>
+    <Font Include="src\ttf\NotoSansJP-Regular.ttf" />
+    <Font Include="src\ttf\NotoSansJP-Bold.ttf" />
+    <Font Include="src\ttf\NotoSansKR-Regular.ttf" />
+    <Font Include="src\ttf\NotoSansKR-Bold.ttf" />
+    <Font Include="src\ttf\FluentSystemIcons-Regular.ttf" />
   </ItemGroup>
   <PropertyGroup Condition="'$(Platform)'=='Win32'">
     <TlbPlatform>win32</TlbPlatform>
@@ -1395,39 +1086,5 @@
   </PropertyGroup>
   <Target Name="CleanPptCOM" AfterTargets="Clean">
     <Delete Files="$(TargetDir)PptCOM.dll" />
-  </Target>
-  <!-- FXC 10.1 不接受 BOM；只在中间目录生成 Draw3 的无 BOM 副本。 -->
-  <Target Name="PrepareDraw3FxcCompatibleHlsl" BeforeTargets="FxCompile"
-          Inputs="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\EraserGripVisual.h;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\ink.hlsli;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleCommon.hlsli;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkPixelShader.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkVertexShader.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleUpdateCS.hlsl;$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleEmitCS.hlsl"
-          Outputs="$(IntDir)fxc_utf8\draw3\EraserGripVisual.h;$(IntDir)fxc_utf8\draw3\ink.hlsli;$(IntDir)fxc_utf8\draw3\laserParticleCommon.hlsli;$(IntDir)fxc_utf8\draw3\inkPixelShader.hlsl;$(IntDir)fxc_utf8\draw3\inkVertexShader.hlsl;$(IntDir)fxc_utf8\draw3\laserParticleUpdateCS.hlsl;$(IntDir)fxc_utf8\draw3\laserParticleEmitCS.hlsl">
-    <MakeDir Directories="$(IntDir)fxc_utf8\draw3" />
-    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\EraserGripVisual.h">
-      <Output TaskParameter="Lines" ItemName="_Draw3FxcEraserVisualLines" />
-    </ReadLinesFromFile>
-    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\EraserGripVisual.h" Lines="@(_Draw3FxcEraserVisualLines)" Overwrite="true" Encoding="ASCII" />
-    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\ink.hlsli">
-      <Output TaskParameter="Lines" ItemName="_Draw3FxcInkLines" />
-    </ReadLinesFromFile>
-    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleCommon.hlsli">
-      <Output TaskParameter="Lines" ItemName="_Draw3FxcLaserCommonLines" />
-    </ReadLinesFromFile>
-    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkPixelShader.hlsl">
-      <Output TaskParameter="Lines" ItemName="_Draw3FxcPixelLines" />
-    </ReadLinesFromFile>
-    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\inkVertexShader.hlsl">
-      <Output TaskParameter="Lines" ItemName="_Draw3FxcVertexLines" />
-    </ReadLinesFromFile>
-    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleUpdateCS.hlsl">
-      <Output TaskParameter="Lines" ItemName="_Draw3FxcLaserUpdateLines" />
-    </ReadLinesFromFile>
-    <ReadLinesFromFile File="$(ProjectDir)Inkeys\Drawing\Draw3\Assets\laserParticleEmitCS.hlsl">
-      <Output TaskParameter="Lines" ItemName="_Draw3FxcLaserEmitLines" />
-    </ReadLinesFromFile>
-    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\ink.hlsli" Lines="@(_Draw3FxcInkLines)" Overwrite="true" Encoding="ASCII" />
-    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\laserParticleCommon.hlsli" Lines="@(_Draw3FxcLaserCommonLines)" Overwrite="true" Encoding="ASCII" />
-    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\inkPixelShader.hlsl" Lines="@(_Draw3FxcPixelLines)" Overwrite="true" Encoding="ASCII" />
-    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\inkVertexShader.hlsl" Lines="@(_Draw3FxcVertexLines)" Overwrite="true" Encoding="ASCII" />
-    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\laserParticleUpdateCS.hlsl" Lines="@(_Draw3FxcLaserUpdateLines)" Overwrite="true" Encoding="ASCII" />
-    <WriteLinesToFile File="$(IntDir)fxc_utf8\draw3\laserParticleEmitCS.hlsl" Lines="@(_Draw3FxcLaserEmitLines)" Overwrite="true" Encoding="ASCII" />
   </Target>
 </Project>

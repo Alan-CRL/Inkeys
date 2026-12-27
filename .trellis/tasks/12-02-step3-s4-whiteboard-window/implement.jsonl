@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板页、主题、图案归属与相位、平移摘要"}
+{"file": ".trellis/spec/native-desktop/canvas-freeze-boundaries.md", "reason": "Freeze 与画布边界条文（删除 Freeze 时同步）"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "owner 链、白板任务栏与激活、Setting 层级"}
+{"file": ".trellis/spec/native-desktop/canvas-pan.md", "reason": "滚动呈现与平移规划"}
+{"file": ".trellis/spec/shaders/index.md", "reason": "着色器约定，图案抗锯齿改动"}
+{"file": ".trellis/spec/native-desktop/startup-preview.md", "reason": "启动里程碑与权重表（删除 FreezeFirstFrameCommitted）"}
+{"file": ".trellis/tasks/12-02-midterm-step3-whiteboard-window/research/step3-window-topmost-taskbar-current-state.md", "reason": "窗口、任务栏、工作区事务现状与受影响测试"}
+{"file": ".trellis/tasks/12-02-step3-s5-whiteboard-controls/research/s4-s5-whiteboard-window-controls-current-state.md", "reason": "背景与平移、Freeze 依赖清单（§5–§6）"}

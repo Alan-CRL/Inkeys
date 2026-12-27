@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-15-component-page-second-round/research/current-state.md", "reason": "本轮现状调查与行号"}
+{"file": ".trellis/tasks/12-01-component-page-layout-refine/research/layout-current-state.md", "reason": "上一轮组件页布局、相机、输入与测试现状"}
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "组件页编辑器布局、预览相机、面板拖放与插入线合同"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "绘制属性面板槽位与设置窗口 ImGui 渲染分工"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 命名、模块与注释约定"}

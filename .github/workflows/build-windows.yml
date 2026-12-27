@@ -465,6 +465,12 @@ jobs:
         & .\vcpkg\vcpkg.exe install --x-wait-for-lock --triplet $settings.VcpkgTriplet "--x-manifest-root=$env:GITHUB_WORKSPACE" "--x-install-root=$($settings.VcpkgInstalledDir)"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    # 托管插件的引导程序集（net10.0）在 Inkeys.vcxproj 的资源编译之前由 dotnet build 生成，需要 .NET SDK 10。
+    - name: Setup .NET SDK
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+
     - name: Build Inkeys
       shell: pwsh
       timeout-minutes: 60

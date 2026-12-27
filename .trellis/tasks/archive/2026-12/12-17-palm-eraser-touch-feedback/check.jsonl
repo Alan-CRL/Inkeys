@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/native-desktop/canvas-freeze-boundaries.md", "reason": "设置窗口输入会话的捕获、取消、隐藏和销毁生命周期"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "Draw3与主产品构建、无窗口和运行验证要求"}

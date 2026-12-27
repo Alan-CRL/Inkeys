@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native-desktop/index.md", "reason": "主产品 UI 与 Draw3 边界"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "模块约定与最小修改"}
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "组件颜色身份与保存顺序"}
+{"file": ".trellis/tasks/12-20-shape-ellipse-palette/research/initial-investigation.md", "reason": "已确认路径与尚需回归验证的假设"}

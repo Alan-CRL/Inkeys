@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "门禁命令与产品边界合同"}
+{"file": ".trellis/spec/native-desktop/input-and-ink.md", "reason": "输入合同不回退（接续、公式 E、后端选择）"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "Win7/构建兼容"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "验证要求"}
+{"file": ".trellis/tasks/12-01-draw3-phase-c3-encapsulation/research/Inkeys-Draw3-与-Drawpad-UI-合并早期调查-2026-11-30.md", "reason": "避免与 drawpad-ui 冲突的约束"}

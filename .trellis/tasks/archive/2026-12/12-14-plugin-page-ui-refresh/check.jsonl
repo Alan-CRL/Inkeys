@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "插件页 3.7、内置第三方插件 3.11、加载规则"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "i18n 键与资源规则"}
+{"file": ".trellis/spec/native-desktop/settings-performance-and-drawing.md", "reason": "设置页绘制与性能约束"}
+{"file": ".trellis/spec/native-desktop/settings-navigation.md", "reason": "设置页导航与跳转"}

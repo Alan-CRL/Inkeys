@@ -1,4 +1,4 @@
-module;
+﻿module;
 
 #include <windows.h>
 
@@ -8,28 +8,11 @@ module;
 
 export module Inkeys.UI.Bar:Theme;
 
-import :State;
+export import Inkeys.UI.UI3;
 import Inkeys.UI.Bar.Metrics;
+import Inkeys.UI.UI3.Material;
 
-// Bar 主题模式，当前先只区分深浅色。
-export enum class BarThemeModeEnum : int
-{
-	Dark,
-	Light,
-};
-
-// Bar 常用角色色，避免绘制逻辑里散落具体 RGB。
-export enum class BarThemeColorEnum : int
-{
-	Surface,
-	SurfaceFrame,
-	TextPrimary,
-	Accent,
-	PressedFill,
-	SubtleFill,
-	SwatchFrame,
-	DockTarget,
-};
+using namespace Inkeys::UI::UI3;
 
 // 画笔颜色预设，保持当前色块顺序和值不变。
 export enum class BarThemePresetColorEnum : int
@@ -47,78 +30,8 @@ export enum class BarThemePresetColorEnum : int
 	ColorSelect11,
 };
 
-COLORREF ApplyBarThemeAlpha(COLORREF color, int alpha)
-{
-	if (alpha < 0) alpha = 0;
-	if (alpha > 255) alpha = 255;
-
-	return RGBA(GetRValue(color), GetGValue(color), GetBValue(color), alpha);
-}
-
-COLORREF GetBarThemeBaseColor(BarThemeModeEnum mode, BarThemeColorEnum color)
-{
-	if (mode == BarThemeModeEnum::Light)
-	{
-		switch (color)
-		{
-		case BarThemeColorEnum::Surface: return RGB(247, 248, 250);
-		case BarThemeColorEnum::SurfaceFrame: return RGB(0, 0, 0);
-		case BarThemeColorEnum::TextPrimary: return RGB(27, 27, 27);
-		case BarThemeColorEnum::Accent: return RGB(0, 140, 105);
-		case BarThemeColorEnum::PressedFill: return RGB(64, 72, 80);
-		case BarThemeColorEnum::SubtleFill: return RGB(0, 140, 105);
-		case BarThemeColorEnum::SwatchFrame: return RGB(176, 176, 176);
-		case BarThemeColorEnum::DockTarget: return RGB(0, 120, 212);
-		default: return RGB(27, 27, 27);
-		}
-	}
-
-	switch (color)
-	{
-	case BarThemeColorEnum::Surface: return RGB(BarDarkSurfaceColorChannel,
-		BarDarkSurfaceColorChannel, BarDarkSurfaceColorChannel);
-	case BarThemeColorEnum::SurfaceFrame: return RGB(
-		BarDarkSurfaceFrameColorChannel, BarDarkSurfaceFrameColorChannel,
-		BarDarkSurfaceFrameColorChannel);
-	case BarThemeColorEnum::TextPrimary: return RGB(255, 255, 255);
-	case BarThemeColorEnum::Accent: return RGB(88, 255, 236);
-	case BarThemeColorEnum::PressedFill: return RGB(127, 127, 127);
-	case BarThemeColorEnum::SubtleFill: return RGB(127, 127, 127);
-	case BarThemeColorEnum::SwatchFrame: return RGB(80, 80, 80);
-	case BarThemeColorEnum::DockTarget: return RGB(76, 158, 255);
-	default: return RGB(255, 255, 255);
-	}
-}
-
-BarStyleClass* currentBarThemeStyle = nullptr;
-
-export BarThemeModeEnum GetThemeMode(bool darkStyle)
-{
-	return darkStyle ? BarThemeModeEnum::Dark : BarThemeModeEnum::Light;
-}
-
-void SetThemeStyleSource(BarStyleClass* style)
-{
-	currentBarThemeStyle = style;
-}
-
-export COLORREF GetThemeColor(BarThemeModeEnum mode, BarThemeColorEnum color, int alpha = 255)
-{
-	return ApplyBarThemeAlpha(GetBarThemeBaseColor(mode, color), alpha);
-}
-
-export COLORREF GetThemeColor(bool darkStyle, BarThemeColorEnum color, int alpha = 255)
-{
-	return GetThemeColor(GetThemeMode(darkStyle), color, alpha);
-}
-
-export COLORREF GetThemeColor(BarThemeColorEnum color, int alpha = 255)
-{
-	// 默认浅色；绑定样式后由当前 Bar 状态实时决定。
-	if (!currentBarThemeStyle) return GetThemeColor(BarThemeModeEnum::Light, color, alpha);
-
-	return GetThemeColor(currentBarThemeStyle->darkStyle, color, alpha);
-}
+static_assert(ThemeMaterial::ResidentBaseFillOpacity == BarMainBarFillOpacity,
+	"resident opacity policy and main bar metric must share the Dark baseline");
 
 export COLORREF GetPresetColor(BarThemePresetColorEnum preset, int alpha = 255)
 {
@@ -140,5 +53,5 @@ export COLORREF GetPresetColor(BarThemePresetColorEnum preset, int alpha = 255)
 	default: break;
 	}
 
-	return ApplyBarThemeAlpha(color, alpha);
+	return ApplyThemeAlpha(color, alpha);
 }

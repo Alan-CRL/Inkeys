@@ -1,0 +1,11 @@
+{"file": ".trellis/tasks/12-12-plugin-framework/prd.md", "reason": "父任务需求、用户裁定、任务划分"}
+{"file": ".trellis/tasks/12-12-plugin-framework/design.md", "reason": "框架方向与裁定记录（第 5 节 D1–D26）"}
+{"file": ".trellis/tasks/12-12-plugin-b-components/research/bar-components.md", "reason": "主栏组件注册、克隆、四个实例、图标、状态与组件库的现状（带行号）"}
+{"file": ".trellis/tasks/12-12-plugin-b-components/research/settings-and-shortcut-guard.md", "reason": "设置页行控件、运行方式、配置系统的现状；A 部分用于声明式设置项"}
+{"file": ".trellis/tasks/12-12-plugin-b-components/research/policy-gate-points.md", "reason": "工具状态写入点、进入批注的全部路径、点击分发、快捷键与线程约束"}
+{"file": ".trellis/tasks/12-12-plugin-b-components/research/pr-278-review.md", "reason": "PR 278 的内容、发现与挑拣时的冲突"}
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "插件宿主规范：接口规则、生命周期、线程、故障守卫"}
+{"file": ".trellis/spec/native-desktop/bar-icons.md", "reason": "主栏图标资源与着色规则"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "配置、i18n、主栏布局与插件目录例外"}
+{"file": ".trellis/spec/native-desktop/keyboard-shortcuts.md", "reason": "快捷键线程约束（键盘线程不得读带锁的表）"}
+{"file": ".trellis/spec/native-desktop/index.md", "reason": "原生桌面规范索引与开发前检查"}

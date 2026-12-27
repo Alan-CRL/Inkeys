@@ -5,7 +5,6 @@
 #endif
 
 #include "Draw3.Performance.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,7 +12,9 @@
 #include <cstring>
 #include <d3d11.h>
 #include <DirectXMath.h>
+#include <optional>
 #include <span>
+#include <utility>
 #include <windows.h>
 
 module Inkeys.Drawing.Draw3.renderer;
@@ -76,19 +77,178 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	void InkRenderer::ConfigureLaserParticles(
-		const LaserParticleConfig& configuration, float dpiScale) noexcept
+		const LaserParticleConfig& configuration) noexcept
 	{
-		const LaserParticleConfig effectiveConfiguration =
-			IsValidLaserParticleConfig(configuration)
-			? configuration : LaserParticleConfig{};
-		laserParticleGlowRadiusScale_ =
-			effectiveConfiguration.glowRadiusScale;
-		laserParticleGlowRed_ = effectiveConfiguration.glowRed;
-		laserParticleGlowGreen_ = effectiveConfiguration.glowGreen;
-		laserParticleGlowBlue_ = effectiveConfiguration.glowBlue;
-		laserParticleGlowAlpha_ = effectiveConfiguration.glowAlpha;
-		laserParticleSystem_.Configure(
-			effectiveConfiguration, dpiScale, kLaserCoreDiameterRatio);
+		laserParticleSystem_.Configure(configuration);
+	}
+
+	bool InkRenderer::VisitCanvasPixels(CanvasPixelVisitor visitor, void* visitorContext, std::span<const RECT> invalidRects,
+		Microsoft::WRL::ComPtr<ID3D11Texture2D>* sampledCopy)
+	{
+		if (!visitor || !device || !context || !layerL2Texture) return false;
+		NormalizeL2();
+		D3D11_TEXTURE2D_DESC description = {};
+		layerL2Texture->GetDesc(&description);
+		description.Usage = D3D11_USAGE_STAGING;
+		description.BindFlags = 0;
+		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ | (invalidRects.empty() ? 0 : D3D11_CPU_ACCESS_WRITE);
+		description.MiscFlags = 0;
+		// 读回纹理只在本次清空事务使用。
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+		if (FAILED(PerformanceGraphicsCall(performance_, PerformanceGraphicsOperation::Other, PerformanceGraphicsRole::StagingReadback,
+			"visit_canvas_pixels_create_texture2_d_1", [&] { return TraceArguments(); },
+			[&] { return device->CreateTexture2D(&description, nullptr, staging.GetAddressOf()); }))) return false;
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Copy, PerformanceGraphicsRole::StagingReadback,
+			"visit_canvas_pixels_copy_resource_1", [&] { return TraceArguments(nullptr, 0, 0, layerL2Texture.Get()); },
+			[&] { context->CopyResource(staging.Get(), layerL2Texture.Get()); });
+		D3D11_MAPPED_SUBRESOURCE mapped = {};
+		const auto access = invalidRects.empty() ? D3D11_MAP_READ : D3D11_MAP_READ_WRITE;
+		if (FAILED(PerformanceGraphicsCall(performance_, PerformanceGraphicsOperation::Map, PerformanceGraphicsRole::StagingReadback,
+			"visit_canvas_pixels_map_staging_readback", [&] {
+				auto arguments = TraceArguments();
+				arguments.mapType = access;
+				return arguments;
+			}, [&] { return context->Map(staging.Get(), 0, access, 0, &mapped); }))) return false;
+		const RECT canvas = { 0, 0, static_cast<LONG>(description.Width), static_cast<LONG>(description.Height) };
+		for (const RECT& invalid : invalidRects)
+		{
+			RECT rect = {};
+			if (!IntersectRect(&rect, &invalid, &canvas)) continue;
+			for (LONG y = rect.top; y < rect.bottom; ++y)
+			{
+				auto* row = static_cast<uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
+				std::memset(row + rect.left * sizeof(uint32_t), 0, (rect.right - rect.left) * sizeof(uint32_t));
+			}
+		}
+		try
+		{
+			visitor(visitorContext, static_cast<const uint32_t*>(mapped.pData), mapped.RowPitch,
+				description.Width, description.Height);
+		}
+		catch (...)
+		{
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::StagingReadback,
+				"visit_canvas_pixels_unmap_1", [&] { return TraceArguments(); },
+				[&] { context->Unmap(staging.Get(), 0); });
+			throw;
+		}
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::StagingReadback,
+			"visit_canvas_pixels_unmap_2", [&] { return TraceArguments(); },
+			[&] { context->Unmap(staging.Get(), 0); });
+		if (sampledCopy) *sampledCopy = std::move(staging);
+		return true;
+	}
+
+	void InkRenderer::ReleaseIdleLaserParticles() noexcept
+	{
+		laserParticleSystem_.ReleaseIdleResources();
+	}
+
+	void InkRenderer::ReleaseIdleLaserDriftPool() noexcept
+	{
+		laserParticleSystem_.ReleaseIdleDriftPool();
+	}
+
+	bool InkRenderer::CaptureCanvasClearSnapshot(std::span<const RECT> invalidRects, ID3D11Texture2D* sampledCopy)
+	{
+		if (!device || !context || !layerL2Texture) return false;
+		if (!sampledCopy) NormalizeL2();
+		ID3D11Texture2D* source = sampledCopy ? sampledCopy : layerL2Texture.Get();
+		D3D11_TEXTURE2D_DESC description = {};
+		source->GetDesc(&description);
+		description.Usage = D3D11_USAGE_DEFAULT;
+		description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+		description.CPUAccessFlags = 0;
+		description.MiscFlags = 0;
+		D3D11_TEXTURE2D_DESC existing = {};
+		if (canvasClearSnapshot_) canvasClearSnapshot_->GetDesc(&existing);
+		// 上一次清空的过渡还没结束就再次清空：尺寸相同时直接复用那张纹理。
+		if (!canvasClearSnapshotSRV_ || existing.Width != description.Width || existing.Height != description.Height)
+		{
+			ReleaseCanvasClearSnapshot();
+			if (FAILED(TraceCreateResource(canvasClearSnapshot_, PerformanceGraphicsRole::SnapshotTexture, "capture_canvas_clear_snapshot_create_texture2_d_1",
+				[&] { return device->CreateTexture2D(&description, nullptr, canvasClearSnapshot_.GetAddressOf()); })) ||
+				FAILED(PerformanceGraphicsCall(performance_, PerformanceGraphicsOperation::Other, PerformanceGraphicsRole::Other,
+					"capture_canvas_clear_snapshot_create_shader_resource_view_1", [&] { return TraceArguments(); },
+					[&] { return device->CreateShaderResourceView(canvasClearSnapshot_.Get(), nullptr,
+						canvasClearSnapshotSRV_.GetAddressOf()); })))
+			{
+				ReleaseCanvasClearSnapshot();
+				return false;
+			}
+		}
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Copy, PerformanceGraphicsRole::SnapshotTexture,
+			"capture_canvas_clear_snapshot_copy_resource_1", [&] { return TraceArguments(canvasClearSnapshot_.Get(), 0, 0, sampledCopy ? nullptr : source); },
+			[&] { context->CopyResource(canvasClearSnapshot_.Get(), source); });
+		if (!sampledCopy && !invalidRects.empty())
+		{
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
+			const RECT canvas = { 0, 0, static_cast<LONG>(description.Width), static_cast<LONG>(description.Height) };
+			if (FAILED(PerformanceGraphicsCall(performance_, PerformanceGraphicsOperation::Other, PerformanceGraphicsRole::Other,
+				"capture_canvas_clear_snapshot_create_render_target_view_1", [&] { return TraceArguments(); },
+				[&] { return device->CreateRenderTargetView(canvasClearSnapshot_.Get(), nullptr, target.GetAddressOf()); })) ||
+				!ClearInvalidRects(target.Get(), invalidRects, canvas))
+			{
+				ReleaseCanvasClearSnapshot();
+				return false;
+			}
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
+				"capture_canvas_clear_snapshot_o_m_set_render_targets_1", [&] { return TraceArguments(); },
+				[&] { context->OMSetRenderTargets(0, nullptr, nullptr); });
+		}
+		return true;
+	}
+
+	bool InkRenderer::ResolveCanvasClearSnapshot(ID3D11RenderTargetView* dstRTV, RECT rect,
+		const LaserDissolveFront& front)
+	{
+		if (!canvasClearSnapshotSRV_) return false;
+		// 画布层与已烘激光颜色一样是预乘颜色，类型 11 的“采样 × 碎裂遮罩”可以原样复用，不需要新的着色器分支。
+		return DrawLaserRectPass(dstRTV, rect, 1.0f, 11.0f, canvasClearSnapshotSRV_.Get(), 6,
+			operatorResolveBlendState.Get(), nullptr, 0, front);
+	}
+
+	void InkRenderer::ReleaseCanvasClearSnapshot() noexcept
+	{
+		if (performance_) performance_->RetireResource(canvasClearSnapshot_.Get());
+		canvasClearSnapshotSRV_.Reset();
+		canvasClearSnapshot_.Reset();
+	}
+
+	void InkRenderer::PrepareLaserParticles() noexcept
+	{
+		if (!context || !backBufferRTV || !laserParticleSystem_.Prepare()) return;
+		// 与 WarmUpLaserShaders 相同的做法：零宽高视口下提交一次真实绘制，驱动现在就编译粒子着色器。
+		D3D11_VIEWPORT savedViewport = {};
+		UINT viewportCount = 1;
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Other, PerformanceGraphicsRole::Other,
+			"prepare_laser_particles_r_s_get_viewports_1", [&] { return TraceArguments(); },
+			[&] { context->RSGetViewports(&viewportCount, &savedViewport); });
+		const D3D11_VIEWPORT emptyViewport = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+			"prepare_laser_particles_r_s_set_viewports_1", [&] { return TraceArguments(); },
+			[&] { context->RSSetViewports(1, &emptyViewport); });
+		SetOMTarget(backBufferRTV.Get());
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+			"prepare_laser_particles_o_m_set_blend_state_1", [&] { return TraceArguments(); },
+			[&] { context->OMSetBlendState(operatorResolveBlendState.Get(), nullptr, 0xFFFFFFFF); });
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+			"prepare_laser_particles_r_s_set_state_1", [&] { return TraceArguments(); },
+			[&] { context->RSSetState(rasterState.Get()); });
+		laserParticleSystem_.WarmUp();
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+			"prepare_laser_particles_v_s_set_shader_1", [&] { return TraceArguments(); },
+			[&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+			"prepare_laser_particles_p_s_set_shader_1", [&] { return TraceArguments(); },
+			[&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
+		ID3D11Buffer* constantBuffers[] = { globalCB.Get(), laserStyleCB.Get() };
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
+			"prepare_laser_particles_v_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+			[&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+			"prepare_laser_particles_r_s_set_viewports_2", [&] { return TraceArguments(); },
+			[&] { context->RSSetViewports(1, &savedViewport); });
 	}
 
 	bool InkRenderer::LaserParticlesAvailable() const noexcept
@@ -96,12 +256,57 @@ namespace Inkeys::Drawing::Draw3
 		return laserParticleSystem_.IsAvailable();
 	}
 
-	void InkRenderer::StepLaserParticles(float wallDeltaSeconds,
-		float motionDeltaSeconds, bool simulateExisting,
-		std::span<const LaserParticleEmissionRequest> emissionRequests) noexcept
+	bool InkRenderer::HasActiveLaserParticles() const noexcept
 	{
-		laserParticleSystem_.Step(wallDeltaSeconds, motionDeltaSeconds,
-			simulateExisting, emissionRequests);
+		return laserParticleSystem_.ActiveRange(LaserParticlePass::OverBody).count != 0 ||
+			laserParticleSystem_.ActiveRange(LaserParticlePass::UnderBody).count != 0;
+	}
+
+	bool InkRenderer::SetLaserParticleLimit(LaserParticleLimit limit) noexcept
+	{
+		const auto previous = laserParticleSystem_.EffectiveLimit();
+		laserParticleSystem_.SetLimit(limit);
+		return laserParticleSystem_.EffectiveLimit() != previous;
+	}
+
+	uint32_t InkRenderer::LaserParticleMaximumSeeds() const noexcept
+	{
+		return laserParticleSystem_.MaximumSeeds();
+	}
+
+	uint32_t InkRenderer::PrepareLaserDriftPool() noexcept
+	{
+		return laserParticleSystem_.PrepareDriftPool();
+	}
+
+	LaserParticleStepResult InkRenderer::StepLaserParticles(int64_t nowQpc, int64_t qpcFrequency,
+		std::span<const LaserParticleSeed> trailSeeds, std::span<const LaserDriftParticle> plainDrift,
+		std::span<const LaserDriftParticle> dissolveDrift, float dipPerPixel,
+		LaserDissolveParticleControl dissolve, const LaserClearSpawnRequest* clearSpawn) noexcept
+	{
+		if (!clearSpawn)
+			return laserParticleSystem_.Step(nowQpc, qpcFrequency, trailSeeds, plainDrift, dissolveDrift, dipPerPixel, dissolve);
+
+		auto request = *clearSpawn;
+		request.snapshot = canvasClearSnapshotSRV_.Get();
+		if (request.snapshot) UnbindLaserCoverageShaderResources(); // 快照由碎裂绘制使用 PS t6。
+		return laserParticleSystem_.Step(nowQpc, qpcFrequency, trailSeeds, plainDrift, dissolveDrift,
+			dipPerPixel, dissolve, &request);
+	}
+
+	bool InkRenderer::GpuClearSpawnAvailable() noexcept
+	{
+		return laserParticleSystem_.GpuClearSpawnAvailable();
+	}
+
+	std::optional<LaserClearSpawnReadback> InkRenderer::PollClearSpawn() noexcept
+	{
+		return laserParticleSystem_.PollClearSpawn();
+	}
+
+	void InkRenderer::RemoveLaserParticleGroup(uint32_t group, bool endDissolve) noexcept
+	{
+		laserParticleSystem_.RemoveGroup(group, endDissolve);
 	}
 
 	void InkRenderer::ResetLaserParticles() noexcept
@@ -109,32 +314,39 @@ namespace Inkeys::Drawing::Draw3
 		laserParticleSystem_.Reset();
 	}
 
-	bool InkRenderer::UpdateLaserStyleConstants(float opacity)
+	bool InkRenderer::UpdateLaserStyleConstants(float opacity, const LaserDissolveFront& front)
 	{
 		if (!laserStyleCB) return false;
 		const float clampedOpacity = std::clamp(opacity, 0.0f, 1.0f);
+		const LaserDissolveFront effectiveFront = front.progress > 0.0f ? front : LaserDissolveFront{};
 		if (laserStyleCacheValid_ &&
 			uploadedLaserStyleGeneration_ == laserStyleGeneration_ &&
-			uploadedLaserStyleOpacity_ == clampedOpacity)
+			uploadedLaserStyleOpacity_ == clampedOpacity && uploadedLaserDissolveFront_ == effectiveFront)
 			return true;
 		laserStyleConstants_.parameters.x = clampedOpacity;
+		laserStyleConstants_.dissolveProjection = DirectX::XMFLOAT4(effectiveFront.directionX,
+			effectiveFront.directionY, effectiveFront.projectionMinimum, effectiveFront.inverseProjectionSpan);
+		laserStyleConstants_.dissolveEdge = DirectX::XMFLOAT4(effectiveFront.progress,
+			kLaserDissolveParameters.noiseAmplitude, kLaserDissolveParameters.edgeHalfWidth, 0.0f);
 		D3D11_MAPPED_SUBRESOURCE mapped = {};
-		if (FAILED(PerformanceMap(performance_, context.Get(), laserStyleCB.Get(), 0,
-			D3D11_MAP_WRITE_DISCARD, 0, &mapped, 0, PerformanceGraphicsRole::LaserData,
-			PerformanceGraphicsSite("update_laser_style_constants_map_laser_data"), performancePass_)))
+		if (FAILED(PerformanceMap(performance_, context.Get(), laserStyleCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped,
+			0, PerformanceGraphicsRole::LaserData, "update_laser_style_constants_map_laser_data", performancePass_)))
 		{
 			laserStyleCacheValid_ = false;
 			return false;
 		}
 		PerformanceScope performanceCopy(performance_, PerformanceStage::UploadCopy);
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::WriteCopy, PerformanceGraphicsRole::LaserData,
-			PerformanceGraphicsSite("update_laser_style_constants_memcpy_laser_data"), [&] { return TraceArguments(laserStyleCB.Get(), sizeof(laserStyleConstants_), 0); }, [&] { std::memcpy(mapped.pData, &laserStyleConstants_, sizeof(laserStyleConstants_)); });
+			"update_laser_style_constants_memcpy_laser_data", [&] { return TraceArguments(laserStyleCB.Get(), sizeof(laserStyleConstants_)); },
+			[&] { std::memcpy(mapped.pData, &laserStyleConstants_, sizeof(laserStyleConstants_)); });
 		performanceCopy.Finish();
 		if (performance_) performance_->CopiedBytes(sizeof(laserStyleConstants_));
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::LaserData,
-			PerformanceGraphicsSite("update_laser_style_constants_unmap_1"), [&] { return TraceArguments(laserStyleCB.Get(), 0, 0); }, [&] { context->Unmap(laserStyleCB.Get(), 0); });
+			"update_laser_style_constants_unmap_1", [&] { return TraceArguments(laserStyleCB.Get()); },
+			[&] { context->Unmap(laserStyleCB.Get(), 0); });
 		uploadedLaserStyleGeneration_ = laserStyleGeneration_;
 		uploadedLaserStyleOpacity_ = clampedOpacity;
+		uploadedLaserDissolveFront_ = effectiveFront;
 		laserStyleCacheValid_ = true;
 		return true;
 	}
@@ -170,18 +382,15 @@ namespace Inkeys::Drawing::Draw3
 			const size_t batchCount = std::min(remaining, kMaxBufferCapacity);
 			if (FAILED(UploadStructuredBuffer(inkDataBuffer.Get(), drawPoints.data() + startIndex,
 				static_cast<UINT>(batchCount * sizeof(InkPoint)), 0, D3D11_MAP_WRITE_DISCARD,
-				PerformanceGraphicsRole::InkData,
-				PerformanceGraphicsSite("draw_laser_coverage_map_ink_data"), PerformanceGraphicsSite("draw_laser_coverage_memcpy_ink_data"),
-				PerformanceGraphicsSite("draw_laser_coverage_unmap_1"), PerformanceGraphicsSite("draw_laser_coverage_update_ink_data")))) return -1;
-
+				PerformanceGraphicsRole::InkData, "draw_laser_coverage_map_ink_data", "draw_laser_coverage_memcpy_ink_data",
+				"draw_laser_coverage_unmap_1", "draw_laser_coverage_update_ink_data"))) return -1;
 			D3D11_MAPPED_SUBRESOURCE mapped = {};
-			if (FAILED(PerformanceMap(performance_, context.Get(), globalCB.Get(), 0,
-				D3D11_MAP_WRITE_DISCARD, 0, &mapped, 0, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_coverage_map_global_constants"), performancePass_))) return -1;
+
+			if (FAILED(PerformanceMap(performance_, context.Get(), globalCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped,
+				0, PerformanceGraphicsRole::GlobalConstants, "draw_laser_coverage_map_global_constants", performancePass_))) return -1;
 			auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
-			// 单独计量原有逐字段写入；不更改生产写法或补写 padding。
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::WriteConstant, PerformanceGraphicsRole::GlobalConstants,
-				PerformanceGraphicsSite("draw_laser_coverage_field_write_global_constants"), [&] { return TraceArguments(globalCB.Get(), 36); }, [&] {
+				"draw_laser_coverage_field_write_global_constants", [&] { return TraceArguments(globalCB.Get(), 36); }, [&] {
 				constants->width = viewportWidth;
 				constants->height = viewportHeight;
 				constants->shapeType = 7.0f;
@@ -190,47 +399,65 @@ namespace Inkeys::Drawing::Draw3
 				constants->operatorKind = static_cast<uint32_t>(InkOperatorKind::Draw);
 			});
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_coverage_unmap_2"), [&] { return TraceArguments(globalCB.Get(), 0, 0); }, [&] { context->Unmap(globalCB.Get(), 0); });
+				"draw_laser_coverage_unmap_2", [&] { return TraceArguments(globalCB.Get()); },
+				[&] { context->Unmap(globalCB.Get(), 0); });
 
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_i_a_set_input_layout_1"), [&] { return TraceArguments(); }, [&] { context->IASetInputLayout(nullptr); });
+				"draw_laser_coverage_i_a_set_input_layout_1", [&] { return TraceArguments(); },
+				[&] { context->IASetInputLayout(nullptr); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_i_a_set_primitive_topology_1"), [&] { return TraceArguments(); }, [&] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); });
+				"draw_laser_coverage_i_a_set_primitive_topology_1", [&] { return TraceArguments(); },
+				[&] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_v_s_set_shader_1"), [&] { return TraceArguments(); }, [&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
+				"draw_laser_coverage_v_s_set_shader_1", [&] { return TraceArguments(); },
+				[&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
 			ID3D11ShaderResourceView* inkResources[] = { inkDataSRV.Get() };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
-			PerformanceGraphicsSite("draw_laser_coverage_v_s_set_shader_resources_1"), [&] { return TraceArguments(TraceViewResource((inkResources)[0]), 0, 0, nullptr, 0, 1); }, [&] { context->VSSetShaderResources(0, 1, inkResources); });
+				"draw_laser_coverage_v_s_set_shader_resources_1", [&] { return TraceArguments(TraceViewResource(inkResources[0]), 0, 0, nullptr, 0, 1); },
+				[&] { context->VSSetShaderResources(0, 1, inkResources); });
 			ID3D11Buffer* constantBuffers[] = { globalCB.Get(), laserStyleCB.Get() };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_coverage_v_s_set_constant_buffers_1"), [&] { return TraceArguments((constantBuffers)[0], 0, 0, constantBuffers[1], 0, ARRAYSIZE(constantBuffers)); }, [&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+				"draw_laser_coverage_v_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+				[&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_p_s_set_shader_1"), [&] { return TraceArguments(); }, [&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
+				"draw_laser_coverage_p_s_set_shader_1", [&] { return TraceArguments(); },
+				[&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_coverage_p_s_set_constant_buffers_1"), [&] { return TraceArguments((constantBuffers)[0], 0, 0, constantBuffers[1], 0, ARRAYSIZE(constantBuffers)); }, [&] { context->PSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+				"draw_laser_coverage_p_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+				[&] { context->PSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_o_m_set_blend_state_1"), [&] { return TraceArguments(); }, [&] { context->OMSetBlendState(laserCoverageBlendState.Get(), nullptr, 0xFFFFFFFF); });
+				"draw_laser_coverage_o_m_set_blend_state_1", [&] { return TraceArguments(); },
+				[&] { context->OMSetBlendState(laserCoverageBlendState.Get(), nullptr, 0xFFFFFFFF); });
 			if (useScissor)
 			{
 				PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_r_s_set_scissor_rects_1"), [&] { return TraceArguments(); }, [&] { context->RSSetScissorRects(1, &scissorRect); });
+					"draw_laser_coverage_r_s_set_scissor_rects_1", [&] { return TraceArguments(); },
+					[&] { context->RSSetScissorRects(1, &scissorRect); });
 				PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_r_s_set_state_1"), [&] { return TraceArguments(); }, [&] { context->RSSetState(laserScissorRasterState.Get()); });
+					"draw_laser_coverage_r_s_set_state_1", [&] { return TraceArguments(); },
+					[&] { context->RSSetState(laserScissorRasterState.Get()); });
 			}
 			else
 			{
 				PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_r_s_set_state_2"), [&] { return TraceArguments(); }, [&] { context->RSSetState(rasterState.Get()); });
+					"draw_laser_coverage_r_s_set_state_2", [&] { return TraceArguments(); },
+					[&] { context->RSSetState(rasterState.Get()); });
 			}
-			PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] { PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::InkData,
-			PerformanceGraphicsSite("draw_laser_coverage_draw_1"), [&] { return TraceArguments(inkDataBuffer.Get(), 0, 0, nullptr, (static_cast<UINT>(batchCount) - 1) * 6, 1); }, [&] { context->Draw((static_cast<UINT>(batchCount) - 1) * 6, 0); }); });
+			PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] {
+				PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::InkData,
+					"draw_laser_coverage_draw_1", [&] { return TraceArguments(inkDataBuffer.Get(), 0, 0, nullptr, (static_cast<UINT>(batchCount) - 1) * 6, 1); },
+					[&] { context->Draw((static_cast<UINT>(batchCount) - 1) * 6, 0); });
+			});
 			if (performance_) performance_->Draw();
-			if (useScissor) PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_coverage_r_s_set_state_3"), [&] { return TraceArguments(); }, [&] { context->RSSetState(rasterState.Get()); });
+			if (useScissor)
+				PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+					"draw_laser_coverage_r_s_set_state_3", [&] { return TraceArguments(); },
+					[&] { context->RSSetState(rasterState.Get()); });
 
 			ID3D11ShaderResourceView* nullResource[] = { nullptr };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
-			PerformanceGraphicsSite("draw_laser_coverage_v_s_set_shader_resources_2"), [&] { return TraceArguments(TraceViewResource((nullResource)[0]), 0, 0, nullptr, 0, 1); }, [&] { context->VSSetShaderResources(0, 1, nullResource); });
+				"draw_laser_coverage_v_s_set_shader_resources_2", [&] { return TraceArguments(TraceViewResource(nullResource[0]), 0, 0, nullptr, 0, 1); },
+				[&] { context->VSSetShaderResources(0, 1, nullResource); });
 			startIndex += batchCount - 1;
 		}
 		return 0;
@@ -239,7 +466,7 @@ namespace Inkeys::Drawing::Draw3
 	bool InkRenderer::DrawLaserRectPass(ID3D11RenderTargetView* dstRTV, RECT rect,
 		float opacity, float shapeType, ID3D11ShaderResourceView* source,
 		UINT sourceSlot, ID3D11BlendState* blendState,
-		ID3D11ShaderResourceView* secondarySource, UINT secondarySourceSlot)
+		ID3D11ShaderResourceView* secondarySource, UINT secondarySourceSlot, const LaserDissolveFront& front)
 	{
 		if (!dstRTV) return false;
 		rect.left = std::max(0L, rect.left);
@@ -247,16 +474,14 @@ namespace Inkeys::Drawing::Draw3
 		rect.right = std::min(static_cast<LONG>(viewportWidth), rect.right);
 		rect.bottom = std::min(static_cast<LONG>(viewportHeight), rect.bottom);
 		if (rect.left >= rect.right || rect.top >= rect.bottom) return true;
-		if (!UpdateLaserStyleConstants(opacity)) return false;
+		if (!UpdateLaserStyleConstants(opacity, front)) return false;
 
 		D3D11_MAPPED_SUBRESOURCE mapped = {};
-		if (FAILED(PerformanceMap(performance_, context.Get(), globalCB.Get(), 0,
-			D3D11_MAP_WRITE_DISCARD, 0, &mapped, 0, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_rect_pass_map_global_constants"), performancePass_))) return false;
+		if (FAILED(PerformanceMap(performance_, context.Get(), globalCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped,
+			0, PerformanceGraphicsRole::GlobalConstants, "draw_laser_rect_pass_map_global_constants", performancePass_))) return false;
 		auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
-		// 单独计量原有逐字段写入；不更改生产写法或补写 padding。
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::WriteConstant, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_rect_pass_field_write_global_constants"), [&] { return TraceArguments(globalCB.Get(), 36); }, [&] {
+			"draw_laser_rect_pass_field_write_global_constants", [&] { return TraceArguments(globalCB.Get(), 36); }, [&] {
 			constants->width = viewportWidth;
 			constants->height = viewportHeight;
 			constants->shapeType = shapeType;
@@ -267,64 +492,83 @@ namespace Inkeys::Drawing::Draw3
 			constants->operatorKind = static_cast<uint32_t>(InkOperatorKind::Draw);
 		});
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_rect_pass_unmap_1"), [&] { return TraceArguments(globalCB.Get(), 0, 0); }, [&] { context->Unmap(globalCB.Get(), 0); });
+			"draw_laser_rect_pass_unmap_1", [&] { return TraceArguments(globalCB.Get()); },
+			[&] { context->Unmap(globalCB.Get(), 0); });
 
 		// 先解绑 t6-t9，再把其中任意一张 Laser 纹理安全地切换为 RTV。
 		UnbindLaserCoverageShaderResources();
 		SetOMTarget(dstRTV);
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_i_a_set_input_layout_1"), [&] { return TraceArguments(); }, [&] { context->IASetInputLayout(nullptr); });
+			"draw_laser_rect_pass_i_a_set_input_layout_1", [&] { return TraceArguments(); },
+			[&] { context->IASetInputLayout(nullptr); });
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_i_a_set_primitive_topology_1"), [&] { return TraceArguments(); }, [&] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); });
+			"draw_laser_rect_pass_i_a_set_primitive_topology_1", [&] { return TraceArguments(); },
+			[&] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); });
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_v_s_set_shader_1"), [&] { return TraceArguments(); }, [&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
+			"draw_laser_rect_pass_v_s_set_shader_1", [&] { return TraceArguments(); },
+			[&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
 		ID3D11Buffer* constantBuffers[] = { globalCB.Get(), laserStyleCB.Get() };
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_rect_pass_v_s_set_constant_buffers_1"), [&] { return TraceArguments((constantBuffers)[0], 0, 0, constantBuffers[1], 0, ARRAYSIZE(constantBuffers)); }, [&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+			"draw_laser_rect_pass_v_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+			[&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_p_s_set_shader_1"), [&] { return TraceArguments(); }, [&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
+			"draw_laser_rect_pass_p_s_set_shader_1", [&] { return TraceArguments(); },
+			[&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_rect_pass_p_s_set_constant_buffers_1"), [&] { return TraceArguments((constantBuffers)[0], 0, 0, constantBuffers[1], 0, ARRAYSIZE(constantBuffers)); }, [&] { context->PSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+			"draw_laser_rect_pass_p_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+			[&] { context->PSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
 		if (source && sourceSlot >= 6 && sourceSlot <= 9)
 		{
 			ID3D11ShaderResourceView* sourceResources[] = { source };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
-			PerformanceGraphicsSite("draw_laser_rect_pass_p_s_set_shader_resources_1"), [&] { return TraceArguments(TraceViewResource((sourceResources)[0]), 0, 0, nullptr, sourceSlot, 1); }, [&] { context->PSSetShaderResources(sourceSlot, 1, sourceResources); });
+				"draw_laser_rect_pass_p_s_set_shader_resources_1", [&] { return TraceArguments(TraceViewResource(sourceResources[0]), 0, 0, nullptr, sourceSlot, 1); },
+				[&] { context->PSSetShaderResources(sourceSlot, 1, sourceResources); });
 			ID3D11SamplerState* samplers[] = { operatorSampler.Get() };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_p_s_set_samplers_1"), [&] { return TraceArguments(); }, [&] { context->PSSetSamplers(0, 1, samplers); });
+				"draw_laser_rect_pass_p_s_set_samplers_1", [&] { return TraceArguments(); },
+				[&] { context->PSSetSamplers(0, 1, samplers); });
 		}
 		if (secondarySource && secondarySourceSlot >= 6 && secondarySourceSlot <= 9)
 		{
 			ID3D11ShaderResourceView* sourceResources[] = { secondarySource };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
-			PerformanceGraphicsSite("draw_laser_rect_pass_p_s_set_shader_resources_2"), [&] { return TraceArguments(TraceViewResource((sourceResources)[0]), 0, 0, nullptr, secondarySourceSlot, 1); }, [&] { context->PSSetShaderResources(secondarySourceSlot, 1, sourceResources); });
+				"draw_laser_rect_pass_p_s_set_shader_resources_2", [&] { return TraceArguments(TraceViewResource(sourceResources[0]), 0, 0, nullptr, secondarySourceSlot, 1); },
+				[&] { context->PSSetShaderResources(secondarySourceSlot, 1, sourceResources); });
 		}
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_o_m_set_blend_state_1"), [&] { return TraceArguments(); }, [&] { context->OMSetBlendState(blendState, nullptr, 0xFFFFFFFF); });
+			"draw_laser_rect_pass_o_m_set_blend_state_1", [&] { return TraceArguments(); },
+			[&] { context->OMSetBlendState(blendState, nullptr, 0xFFFFFFFF); });
 		if (laserScissorRasterState)
 		{
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_r_s_set_scissor_rects_1"), [&] { return TraceArguments(); }, [&] { context->RSSetScissorRects(1, &rect); });
+				"draw_laser_rect_pass_r_s_set_scissor_rects_1", [&] { return TraceArguments(); },
+				[&] { context->RSSetScissorRects(1, &rect); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_r_s_set_state_1"), [&] { return TraceArguments(); }, [&] { context->RSSetState(laserScissorRasterState.Get()); });
+				"draw_laser_rect_pass_r_s_set_state_1", [&] { return TraceArguments(); },
+				[&] { context->RSSetState(laserScissorRasterState.Get()); });
 		}
 		else
 		{
 			// scissor 是可选优化；矩形 quad 本身仍会把像素范围限制在 rect。
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_r_s_set_state_2"), [&] { return TraceArguments(); }, [&] { context->RSSetState(rasterState.Get()); });
+				"draw_laser_rect_pass_r_s_set_state_2", [&] { return TraceArguments(); },
+				[&] { context->RSSetState(rasterState.Get()); });
 		}
-		PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] { PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::InkData,
-			PerformanceGraphicsSite("draw_laser_rect_pass_draw_1"), [&] { return TraceArguments(nullptr, 0, 0, nullptr, 6, 1); }, [&] { context->Draw(6, 0); }); });
-			if (performance_) performance_->Draw();
+		PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] {
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::LayerTexture,
+				"draw_laser_rect_pass_draw_1", [&] { return TraceArguments(TraceViewResource(source), 0, 0, nullptr, 6, 1); },
+				[&] { context->Draw(6, 0); });
+		});
+		if (performance_) performance_->Draw();
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_r_s_set_state_3"), [&] { return TraceArguments(); }, [&] { context->RSSetState(rasterState.Get()); });
+			"draw_laser_rect_pass_r_s_set_state_3", [&] { return TraceArguments(); },
+			[&] { context->RSSetState(rasterState.Get()); });
 
 		ID3D11SamplerState* nullSampler[] = { nullptr };
 		UnbindLaserCoverageShaderResources();
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_rect_pass_p_s_set_samplers_2"), [&] { return TraceArguments(); }, [&] { context->PSSetSamplers(0, 1, nullSampler); });
+			"draw_laser_rect_pass_p_s_set_samplers_2", [&] { return TraceArguments(); },
+			[&] { context->PSSetSamplers(0, 1, nullSampler); });
 		return true;
 	}
 
@@ -346,29 +590,105 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	bool InkRenderer::ResolveLaserCompositedColor(
-		ID3D11RenderTargetView* dstRTV, RECT rect, float opacity)
+		ID3D11RenderTargetView* dstRTV, RECT rect, float opacity, const LaserDissolveFront& front)
 	{
 		if (!laserCompositedColor.srv) return false;
 		return DrawLaserRectPass(dstRTV, rect, opacity, 11.0f,
-			laserCompositedColor.srv.Get(), 6, operatorResolveBlendState.Get());
+			laserCompositedColor.srv.Get(), 6, operatorResolveBlendState.Get(), nullptr, 0, front);
+	}
+
+	bool InkRenderer::ClearLaserRect(LaserCoverageResources& layer, RECT rect)
+	{
+		if (!layer.rtv) return false;
+		const RECT canvas = { 0, 0, static_cast<LONG>(viewportWidth), static_cast<LONG>(viewportHeight) };
+		RECT clipped = {};
+		if (!IntersectRect(&clipped, &rect, &canvas)) return true;
+		if (!DrawLaserRectPass(layer.rtv.Get(), clipped, 1.0f, 12.0f, nullptr, 0, nullptr))
+			return false;
+
+		++laserCounters_.rectClears;
+		const RECT& written = layer.writtenBounds;
+		// 局部擦除只有覆盖全部已知写域时才归空，实时尾段不会累积历帧写域。
+		if (!layer.contentUnknown && clipped.left <= written.left && clipped.top <= written.top &&
+			clipped.right >= written.right && clipped.bottom >= written.bottom)
+			layer.writtenBounds = {};
+		return true;
+	}
+
+	bool InkRenderer::BeginLaserUndo(RECT rect, bool preserveIncrementalCoverage)
+	{
+		LaserCoverageResources replayCoverage;
+		if (preserveIncrementalCoverage &&
+			!CreateLaserCoverageResources(static_cast<UINT>(viewportWidth),
+				static_cast<UINT>(viewportHeight), replayCoverage)) return false;
+		if (!BeginLaserBake(rect, true))
+		{
+			if (performance_) performance_->RetireResource(replayCoverage.texture.Get());
+			return false;
+		}
+		if (preserveIncrementalCoverage)
+		{
+			// 活动笔的 t7 前缀需原样保留，临时纹理只用作撤回的逐笔 coverage。
+			laserUndoSavedCoverage_ = std::move(laserStrokeCoverage);
+			laserStrokeCoverage = std::move(replayCoverage);
+		}
+		// 至事务提交才更新已烘写域，回滚时保留原范围。
+		if (!DrawLaserRectPass(LaserBakeTarget(), rect, 1.0f, 12.0f, nullptr, 0, nullptr))
+		{
+			FinishLaserUndo(false, {});
+			return false;
+		}
+		++laserCounters_.rectClears;
+		return true;
+	}
+
+	bool InkRenderer::ReplayLaserStroke(std::span<const InkPoint> points, RECT rect,
+		int rasterWidth, int rasterHeight)
+	{
+		if (!ClearLaserCoverageRect(rect)) return false;
+		const float width = viewportWidth, height = viewportHeight;
+		SetLaserCoverageTarget(laserStrokeCoverage, laserScissorRasterState ? rect :
+			RECT{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) });
+		// Resize 只拷贝旧像素。胶囊使用原视口生成坐标和 AA，再在当前纹理中解析。
+		const float originalWidth = static_cast<float>(rasterWidth);
+		const float originalHeight = static_cast<float>(rasterHeight);
+		const bool resized = originalWidth != width || originalHeight != height;
+		if (resized) SetScreenSize(originalWidth, originalHeight);
+		const bool drawn = DrawLaserCoverage(points, rect) == 0;
+		if (resized) SetScreenSize(width, height);
+		return drawn && ResolveLaserStrokeCoverage(LaserBakeTarget(), rect);
+	}
+
+	void InkRenderer::FinishLaserUndo(bool succeeded, RECT remainingBounds)
+	{
+		if (succeeded)
+		{
+			laserCompositedColor.writtenBounds = remainingBounds;
+			CommitLaserBake({});
+		}
+		else AbortLaserBake();
+		if (laserUndoSavedCoverage_.rtv)
+		{
+			if (performance_) performance_->RetireResource(laserStrokeCoverage.texture.Get());
+			laserStrokeCoverage = std::exchange(laserUndoSavedCoverage_, {});
+		}
+		else
+			ClearLaserIncrementalCoverage(); // 下一批不能继承重烘时的 scratch。
 	}
 
 	bool InkRenderer::ClearLaserCoverageRect(RECT rect)
 	{
-		if (!laserStrokeCoverage.rtv) return false;
-		return DrawLaserRectPass(laserStrokeCoverage.rtv.Get(), rect, 1.0f,
-			12.0f, nullptr, 0, nullptr);
+		return ClearLaserRect(laserStrokeCoverage, rect);
 	}
 
 	bool InkRenderer::ClearLaserLiveCoverageRect(RECT rect)
 	{
-		if (!laserLiveCoverage.rtv) return false;
-		return DrawLaserRectPass(laserLiveCoverage.rtv.Get(), rect, 1.0f,
-			12.0f, nullptr, 0, nullptr);
+		return ClearLaserRect(laserLiveCoverage, rect);
 	}
 
 	bool InkRenderer::EnsureLaserIncrementalCoverageResources()
 	{
+		if (!LaserResourcesAvailable()) return false;
 		if (laserIncrementalCoverageEnabled_) return true;
 		if (laserIncrementalCoverageUnavailable_ || viewportWidth <= 0.0f || viewportHeight <= 0.0f)
 			return false;
@@ -394,30 +714,29 @@ namespace Inkeys::Drawing::Draw3
 
 	void InkRenderer::ClearLaserIncrementalCoverage()
 	{
-		ClearLaserCoverage(laserStrokeCoverage);
-		ClearLaserCoverage(laserLiveCoverage);
+		ClearLaserCoverageContent(laserStrokeCoverage);
+		ClearLaserCoverageContent(laserLiveCoverage);
 	}
 
-	void InkRenderer::DrawLaserDots(std::span<const LaserDot> dots)
+	bool InkRenderer::DrawLaserDots(std::span<const LaserDot> dots)
 	{
-		if (dots.empty() || !backBufferRTV || !UpdateLaserStyleConstants(1.0f)) return;
+		if (dots.empty()) return true;
+		if (!backBufferRTV || !UpdateLaserStyleConstants(1.0f)) return false;
 		size_t startIndex = 0;
 		while (startIndex < dots.size())
 		{
 			const size_t batchCount = std::min(dots.size() - startIndex, kMaxBufferCapacity);
 			if (FAILED(UploadStructuredBuffer(inkDataBuffer.Get(), dots.data() + startIndex,
 				static_cast<UINT>(batchCount * sizeof(LaserDot)), 0, D3D11_MAP_WRITE_DISCARD,
-				PerformanceGraphicsRole::InkData,
-				PerformanceGraphicsSite("draw_laser_dots_map_ink_data"), PerformanceGraphicsSite("draw_laser_dots_memcpy_ink_data"),
-				PerformanceGraphicsSite("draw_laser_dots_unmap_1"), PerformanceGraphicsSite("draw_laser_dots_update_ink_data")))) return;
+				PerformanceGraphicsRole::InkData, "draw_laser_dots_map_ink_data", "draw_laser_dots_memcpy_ink_data",
+				"draw_laser_dots_unmap_1", "draw_laser_dots_update_ink_data"))) return false;
 			D3D11_MAPPED_SUBRESOURCE mapped = {};
-			if (FAILED(PerformanceMap(performance_, context.Get(), globalCB.Get(), 0,
-				D3D11_MAP_WRITE_DISCARD, 0, &mapped, 0, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_dots_map_global_constants"), performancePass_))) return;
+
+			if (FAILED(PerformanceMap(performance_, context.Get(), globalCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped,
+				0, PerformanceGraphicsRole::GlobalConstants, "draw_laser_dots_map_global_constants", performancePass_))) return false;
 			auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
-			// 单独计量原有逐字段写入；不更改生产写法或补写 padding。
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::WriteConstant, PerformanceGraphicsRole::GlobalConstants,
-				PerformanceGraphicsSite("draw_laser_dots_field_write_global_constants"), [&] { return TraceArguments(globalCB.Get(), 36); }, [&] {
+				"draw_laser_dots_field_write_global_constants", [&] { return TraceArguments(globalCB.Get(), 36); }, [&] {
 				constants->width = viewportWidth;
 				constants->height = viewportHeight;
 				constants->shapeType = 9.0f;
@@ -426,98 +745,149 @@ namespace Inkeys::Drawing::Draw3
 				constants->operatorKind = static_cast<uint32_t>(InkOperatorKind::Draw);
 			});
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_dots_unmap_2"), [&] { return TraceArguments(globalCB.Get(), 0, 0); }, [&] { context->Unmap(globalCB.Get(), 0); });
+				"draw_laser_dots_unmap_2", [&] { return TraceArguments(globalCB.Get()); },
+				[&] { context->Unmap(globalCB.Get(), 0); });
 
 			SetOMTarget(backBufferRTV.Get());
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_dots_i_a_set_input_layout_1"), [&] { return TraceArguments(); }, [&] { context->IASetInputLayout(nullptr); });
+				"draw_laser_dots_i_a_set_input_layout_1", [&] { return TraceArguments(); },
+				[&] { context->IASetInputLayout(nullptr); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_dots_i_a_set_primitive_topology_1"), [&] { return TraceArguments(); }, [&] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); });
+				"draw_laser_dots_i_a_set_primitive_topology_1", [&] { return TraceArguments(); },
+				[&] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_dots_v_s_set_shader_1"), [&] { return TraceArguments(); }, [&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
+				"draw_laser_dots_v_s_set_shader_1", [&] { return TraceArguments(); },
+				[&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
 			ID3D11ShaderResourceView* inkResources[] = { inkDataSRV.Get() };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
-			PerformanceGraphicsSite("draw_laser_dots_v_s_set_shader_resources_1"), [&] { return TraceArguments(TraceViewResource((inkResources)[0]), 0, 0, nullptr, 0, 1); }, [&] { context->VSSetShaderResources(0, 1, inkResources); });
+				"draw_laser_dots_v_s_set_shader_resources_1", [&] { return TraceArguments(TraceViewResource(inkResources[0]), 0, 0, nullptr, 0, 1); },
+				[&] { context->VSSetShaderResources(0, 1, inkResources); });
 			ID3D11Buffer* constantBuffers[] = { globalCB.Get(), laserStyleCB.Get() };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_dots_v_s_set_constant_buffers_1"), [&] { return TraceArguments((constantBuffers)[0], 0, 0, constantBuffers[1], 0, ARRAYSIZE(constantBuffers)); }, [&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+				"draw_laser_dots_v_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+				[&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_dots_p_s_set_shader_1"), [&] { return TraceArguments(); }, [&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
+				"draw_laser_dots_p_s_set_shader_1", [&] { return TraceArguments(); },
+				[&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_dots_p_s_set_constant_buffers_1"), [&] { return TraceArguments((constantBuffers)[0], 0, 0, constantBuffers[1], 0, ARRAYSIZE(constantBuffers)); }, [&] { context->PSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+				"draw_laser_dots_p_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+				[&] { context->PSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_dots_o_m_set_blend_state_1"), [&] { return TraceArguments(); }, [&] { context->OMSetBlendState(operatorResolveBlendState.Get(), nullptr, 0xFFFFFFFF); });
+				"draw_laser_dots_o_m_set_blend_state_1", [&] { return TraceArguments(); },
+				[&] { context->OMSetBlendState(operatorResolveBlendState.Get(), nullptr, 0xFFFFFFFF); });
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_dots_r_s_set_state_1"), [&] { return TraceArguments(); }, [&] { context->RSSetState(rasterState.Get()); });
-			PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] { PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::InkData,
-			PerformanceGraphicsSite("draw_laser_dots_draw_1"), [&] { return TraceArguments(inkDataBuffer.Get(), 0, 0, nullptr, static_cast<UINT>(batchCount) * 6, 1); }, [&] { context->Draw(static_cast<UINT>(batchCount) * 6, 0); }); });
+				"draw_laser_dots_r_s_set_state_1", [&] { return TraceArguments(); },
+				[&] { context->RSSetState(rasterState.Get()); });
+			PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] {
+				PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::InkData,
+					"draw_laser_dots_draw_1", [&] { return TraceArguments(inkDataBuffer.Get(), 0, 0, nullptr, static_cast<UINT>(batchCount) * 6, 1); },
+					[&] { context->Draw(static_cast<UINT>(batchCount) * 6, 0); });
+			});
 			if (performance_) performance_->Draw();
 			ID3D11ShaderResourceView* nullResource[] = { nullptr };
 			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
-			PerformanceGraphicsSite("draw_laser_dots_v_s_set_shader_resources_2"), [&] { return TraceArguments(TraceViewResource((nullResource)[0]), 0, 0, nullptr, 0, 1); }, [&] { context->VSSetShaderResources(0, 1, nullResource); });
+				"draw_laser_dots_v_s_set_shader_resources_2", [&] { return TraceArguments(TraceViewResource(nullResource[0]), 0, 0, nullptr, 0, 1); },
+				[&] { context->VSSetShaderResources(0, 1, nullResource); });
+			startIndex += batchCount;
+		}
+		return true;
+	}
+
+	void InkRenderer::DrawLaserClickWaves(std::span<const LaserClickWaveVisual> waves)
+	{
+		if (waves.empty() || !backBufferRTV) return;
+		size_t startIndex = 0;
+		while (startIndex < waves.size())
+		{
+			// 每圈占 InkData 两个槽。
+			const size_t batchCount = std::min(waves.size() - startIndex, kMaxBufferCapacity / 2);
+			if (FAILED(UploadStructuredBuffer(inkDataBuffer.Get(), waves.data() + startIndex,
+				static_cast<UINT>(batchCount * sizeof(LaserClickWaveVisual)), 0, D3D11_MAP_WRITE_DISCARD,
+				PerformanceGraphicsRole::InkData, "draw_laser_click_waves_map_ink_data", "draw_laser_click_waves_memcpy_ink_data",
+				"draw_laser_click_waves_unmap_1", "draw_laser_click_waves_update_ink_data"))) return;
+			D3D11_MAPPED_SUBRESOURCE mapped = {};
+			if (FAILED(PerformanceMap(performance_, context.Get(), globalCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped,
+				0, PerformanceGraphicsRole::GlobalConstants, "draw_laser_click_waves_map_global_constants", performancePass_))) return;
+			auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::WriteConstant, PerformanceGraphicsRole::GlobalConstants,
+				"draw_laser_click_waves_field_write_global_constants", [&] { return TraceArguments(globalCB.Get(), 36); }, [&] {
+				constants->width = viewportWidth;
+				constants->height = viewportHeight;
+				constants->shapeType = 10.0f;
+				constants->bufferOffset = 0;
+				constants->color = {};
+				constants->operatorKind = static_cast<uint32_t>(InkOperatorKind::Draw);
+			});
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::GlobalConstants,
+				"draw_laser_click_waves_unmap_2", [&] { return TraceArguments(globalCB.Get()); },
+				[&] { context->Unmap(globalCB.Get(), 0); });
+
+			SetOMTarget(backBufferRTV.Get());
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+				"draw_laser_click_waves_i_a_set_input_layout_1", [&] { return TraceArguments(); },
+				[&] { context->IASetInputLayout(nullptr); });
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+				"draw_laser_click_waves_i_a_set_primitive_topology_1", [&] { return TraceArguments(); },
+				[&] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); });
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+				"draw_laser_click_waves_v_s_set_shader_1", [&] { return TraceArguments(); },
+				[&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
+			ID3D11ShaderResourceView* inkResources[] = { inkDataSRV.Get() };
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
+				"draw_laser_click_waves_v_s_set_shader_resources_1", [&] { return TraceArguments(TraceViewResource(inkResources[0]), 0, 0, nullptr, 0, 1); },
+				[&] { context->VSSetShaderResources(0, 1, inkResources); });
+			ID3D11Buffer* constantBuffers[] = { globalCB.Get(), laserStyleCB.Get() };
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
+				"draw_laser_click_waves_v_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+				[&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+				"draw_laser_click_waves_p_s_set_shader_1", [&] { return TraceArguments(); },
+				[&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
+				"draw_laser_click_waves_p_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+				[&] { context->PSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+				"draw_laser_click_waves_o_m_set_blend_state_1", [&] { return TraceArguments(); },
+				[&] { context->OMSetBlendState(operatorResolveBlendState.Get(), nullptr, 0xFFFFFFFF); });
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+				"draw_laser_click_waves_r_s_set_state_1", [&] { return TraceArguments(); },
+				[&] { context->RSSetState(rasterState.Get()); });
+			PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] {
+				PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::InkData,
+					"draw_laser_click_waves_draw_1", [&] { return TraceArguments(inkDataBuffer.Get(), 0, 0, nullptr, static_cast<UINT>(batchCount) * 6, 1); },
+					[&] { context->Draw(static_cast<UINT>(batchCount) * 6, 0); });
+			});
+			if (performance_) performance_->Draw();
+			ID3D11ShaderResourceView* nullResource[] = { nullptr };
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
+				"draw_laser_click_waves_v_s_set_shader_resources_2", [&] { return TraceArguments(TraceViewResource(nullResource[0]), 0, 0, nullptr, 0, 1); },
+				[&] { context->VSSetShaderResources(0, 1, nullResource); });
 			startIndex += batchCount;
 		}
 	}
 
-	void InkRenderer::DrawLaserParticles()
+	void InkRenderer::DrawLaserParticles(LaserParticlePass pass)
 	{
-		ID3D11ShaderResourceView* particleResource =
-			laserParticleSystem_.ParticleShaderResourceView();
-		if (!particleResource || !backBufferRTV ||
-			!UpdateLaserStyleConstants(1.0f)) return;
-
-		D3D11_MAPPED_SUBRESOURCE mapped = {};
-		if (FAILED(PerformanceMap(performance_, context.Get(), globalCB.Get(), 0,
-			D3D11_MAP_WRITE_DISCARD, 0, &mapped, 0, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_particles_map_global_constants"), performancePass_))) return;
-		auto* constants = static_cast<GlobalShaderConstants*>(mapped.pData);
-		// 单独计量原有逐字段写入；不更改生产写法或补写 padding。
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::WriteConstant, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_particles_field_write_global_constants"), [&] { return TraceArguments(globalCB.Get(), 48); }, [&] {
-			constants->width = viewportWidth;
-			constants->height = viewportHeight;
-			constants->shapeType = 10.0f;
-			constants->bufferOffset = 0;
-			// shape 10：color.x 传辉光半径倍率，color.zw 与 padding.xy 传辉光颜色。
-			// 其余槽位由 shader 忽略，显式清零以免保留无效状态。
-			constants->color = DirectX::XMFLOAT4(
-				laserParticleGlowRadiusScale_, 0.0f,
-				laserParticleGlowGreen_, laserParticleGlowBlue_);
-			constants->operatorKind = static_cast<uint32_t>(InkOperatorKind::Draw);
-			constants->padding[0] = laserParticleGlowRed_;
-			constants->padding[1] = laserParticleGlowAlpha_;
-			constants->padding[2] = 0.0f;
-		});
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_particles_unmap_1"), [&] { return TraceArguments(globalCB.Get(), 0, 0); }, [&] { context->Unmap(globalCB.Get(), 0); });
-
+		if (laserParticleSystem_.ActiveRange(pass).count == 0 || !backBufferRTV) return;
 		SetOMTarget(backBufferRTV.Get());
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_particles_i_a_set_input_layout_1"), [&] { return TraceArguments(); }, [&] { context->IASetInputLayout(nullptr); });
+			"draw_laser_particles_o_m_set_blend_state_1", [&] { return TraceArguments(); },
+			[&] { context->OMSetBlendState(operatorResolveBlendState.Get(), nullptr, 0xFFFFFFFF); });
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_particles_i_a_set_primitive_topology_1"), [&] { return TraceArguments(); }, [&] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); });
+			"draw_laser_particles_r_s_set_state_1", [&] { return TraceArguments(); },
+			[&] { context->RSSetState(rasterState.Get()); });
+		if (!laserParticleSystem_.Draw(pass, viewportWidth, viewportHeight)) return;
+		// 粒子用自己的着色器和 b0。画完把墨迹管线的默认绑定交还，后续绘制不必关心这里改过什么。
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_particles_v_s_set_shader_1"), [&] { return TraceArguments(); }, [&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
-			PerformanceGraphicsSite("draw_laser_particles_v_s_set_shader_resources_1"), [&] { return TraceArguments(TraceViewResource((&particleResource)[0]), 0, 0, nullptr, 8, 1); }, [&] { context->VSSetShaderResources(8, 1, &particleResource); });
+			"draw_laser_particles_v_s_set_shader_1", [&] { return TraceArguments(); },
+			[&] { context->VSSetShader(vertexShader.Get(), nullptr, 0); });
+		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
+			"draw_laser_particles_p_s_set_shader_1", [&] { return TraceArguments(); },
+			[&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
 		ID3D11Buffer* constantBuffers[] = { globalCB.Get(), laserStyleCB.Get() };
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_particles_v_s_set_constant_buffers_1"), [&] { return TraceArguments((constantBuffers)[0], 0, 0, constantBuffers[1], 0, ARRAYSIZE(constantBuffers)); }, [&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_particles_p_s_set_shader_1"), [&] { return TraceArguments(); }, [&] { context->PSSetShader(pixelShader.Get(), nullptr, 0); });
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::GlobalConstants,
-			PerformanceGraphicsSite("draw_laser_particles_p_s_set_constant_buffers_1"), [&] { return TraceArguments((constantBuffers)[0], 0, 0, constantBuffers[1], 0, ARRAYSIZE(constantBuffers)); }, [&] { context->PSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_particles_o_m_set_blend_state_1"), [&] { return TraceArguments(); }, [&] { context->OMSetBlendState(operatorResolveBlendState.Get(), nullptr, 0xFFFFFFFF); });
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("draw_laser_particles_r_s_set_state_1"), [&] { return TraceArguments(); }, [&] { context->RSSetState(rasterState.Get()); });
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::LaserData,
-			PerformanceGraphicsSite("draw_laser_particles_draw_instanced_1"), [&] { return TraceArguments(nullptr, 0, 0, nullptr, 6, kLaserParticleCapacity); }, [&] { context->DrawInstanced(6, kLaserParticleCapacity, 0, 0); });
-		if (performance_) performance_->Draw();
-
-		ID3D11ShaderResourceView* nullParticle[] = { nullptr };
-		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::LayerTexture,
-			PerformanceGraphicsSite("draw_laser_particles_v_s_set_shader_resources_2"), [&] { return TraceArguments(TraceViewResource((nullParticle)[0]), 0, 0, nullptr, 8, 1); }, [&] { context->VSSetShaderResources(8, 1, nullParticle); });
+			"draw_laser_particles_v_s_set_constant_buffers_1", [&] { return TraceArguments(constantBuffers[0], 0, 0, nullptr, 0, ARRAYSIZE(constantBuffers)); },
+			[&] { context->VSSetConstantBuffers(0, ARRAYSIZE(constantBuffers), constantBuffers); });
 	}
 
 	void InkRenderer::WarmUpLaserShaders() noexcept
@@ -533,13 +903,12 @@ namespace Inkeys::Drawing::Draw3
 		D3D11_VIEWPORT savedVP = {};
 		UINT vpCount = 1;
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Other, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("warm_up_laser_shaders_r_s_get_viewports_1"), [&] { return TraceArguments(); }, [&] { context->RSGetViewports(&vpCount, &savedVP); });
+			"warm_up_laser_shaders_r_s_get_viewports_1", [&] { return TraceArguments(); },
+			[&] { context->RSGetViewports(&vpCount, &savedVP); });
 		const D3D11_VIEWPORT emptyVP = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("warm_up_laser_shaders_r_s_set_viewports_1"), [&] { return TraceArguments(); }, [&] { context->RSSetViewports(1, &emptyVP); });
-
-		// shape 10: 粒子 VS/PS（DrawLaserParticles 内部含所有绑定与 DrawInstanced）
-		DrawLaserParticles();
+			"warm_up_laser_shaders_r_s_set_viewports_1", [&] { return TraceArguments(); },
+			[&] { context->RSSetViewports(1, &emptyVP); });
 
 		// shape 9: 激光笔尖 LaserDot（需至少1条数据以通过 dots.empty() 检查）
 		const std::array<LaserDot, 1> warmUpDots = {
@@ -555,14 +924,16 @@ namespace Inkeys::Drawing::Draw3
 				InkPoint{ 0.0f, 0.0f, 1.0f, 0.0f },
 				InkPoint{ 1.0f, 0.0f, 1.0f, 0.0f }
 			};
-			ClearLaserCoverageRect(warmUpRect);                              // shape 12
-			SetLaserCoverageTarget(laserStrokeCoverage);
+			DrawLaserRectPass(laserStrokeCoverage.rtv.Get(), warmUpRect, 1.0f,
+				12.0f, nullptr, 0, nullptr); // 零视口只预热，不登记清除或写域。
+			SetLaserCoverageTarget(laserStrokeCoverage, RECT{});
 			DrawLaserCoverage(warmUpPts);                                    // shape 7
 			ResolveLaserStrokeCoverage(                                      // shape 8
 				laserCompositedColor.rtv.Get(), warmUpRect);
 			if (LaserIncrementalCoverageAvailable())
 			{
-				ClearLaserLiveCoverageRect(warmUpRect);
+				DrawLaserRectPass(laserLiveCoverage.rtv.Get(), warmUpRect, 1.0f,
+					12.0f, nullptr, 0, nullptr);
 				ResolveLaserIncrementalCoverage( // shape 13
 					laserCompositedColor.rtv.Get(), warmUpRect);
 			}
@@ -572,7 +943,8 @@ namespace Inkeys::Drawing::Draw3
 
 		// 恢复视口，不留任何可见副作用。
 		PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Bind, PerformanceGraphicsRole::Other,
-			PerformanceGraphicsSite("warm_up_laser_shaders_r_s_set_viewports_2"), [&] { return TraceArguments(); }, [&] { context->RSSetViewports(1, &savedVP); });
+			"warm_up_laser_shaders_r_s_set_viewports_2", [&] { return TraceArguments(); },
+			[&] { context->RSSetViewports(1, &savedVP); });
 	}
 
 }

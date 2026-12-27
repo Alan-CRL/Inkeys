@@ -1,0 +1,667 @@
+# zprobe real2（真实桌面，前台归属对照）
+desktop=real visible=0
+-- 1 other process foreground, no input: fgOwn=0 aboveOwn=other
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+11111111 ord S-v | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00000000 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+01111111 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00111111 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00000001 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+-- 2 after click on own no-activate window: fgOwn=0 aboveOwn=other
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+11111111 ord S-v | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00000000 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+01111111 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00111111 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00000001 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+-- 3 own window foreground: fgOwn=1 aboveOwn=own
+11111111 ord S-v | top,top=11111111 ord S-v | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00000000 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+01111111 ord | top,top=01111111 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00111111 ord | top,top=00111111 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00000001 ord | top,top=00000001 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+-- 4 own window foreground then hidden: fgOwn=0 aboveOwn=own
+11111111 ord S-v | top,top=11111111 ord S-v | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00000000 ord | top,top=00000000 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+01111111 ord | top,top=01111111 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00111111 ord | top,top=00111111 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00000001 ord | top,top=00000001 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+-- 5 foreground returned to other process, above=own fg window: fgOwn=0 aboveOwn=own
+11111111 ord S-v | top,top=11111111 ord S-v | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00000000 ord | top,top=00000000 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+01111111 ord | top,top=01111111 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00111111 ord | top,top=00111111 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+00000001 ord | top,top=00000001 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+-- 6 foreground returned, above=other: fgOwn=0 aboveOwn=other
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+11111111 ord S-v | top,top=11111111 ord S-v | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00000000 ord | top,top=OK | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+01111111 ord | top,top=01111111 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00111111 ord | top,top=00111111 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+  SetWindowPos err=5
+00000001 ord | top,top=00000001 ord | not,top,top=OK | each noown=OK | missing,top,top=OK | 
+elapsed 3422 ms
+
+# zprobe inject（隐藏桌面，SetWindowPos 期间改动层级）
+desktop=hidden visible=0
+ext=0 new-topmost      CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 new-topmost      CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 normal->topmost  CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 normal->topmost  CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 normal-move      CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 normal-move      CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 new-normal       CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 new-normal       CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 normal-destroyed CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=0 normal-destroyed CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 new-topmost      CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 new-topmost      CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 top-destroyed    CHANGING at idx{01234567}: 00000001 ord -> 11111111 BAD -> 11111111 ord
+ext=1 top-destroyed    CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 normal->topmost  CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 normal->topmost  CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 topmost->normal  CHANGING at idx{01234567}: 00000001 ord -> 11111111 BAD -> 11111111 ord
+ext=1 topmost->normal  CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 normal-move      CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 normal-move      CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 new-normal       CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 new-normal       CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 normal-destroyed CHANGING at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+ext=1 normal-destroyed CHANGED  at idx{01234567}: 11111111 BAD -> 11111111 ord -> 11111111 ord
+
+# zprobe soak（8=现行算法 0=根两次 5=逐窗 7=补掉队成员）
+desktop=hidden visible=0
+soak method=0 rounds=100 broken-after-one-refresh=100 still-broken-after-3-more=100
+   00000000 ord x100
+desktop=hidden visible=0
+soak method=5 rounds=117 broken-after-one-refresh=0 still-broken-after-3-more=0
+desktop=hidden visible=0
+soak method=7 rounds=105 broken-after-one-refresh=0 still-broken-after-3-more=0
+desktop=hidden visible=0
+soak method=8 rounds=100 broken-after-one-refresh=100 still-broken-after-3-more=100
+   00000000 ord x100
+
+# zprobe toggle（真实桌面；H=能救回 S=救不回；三列为夹层窗口=别的进程/当前前台/本进程同线程）
+desktop=real visible=0
+start                              fg=user  active=1 topNormal=user -H-
+start+300ms                        fg=user  active=1 topNormal=user -H-
+child window shown                 fg=child active=1 topNormal=child HH-
+own created hidden                 fg=child active=1 topNormal=child HHH
+own shown no-activate              fg=child active=1 topNormal=own HHH
+SendInput shift                    fg=child active=1 topNormal=own HHH
+clicked child                      fg=child active=1 topNormal=child SSS
+SetForeground(own)=1               fg=own   active=1 topNormal=own HHH
+again                              fg=own   active=1 topNormal=own HHH
+clicked child again                fg=null  active=0 topNormal=own S-S
+again                              fg=null  active=0 topNormal=own S-S
+own hidden                         fg=null  active=0 topNormal=child S-S
+own destroyed                      fg=null  active=0 topNormal=child S--
+1s later                           fg=null  active=0 topNormal=child S--
+child gone                         fg=user  active=1 topNormal=user -S-
+desktop=real visible=0
+start                              fg=user  active=1 topNormal=user -H-
+start+300ms                        fg=user  active=1 topNormal=user -H-
+child window shown                 fg=child active=1 topNormal=child HH-
+own created hidden                 fg=child active=1 topNormal=child HHH
+own shown no-activate              fg=child active=1 topNormal=own HHH
+SendInput shift                    fg=child active=1 topNormal=own HHH
+clicked child                      fg=child active=1 topNormal=child SSS
+SetForeground(own)=1               fg=own   active=1 topNormal=own HHH
+again                              fg=own   active=1 topNormal=own HHH
+clicked child again                fg=null  active=0 topNormal=own S-S
+again                              fg=null  active=0 topNormal=own S-S
+own hidden                         fg=null  active=0 topNormal=child S-S
+own destroyed                      fg=null  active=0 topNormal=child S--
+1s later                           fg=null  active=0 topNormal=child S--
+child gone                         fg=user  active=1 topNormal=user -S-
+
+# TopmostCheck 修复前的 Inkeys
+Inkeys 置顶实机检查 1.0
+系统：Windows 10.0.26300 
+
+【一】系统规则检查（不需要 Inkeys，约 3 秒，会闪过几个小窗口）
+  断开 1 层：旧办法（只对根置顶 4 次）没恢复；新办法恢复
+  断开 2 层：旧办法（只对根置顶 4 次）没恢复；新办法恢复
+  断开 3 层：旧办法（只对根置顶 4 次）没恢复；新办法恢复
+  结论：这台系统【存在】断链后救不回的规则；新办法全部救回。
+
+【二】Inkeys 实测（必定断链）
+  请先打开 Inkeys，用鼠标或手点一下主栏，选中“画笔”。完成后回到这里按回车。
+  Inkeys 版本：1.0.0.0
+  程序文件时间：2026-12-23 15:37
+  窗口链（从根到主栏）：
+    Inkeys6 MagnifierHostWindow
+    Inkeys DrawpadPresentationWindow
+    Inkeys DrawpadWindow
+    Inkeys BarWindow
+    Inkeys Ppt Middle Right
+    Inkeys Ppt Middle Left
+    Inkeys Ppt Bottom Right
+    Inkeys Ppt Bottom Left
+  从根起 1 层掉队：8 秒内没有恢复
+      仍未置顶：Inkeys6 MagnifierHostWindow
+  从根起 2 层掉队：8 秒内没有恢复
+      仍未置顶：Inkeys6 MagnifierHostWindow
+      仍未置顶：Inkeys DrawpadPresentationWindow
+  画布及以下全部掉队（主栏在上、画布在下）：8 秒内没有恢复
+      仍未置顶：Inkeys6 MagnifierHostWindow
+      仍未置顶：Inkeys DrawpadPresentationWindow
+      仍未置顶：Inkeys DrawpadWindow
+  结论：3 种断法中 3 种没有自己恢复。这是【未修复】版本的表现。
+
+# TopmostCheck 修复后的 Inkeys
+Inkeys 置顶实机检查 1.0
+系统：Windows 10.0.26300 
+
+【一】系统规则检查（不需要 Inkeys，约 3 秒，会闪过几个小窗口）
+  断开 1 层：旧办法（只对根置顶 4 次）没恢复；新办法恢复
+  断开 2 层：旧办法（只对根置顶 4 次）没恢复；新办法恢复
+  断开 3 层：旧办法（只对根置顶 4 次）没恢复；新办法恢复
+  结论：这台系统【存在】断链后救不回的规则；新办法全部救回。
+
+【二】Inkeys 实测（必定断链）
+  请先打开 Inkeys，用鼠标或手点一下主栏，选中“画笔”。完成后回到这里按回车。
+  Inkeys 版本：1.0.0.0
+  程序文件时间：2026-12-23 15:37
+  窗口链（从根到主栏）：
+    Inkeys6 MagnifierHostWindow
+    Inkeys DrawpadPresentationWindow
+    Inkeys DrawpadWindow
+    Inkeys BarWindow
+    Inkeys Ppt Middle Right
+    Inkeys Ppt Middle Left
+    Inkeys Ppt Bottom Right
+    Inkeys Ppt Bottom Left
+  从根起 1 层掉队：2.1 秒后恢复
+  从根起 2 层掉队：3.2 秒后恢复
+  画布及以下全部掉队（主栏在上、画布在下）：3.1 秒后恢复
+  结论：3 种断法中 0 种没有自己恢复。这是【已修复】版本的表现。
+  如果测的是旧版本却显示已修复，多半是 Inkeys 刚启动、还没有任何操作，请点一下主栏再测。

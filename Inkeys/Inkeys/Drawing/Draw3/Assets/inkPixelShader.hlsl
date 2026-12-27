@@ -1,5 +1,9 @@
 ﻿// inkPixelShader.hlsl
 #include "ink.hlsli"
+
+// t0..t14 / s0 为既有墨迹资源；精灵使用独立线性 clamp 采样。
+Texture2D EraserCursorSprite : register(t15);
+SamplerState EraserCursorSampler : register(s1);
 #include "EraserGripVisual.h"
 
 float sdUnevenCapsule_Vertical(float2 p, float r1, float r2, float h)
@@ -94,6 +98,46 @@ float GetRectangleDist(float2 p, float2 halfSize)
 {
     float2 q = abs(p) - halfSize;
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+}
+
+float GetEraserRectSweepDist(PS_INPUT input)
+{
+    float2 local = input.pixPos - input.p1;
+    float2 axisDistance = max(-local, local - (input.p2 - input.p1));
+    float distanceToSweep = max(axisDistance.x, axisDistance.y);
+    // 外角处为真实距离下界，仅在角点不足 1px 的 AA 带内有差异。
+    return max(distanceToSweep, max(dot(input.color.xy, local) + input.r1,
+        dot(input.color.zw, local) + input.r2));
+}
+
+float GetArrowDist(float2 local, float2 halfSize)
+{
+    // 自绘箭头（左上尖端为热点）按 12x19 参考盒归一化；轮廓是凹多边形，用射线奇偶规则判断内外。
+    const float2 vertices[7] = {
+        float2(0.0, 0.0), float2(0.0, 16.5 / 19.0), float2(3.8 / 12.0, 12.8 / 19.0),
+        float2(6.6 / 12.0, 1.0), float2(9.1 / 12.0, 17.9 / 19.0),
+        float2(6.4 / 12.0, 11.9 / 19.0), float2(11.4 / 12.0, 11.9 / 19.0)
+    };
+    float2 size = halfSize * 2.0;
+    float2 p = local + halfSize;
+    float distanceSquared = 1e20;
+    bool inside = false;
+    [unroll]
+    for (int edgeIndex = 0; edgeIndex < 7; ++edgeIndex)
+    {
+        float2 start = vertices[edgeIndex] * size;
+        float2 end = vertices[(edgeIndex + 1) % 7] * size;
+        float2 edge = end - start;
+        float2 delta = p - start;
+        float2 nearest = delta - edge * saturate(dot(delta, edge) / max(dot(edge, edge), 1e-8));
+        distanceSquared = min(distanceSquared, dot(nearest, nearest));
+        float safeEdgeY = abs(edge.y) > 1e-6 ? edge.y : 1.0;
+        bool crosses = (start.y > p.y) != (end.y > p.y);
+        if (crosses && p.x < start.x + (p.y - start.y) * edge.x / safeEdgeY)
+            inside = !inside;
+    }
+    float arrowDistance = sqrt(distanceSquared);
+    return inside ? -arrowDistance : arrowDistance;
 }
 
 float GetPenIconDist(float2 local, float2 halfSize)
@@ -279,6 +323,28 @@ OperatorOutput ResolveLaserMaterial(float4 coverage, float opacity)
     return output;
 }
 
+float LaserDissolveMask(float2 position)
+{
+    uint2 pixel = uint2(position);
+    uint hash = pixel.x ^ (pixel.y * 0x9E3779B9u);
+    hash ^= hash >> 16;
+    hash *= 0x7FEB352Du;
+    hash ^= hash >> 15;
+    hash *= 0x846CA68Bu;
+    hash ^= hash >> 16;
+    // 两个哈希取平均（三角分布）：开头和收尾碎得少、中间多，碎裂有缓入缓出，不是一下子全碎。
+    uint second = (hash ^ 0x68E31DA4u) * 0x9E3779B9u;
+    second ^= second >> 16;
+    float noise = (float(hash & 0x00FFFFFFu) + float(second >> 8)) / 33554432.0;
+    float projection = position.x * laserDissolveProjection.x +
+        position.y * laserDissolveProjection.y;
+    float base = 1.0 - (projection - laserDissolveProjection.z) * laserDissolveProjection.w;
+    float edge = laserDissolveEdge.z;
+    float center = edge + (1.0 - 2.0 * edge) *
+        saturate(base + (noise - 0.5) * laserDissolveEdge.y);
+    return 1.0 - smoothstep(center - edge, center + edge, laserDissolveEdge.x);
+}
+
 OperatorOutput main(PS_INPUT input)
 {
     int type = (int) (input.shapeType + 0.5);
@@ -294,32 +360,31 @@ OperatorOutput main(PS_INPUT input)
                 distanceToCenter, input.r1 > 0.0 ? input.r1 : laserRadii.y),
                 input.r2 * laserParameters.x);
 
-        float coreCoverage = LaserAaCoverage(distanceToCenter - input.r1);
-        float glowExtent = max(input.p2.x, 1e-4);
-        float glowRadius = input.r1 + glowExtent;
-        float glowDistance = max(distanceToCenter - input.r1, 0.0);
-        float glowCoverage = LaserAaCoverage(distanceToCenter - glowRadius) *
-            pow(saturate(1.0 - glowDistance / glowExtent), 1.6);
-        float opacity = saturate(input.r2);
-        float brightness = saturate(input.color.y);
-        float3 glowColor = float3(
-            globalPadding.x, input.color.z, input.color.w) * brightness;
-        // 粒子核心直接复用激光所选外套色（borderColor），不再向白色混合；
-        // 只保留生命周期与呼吸带来的亮度变化，避免白底上发灰发白。
-        float3 coreColor = laserBorderColor.rgb * brightness;
-        float4 particle = 0.0;
-        particle = LayerPremultiplied(particle,
-            float4(glowColor, globalPadding.y), glowCoverage);
-        particle = LayerPremultiplied(particle,
-            float4(coreColor, 0.96), coreCoverage);
-        particle *= opacity;
+        // 实心点，没有光晕。p2.x 为负时是点击光波：取负的半线宽，只画半径 r1 处的一圈细线。
+        float coverage = input.p2.x < 0.0
+            ? LaserAaCoverage(abs(distanceToCenter - input.r1) + input.p2.x)
+            : 0.96 * LaserAaCoverage(distanceToCenter - input.r1);
+        // p2.y 的亮度层次只乘透明度，颜色保持纯激光色，不会被压成深色。
+        float4 particle = float4(input.color.rgb, 1.0) *
+            (coverage * saturate(input.r2) * saturate(input.p2.y));
         OperatorOutput particleOutput;
         particleOutput.add = particle;
         particleOutput.retain = (1.0 - particle.a).xxxx;
         return particleOutput;
     }
 
-    if ((type >= 4 && type <= 6) || type == 21)
+    if (type == 24)
+    {
+        // 独立早返回：Win7 guarded 尾部的 type > 22 不能将精灵当作 DefaultInk。
+        float4 color = EraserCursorSprite.Sample(EraserCursorSampler, input.uv) *
+            saturate(input.color.a);
+        OperatorOutput spriteOutput;
+        spriteOutput.add = color;
+        spriteOutput.retain = (1.0 - color.a).xxxx;
+        return spriteOutput;
+    }
+
+    if ((type >= 4 && type <= 6) || type == 21 || type == 22)
     {
         float2 local = input.pixPos - input.p1;
         float distanceToShape;
@@ -327,25 +392,31 @@ OperatorOutput main(PS_INPUT input)
         [branch]
         if (type == 21)
             distanceToShape = GetPenIconDist(local, input.p2);
+        else if (type == 22)
+            distanceToShape = GetArrowDist(local, input.p2);
         else
             distanceToShape = type == 5 ? GetRectangleDist(local, input.p2)
                 : length(local) - min(input.p2.x, input.p2.y);
         float outerCoverage = CursorCoverage(distanceToShape);
-        float innerCoverage = CursorCoverage(distanceToShape + max(input.r1, 0.0));
+        float outerOutlineWidth = max(input.uv.y, 0.0);
+        float outlineOuterCoverage = CursorCoverage(distanceToShape + outerOutlineWidth);
+        float innerCoverage = CursorCoverage(distanceToShape + outerOutlineWidth + max(input.r1, 0.0));
         if (type == 5 && input.uv.x >= 2.0)
         {
             // 仅显式高亮矩形将左右内缩减半；旧光标和屏幕笔仍使用原内轮廓。
             float2 innerHalfSize = input.p2 - max(input.r1, 0.0) * float2(0.5, 1.0);
             innerCoverage = all(innerHalfSize > 0.0)
-                ? min(outerCoverage, CursorCoverage(GetRectangleDist(local, innerHalfSize))) : 0.0;
+                ? min(outlineOuterCoverage, CursorCoverage(GetRectangleDist(local, innerHalfSize))) : 0.0;
         }
-        float outlineCoverage = max(0.0, outerCoverage - innerCoverage);
+        float outerOutlineCoverage = max(0.0, outerCoverage - outlineOuterCoverage);
+        float outlineCoverage = max(0.0, outlineOuterCoverage - innerCoverage);
         float opacity = saturate(input.color.a);
-        // 填充保留工具 alpha；高亮边缘可单独不透明，旧调用上传 0 时保持原公式。
+        // 外黑边固定不透明；高亮白色边使用独立 opacity，填充保留配置 alpha。
         float edgeOpacity = input.uv.x > 0.0 ? saturate(input.uv.x - 1.0) : opacity;
+        float outerOutlineAlpha = outerOutlineCoverage;
         float outlineAlpha = outlineCoverage * edgeOpacity;
         float fillAlpha = innerCoverage * saturate(input.r2) * opacity;
-        float alpha = outlineAlpha + fillAlpha;
+        float alpha = outerOutlineAlpha + outlineAlpha + fillAlpha;
         float3 outlineColor = saturate(globalPadding);
         float3 rgb = 0.0;
         if (alpha > 0.0)
@@ -393,6 +464,9 @@ OperatorOutput main(PS_INPUT input)
     {
         float4 color = LaserCompositedColor.Sample(OperatorSampler, input.uv) *
             saturate(laserParameters.x);
+        // Keep the original premultiplied values when the sweep is disabled.
+        [branch] if (laserDissolveEdge.x > 0.0)
+            color *= laserDissolveEdge.x >= 1.0 ? 0.0 : LaserDissolveMask(input.pos.xy);
         OperatorOutput stableOutput;
         stableOutput.add = color;
         stableOutput.retain = (1.0 - color.a).xxxx;
@@ -438,33 +512,20 @@ OperatorOutput main(PS_INPUT input)
 
     if (type == 20)
     {
-        float2 blurUv = trustedSnapshotBlurUv.xy;
-        float4 snapshotColor = 0.0;
-        if (dot(blurUv, blurUv) <= 1e-12)
-        {
-            // 零模糊保持单次线性采样，分数像素平移时仍清晰稳定。
-            snapshotColor = TrustedL2Snapshot.Sample(OperatorSampler, input.uv);
-        }
-        else
-        {
-            // 越出可信纹理的 tap 由透明 border 提供，不能钳制并拉伸边缘。
-            static const float kWeights[9] =
-            {
-                1.0, 2.0, 3.0, 4.0, 5.0, 4.0, 3.0, 2.0, 1.0
-            };
-            [unroll]
-            for (int tap = 0; tap < 9; ++tap)
-            {
-                float offset = ((float) tap - 4.0) * 0.25;
-                snapshotColor += TrustedL2Snapshot.Sample(
-                    OperatorSampler, input.uv + blurUv * offset) * kWeights[tap];
-            }
-            snapshotColor *= 1.0 / 25.0;
-        }
-        OperatorOutput snapshotOutput;
-        snapshotOutput.add = snapshotColor;
-        snapshotOutput.retain = (1.0 - snapshotColor.a).xxxx;
-        return snapshotOutput;
+        OperatorOutput textureOutput;
+        textureOutput.add = TextureRectSource.Sample(OperatorSampler, input.uv);
+        textureOutput.retain = (1.0 - textureOutput.add.a).xxxx;
+        return textureOutput;
+    }
+
+    if (type == 25)
+    {
+        // 单层合成：另一层确知为空时只读实时层槽位，结果与类型 1 逐像素相同。
+        // 独立早返回：Win7 guarded 尾部的 type > 22 不能把它当作 DefaultInk。
+        OperatorOutput singleOutput;
+        singleOutput.add = LiveOperatorAdd.Sample(OperatorSampler, input.uv);
+        singleOutput.retain = LiveOperatorRetain.Sample(OperatorSampler, input.uv).rrrr;
+        return singleOutput;
     }
 
     if (type == 1 || type == 2)
@@ -487,6 +548,19 @@ OperatorOutput main(PS_INPUT input)
             output.retain = (liveRetain * stableRetain).xxxx;
         }
         return output;
+    }
+
+    if (type == 23)
+    {
+        float d = GetEraserRectSweepDist(input);
+        // 与圆形橡皮使用相同 AA 和 Add/Retain 擦除输出，独立分支兼容 Win7 guard。
+        float aaWidth = max(fwidth(d) * 1.5, 1e-5);
+        float coverage = 1.0 - smoothstep(-aaWidth * 0.5, aaWidth * 0.5, d);
+        if (coverage <= 0.0) discard;
+        OperatorOutput eraserOutput;
+        eraserOutput.add = 0.0;
+        eraserOutput.retain = (1.0 - coverage).xxxx;
+        return eraserOutput;
     }
 
     if (type >= 16 && type <= 19)

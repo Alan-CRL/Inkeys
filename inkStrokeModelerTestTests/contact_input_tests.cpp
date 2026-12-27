@@ -21,6 +21,8 @@
 #include <windows.h>
 #include <DirectXMath.h>
 
+#include "snapshot_lifetime_probe.h"
+
 import draw3.contact_input;
 import draw3.haptic_feedback;
 import draw3.ink_document;
@@ -32,23 +34,21 @@ import draw3.runtime_metrics;
 
 int RunHighlighterGeometryTests();
 int RunCanvasNavigationTests();
-int RunDesktopAutoSaveTests();
-int RunDesktopAutoSaveIndexBoundsTests();
-int RunPresentationAutoSaveTests();
-int RunPresentationAutoSaveAtomicChild(const wchar_t* root,
-	const wchar_t* readyEventName, const wchar_t* resumeEventName);
-int RunPresentationUInkRoundTripTests();
-int RunPresentationSessionRegressionTests();
-int RunPresentationSessionIntegrityTests();
-int RunPresentationVersionCapTests();
-int RunPresentationAutoSaveSessionChild(const wchar_t* root, const wchar_t* phase);
+int RunDesktopInkSnapshotsTests();
+int RunDesktopInkSnapshotLifetimeTests();
 int RunInkDocumentTests();
 int RunInkHistoryTests();
 int RunLaserIncrementalCoverageTests();
 int RunPenCursorTests();
 int RunRuntimeBenchmark(const wchar_t* applicationPath, const wchar_t* reportPath);
+int RunShapeCoreTests();
 int RunUInkTests();
-int RunUInkPageFileTests();
+int RunUInkStoreTests();
+int RunPagedInkStoreTests();
+int RunPagedInkStorePresentationChild(const wchar_t* root);
+int RunPresentationPagesTests();
+int RunPagedInkSaveSnapshotLifetimeTests();
+int RunUInkV11Draw3Tests();
 int RunFinalizedTailPersistenceTests(const draw3::InkStroke& stroke);
 int RunThinStrokeGpuTests();
 int RunModelerReplay(const wchar_t* reportPath);
@@ -61,8 +61,8 @@ namespace
 {
 	std::atomic<uint64_t> gAllocationCount = 0;
 #if defined(DRAW3_TESTING)
-	thread_local bool failNextPresentationCollectionAllocation = false;
-	std::atomic<uint64_t> presentationCollectionAllocationFailures = 0;
+	thread_local bool failNextTestAllocation = false;
+	std::atomic<uint64_t> testAllocationFailures = 0;
 #endif
 
 	struct TestState
@@ -468,6 +468,13 @@ namespace
 			true, pi * 0.5f, pi * 0.25f, 0.0f, 0.0f);
 		TEST_CHECK(state, NearlyEqual(direct.tilt, pi * 0.25f));
 		TEST_CHECK(state, NearlyEqual(direct.orientation, pi * 1.5f));
+		for (const float altitude : { pi / 3.0f, -pi / 3.0f })
+		{
+			const auto angles = draw3::DecodeRtsStylusAnglesForTesting(
+				true, pi * 0.5f, altitude, 0.0f, 0.0f);
+			TEST_CHECK(state, NearlyEqual(angles.tilt, pi / 6.0f));
+			TEST_CHECK(state, NearlyEqual(angles.orientation, pi * 1.5f));
+		}
 		const draw3::RtsStylusAnglesForTesting xTilt = draw3::DecodeRtsStylusAnglesForTesting(
 			false, 0.0f, 0.0f, pi * 0.25f, 0.0f);
 		TEST_CHECK(state, NearlyEqual(xTilt.tilt, pi * 0.25f));
@@ -475,7 +482,18 @@ namespace
 		const draw3::RtsStylusAnglesForTesting yTilt = draw3::DecodeRtsStylusAnglesForTesting(
 			false, 0.0f, 0.0f, 0.0f, pi * 0.25f);
 		TEST_CHECK(state, NearlyEqual(yTilt.tilt, pi * 0.25f));
-		TEST_CHECK(state, NearlyEqual(yTilt.orientation, pi * 1.5f));
+		TEST_CHECK(state, NearlyEqual(yTilt.orientation, pi * 0.5f));
+		const auto negativeX = draw3::DecodeRtsStylusAnglesForTesting(
+			false, 0.0f, 0.0f, -pi * 0.25f, 0.0f);
+		TEST_CHECK(state, NearlyEqual(negativeX.tilt, pi * 0.25f));
+		TEST_CHECK(state, NearlyEqual(negativeX.orientation, pi));
+		const auto negativeY = draw3::DecodeRtsStylusAnglesForTesting(
+			false, 0.0f, 0.0f, 0.0f, -pi * 0.25f);
+		TEST_CHECK(state, NearlyEqual(negativeY.tilt, pi * 0.25f));
+		TEST_CHECK(state, NearlyEqual(negativeY.orientation, pi * 1.5f));
+		const auto vertical = draw3::DecodeRtsStylusAnglesForTesting(
+			false, 0.0f, 0.0f, 0.0f, 0.0f);
+		TEST_CHECK(state, vertical.tilt == 0.0f && vertical.orientation == 0.0f);
 		const draw3::RtsStylusAnglesForTesting unknown = draw3::DecodeRtsStylusAnglesForTesting(
 			false, 0.0f, 0.0f, NAN, NAN);
 		TEST_CHECK(state, unknown.tilt < 0.0f);
@@ -3365,33 +3383,131 @@ namespace
 }
 
 #if defined(DRAW3_TESTING)
-void FailNextPresentationCollectionAllocationForTesting() noexcept
+void FailNextTestAllocation() noexcept
 {
-	failNextPresentationCollectionAllocation = true;
+	failNextTestAllocation = true;
 }
 
-bool CancelNextPresentationCollectionAllocationForTesting() noexcept
+bool CancelNextTestAllocation() noexcept
 {
-	const bool armed = failNextPresentationCollectionAllocation;
-	failNextPresentationCollectionAllocation = false;
+	const bool armed = failNextTestAllocation;
+	failNextTestAllocation = false;
 	return armed;
 }
 
-uint64_t PresentationCollectionAllocationFailuresForTesting() noexcept
+uint64_t TestAllocationFailureCount() noexcept
 {
-	return presentationCollectionAllocationFailures.load(std::memory_order_relaxed);
+	return testAllocationFailures.load(std::memory_order_relaxed);
 }
 #endif
+
+namespace SnapshotLifetimeProbe
+{
+	namespace
+	{
+		struct Buffer { std::uintptr_t address = 0, base = 0; std::size_t bytes = 0; bool freed = false; };
+		SRWLOCK observationLock = SRWLOCK_INIT;
+		std::atomic<bool> enabled = false;
+		Buffer buffers[256]{};
+		std::size_t count = 0;
+		bool overflow = false;
+
+		// operator delete 收到的是真实分配基址；x86/x64 MSVC STL 对 >=4096 字节的默认 allocator 缓冲
+		// 做 32 字节手动对齐，原始基址存放在用户指针前一个字，data() 与基址因此不同。
+		std::uintptr_t ResolveAllocationBase(const void* memory, std::size_t bytes) noexcept
+		{
+			const auto address = reinterpret_cast<std::uintptr_t>(memory);
+#if defined(_M_IX86) || defined(_M_X64)
+			constexpr std::size_t bigAllocationThreshold = 4096;
+			// Debug 额外多存一个哨兵字，取两者较大的上界。
+			constexpr std::size_t nonUserSize = 2 * sizeof(void*) + 32 - 1;
+			if (memory && bytes >= bigAllocationThreshold)
+			{
+				const auto base = reinterpret_cast<const std::uintptr_t*>(memory)[-1];
+				if (base < address && address - base <= nonUserSize) return base;
+			}
+#else
+			(void)bytes;
+#endif
+			return address;
+		}
+	}
+
+	void Begin() noexcept
+	{
+		AcquireSRWLockExclusive(&observationLock);
+		count = 0;
+		overflow = false;
+		for (auto& buffer : buffers) buffer = {};
+		enabled.store(true, std::memory_order_release);
+		ReleaseSRWLockExclusive(&observationLock);
+	}
+
+	void End() noexcept { enabled.store(false, std::memory_order_release); }
+
+	std::size_t Count() noexcept
+	{
+		AcquireSRWLockExclusive(&observationLock);
+		const auto result = count;
+		ReleaseSRWLockExclusive(&observationLock);
+		return result;
+	}
+
+	void Watch(const void* memory, std::size_t bytes) noexcept
+	{
+		AcquireSRWLockExclusive(&observationLock);
+		const auto address = reinterpret_cast<std::uintptr_t>(memory);
+		bool duplicate = false;
+		for (std::size_t index = 0; index < count; ++index)
+			duplicate |= buffers[index].address == address && !buffers[index].freed;
+		if (!enabled.load(std::memory_order_relaxed) || !memory || !bytes || duplicate || count == std::size(buffers))
+			overflow = true;
+		else buffers[count++] = { address, ResolveAllocationBase(memory, bytes), bytes, false };
+		ReleaseSRWLockExclusive(&observationLock);
+	}
+
+	Statistics Read(Range range) noexcept
+	{
+		AcquireSRWLockExclusive(&observationLock);
+		Statistics result;
+		result.overflow = overflow || range.first > count || range.count > count - range.first;
+		if (!result.overflow)
+			for (std::size_t index = range.first; index < range.first + range.count; ++index)
+			{
+				++result.buffers;
+				result.bytes += buffers[index].bytes;
+				if (buffers[index].freed)
+				{
+					++result.freedBuffers;
+					result.freedBytes += buffers[index].bytes;
+				}
+			}
+		ReleaseSRWLockExclusive(&observationLock);
+		return result;
+	}
+
+	void Free(void* memory) noexcept
+	{
+		if (!enabled.load(std::memory_order_acquire)) { std::free(memory); return; }
+		// free 返回后才发布释放证据；锁跨 free，避免地址复用被误记为旧载荷销毁。
+		const auto address = reinterpret_cast<std::uintptr_t>(memory);
+		AcquireSRWLockExclusive(&observationLock);
+		std::free(memory);
+		for (std::size_t index = 0; index < count; ++index)
+			if (buffers[index].base == address && !buffers[index].freed) buffers[index].freed = true;
+		ReleaseSRWLockExclusive(&observationLock);
+	}
+}
 
 void* operator new(size_t size)
 {
 	gAllocationCount.fetch_add(1, std::memory_order_relaxed);
 #if defined(DRAW3_TESTING)
-	if (failNextPresentationCollectionAllocation)
+	if (failNextTestAllocation)
 	{
-		failNextPresentationCollectionAllocation = false;
-		presentationCollectionAllocationFailures.fetch_add(1, std::memory_order_relaxed);
-		throw std::bad_alloc(); // 仅本测试 worker 的下一次真实堆分配失败，普通测试/产品默认关闭。
+		failNextTestAllocation = false;
+		testAllocationFailures.fetch_add(1, std::memory_order_relaxed);
+		throw std::bad_alloc(); // 仅让注入线程的下一次真实堆分配失败，默认关闭。
 	}
 #endif
 	if (void* memory = std::malloc(size)) return memory;
@@ -3405,26 +3521,47 @@ void* operator new[](size_t size)
 
 void operator delete(void* memory) noexcept
 {
-	std::free(memory);
+	SnapshotLifetimeProbe::Free(memory);
 }
 
 void operator delete[](void* memory) noexcept
 {
-	std::free(memory);
+	SnapshotLifetimeProbe::Free(memory);
 }
 
 void operator delete(void* memory, size_t) noexcept
 {
-	std::free(memory);
+	SnapshotLifetimeProbe::Free(memory);
 }
 
 void operator delete[](void* memory, size_t) noexcept
 {
-	std::free(memory);
+	SnapshotLifetimeProbe::Free(memory);
 }
 
 int wmain(int argc, wchar_t* argv[])
 {
+	// 保存生命周期专项只走 CPU/临时文件，必须在默认窗口与 GPU 测试前返回。
+	if (argc >= 2 && wcscmp(argv[1], L"--save-snapshot-lifetime-only") == 0)
+	{
+		if (argc != 2) return 90;
+		int failures = 0;
+		{
+			SnapshotLifetimeProbe::Scope scope;
+			std::vector<std::byte> bytes(1024 * 1024);
+			SnapshotLifetimeProbe::WatchVector(bytes);
+			const SnapshotLifetimeProbe::Range range{ 0, SnapshotLifetimeProbe::Count() };
+			bytes.clear();
+			if (SnapshotLifetimeProbe::Released(range)) ++failures;
+			std::vector<std::byte>().swap(bytes);
+			if (!SnapshotLifetimeProbe::Released(range)) ++failures;
+			SnapshotLifetimeProbe::Report("observer-clear-keeps-capacity-control", range);
+		}
+		failures += RunDesktopInkSnapshotLifetimeTests();
+		failures += RunPagedInkSaveSnapshotLifetimeTests();
+		std::cout << "[SnapshotLifetime] failures=" << failures << '\n';
+		return failures == 0 ? 0 : 1;
+	}
 	if (argc == 2 && wcscmp(argv[1], L"--local-tail-integration-only") == 0)
 	{
 		TestState state; TestLocalTailFinalization(state);
@@ -3446,29 +3583,24 @@ int wmain(int argc, wchar_t* argv[])
 		return argc == 3 ? RunModelerReplay(argv[2]) : 90;
 	if (argc >= 2 && wcscmp(argv[1], L"--modeler-benchmark") == 0)
 		return argc == 3 ? RunModelerBenchmark(argv[2]) : 90;
-	if (argc == 5 && wcscmp(argv[1], L"--presentation-atomic-child") == 0)
-		return RunPresentationAutoSaveAtomicChild(argv[2], argv[3], argv[4]);
-	if (argc >= 2 && wcscmp(argv[1], L"--presentation-session-child") == 0)
-		return argc == 4 ? RunPresentationAutoSaveSessionChild(argv[2], argv[3]) : 90;
-	if (argc >= 2 && wcscmp(argv[1], L"--presentation-session-only") == 0)
-		return argc == 2 ? (RunPresentationSessionRegressionTests() == 0 ? 0 : 1) : 90;
-	if (argc >= 2 && wcscmp(argv[1], L"--presentation-autosave-only") == 0)
-		return argc == 2 ? (RunPresentationAutoSaveTests() == 0 ? 0 : 1) : 90;
-	if (argc >= 2 && wcscmp(argv[1], L"--presentation-session-integrity-only") == 0)
-		return argc == 2 ? (RunPresentationSessionIntegrityTests() == 0 ? 0 : 1) : 90;
-	if (argc >= 2 && wcscmp(argv[1], L"--presentation-version-cap-only") == 0)
-		return argc == 2 ? (RunPresentationVersionCapTests() == 0 ? 0 : 1) : 90;
-	if (argc == 2 && wcscmp(argv[1], L"--desktop-autosave-index-bounds-only") == 0)
-		return RunDesktopAutoSaveIndexBoundsTests() == 0 ? 0 : 1;
-	if (argc == 2 && wcscmp(argv[1], L"--desktop-autosave-only") == 0)
-		return RunDesktopAutoSaveTests() == 0 ? 0 : 1;
-	if (argc == 2 && wcscmp(argv[1], L"--uink-presentation-only") == 0)
-		return RunPresentationUInkRoundTripTests() == 0 ? 0 : 1;
+	if (argc == 2 && (wcscmp(argv[1], L"--desktop-ink-snapshots-only") == 0 ||
+		wcscmp(argv[1], L"--desktop-autosave-only") == 0))
+		return RunDesktopInkSnapshotsTests() == 0 ? 0 : 1;
 	// 仅运行共享文件编解码/事务回归，避开完整默认套件的 GPU 测试。
-	if (argc == 2 && wcscmp(argv[1], L"--uink-page-file-only") == 0)
-		return RunUInkPageFileTests() == 0 ? 0 : 1;
+	if (argc == 2 && wcscmp(argv[1], L"--uink-store-only") == 0)
+		return RunUInkStoreTests() == 0 ? 0 : 1;
+	if (argc >= 2 && wcscmp(argv[1], L"--paged-ink-store-presentation-child") == 0)
+		return argc == 3 ? RunPagedInkStorePresentationChild(argv[2]) : 90;
+	if (argc == 2 && wcscmp(argv[1], L"--paged-ink-store-only") == 0)
+		return RunPagedInkStoreTests() == 0 ? 0 : 1;
+	if (argc == 2 && wcscmp(argv[1], L"--presentation-pages-only") == 0)
+		return RunPresentationPagesTests() == 0 ? 0 : 1;
+	if (argc == 2 && wcscmp(argv[1], L"--uink-v11-draw3-only") == 0)
+		return RunUInkV11Draw3Tests() == 0 ? 0 : 1;
+	if (argc == 2 && wcscmp(argv[1], L"--shape-core-only") == 0)
+		return RunShapeCoreTests() == 0 ? 0 : 1;
 	if (argc == 2 && wcscmp(argv[1], L"--uink-file-only") == 0)
-		return RunUInkTests() + RunUInkPageFileTests() == 0 ? 0 : 1;
+		return RunUInkTests() + RunUInkStoreTests() + RunUInkV11Draw3Tests() == 0 ? 0 : 1;
 	if (argc == 4 && wcscmp(argv[1], L"--benchmark") == 0)
 		return RunRuntimeBenchmark(argv[2], argv[3]);
 	if (argc == 2 && wcscmp(argv[1], L"--laser-incremental-only") == 0)
@@ -3513,14 +3645,17 @@ int wmain(int argc, wchar_t* argv[])
 	TestPerformanceHudMetrics(state);
 	state.failures += RunHighlighterGeometryTests();
 	state.failures += RunCanvasNavigationTests();
-	state.failures += RunDesktopAutoSaveTests();
-	state.failures += RunPresentationAutoSaveTests();
+	state.failures += RunDesktopInkSnapshotsTests();
 	state.failures += RunInkDocumentTests();
 	state.failures += RunInkHistoryTests();
 	state.failures += RunLaserIncrementalCoverageTests();
 	state.failures += RunPenCursorTests();
+	state.failures += RunShapeCoreTests();
 	state.failures += RunUInkTests();
-	state.failures += RunUInkPageFileTests();
+	state.failures += RunUInkStoreTests();
+	state.failures += RunPagedInkStoreTests();
+	state.failures += RunPresentationPagesTests();
+	state.failures += RunUInkV11Draw3Tests();
 	state.failures += RunThinStrokeGpuTests();
 	if (state.failures == 0)
 	{

@@ -38,7 +38,6 @@ inline constexpr struct I18nKeyRoot
         struct Node__UI__Operate
         {
             const char* Revoke = "UI/Operate/Revoke";
-            const char* Recall = "UI/Operate/Recall";
             const char* Freeze = "UI/Operate/Freeze";
             const char* Pierce = "UI/Operate/Pierce";
         } Operate{};
@@ -49,6 +48,12 @@ inline constexpr struct I18nKeyRoot
                 const char* Mode = "UI/Bar/BottomDock/Mode";
                 const char* Centered = "UI/Bar/BottomDock/Centered";
             } BottomDock{};
+            struct Node__UI__Bar__StatusIndicator
+            {
+                const char* Slideshow = "UI/Bar/StatusIndicator/Slideshow";
+                const char* SuperTop = "UI/Bar/StatusIndicator/SuperTop";
+                const char* NewVersion = "UI/Bar/StatusIndicator/NewVersion";
+            } StatusIndicator{};
             struct Node__UI__Bar__EraserAttributes
             {
                 const char* ClearCanvasLabel = "UI/Bar/EraserAttributes/ClearCanvasLabel";
@@ -101,10 +106,25 @@ inline constexpr struct I18nKeyRoot
                 const char* WhiteboardGridLabel = "UI/Bar/MainButtons/WhiteboardGridLabel";
                 const char* WhiteboardUnsavedLabel = "UI/Bar/MainButtons/WhiteboardUnsavedLabel";
                 const char* FreezeLabel = "UI/Bar/MainButtons/FreezeLabel";
+                const char* CanvasDebugLabel = "UI/Bar/MainButtons/CanvasDebugLabel";
                 const char* EndPresentationLabel = "UI/Bar/MainButtons/EndPresentationLabel";
                 const char* SettingsLabel = "UI/Bar/MainButtons/SettingsLabel";
                 const char* MoreLabel = "UI/Bar/MainButtons/MoreLabel";
             } MainButtons{};
+            struct Node__UI__Bar__Components
+            {
+                const char* ExplorerLabel = "UI/Bar/Components/ExplorerLabel";
+                const char* TaskManagerLabel = "UI/Bar/Components/TaskManagerLabel";
+                const char* ControlPanelLabel = "UI/Bar/Components/ControlPanelLabel";
+                const char* ShowDesktopLabel = "UI/Bar/Components/ShowDesktopLabel";
+                const char* LockScreenLabel = "UI/Bar/Components/LockScreenLabel";
+                const char* EscapeLabel = "UI/Bar/Components/EscapeLabel";
+                const char* RollCallLabel = "UI/Bar/Components/RollCallLabel";
+                const char* ClassIslandSettingsLabel = "UI/Bar/Components/ClassIslandSettingsLabel";
+                const char* ClassIslandProfileLabel = "UI/Bar/Components/ClassIslandProfileLabel";
+                const char* ClassIslandSwapLabel = "UI/Bar/Components/ClassIslandSwapLabel";
+                const char* UnknownLabel = "UI/Bar/Components/UnknownLabel";
+            } Components{};
             struct Node__UI__Bar__DrawAttributes
             {
                 const char* BrushLabel = "UI/Bar/DrawAttributes/BrushLabel";
@@ -122,10 +142,92 @@ inline constexpr struct I18nKeyRoot
                 const char* ThicknessOverflowTitle = "UI/Bar/DrawAttributes/ThicknessOverflowTitle";
                 const char* ThicknessOverflowBody = "UI/Bar/DrawAttributes/ThicknessOverflowBody";
             } DrawAttributes{};
+            struct Node__UI__Bar__ShapeConstruction
+            {
+                const char* NextVertex = "UI/Bar/ShapeConstruction/NextVertex";
+                const char* RadiusStep = "UI/Bar/ShapeConstruction/RadiusStep";
+                const char* SweepStep = "UI/Bar/ShapeConstruction/SweepStep";
+                const char* FrontStep = "UI/Bar/ShapeConstruction/FrontStep";
+                const char* DepthStep = "UI/Bar/ShapeConstruction/DepthStep";
+                const char* BaseStep = "UI/Bar/ShapeConstruction/BaseStep";
+                const char* HeightStep = "UI/Bar/ShapeConstruction/HeightStep";
+                const char* Complete = "UI/Bar/ShapeConstruction/Complete";
+                const char* Back = "UI/Bar/ShapeConstruction/Back";
+                const char* CancelAction = "UI/Bar/ShapeConstruction/CancelAction";
+                const char* StepFormat = "UI/Bar/ShapeConstruction/StepFormat";
+                const char* PointCountFormat = "UI/Bar/ShapeConstruction/PointCountFormat";
+                const char* BackName = "UI/Bar/ShapeConstruction/BackName";
+                const char* BackTooltip = "UI/Bar/ShapeConstruction/BackTooltip";
+                const char* ForwardName = "UI/Bar/ShapeConstruction/ForwardName";
+                const char* ForwardTooltip = "UI/Bar/ShapeConstruction/ForwardTooltip";
+                const char* CompleteName = "UI/Bar/ShapeConstruction/CompleteName";
+                const char* CompleteTooltip = "UI/Bar/ShapeConstruction/CompleteTooltip";
+                const char* CancelName = "UI/Bar/ShapeConstruction/CancelName";
+                const char* CancelTooltip = "UI/Bar/ShapeConstruction/CancelTooltip";
+            } ShapeConstruction{};
             struct Node__UI__Bar__GeometryAttributes
             {
+                const char* CategoryRegularLabel = "UI/Bar/GeometryAttributes/CategoryRegularLabel";
+                const char* CategorySolidLabel = "UI/Bar/GeometryAttributes/CategorySolidLabel";
+                const char* CategoryCoordinateFunctionLabel = "UI/Bar/GeometryAttributes/CategoryCoordinateFunctionLabel";
+                const char* AuxCircleCenterLabel = "UI/Bar/GeometryAttributes/AuxCircleCenterLabel";
+                const char* AuxCenterLabel = "UI/Bar/GeometryAttributes/AuxCenterLabel";
+                const char* AuxFociLabel = "UI/Bar/GeometryAttributes/AuxFociLabel";
+                const char* AuxDiagonalsLabel = "UI/Bar/GeometryAttributes/AuxDiagonalsLabel";
+                const char* ConstraintFreeLabel = "UI/Bar/GeometryAttributes/ConstraintFreeLabel";
+                const char* ConstraintIsoscelesLabel = "UI/Bar/GeometryAttributes/ConstraintIsoscelesLabel";
+                const char* ConstraintEquilateralLabel = "UI/Bar/GeometryAttributes/ConstraintEquilateralLabel";
+                const char* FlipHorizontalLabel = "UI/Bar/GeometryAttributes/FlipHorizontalLabel";
+                const char* FlipVerticalLabel = "UI/Bar/GeometryAttributes/FlipVerticalLabel";
+                const char* Rotate45Label = "UI/Bar/GeometryAttributes/Rotate45Label";
+                const char* Rotate90Label = "UI/Bar/GeometryAttributes/Rotate90Label";
+                const char* RightPrismLabel = "UI/Bar/GeometryAttributes/RightPrismLabel";
+                const char* RightPyramidLabel = "UI/Bar/GeometryAttributes/RightPyramidLabel";
                 const char* StraightLineLabel = "UI/Bar/GeometryAttributes/StraightLineLabel";
+                const char* ArrowLabel = "UI/Bar/GeometryAttributes/ArrowLabel";
                 const char* RectangleLabel = "UI/Bar/GeometryAttributes/RectangleLabel";
+                const char* RoundedRectangleLabel = "UI/Bar/GeometryAttributes/RoundedRectangleLabel";
+                const char* CircleLabel = "UI/Bar/GeometryAttributes/CircleLabel";
+                const char* EllipseLabel = "UI/Bar/GeometryAttributes/EllipseLabel";
+                const char* TriangleLabel = "UI/Bar/GeometryAttributes/TriangleLabel";
+                const char* ParallelogramLabel = "UI/Bar/GeometryAttributes/ParallelogramLabel";
+                const char* RhombusLabel = "UI/Bar/GeometryAttributes/RhombusLabel";
+                const char* TrapezoidLabel = "UI/Bar/GeometryAttributes/TrapezoidLabel";
+                const char* RegularPolygonLabel = "UI/Bar/GeometryAttributes/RegularPolygonLabel";
+                const char* PolylineLabel = "UI/Bar/GeometryAttributes/PolylineLabel";
+                const char* PolygonLabel = "UI/Bar/GeometryAttributes/PolygonLabel";
+                const char* ArcLabel = "UI/Bar/GeometryAttributes/ArcLabel";
+                const char* SectorLabel = "UI/Bar/GeometryAttributes/SectorLabel";
+                const char* AngleLabel = "UI/Bar/GeometryAttributes/AngleLabel";
+                const char* ParallelLabel = "UI/Bar/GeometryAttributes/ParallelLabel";
+                const char* PerpendicularLabel = "UI/Bar/GeometryAttributes/PerpendicularLabel";
+                const char* CuboidLabel = "UI/Bar/GeometryAttributes/CuboidLabel";
+                const char* CubeLabel = "UI/Bar/GeometryAttributes/CubeLabel";
+                const char* CylinderLabel = "UI/Bar/GeometryAttributes/CylinderLabel";
+                const char* ConeLabel = "UI/Bar/GeometryAttributes/ConeLabel";
+                const char* PrismLabel = "UI/Bar/GeometryAttributes/PrismLabel";
+                const char* PyramidLabel = "UI/Bar/GeometryAttributes/PyramidLabel";
+                const char* NumberLineLabel = "UI/Bar/GeometryAttributes/NumberLineLabel";
+                const char* CartesianLabel = "UI/Bar/GeometryAttributes/CartesianLabel";
+                const char* GridLabel = "UI/Bar/GeometryAttributes/GridLabel";
+                const char* CoordinatePointLabel = "UI/Bar/GeometryAttributes/CoordinatePointLabel";
+                const char* ParabolaLabel = "UI/Bar/GeometryAttributes/ParabolaLabel";
+                const char* ReciprocalLabel = "UI/Bar/GeometryAttributes/ReciprocalLabel";
+                const char* HyperbolaLabel = "UI/Bar/GeometryAttributes/HyperbolaLabel";
+                const char* SineLabel = "UI/Bar/GeometryAttributes/SineLabel";
+                const char* CosineLabel = "UI/Bar/GeometryAttributes/CosineLabel";
+                const char* TangentLabel = "UI/Bar/GeometryAttributes/TangentLabel";
+                const char* ExponentialLabel = "UI/Bar/GeometryAttributes/ExponentialLabel";
+                const char* LogarithmicLabel = "UI/Bar/GeometryAttributes/LogarithmicLabel";
+                const char* CircleCenterLabel = "UI/Bar/GeometryAttributes/CircleCenterLabel";
+                const char* CircleBoundsLabel = "UI/Bar/GeometryAttributes/CircleBoundsLabel";
+                const char* OutlineLabel = "UI/Bar/GeometryAttributes/OutlineLabel";
+                const char* FillLabel = "UI/Bar/GeometryAttributes/FillLabel";
+                const char* OutlineFillLabel = "UI/Bar/GeometryAttributes/OutlineFillLabel";
+                const char* SolidLabel = "UI/Bar/GeometryAttributes/SolidLabel";
+                const char* DashedLabel = "UI/Bar/GeometryAttributes/DashedLabel";
+                const char* DottedLabel = "UI/Bar/GeometryAttributes/DottedLabel";
+                const char* DashDotLabel = "UI/Bar/GeometryAttributes/DashDotLabel";
             } GeometryAttributes{};
             struct Node__UI__Bar__ColorPicker
             {
@@ -195,17 +297,33 @@ inline constexpr struct I18nKeyRoot
         struct Node__Dialogs__Crash
         {
             const char* Body = "Dialogs/Crash/Body";
+            const char* RepeatBody = "Dialogs/Crash/RepeatBody";
         } Crash{};
+        struct Node__Dialogs__InkRecovery
+        {
+            const char* Title = "Dialogs/InkRecovery/Title";
+            const char* Desktop = "Dialogs/InkRecovery/Desktop";
+            const char* Whiteboard = "Dialogs/InkRecovery/Whiteboard";
+            const char* Yes = "Dialogs/InkRecovery/Yes";
+            const char* No = "Dialogs/InkRecovery/No";
+        } InkRecovery{};
     } Dialogs{};
     struct Node__SettingsUI
     {
         const char* N = "SettingsUI/N";
+        struct Node__SettingsUI__Search
+        {
+            const char* Hint = "SettingsUI/Search/Hint";
+            const char* Empty = "SettingsUI/Search/Empty";
+            const char* Requires = "SettingsUI/Search/Requires";
+        } Search{};
         struct Node__SettingsUI__Design
         {
             const char* NavigationTitle = "SettingsUI/Design/NavigationTitle";
             const char* SwitchToDark = "SettingsUI/Design/SwitchToDark";
             const char* SwitchToLight = "SettingsUI/Design/SwitchToLight";
             const char* Preferences = "SettingsUI/Design/Preferences";
+            const char* RecommendedSuffix = "SettingsUI/Design/RecommendedSuffix";
             const char* SupportGroup = "SettingsUI/Design/SupportGroup";
             const char* Experimental = "SettingsUI/Design/Experimental";
             const char* HomeWelcome = "SettingsUI/Design/HomeWelcome";
@@ -246,14 +364,30 @@ inline constexpr struct I18nKeyRoot
             const char* CompatibilitySection = "SettingsUI/Design/CompatibilitySection";
             const char* GeneralBasic = "SettingsUI/Design/GeneralBasic";
             const char* GeneralAppearance = "SettingsUI/Design/GeneralAppearance";
-            const char* GeneralInteraction = "SettingsUI/Design/GeneralInteraction";
-            const char* GeneralStorage = "SettingsUI/Design/GeneralStorage";
+            const char* NavWindowDisplay = "SettingsUI/Design/NavWindowDisplay";
+            const char* WindowLayout = "SettingsUI/Design/WindowLayout";
+            const char* WindowDesktopScene = "SettingsUI/Design/WindowDesktopScene";
+            const char* WindowPresentationScene = "SettingsUI/Design/WindowPresentationScene";
+            const char* WindowBehavior = "SettingsUI/Design/WindowBehavior";
+            const char* WindowDisplay = "SettingsUI/Design/WindowDisplay";
+            const char* NavKeysShortcuts = "SettingsUI/Design/NavKeysShortcuts";
+            const char* NavLogsConfig = "SettingsUI/Design/NavLogsConfig";
+            const char* LogsLog = "SettingsUI/Design/LogsLog";
+            const char* LogsConfiguration = "SettingsUI/Design/LogsConfiguration";
+            const char* DrawEffects = "SettingsUI/Design/DrawEffects";
+            const char* DrawInteraction = "SettingsUI/Design/DrawInteraction";
+            const char* DrawSave = "SettingsUI/Design/DrawSave";
             const char* OperationModeSection = "SettingsUI/Design/OperationModeSection";
             const char* IconArrangementSection = "SettingsUI/Design/IconArrangementSection";
             const char* AnimationSection = "SettingsUI/Design/AnimationSection";
             const char* LightingSection = "SettingsUI/Design/LightingSection";
             const char* ScalingSection = "SettingsUI/Design/ScalingSection";
+            const char* ThemeSection = "SettingsUI/Design/ThemeSection";
+            const char* StyleSection = "SettingsUI/Design/StyleSection";
+            const char* InkEffectsSection = "SettingsUI/Design/InkEffectsSection";
+            const char* OpacitySection = "SettingsUI/Design/OpacitySection";
             const char* WindowBehaviorSection = "SettingsUI/Design/WindowBehaviorSection";
+            const char* OtherOptionsSection = "SettingsUI/Design/OtherOptionsSection";
             const char* SafetyRecoverySection = "SettingsUI/Design/SafetyRecoverySection";
             const char* ShortcutGlobalSection = "SettingsUI/Design/ShortcutGlobalSection";
             const char* ShortcutEditingSection = "SettingsUI/Design/ShortcutEditingSection";
@@ -269,6 +403,8 @@ inline constexpr struct I18nKeyRoot
             const char* Disabled = "SettingsUI/Design/Disabled";
             const char* ClickToCopy = "SettingsUI/Design/ClickToCopy";
             const char* Copied = "SettingsUI/Design/Copied";
+            const char* RestartRequired = "SettingsUI/Design/RestartRequired";
+            const char* NextStartupRequired = "SettingsUI/Design/NextStartupRequired";
         } Design{};
         struct Node__SettingsUI__Home
         {
@@ -307,6 +443,8 @@ inline constexpr struct I18nKeyRoot
         struct Node__SettingsUI__Language
         {
             const char* N = "SettingsUI/Language/N";
+            const char* Harmony = "SettingsUI/Language/Harmony";
+            const char* Noto = "SettingsUI/Language/Noto";
             struct Node__SettingsUI__Language__UI
             {
                 const char* N = "SettingsUI/Language/UI/N";
@@ -319,6 +457,7 @@ inline constexpr struct I18nKeyRoot
                     const char* zh_TW = "SettingsUI/Language/UI/Language/zh-TW";
                 } Language{};
                 const char* Warn = "SettingsUI/Language/UI/Warn";
+                const char* SelectNote = "SettingsUI/Language/UI/SelectNote";
             } UI{};
         } Language{};
         struct Node__SettingsUI__Configuration
@@ -329,12 +468,11 @@ inline constexpr struct I18nKeyRoot
                 const char* N = "SettingsUI/Configuration/Clean/N";
                 const char* Enable = "SettingsUI/Configuration/Clean/Enable";
                 const char* EnableE = "SettingsUI/Configuration/Clean/EnableE";
+                const char* EnableNote = "SettingsUI/Configuration/Clean/EnableNote";
             } Clean{};
             struct Node__SettingsUI__Configuration__CanvasSave
             {
                 const char* N = "SettingsUI/Configuration/CanvasSave/N";
-                const char* Enable = "SettingsUI/Configuration/CanvasSave/Enable";
-                const char* EnableE = "SettingsUI/Configuration/CanvasSave/EnableE";
                 struct Node__SettingsUI__Configuration__CanvasSave__SaveTime
                 {
                     const char* N = "SettingsUI/Configuration/CanvasSave/SaveTime/N";
@@ -348,9 +486,87 @@ inline constexpr struct I18nKeyRoot
                 } SaveTime{};
             } CanvasSave{};
         } Configuration{};
+        struct Node__SettingsUI__Storage
+        {
+            const char* N = "SettingsUI/Storage/N";
+            const char* CacheSection = "SettingsUI/Storage/CacheSection";
+            struct Node__SettingsUI__Storage__Tier
+            {
+                const char* N = "SettingsUI/Storage/Tier/N";
+                const char* Auto = "SettingsUI/Storage/Tier/Auto";
+                const char* Low = "SettingsUI/Storage/Tier/Low";
+                const char* Medium = "SettingsUI/Storage/Tier/Medium";
+                const char* High = "SettingsUI/Storage/Tier/High";
+                const char* Custom = "SettingsUI/Storage/Tier/Custom";
+            } Tier{};
+            const char* Undo = "SettingsUI/Storage/Undo";
+            const char* Composition = "SettingsUI/Storage/Composition";
+            const char* E = "SettingsUI/Storage/E";
+            const char* Unit = "SettingsUI/Storage/Unit";
+        } Storage{};
+        struct Node__SettingsUI__Logs
+        {
+            const char* OutputSection = "SettingsUI/Logs/OutputSection";
+            struct Node__SettingsUI__Logs__Level
+            {
+                const char* N = "SettingsUI/Logs/Level/N";
+                const char* E = "SettingsUI/Logs/Level/E";
+                const char* Debug = "SettingsUI/Logs/Level/Debug";
+                const char* Info = "SettingsUI/Logs/Level/Info";
+                const char* Warn = "SettingsUI/Logs/Level/Warn";
+                const char* Error = "SettingsUI/Logs/Level/Error";
+                const char* Off = "SettingsUI/Logs/Level/Off";
+            } Level{};
+            struct Node__SettingsUI__Logs__Folder
+            {
+                const char* N = "SettingsUI/Logs/Folder/N";
+                const char* E = "SettingsUI/Logs/Folder/E";
+                const char* Button = "SettingsUI/Logs/Folder/Button";
+            } Folder{};
+            const char* CleanSection = "SettingsUI/Logs/CleanSection";
+            struct Node__SettingsUI__Logs__Retention
+            {
+                const char* N = "SettingsUI/Logs/Retention/N";
+                const char* E = "SettingsUI/Logs/Retention/E";
+                const char* K_1d = "SettingsUI/Logs/Retention/1d";
+                const char* K_3d = "SettingsUI/Logs/Retention/3d";
+                const char* K_7d = "SettingsUI/Logs/Retention/7d";
+                const char* K_14d = "SettingsUI/Logs/Retention/14d";
+                const char* K_30d = "SettingsUI/Logs/Retention/30d";
+                const char* Never = "SettingsUI/Logs/Retention/Never";
+                const char* CustomLabel = "SettingsUI/Logs/Retention/CustomLabel";
+            } Retention{};
+            struct Node__SettingsUI__Logs__MaxSize
+            {
+                const char* N = "SettingsUI/Logs/MaxSize/N";
+                const char* E = "SettingsUI/Logs/MaxSize/E";
+                const char* Unlimited = "SettingsUI/Logs/MaxSize/Unlimited";
+                const char* CustomLabel = "SettingsUI/Logs/MaxSize/CustomLabel";
+            } MaxSize{};
+            const char* Custom = "SettingsUI/Logs/Custom";
+        } Logs{};
         struct Node__SettingsUI__Version
         {
             const char* N = "SettingsUI/Version/N";
+            struct Node__SettingsUI__Version__Overview
+            {
+                const char* Date = "SettingsUI/Version/Overview/Date";
+                const char* Channel = "SettingsUI/Version/Overview/Channel";
+                const char* Arch = "SettingsUI/Version/Overview/Arch";
+                const char* Build = "SettingsUI/Version/Overview/Build";
+                const char* Release = "SettingsUI/Version/Overview/Release";
+                const char* Debug = "SettingsUI/Version/Overview/Debug";
+                const char* Manual = "SettingsUI/Version/Overview/Manual";
+                const char* Latest = "SettingsUI/Version/Overview/Latest";
+                const char* Available = "SettingsUI/Version/Overview/Available";
+                const char* Ahead = "SettingsUI/Version/Overview/Ahead";
+                const char* Changes = "SettingsUI/Version/Overview/Changes";
+                const char* Download = "SettingsUI/Version/Overview/Download";
+                const char* Details = "SettingsUI/Version/Overview/Details";
+                const char* AutoDescription = "SettingsUI/Version/Overview/AutoDescription";
+                const char* ArchDescription = "SettingsUI/Version/Overview/ArchDescription";
+                const char* Transfer = "SettingsUI/Version/Overview/Transfer";
+            } Overview{};
             struct Node__SettingsUI__Version__ManualUpdate
             {
                 const char* N = "SettingsUI/Version/ManualUpdate/N";
@@ -413,6 +629,7 @@ inline constexpr struct I18nKeyRoot
                     const char* Arm64 = "SettingsUI/Version/Update/Arch/Arm64";
                 } Arch{};
             } Update{};
+            const char* StatusTitle = "SettingsUI/Version/StatusTitle";
         } Version{};
         struct Node__SettingsUI__CICD
         {
@@ -473,6 +690,13 @@ inline constexpr struct I18nKeyRoot
                 const char* AutoStartE = "SettingsUI/Regular/StartUp/AutoStartE";
                 const char* LoadingAnimation = "SettingsUI/Regular/StartUp/LoadingAnimation";
                 const char* LoadingAnimationE = "SettingsUI/Regular/StartUp/LoadingAnimationE";
+                struct Node__SettingsUI__Regular__StartUp__StartupEffect
+                {
+                    const char* N = "SettingsUI/Regular/StartUp/StartupEffect/N";
+                    const char* Shimmer = "SettingsUI/Regular/StartUp/StartupEffect/Shimmer";
+                    const char* Aurora = "SettingsUI/Regular/StartUp/StartupEffect/Aurora";
+                    const char* PixelAssembly = "SettingsUI/Regular/StartUp/StartupEffect/PixelAssembly";
+                } StartupEffect{};
                 struct Node__SettingsUI__Regular__StartUp__SettingEntryAnimation
                 {
                     const char* N = "SettingsUI/Regular/StartUp/SettingEntryAnimation/N";
@@ -499,15 +723,44 @@ inline constexpr struct I18nKeyRoot
                 const char* EdgeLightingE = "SettingsUI/Regular/Appearance/EdgeLightingE";
                 const char* DynamicEdgeLighting = "SettingsUI/Regular/Appearance/DynamicEdgeLighting";
                 const char* DynamicEdgeLightingE = "SettingsUI/Regular/Appearance/DynamicEdgeLightingE";
+                const char* ResetDefault = "SettingsUI/Regular/Appearance/ResetDefault";
+                struct Node__SettingsUI__Regular__Appearance__SettingTheme
+                {
+                    const char* N = "SettingsUI/Regular/Appearance/SettingTheme/N";
+                    const char* E = "SettingsUI/Regular/Appearance/SettingTheme/E";
+                } SettingTheme{};
+                struct Node__SettingsUI__Regular__Appearance__BackgroundOpacity
+                {
+                    const char* N = "SettingsUI/Regular/Appearance/BackgroundOpacity/N";
+                    const char* E = "SettingsUI/Regular/Appearance/BackgroundOpacity/E";
+                } BackgroundOpacity{};
+                struct Node__SettingsUI__Regular__Appearance__ContentOpacity
+                {
+                    const char* N = "SettingsUI/Regular/Appearance/ContentOpacity/N";
+                    const char* E = "SettingsUI/Regular/Appearance/ContentOpacity/E";
+                } ContentOpacity{};
+                struct Node__SettingsUI__Regular__Appearance__SettingBackdropBlur
+                {
+                    const char* N = "SettingsUI/Regular/Appearance/SettingBackdropBlur/N";
+                    const char* E = "SettingsUI/Regular/Appearance/SettingBackdropBlur/E";
+                    const char* Off = "SettingsUI/Regular/Appearance/SettingBackdropBlur/Off";
+                    const char* Standard = "SettingsUI/Regular/Appearance/SettingBackdropBlur/Standard";
+                    const char* High = "SettingsUI/Regular/Appearance/SettingBackdropBlur/High";
+                } SettingBackdropBlur{};
                 struct Node__SettingsUI__Regular__Appearance__Theme
                 {
                     const char* N = "SettingsUI/Regular/Appearance/Theme/N";
                     const char* E = "SettingsUI/Regular/Appearance/Theme/E";
-                    const char* Skip1 = "SettingsUI/Regular/Appearance/Theme/Skip1";
-                    const char* Skip2 = "SettingsUI/Regular/Appearance/Theme/Skip2";
-                    const char* Skip3 = "SettingsUI/Regular/Appearance/Theme/Skip3";
-                    const char* Skip4 = "SettingsUI/Regular/Appearance/Theme/Skip4";
+                    const char* Dark = "SettingsUI/Regular/Appearance/Theme/Dark";
+                    const char* Light = "SettingsUI/Regular/Appearance/Theme/Light";
                 } Theme{};
+                struct Node__SettingsUI__Regular__Appearance__UiSize
+                {
+                    const char* N = "SettingsUI/Regular/Appearance/UiSize/N";
+                    const char* E = "SettingsUI/Regular/Appearance/UiSize/E";
+                    const char* Large = "SettingsUI/Regular/Appearance/UiSize/Large";
+                    const char* Small = "SettingsUI/Regular/Appearance/UiSize/Small";
+                } UiSize{};
                 struct Node__SettingsUI__Regular__Appearance__TaskbarScaleBase
                 {
                     const char* N = "SettingsUI/Regular/Appearance/TaskbarScaleBase/N";
@@ -540,6 +793,8 @@ inline constexpr struct I18nKeyRoot
                 } TopWindow{};
                 const char* RightClickClose = "SettingsUI/Regular/Behavior/RightClickClose";
                 const char* RightClickCloseE = "SettingsUI/Regular/Behavior/RightClickCloseE";
+                const char* DesktopCanvasNonFullscreen = "SettingsUI/Regular/Behavior/DesktopCanvasNonFullscreen";
+                const char* DesktopCanvasNonFullscreenE = "SettingsUI/Regular/Behavior/DesktopCanvasNonFullscreenE";
                 const char* DrawingRetract = "SettingsUI/Regular/Behavior/DrawingRetract";
                 const char* ErasingRetract = "SettingsUI/Regular/Behavior/ErasingRetract";
                 const char* DraggingRetract = "SettingsUI/Regular/Behavior/DraggingRetract";
@@ -556,13 +811,147 @@ inline constexpr struct I18nKeyRoot
                     const char* Mode1 = "SettingsUI/Regular/Tentative/SafeMode/Mode1";
                     const char* Mode2 = "SettingsUI/Regular/Tentative/SafeMode/Mode2";
                     const char* Mode3 = "SettingsUI/Regular/Tentative/SafeMode/Mode3";
-                    const char* Mode4 = "SettingsUI/Regular/Tentative/SafeMode/Mode4";
+                    const char* Note = "SettingsUI/Regular/Tentative/SafeMode/Note";
                 } SafeMode{};
+                struct Node__SettingsUI__Regular__Tentative__RecoverInk
+                {
+                    const char* N = "SettingsUI/Regular/Tentative/RecoverInk/N";
+                    const char* E = "SettingsUI/Regular/Tentative/RecoverInk/E";
+                } RecoverInk{};
+                struct Node__SettingsUI__Regular__Tentative__AllowMultipleInstances
+                {
+                    const char* N = "SettingsUI/Regular/Tentative/AllowMultipleInstances/N";
+                    const char* E = "SettingsUI/Regular/Tentative/AllowMultipleInstances/E";
+                } AllowMultipleInstances{};
             } Tentative{};
         } Regular{};
         struct Node__SettingsUI__Draw
         {
             const char* N = "SettingsUI/Draw/N";
+            const char* WhiteboardSection = "SettingsUI/Draw/WhiteboardSection";
+            const char* ShapeRecognitionSection = "SettingsUI/Draw/ShapeRecognitionSection";
+            struct Node__SettingsUI__Draw__SmartDrawing
+            {
+                const char* Name = "SettingsUI/Draw/SmartDrawing/Name";
+                const char* Entry = "SettingsUI/Draw/SmartDrawing/Entry";
+                const char* LineHint = "SettingsUI/Draw/SmartDrawing/LineHint";
+                const char* StraightTip = "SettingsUI/Draw/SmartDrawing/StraightTip";
+                const char* DashTip = "SettingsUI/Draw/SmartDrawing/DashTip";
+                const char* ArrowTip = "SettingsUI/Draw/SmartDrawing/ArrowTip";
+                const char* AgainTitle = "SettingsUI/Draw/SmartDrawing/AgainTitle";
+                const char* AgainHint = "SettingsUI/Draw/SmartDrawing/AgainHint";
+                const char* ThreeSides = "SettingsUI/Draw/SmartDrawing/ThreeSides";
+                const char* FourthSide = "SettingsUI/Draw/SmartDrawing/FourthSide";
+                const char* RectangleResult = "SettingsUI/Draw/SmartDrawing/RectangleResult";
+                const char* OrderTitle = "SettingsUI/Draw/SmartDrawing/OrderTitle";
+                const char* OrderHint = "SettingsUI/Draw/SmartDrawing/OrderHint";
+                const char* HalfSide = "SettingsUI/Draw/SmartDrawing/HalfSide";
+                const char* CornerStep = "SettingsUI/Draw/SmartDrawing/CornerStep";
+                const char* CloseOutline = "SettingsUI/Draw/SmartDrawing/CloseOutline";
+                const char* OverlapTitle = "SettingsUI/Draw/SmartDrawing/OverlapTitle";
+                const char* OverlapHint = "SettingsUI/Draw/SmartDrawing/OverlapHint";
+                const char* FirstArc = "SettingsUI/Draw/SmartDrawing/FirstArc";
+                const char* TraceArc = "SettingsUI/Draw/SmartDrawing/TraceArc";
+                const char* CircleResult = "SettingsUI/Draw/SmartDrawing/CircleResult";
+                const char* Gallery = "SettingsUI/Draw/SmartDrawing/Gallery";
+                const char* RightTriangle = "SettingsUI/Draw/SmartDrawing/RightTriangle";
+                const char* ConvexQuad = "SettingsUI/Draw/SmartDrawing/ConvexQuad";
+                const char* Pentagon = "SettingsUI/Draw/SmartDrawing/Pentagon";
+                const char* Hexagon = "SettingsUI/Draw/SmartDrawing/Hexagon";
+                const char* HoldHint = "SettingsUI/Draw/SmartDrawing/HoldHint";
+                const char* KeepDown = "SettingsUI/Draw/SmartDrawing/KeepDown";
+                const char* OneSecond = "SettingsUI/Draw/SmartDrawing/OneSecond";
+                const char* AdjustEnd = "SettingsUI/Draw/SmartDrawing/AdjustEnd";
+            } SmartDrawing{};
+            struct Node__SettingsUI__Draw__General
+            {
+                struct Node__SettingsUI__Draw__General__MultiTouch
+                {
+                    const char* N = "SettingsUI/Draw/General/MultiTouch/N";
+                    const char* E = "SettingsUI/Draw/General/MultiTouch/E";
+                    const char* Pen = "SettingsUI/Draw/General/MultiTouch/Pen";
+                    const char* Highlighter = "SettingsUI/Draw/General/MultiTouch/Highlighter";
+                    const char* Laser = "SettingsUI/Draw/General/MultiTouch/Laser";
+                    const char* Eraser = "SettingsUI/Draw/General/MultiTouch/Eraser";
+                    const char* Shape = "SettingsUI/Draw/General/MultiTouch/Shape";
+                } MultiTouch{};
+                struct Node__SettingsUI__Draw__General__LiveTaper
+                {
+                    const char* N = "SettingsUI/Draw/General/LiveTaper/N";
+                    const char* E = "SettingsUI/Draw/General/LiveTaper/E";
+                    const char* Mouse = "SettingsUI/Draw/General/LiveTaper/Mouse";
+                    const char* Touch = "SettingsUI/Draw/General/LiveTaper/Touch";
+                    const char* Pen = "SettingsUI/Draw/General/LiveTaper/Pen";
+                } LiveTaper{};
+                struct Node__SettingsUI__Draw__General__ShapeCorrection
+                {
+                    const char* N = "SettingsUI/Draw/General/ShapeCorrection/N";
+                    const char* E = "SettingsUI/Draw/General/ShapeCorrection/E";
+                } ShapeCorrection{};
+                struct Node__SettingsUI__Draw__General__LineStraightening
+                {
+                    const char* N = "SettingsUI/Draw/General/LineStraightening/N";
+                    const char* E = "SettingsUI/Draw/General/LineStraightening/E";
+                } LineStraightening{};
+                struct Node__SettingsUI__Draw__General__DwellCorrection
+                {
+                    const char* N = "SettingsUI/Draw/General/DwellCorrection/N";
+                    const char* E = "SettingsUI/Draw/General/DwellCorrection/E";
+                } DwellCorrection{};
+                struct Node__SettingsUI__Draw__General__RecognitionPriority
+                {
+                    const char* N = "SettingsUI/Draw/General/RecognitionPriority/N";
+                    const char* E = "SettingsUI/Draw/General/RecognitionPriority/E";
+                    const char* Low = "SettingsUI/Draw/General/RecognitionPriority/Low";
+                    const char* Standard = "SettingsUI/Draw/General/RecognitionPriority/Standard";
+                } RecognitionPriority{};
+                struct Node__SettingsUI__Draw__General__InkPrediction
+                {
+                    const char* N = "SettingsUI/Draw/General/InkPrediction/N";
+                    const char* E = "SettingsUI/Draw/General/InkPrediction/E";
+                    const char* Precise = "SettingsUI/Draw/General/InkPrediction/Precise";
+                    const char* Fast = "SettingsUI/Draw/General/InkPrediction/Fast";
+                    const char* Disabled = "SettingsUI/Draw/General/InkPrediction/Disabled";
+                } InkPrediction{};
+                struct Node__SettingsUI__Draw__General__CanvasPanInertia
+                {
+                    const char* N = "SettingsUI/Draw/General/CanvasPanInertia/N";
+                    const char* E = "SettingsUI/Draw/General/CanvasPanInertia/E";
+                    const char* TouchpadRequirement = "SettingsUI/Draw/General/CanvasPanInertia/TouchpadRequirement";
+                    const char* RtsNotice = "SettingsUI/Draw/General/CanvasPanInertia/RtsNotice";
+                    const char* RtsGestureUnavailable = "SettingsUI/Draw/General/CanvasPanInertia/RtsGestureUnavailable";
+                    const char* Mouse = "SettingsUI/Draw/General/CanvasPanInertia/Mouse";
+                    const char* Touchpad = "SettingsUI/Draw/General/CanvasPanInertia/Touchpad";
+                    const char* Touch = "SettingsUI/Draw/General/CanvasPanInertia/Touch";
+                    const char* Pen = "SettingsUI/Draw/General/CanvasPanInertia/Pen";
+                    const char* PenTail = "SettingsUI/Draw/General/CanvasPanInertia/PenTail";
+                } CanvasPanInertia{};
+            } General{};
+            struct Node__SettingsUI__Draw__Laser
+            {
+                const char* N = "SettingsUI/Draw/Laser/N";
+                struct Node__SettingsUI__Draw__Laser__Particles
+                {
+                    const char* N = "SettingsUI/Draw/Laser/Particles/N";
+                    const char* E = "SettingsUI/Draw/Laser/Particles/E";
+                    const char* Direction = "SettingsUI/Draw/Laser/Particles/Direction";
+                    const char* DirectionLeftUp = "SettingsUI/Draw/Laser/Particles/DirectionLeftUp";
+                    const char* DirectionRightUp = "SettingsUI/Draw/Laser/Particles/DirectionRightUp";
+                    const char* Limit = "SettingsUI/Draw/Laser/Particles/Limit";
+                    const char* LimitLow = "SettingsUI/Draw/Laser/Particles/LimitLow";
+                    const char* LimitMedium = "SettingsUI/Draw/Laser/Particles/LimitMedium";
+                    const char* LimitHigh = "SettingsUI/Draw/Laser/Particles/LimitHigh";
+                    const char* LimitExtreme = "SettingsUI/Draw/Laser/Particles/LimitExtreme";
+                    const char* Trail = "SettingsUI/Draw/Laser/Particles/Trail";
+                    const char* Dissolve = "SettingsUI/Draw/Laser/Particles/Dissolve";
+                    const char* Clear = "SettingsUI/Draw/Laser/Particles/Clear";
+                } Particles{};
+                struct Node__SettingsUI__Draw__Laser__ClickWave
+                {
+                    const char* N = "SettingsUI/Draw/Laser/ClickWave/N";
+                    const char* E = "SettingsUI/Draw/Laser/ClickWave/E";
+                } ClickWave{};
+            } Laser{};
             struct Node__SettingsUI__Draw__Haptics
             {
                 const char* N = "SettingsUI/Draw/Haptics/N";
@@ -572,11 +961,73 @@ inline constexpr struct I18nKeyRoot
             struct Node__SettingsUI__Draw__Cursor
             {
                 const char* N = "SettingsUI/Draw/Cursor/N";
-                const char* Description = "SettingsUI/Draw/Cursor/Description";
-                const char* MouseStyle = "SettingsUI/Draw/Cursor/MouseStyle";
-                const char* PenStyle = "SettingsUI/Draw/Cursor/PenStyle";
-                const char* DefaultStyle = "SettingsUI/Draw/Cursor/DefaultStyle";
-                const char* DrawingStyle = "SettingsUI/Draw/Cursor/DrawingStyle";
+                const char* EntryDescription = "SettingsUI/Draw/Cursor/EntryDescription";
+                const char* Devices = "SettingsUI/Draw/Cursor/Devices";
+                const char* PenDevices = "SettingsUI/Draw/Cursor/PenDevices";
+                struct Node__SettingsUI__Draw__Cursor__Mouse
+                {
+                    const char* N = "SettingsUI/Draw/Cursor/Mouse/N";
+                    const char* E = "SettingsUI/Draw/Cursor/Mouse/E";
+                } Mouse{};
+                struct Node__SettingsUI__Draw__Cursor__Touch
+                {
+                    const char* N = "SettingsUI/Draw/Cursor/Touch/N";
+                    const char* E = "SettingsUI/Draw/Cursor/Touch/E";
+                } Touch{};
+                struct Node__SettingsUI__Draw__Cursor__ScreenPen
+                {
+                    const char* N = "SettingsUI/Draw/Cursor/ScreenPen/N";
+                    const char* E = "SettingsUI/Draw/Cursor/ScreenPen/E";
+                } ScreenPen{};
+                struct Node__SettingsUI__Draw__Cursor__Tablet
+                {
+                    const char* N = "SettingsUI/Draw/Cursor/Tablet/N";
+                    const char* E = "SettingsUI/Draw/Cursor/Tablet/E";
+                } Tablet{};
+                struct Node__SettingsUI__Draw__Cursor__Style
+                {
+                    const char* None = "SettingsUI/Draw/Cursor/Style/None";
+                    const char* Arrow = "SettingsUI/Draw/Cursor/Style/Arrow";
+                    const char* Pen = "SettingsUI/Draw/Cursor/Style/Pen";
+                    const char* HighlightPen = "SettingsUI/Draw/Cursor/Style/HighlightPen";
+                    const char* Dot = "SettingsUI/Draw/Cursor/Style/Dot";
+                    const char* HighlightDot = "SettingsUI/Draw/Cursor/Style/HighlightDot";
+                } Style{};
+                struct Node__SettingsUI__Draw__Cursor__InjectedMouse
+                {
+                    const char* N = "SettingsUI/Draw/Cursor/InjectedMouse/N";
+                    const char* E = "SettingsUI/Draw/Cursor/InjectedMouse/E";
+                    const char* Unavailable = "SettingsUI/Draw/Cursor/InjectedMouse/Unavailable";
+                } InjectedMouse{};
+                struct Node__SettingsUI__Draw__Cursor__Eraser
+                {
+                    const char* N = "SettingsUI/Draw/Cursor/Eraser/N";
+                    const char* E = "SettingsUI/Draw/Cursor/Eraser/E";
+                    const char* Appearance = "SettingsUI/Draw/Cursor/Eraser/Appearance";
+                    const char* Light = "SettingsUI/Draw/Cursor/Eraser/Light";
+                    const char* Dark = "SettingsUI/Draw/Cursor/Eraser/Dark";
+                    const char* Circle = "SettingsUI/Draw/Cursor/Eraser/Circle";
+                    const char* Rectangle = "SettingsUI/Draw/Cursor/Eraser/Rectangle";
+                    const char* Square = "SettingsUI/Draw/Cursor/Eraser/Square";
+                    const char* Grips = "SettingsUI/Draw/Cursor/Eraser/Grips";
+                    const char* Inkeys = "SettingsUI/Draw/Cursor/Eraser/Inkeys";
+                    const char* Sparkle = "SettingsUI/Draw/Cursor/Eraser/Sparkle";
+                } Eraser{};
+                const char* FineControl = "SettingsUI/Draw/Cursor/FineControl";
+                const char* OpacitySection = "SettingsUI/Draw/Cursor/OpacitySection";
+                const char* PenOpacity = "SettingsUI/Draw/Cursor/PenOpacity";
+                const char* HighlightPenFillOpacity = "SettingsUI/Draw/Cursor/HighlightPenFillOpacity";
+                const char* DotOpacity = "SettingsUI/Draw/Cursor/DotOpacity";
+                const char* HighlightDotFillOpacity = "SettingsUI/Draw/Cursor/HighlightDotFillOpacity";
+                struct Node__SettingsUI__Draw__Cursor__DotHideOnContact
+                {
+                    const char* N = "SettingsUI/Draw/Cursor/DotHideOnContact/N";
+                    const char* E = "SettingsUI/Draw/Cursor/DotHideOnContact/E";
+                    const char* Off = "SettingsUI/Draw/Cursor/DotHideOnContact/Off";
+                    const char* ScreenPen = "SettingsUI/Draw/Cursor/DotHideOnContact/ScreenPen";
+                    const char* Tablet = "SettingsUI/Draw/Cursor/DotHideOnContact/Tablet";
+                    const char* Both = "SettingsUI/Draw/Cursor/DotHideOnContact/Both";
+                } DotHideOnContact{};
             } Cursor{};
             struct Node__SettingsUI__Draw__Effect
             {
@@ -596,6 +1047,8 @@ inline constexpr struct I18nKeyRoot
                 struct Node__SettingsUI__Draw__Touch__InterruptedStrokeReconnect
                 {
                     const char* N = "SettingsUI/Draw/Touch/InterruptedStrokeReconnect/N";
+                    const char* Touch = "SettingsUI/Draw/Touch/InterruptedStrokeReconnect/Touch";
+                    const char* PenTail = "SettingsUI/Draw/Touch/InterruptedStrokeReconnect/PenTail";
                     const char* E = "SettingsUI/Draw/Touch/InterruptedStrokeReconnect/E";
                 } InterruptedStrokeReconnect{};
             } Touch{};
@@ -617,6 +1070,69 @@ inline constexpr struct I18nKeyRoot
                     const char* SizeWarningTitle = "SettingsUI/Draw/Eraser/SpeedEraser/SizeWarningTitle";
                     const char* SizeWarningDescription = "SettingsUI/Draw/Eraser/SpeedEraser/SizeWarningDescription";
                 } SpeedEraser{};
+                struct Node__SettingsUI__Draw__Eraser__ShapeEntry
+                {
+                    const char* N = "SettingsUI/Draw/Eraser/ShapeEntry/N";
+                    const char* E = "SettingsUI/Draw/Eraser/ShapeEntry/E";
+                } ShapeEntry{};
+                struct Node__SettingsUI__Draw__Eraser__PalmEraser
+                {
+                    const char* N = "SettingsUI/Draw/Eraser/PalmEraser/N";
+                    const char* EntryDescription = "SettingsUI/Draw/Eraser/PalmEraser/EntryDescription";
+                    const char* Introduction = "SettingsUI/Draw/Eraser/PalmEraser/Introduction";
+                    const char* Enabled = "SettingsUI/Draw/Eraser/PalmEraser/Enabled";
+                    const char* SizeWarningTitle = "SettingsUI/Draw/Eraser/PalmEraser/SizeWarningTitle";
+                    const char* SizeWarningDescription = "SettingsUI/Draw/Eraser/PalmEraser/SizeWarningDescription";
+                    const char* RecognitionWindow = "SettingsUI/Draw/Eraser/PalmEraser/RecognitionWindow";
+                    const char* RecognitionWindowDescription = "SettingsUI/Draw/Eraser/PalmEraser/RecognitionWindowDescription";
+                    const char* Threshold = "SettingsUI/Draw/Eraser/PalmEraser/Threshold";
+                    const char* ThresholdDescription = "SettingsUI/Draw/Eraser/PalmEraser/ThresholdDescription";
+                    const char* ThresholdSizePhysical = "SettingsUI/Draw/Eraser/PalmEraser/ThresholdSizePhysical";
+                    const char* ThresholdSizePixels = "SettingsUI/Draw/Eraser/PalmEraser/ThresholdSizePixels";
+                    const char* PreviewTitle = "SettingsUI/Draw/Eraser/PalmEraser/PreviewTitle";
+                    const char* PreviewDescription = "SettingsUI/Draw/Eraser/PalmEraser/PreviewDescription";
+                    const char* PreviewEstimated = "SettingsUI/Draw/Eraser/PalmEraser/PreviewEstimated";
+                    const char* PreviewUnavailable = "SettingsUI/Draw/Eraser/PalmEraser/PreviewUnavailable";
+                    const char* PreviewTestHint = "SettingsUI/Draw/Eraser/PalmEraser/PreviewTestHint";
+                    const char* TestInput = "SettingsUI/Draw/Eraser/PalmEraser/TestInput";
+                    const char* TestAreaPixels = "SettingsUI/Draw/Eraser/PalmEraser/TestAreaPixels";
+                    const char* TestAreaPhysical = "SettingsUI/Draw/Eraser/PalmEraser/TestAreaPhysical";
+                    const char* TestAreaUnavailable = "SettingsUI/Draw/Eraser/PalmEraser/TestAreaUnavailable";
+                    const char* TestStatusUnmeasured = "SettingsUI/Draw/Eraser/PalmEraser/TestStatusUnmeasured";
+                    const char* TestStatusNotActivated = "SettingsUI/Draw/Eraser/PalmEraser/TestStatusNotActivated";
+                    const char* TestStatusActivated = "SettingsUI/Draw/Eraser/PalmEraser/TestStatusActivated";
+                    const char* EnabledTools = "SettingsUI/Draw/Eraser/PalmEraser/EnabledTools";
+                    const char* ParallelWritingMultiTouchNote = "SettingsUI/Draw/Eraser/PalmEraser/ParallelWritingMultiTouchNote";
+                    const char* ParallelWriting = "SettingsUI/Draw/Eraser/PalmEraser/ParallelWriting";
+                    const char* ParallelWritingDescription = "SettingsUI/Draw/Eraser/PalmEraser/ParallelWritingDescription";
+                    const char* CursorNoticeTitle = "SettingsUI/Draw/Eraser/PalmEraser/CursorNoticeTitle";
+                    const char* CursorNoticeDescription = "SettingsUI/Draw/Eraser/PalmEraser/CursorNoticeDescription";
+                    const char* Shape = "SettingsUI/Draw/Eraser/PalmEraser/Shape";
+                    const char* ShapeDescription = "SettingsUI/Draw/Eraser/PalmEraser/ShapeDescription";
+                    const char* FollowDefault = "SettingsUI/Draw/Eraser/PalmEraser/FollowDefault";
+                    const char* SizeSection = "SettingsUI/Draw/Eraser/PalmEraser/SizeSection";
+                    const char* SizeMode = "SettingsUI/Draw/Eraser/PalmEraser/SizeMode";
+                    const char* SizeModeDescription = "SettingsUI/Draw/Eraser/PalmEraser/SizeModeDescription";
+                    const char* SizeModeDynamic = "SettingsUI/Draw/Eraser/PalmEraser/SizeModeDynamic";
+                    const char* SizeModeFollowDefault = "SettingsUI/Draw/Eraser/PalmEraser/SizeModeFollowDefault";
+                    const char* SizeModeFixed = "SettingsUI/Draw/Eraser/PalmEraser/SizeModeFixed";
+                    const char* SizeModeDynamicNote = "SettingsUI/Draw/Eraser/PalmEraser/SizeModeDynamicNote";
+                    const char* SizeModeFollowDefaultNote = "SettingsUI/Draw/Eraser/PalmEraser/SizeModeFollowDefaultNote";
+                    const char* SizeModeFixedNote = "SettingsUI/Draw/Eraser/PalmEraser/SizeModeFixedNote";
+                    const char* SizeMethod = "SettingsUI/Draw/Eraser/PalmEraser/SizeMethod";
+                    const char* SizeMethodDescription = "SettingsUI/Draw/Eraser/PalmEraser/SizeMethodDescription";
+                    const char* MethodEllipseArea = "SettingsUI/Draw/Eraser/PalmEraser/MethodEllipseArea";
+                    const char* MethodRectangleArea = "SettingsUI/Draw/Eraser/PalmEraser/MethodRectangleArea";
+                    const char* MethodInscribedCircle = "SettingsUI/Draw/Eraser/PalmEraser/MethodInscribedCircle";
+                    const char* MethodCircumscribedCircle = "SettingsUI/Draw/Eraser/PalmEraser/MethodCircumscribedCircle";
+                    const char* MethodInscribedRectangle = "SettingsUI/Draw/Eraser/PalmEraser/MethodInscribedRectangle";
+                    const char* MethodCircumscribedRectangle = "SettingsUI/Draw/Eraser/PalmEraser/MethodCircumscribedRectangle";
+                    const char* MethodInscribedSquare = "SettingsUI/Draw/Eraser/PalmEraser/MethodInscribedSquare";
+                    const char* MethodCircumscribedSquare = "SettingsUI/Draw/Eraser/PalmEraser/MethodCircumscribedSquare";
+                    const char* SizeMethodShapeNote = "SettingsUI/Draw/Eraser/PalmEraser/SizeMethodShapeNote";
+                    const char* SizeMultiplier = "SettingsUI/Draw/Eraser/PalmEraser/SizeMultiplier";
+                    const char* SizeMultiplierDescription = "SettingsUI/Draw/Eraser/PalmEraser/SizeMultiplierDescription";
+                } PalmEraser{};
                 struct Node__SettingsUI__Draw__Eraser__Input
                 {
                     const char* MouseLeft = "SettingsUI/Draw/Eraser/Input/MouseLeft";
@@ -624,6 +1140,7 @@ inline constexpr struct I18nKeyRoot
                     const char* Touch = "SettingsUI/Draw/Eraser/Input/Touch";
                     const char* PenTip = "SettingsUI/Draw/Eraser/Input/PenTip";
                     const char* PenTail = "SettingsUI/Draw/Eraser/Input/PenTail";
+                    const char* Unknown = "SettingsUI/Draw/Eraser/Input/Unknown";
                 } Input{};
                 struct Node__SettingsUI__Draw__Eraser__Kind
                 {
@@ -641,9 +1158,51 @@ inline constexpr struct I18nKeyRoot
                 {
                     const char* N = "SettingsUI/Draw/Eraser/TouchArea/N";
                     const char* E = "SettingsUI/Draw/Eraser/TouchArea/E";
+                    const char* Note = "SettingsUI/Draw/Eraser/TouchArea/Note";
                 } TouchArea{};
             } Eraser{};
         } Draw{};
+        struct Node__SettingsUI__Position
+        {
+            const char* PptSection = "SettingsUI/Position/PptSection";
+            const char* StartupE = "SettingsUI/Position/StartupE";
+            const char* TypeBottomBar = "SettingsUI/Position/TypeBottomBar";
+            const char* TypeTopBar = "SettingsUI/Position/TypeTopBar";
+            const char* TypeFloating = "SettingsUI/Position/TypeFloating";
+            const char* PositionLabel = "SettingsUI/Position/PositionLabel";
+            const char* ExpandRight = "SettingsUI/Position/ExpandRight";
+            const char* ExpandLeft = "SettingsUI/Position/ExpandLeft";
+            const char* FloatBottomLeft = "SettingsUI/Position/FloatBottomLeft";
+            const char* FloatBottomRight = "SettingsUI/Position/FloatBottomRight";
+            const char* FloatBottomCenter = "SettingsUI/Position/FloatBottomCenter";
+            const char* PptAutoDock = "SettingsUI/Position/PptAutoDock";
+            const char* PptAutoDockE = "SettingsUI/Position/PptAutoDockE";
+            const char* StateBottom = "SettingsUI/Position/StateBottom";
+            const char* StateBottomFolded = "SettingsUI/Position/StateBottomFolded";
+            const char* StateFloating = "SettingsUI/Position/StateFloating";
+            const char* StateFloatingFolded = "SettingsUI/Position/StateFloatingFolded";
+            const char* MainButtonDirection = "SettingsUI/Position/MainButtonDirection";
+            const char* DirectionKeep = "SettingsUI/Position/DirectionKeep";
+        } Position{};
+        struct Node__SettingsUI__Monitor
+        {
+            struct Node__SettingsUI__Monitor__MultiMonitorNotice
+            {
+                const char* N = "SettingsUI/Monitor/MultiMonitorNotice/N";
+                const char* E = "SettingsUI/Monitor/MultiMonitorNotice/E";
+            } MultiMonitorNotice{};
+            const char* Section = "SettingsUI/Monitor/Section";
+            const char* Title = "SettingsUI/Monitor/Title";
+            const char* PrimaryTitle = "SettingsUI/Monitor/PrimaryTitle";
+            const char* Name = "SettingsUI/Monitor/Name";
+            const char* UnknownName = "SettingsUI/Monitor/UnknownName";
+            const char* WindowsName = "SettingsUI/Monitor/WindowsName";
+            const char* Resolution = "SettingsUI/Monitor/Resolution";
+            const char* Dpi = "SettingsUI/Monitor/Dpi";
+            const char* PhysicalSize = "SettingsUI/Monitor/PhysicalSize";
+            const char* Unavailable = "SettingsUI/Monitor/Unavailable";
+            const char* SnapshotUnavailable = "SettingsUI/Monitor/SnapshotUnavailable";
+        } Monitor{};
         struct Node__SettingsUI__Preset
         {
             const char* N = "SettingsUI/Preset/N";
@@ -656,8 +1215,164 @@ inline constexpr struct I18nKeyRoot
                 const char* BottomRightFloating = "SettingsUI/Preset/StartupPlacement/BottomRightFloating";
             } StartupPlacement{};
         } Preset{};
+        struct Node__SettingsUI__Performance
+        {
+            const char* N = "SettingsUI/Performance/N";
+            const char* FrameRateSection = "SettingsUI/Performance/FrameRateSection";
+            struct Node__SettingsUI__Performance__InterfaceFrameRate
+            {
+                const char* N = "SettingsUI/Performance/InterfaceFrameRate/N";
+                const char* E = "SettingsUI/Performance/InterfaceFrameRate/E";
+            } InterfaceFrameRate{};
+            struct Node__SettingsUI__Performance__CanvasFrameRate
+            {
+                const char* N = "SettingsUI/Performance/CanvasFrameRate/N";
+                const char* E = "SettingsUI/Performance/CanvasFrameRate/E";
+            } CanvasFrameRate{};
+            const char* RenderingSection = "SettingsUI/Performance/RenderingSection";
+            struct Node__SettingsUI__Performance__RenderAcceleration
+            {
+                const char* N = "SettingsUI/Performance/RenderAcceleration/N";
+                const char* Automatic = "SettingsUI/Performance/RenderAcceleration/Automatic";
+                const char* Hardware = "SettingsUI/Performance/RenderAcceleration/Hardware";
+                const char* HardwareCompatibility = "SettingsUI/Performance/RenderAcceleration/HardwareCompatibility";
+                const char* Software = "SettingsUI/Performance/RenderAcceleration/Software";
+                const char* Info = "SettingsUI/Performance/RenderAcceleration/Info";
+            } RenderAcceleration{};
+            struct Node__SettingsUI__Performance__AdapterPreference
+            {
+                const char* N = "SettingsUI/Performance/AdapterPreference/N";
+                const char* E = "SettingsUI/Performance/AdapterPreference/E";
+                const char* Automatic = "SettingsUI/Performance/AdapterPreference/Automatic";
+                const char* Integrated = "SettingsUI/Performance/AdapterPreference/Integrated";
+                const char* Discrete = "SettingsUI/Performance/AdapterPreference/Discrete";
+            } AdapterPreference{};
+            struct Node__SettingsUI__Performance__GpuSchedulingPriority
+            {
+                const char* N = "SettingsUI/Performance/GpuSchedulingPriority/N";
+                const char* E = "SettingsUI/Performance/GpuSchedulingPriority/E";
+                const char* Standard = "SettingsUI/Performance/GpuSchedulingPriority/Standard";
+                const char* Balanced = "SettingsUI/Performance/GpuSchedulingPriority/Balanced";
+                const char* Performance = "SettingsUI/Performance/GpuSchedulingPriority/Performance";
+                const char* Info = "SettingsUI/Performance/GpuSchedulingPriority/Info";
+                const char* PerformanceNotice = "SettingsUI/Performance/GpuSchedulingPriority/PerformanceNotice";
+            } GpuSchedulingPriority{};
+            struct Node__SettingsUI__Performance__PowerThrottling
+            {
+                const char* N = "SettingsUI/Performance/PowerThrottling/N";
+                const char* E = "SettingsUI/Performance/PowerThrottling/E";
+            } PowerThrottling{};
+            const char* AdvancedSection = "SettingsUI/Performance/AdvancedSection";
+            const char* LowLevelSection = "SettingsUI/Performance/LowLevelSection";
+            struct Node__SettingsUI__Performance__InputMode
+            {
+                const char* N = "SettingsUI/Performance/InputMode/N";
+                const char* E = "SettingsUI/Performance/InputMode/E";
+                const char* RtsTouchpadNotice = "SettingsUI/Performance/InputMode/RtsTouchpadNotice";
+                const char* PointerUnsupported = "SettingsUI/Performance/InputMode/PointerUnsupported";
+                const char* MouseCompatibilityNotice = "SettingsUI/Performance/InputMode/MouseCompatibilityNotice";
+                const char* MouseCompatibility = "SettingsUI/Performance/InputMode/MouseCompatibility";
+                const char* RtsExtended = "SettingsUI/Performance/InputMode/RtsExtended";
+                const char* RtsBasicXY = "SettingsUI/Performance/InputMode/RtsBasicXY";
+                const char* Unavailable = "SettingsUI/Performance/InputMode/Unavailable";
+                const char* FallbackFormat = "SettingsUI/Performance/InputMode/FallbackFormat";
+                const char* PointerUnavailableOnOs = "SettingsUI/Performance/InputMode/PointerUnavailableOnOs";
+                const char* PointerInitFailed = "SettingsUI/Performance/InputMode/PointerInitFailed";
+                const char* RtsExtendedFailed = "SettingsUI/Performance/InputMode/RtsExtendedFailed";
+                const char* RtsFailed = "SettingsUI/Performance/InputMode/RtsFailed";
+                const char* MouseFailed = "SettingsUI/Performance/InputMode/MouseFailed";
+            } InputMode{};
+            struct Node__SettingsUI__Performance__PresentationMode
+            {
+                const char* N = "SettingsUI/Performance/PresentationMode/N";
+                const char* Automatic = "SettingsUI/Performance/PresentationMode/Automatic";
+                const char* DcompUnsupported = "SettingsUI/Performance/PresentationMode/DcompUnsupported";
+                const char* Win7dwmUnsupportedFormat = "SettingsUI/Performance/PresentationMode/Win7dwmUnsupportedFormat";
+                const char* Win7dwmAeroRequired = "SettingsUI/Performance/PresentationMode/Win7dwmAeroRequired";
+            } PresentationMode{};
+            struct Node__SettingsUI__Performance__WhiteboardPresentationMode
+            {
+                const char* N = "SettingsUI/Performance/WhiteboardPresentationMode/N";
+                const char* Manual = "SettingsUI/Performance/WhiteboardPresentationMode/Manual";
+                const char* DcompUnsupported = "SettingsUI/Performance/WhiteboardPresentationMode/DcompUnsupported";
+            } WhiteboardPresentationMode{};
+            struct Node__SettingsUI__Performance__CompositionAlign
+            {
+                const char* N = "SettingsUI/Performance/CompositionAlign/N";
+                const char* Always = "SettingsUI/Performance/CompositionAlign/Always";
+                const char* Off = "SettingsUI/Performance/CompositionAlign/Off";
+                const char* UlwOnly = "SettingsUI/Performance/CompositionAlign/UlwOnly";
+                const char* Win7dwmOnly = "SettingsUI/Performance/CompositionAlign/Win7dwmOnly";
+                const char* DcompOnly = "SettingsUI/Performance/CompositionAlign/DcompOnly";
+            } CompositionAlign{};
+            struct Node__SettingsUI__Performance__WaitableWait
+            {
+                const char* N = "SettingsUI/Performance/WaitableWait/N";
+                const char* E = "SettingsUI/Performance/WaitableWait/E";
+            } WaitableWait{};
+            struct Node__SettingsUI__Performance__UlwAsyncReadback
+            {
+                const char* N = "SettingsUI/Performance/UlwAsyncReadback/N";
+            } UlwAsyncReadback{};
+            struct Node__SettingsUI__Performance__UlwMultiStepCommit
+            {
+                const char* N = "SettingsUI/Performance/UlwMultiStepCommit/N";
+                const char* E = "SettingsUI/Performance/UlwMultiStepCommit/E";
+            } UlwMultiStepCommit{};
+            struct Node__SettingsUI__Performance__UnthrottledMouseMove
+            {
+                const char* N = "SettingsUI/Performance/UnthrottledMouseMove/N";
+                const char* E = "SettingsUI/Performance/UnthrottledMouseMove/E";
+            } UnthrottledMouseMove{};
+            struct Node__SettingsUI__Performance__Dashboard
+            {
+                const char* Title = "SettingsUI/Performance/Dashboard/Title";
+                const char* Expand = "SettingsUI/Performance/Dashboard/Expand";
+                const char* Collapse = "SettingsUI/Performance/Dashboard/Collapse";
+                const char* LoadLabel = "SettingsUI/Performance/Dashboard/LoadLabel";
+                const char* RenderFpsFormat = "SettingsUI/Performance/Dashboard/RenderFpsFormat";
+                const char* SecondaryFpsFormat = "SettingsUI/Performance/Dashboard/SecondaryFpsFormat";
+                const char* DisplayLimitFormat = "SettingsUI/Performance/Dashboard/DisplayLimitFormat";
+                const char* EmptyHint = "SettingsUI/Performance/Dashboard/EmptyHint";
+                const char* PreviousTag = "SettingsUI/Performance/Dashboard/PreviousTag";
+                const char* PausedTag = "SettingsUI/Performance/Dashboard/PausedTag";
+                const char* NoDimensionData = "SettingsUI/Performance/Dashboard/NoDimensionData";
+                const char* DimensionFpsFormat = "SettingsUI/Performance/Dashboard/DimensionFpsFormat";
+                struct Node__SettingsUI__Performance__Dashboard__Level
+                {
+                    const char* Ample = "SettingsUI/Performance/Dashboard/Level/Ample";
+                    const char* Moderate = "SettingsUI/Performance/Dashboard/Level/Moderate";
+                    const char* Tight = "SettingsUI/Performance/Dashboard/Level/Tight";
+                    const char* Overloaded = "SettingsUI/Performance/Dashboard/Level/Overloaded";
+                } Level{};
+                struct Node__SettingsUI__Performance__Dashboard__Conclusion
+                {
+                    const char* Ample = "SettingsUI/Performance/Dashboard/Conclusion/Ample";
+                    const char* Moderate = "SettingsUI/Performance/Dashboard/Conclusion/Moderate";
+                    const char* Tight = "SettingsUI/Performance/Dashboard/Conclusion/Tight";
+                    const char* Overloaded = "SettingsUI/Performance/Dashboard/Conclusion/Overloaded";
+                } Conclusion{};
+                struct Node__SettingsUI__Performance__Dashboard__Dimension
+                {
+                    const char* Writing = "SettingsUI/Performance/Dashboard/Dimension/Writing";
+                    const char* Highlighter = "SettingsUI/Performance/Dashboard/Dimension/Highlighter";
+                    const char* Eraser = "SettingsUI/Performance/Dashboard/Dimension/Eraser";
+                    const char* Laser = "SettingsUI/Performance/Dashboard/Dimension/Laser";
+                    const char* Shape = "SettingsUI/Performance/Dashboard/Dimension/Shape";
+                    const char* Pan = "SettingsUI/Performance/Dashboard/Dimension/Pan";
+                    const char* Particles = "SettingsUI/Performance/Dashboard/Dimension/Particles";
+                } Dimension{};
+                struct Node__SettingsUI__Performance__Dashboard__Recording
+                {
+                    const char* N = "SettingsUI/Performance/Dashboard/Recording/N";
+                } Recording{};
+                const char* Clear = "SettingsUI/Performance/Dashboard/Clear";
+                const char* ClearConfirm = "SettingsUI/Performance/Dashboard/ClearConfirm";
+            } Dashboard{};
+        } Performance{};
         struct Node__SettingsUI__Experimental
         {
+            const char* N = "SettingsUI/Experimental/N";
             struct Node__SettingsUI__Experimental__UI3
             {
                 struct Node__SettingsUI__Experimental__UI3__AllowFractionalFontSize
@@ -668,11 +1383,6 @@ inline constexpr struct I18nKeyRoot
             } UI3{};
             struct Node__SettingsUI__Experimental__Draw3
             {
-                struct Node__SettingsUI__Experimental__Draw3__HardwareAcceleration
-                {
-                    const char* N = "SettingsUI/Experimental/Draw3/HardwareAcceleration/N";
-                    const char* E = "SettingsUI/Experimental/Draw3/HardwareAcceleration/E";
-                } HardwareAcceleration{};
                 struct Node__SettingsUI__Experimental__Draw3__ZhaoxinCompatibility
                 {
                     const char* N = "SettingsUI/Experimental/Draw3/ZhaoxinCompatibility/N";
@@ -711,11 +1421,142 @@ inline constexpr struct I18nKeyRoot
                     const char* N = "SettingsUI/Experimental/ConsoleOutput/Performance/N";
                     const char* E = "SettingsUI/Experimental/ConsoleOutput/Performance/E";
                 } Performance{};
+                struct Node__SettingsUI__Experimental__ConsoleOutput__CanvasPan
+                {
+                    const char* N = "SettingsUI/Experimental/ConsoleOutput/CanvasPan/N";
+                    const char* E = "SettingsUI/Experimental/ConsoleOutput/CanvasPan/E";
+                } CanvasPan{};
+                struct Node__SettingsUI__Experimental__ConsoleOutput__ContactArea
+                {
+                    const char* N = "SettingsUI/Experimental/ConsoleOutput/ContactArea/N";
+                    const char* E = "SettingsUI/Experimental/ConsoleOutput/ContactArea/E";
+                } ContactArea{};
+                struct Node__SettingsUI__Experimental__ConsoleOutput__InputTrace
+                {
+                    const char* N = "SettingsUI/Experimental/ConsoleOutput/InputTrace/N";
+                    const char* E = "SettingsUI/Experimental/ConsoleOutput/InputTrace/E";
+                } InputTrace{};
+                struct Node__SettingsUI__Experimental__ConsoleOutput__ShapeRecognition
+                {
+                    const char* N = "SettingsUI/Experimental/ConsoleOutput/ShapeRecognition/N";
+                    const char* E = "SettingsUI/Experimental/ConsoleOutput/ShapeRecognition/E";
+                } ShapeRecognition{};
             } ConsoleOutput{};
         } Experimental{};
         struct Node__SettingsUI__PlugIn
         {
             const char* N = "SettingsUI/PlugIn/N";
+            struct Node__SettingsUI__PlugIn__ThirdParty
+            {
+                const char* N = "SettingsUI/PlugIn/ThirdParty/N";
+                const char* RiskTitle = "SettingsUI/PlugIn/ThirdParty/RiskTitle";
+                const char* Risk = "SettingsUI/PlugIn/ThirdParty/Risk";
+                const char* Acknowledge = "SettingsUI/PlugIn/ThirdParty/Acknowledge";
+                const char* EnableTitle = "SettingsUI/PlugIn/ThirdParty/EnableTitle";
+                const char* EnableDescription = "SettingsUI/PlugIn/ThirdParty/EnableDescription";
+                const char* SkippedTitle = "SettingsUI/PlugIn/ThirdParty/SkippedTitle";
+                const char* SkippedSafeMode = "SettingsUI/PlugIn/ThirdParty/SkippedSafeMode";
+                const char* SkippedCrash = "SettingsUI/PlugIn/ThirdParty/SkippedCrash";
+                const char* FolderTitle = "SettingsUI/PlugIn/ThirdParty/FolderTitle";
+                const char* FolderDescription = "SettingsUI/PlugIn/ThirdParty/FolderDescription";
+                const char* Open = "SettingsUI/PlugIn/ThirdParty/Open";
+                const char* DotnetDownload = "SettingsUI/PlugIn/ThirdParty/DotnetDownload";
+                const char* Scanning = "SettingsUI/PlugIn/ThirdParty/Scanning";
+                const char* Empty = "SettingsUI/PlugIn/ThirdParty/Empty";
+                const char* DeveloperTag = "SettingsUI/PlugIn/ThirdParty/DeveloperTag";
+                const char* BuiltinSection = "SettingsUI/PlugIn/ThirdParty/BuiltinSection";
+                const char* ServiceTitle = "SettingsUI/PlugIn/ThirdParty/ServiceTitle";
+                const char* Import = "SettingsUI/PlugIn/ThirdParty/Import";
+                const char* Disable = "SettingsUI/PlugIn/ThirdParty/Disable";
+                const char* Introduction = "SettingsUI/PlugIn/ThirdParty/Introduction";
+                const char* RestartTitle = "SettingsUI/PlugIn/ThirdParty/RestartTitle";
+                const char* Restart = "SettingsUI/PlugIn/ThirdParty/Restart";
+                const char* RestartNow = "SettingsUI/PlugIn/ThirdParty/RestartNow";
+                struct Node__SettingsUI__PlugIn__ThirdParty__State
+                {
+                    const char* Disabled = "SettingsUI/PlugIn/ThirdParty/State/Disabled";
+                    const char* PendingRestart = "SettingsUI/PlugIn/ThirdParty/State/PendingRestart";
+                    const char* Loaded = "SettingsUI/PlugIn/ThirdParty/State/Loaded";
+                    const char* LoadedUpdatable = "SettingsUI/PlugIn/ThirdParty/State/LoadedUpdatable";
+                    const char* Blocked = "SettingsUI/PlugIn/ThirdParty/State/Blocked";
+                    const char* AutoDisabled = "SettingsUI/PlugIn/ThirdParty/State/AutoDisabled";
+                    const char* RuntimeFailed = "SettingsUI/PlugIn/ThirdParty/State/RuntimeFailed";
+                    const char* Quarantined = "SettingsUI/PlugIn/ThirdParty/State/Quarantined";
+                    const char* NotInstalled = "SettingsUI/PlugIn/ThirdParty/State/NotInstalled";
+                } State{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Reason
+                {
+                    const char* ManifestUnreadable = "SettingsUI/PlugIn/ThirdParty/Reason/ManifestUnreadable";
+                    const char* ManifestInvalid = "SettingsUI/PlugIn/ThirdParty/Reason/ManifestInvalid";
+                    const char* IdMismatch = "SettingsUI/PlugIn/ThirdParty/Reason/IdMismatch";
+                    const char* HostTooOld = "SettingsUI/PlugIn/ThirdParty/Reason/HostTooOld";
+                    const char* ArchitectureUnsupported = "SettingsUI/PlugIn/ThirdParty/Reason/ArchitectureUnsupported";
+                    const char* EntryMissing = "SettingsUI/PlugIn/ThirdParty/Reason/EntryMissing";
+                    const char* AbiIncompatible = "SettingsUI/PlugIn/ThirdParty/Reason/AbiIncompatible";
+                    const char* ManagedUnsupported = "SettingsUI/PlugIn/ThirdParty/Reason/ManagedUnsupported";
+                    const char* DependencyMissing = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyMissing";
+                    const char* DependencyTooOld = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyTooOld";
+                    const char* DependencyCycle = "SettingsUI/PlugIn/ThirdParty/Reason/DependencyCycle";
+                    const char* BuiltinConflict = "SettingsUI/PlugIn/ThirdParty/Reason/BuiltinConflict";
+                    const char* UpdateIncomplete = "SettingsUI/PlugIn/ThirdParty/Reason/UpdateIncomplete";
+                    const char* LoadFailed = "SettingsUI/PlugIn/ThirdParty/Reason/LoadFailed";
+                    const char* CreateFailed = "SettingsUI/PlugIn/ThirdParty/Reason/CreateFailed";
+                    const char* StartupFailed = "SettingsUI/PlugIn/ThirdParty/Reason/StartupFailed";
+                    const char* StartupTimedOut = "SettingsUI/PlugIn/ThirdParty/Reason/StartupTimedOut";
+                    const char* RuntimeMissing = "SettingsUI/PlugIn/ThirdParty/Reason/RuntimeMissing";
+                    const char* RuntimeFailed = "SettingsUI/PlugIn/ThirdParty/Reason/RuntimeFailed";
+                    const char* BootstrapFailed = "SettingsUI/PlugIn/ThirdParty/Reason/BootstrapFailed";
+                    const char* RuntimeTimedOut = "SettingsUI/PlugIn/ThirdParty/Reason/RuntimeTimedOut";
+                    const char* CrashedInCallback = "SettingsUI/PlugIn/ThirdParty/Reason/CrashedInCallback";
+                    const char* CrashAttributed = "SettingsUI/PlugIn/ThirdParty/Reason/CrashAttributed";
+                    const char* FaultIsolated = "SettingsUI/PlugIn/ThirdParty/Reason/FaultIsolated";
+                } Reason{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Detail
+                {
+                    const char* EnableTitle = "SettingsUI/PlugIn/ThirdParty/Detail/EnableTitle";
+                    const char* EnableDescription = "SettingsUI/PlugIn/ThirdParty/Detail/EnableDescription";
+                    const char* SettingsTab = "SettingsUI/PlugIn/ThirdParty/Detail/SettingsTab";
+                    const char* PropertiesTab = "SettingsUI/PlugIn/ThirdParty/Detail/PropertiesTab";
+                    const char* UpdateSkippedTitle = "SettingsUI/PlugIn/ThirdParty/Detail/UpdateSkippedTitle";
+                    const char* UpdateSkipped = "SettingsUI/PlugIn/ThirdParty/Detail/UpdateSkipped";
+                    const char* Status = "SettingsUI/PlugIn/ThirdParty/Detail/Status";
+                    const char* Id = "SettingsUI/PlugIn/ThirdParty/Detail/Id";
+                    const char* Version = "SettingsUI/PlugIn/ThirdParty/Detail/Version";
+                    const char* Author = "SettingsUI/PlugIn/ThirdParty/Detail/Author";
+                    const char* Website = "SettingsUI/PlugIn/ThirdParty/Detail/Website";
+                    const char* Sdk = "SettingsUI/PlugIn/ThirdParty/Detail/Sdk";
+                    const char* MinHost = "SettingsUI/PlugIn/ThirdParty/Detail/MinHost";
+                    const char* Capabilities = "SettingsUI/PlugIn/ThirdParty/Detail/Capabilities";
+                    const char* Folder = "SettingsUI/PlugIn/ThirdParty/Detail/Folder";
+                    const char* PackageTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PackageTitle";
+                    const char* PackageNotInstalled = "SettingsUI/PlugIn/ThirdParty/Detail/PackageNotInstalled";
+                    const char* PackageInstalled = "SettingsUI/PlugIn/ThirdParty/Detail/PackageInstalled";
+                    const char* Install = "SettingsUI/PlugIn/ThirdParty/Detail/Install";
+                    const char* Uninstall = "SettingsUI/PlugIn/ThirdParty/Detail/Uninstall";
+                    const char* Upgrade = "SettingsUI/PlugIn/ThirdParty/Detail/Upgrade";
+                    const char* Downgrade = "SettingsUI/PlugIn/ThirdParty/Detail/Downgrade";
+                    const char* Working = "SettingsUI/PlugIn/ThirdParty/Detail/Working";
+                    const char* BundledTitle = "SettingsUI/PlugIn/ThirdParty/Detail/BundledTitle";
+                    const char* BundledVersion = "SettingsUI/PlugIn/ThirdParty/Detail/BundledVersion";
+                    const char* LocalVersion = "SettingsUI/PlugIn/ThirdParty/Detail/LocalVersion";
+                    const char* BundledNote = "SettingsUI/PlugIn/ThirdParty/Detail/BundledNote";
+                    const char* PendingUpdateTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUpdateTitle";
+                    const char* PendingUpdate = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUpdate";
+                    const char* PendingUninstallTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUninstallTitle";
+                    const char* PendingUninstall = "SettingsUI/PlugIn/ThirdParty/Detail/PendingUninstall";
+                    const char* OperationFailed = "SettingsUI/PlugIn/ThirdParty/Detail/OperationFailed";
+                    const char* UninstallDialogTitle = "SettingsUI/PlugIn/ThirdParty/Detail/UninstallDialogTitle";
+                    const char* UninstallDialogBody = "SettingsUI/PlugIn/ThirdParty/Detail/UninstallDialogBody";
+                } Detail{};
+                struct Node__SettingsUI__PlugIn__ThirdParty__Settings
+                {
+                    const char* Empty = "SettingsUI/PlugIn/ThirdParty/Settings/Empty";
+                    const char* BuiltinConflict = "SettingsUI/PlugIn/ThirdParty/Settings/BuiltinConflict";
+                    const char* InvalidTitle = "SettingsUI/PlugIn/ThirdParty/Settings/InvalidTitle";
+                    const char* Invalid = "SettingsUI/PlugIn/ThirdParty/Settings/Invalid";
+                    const char* NotInstalled = "SettingsUI/PlugIn/ThirdParty/Settings/NotInstalled";
+                } Settings{};
+            } ThirdParty{};
             struct Node__SettingsUI__PlugIn__PPTHelper
             {
                 const char* N = "SettingsUI/PlugIn/PPTHelper/N";
@@ -724,9 +1565,16 @@ inline constexpr struct I18nKeyRoot
                 const char* Solve = "SettingsUI/PlugIn/PPTHelper/Solve";
                 const char* Sync = "SettingsUI/PlugIn/PPTHelper/Sync";
                 const char* Reset = "SettingsUI/PlugIn/PPTHelper/Reset";
+                const char* TipTitle = "SettingsUI/PlugIn/PPTHelper/TipTitle";
                 const char* Tip = "SettingsUI/PlugIn/PPTHelper/Tip";
+                const char* WarnTitle = "SettingsUI/PlugIn/PPTHelper/WarnTitle";
                 const char* Warn = "SettingsUI/PlugIn/PPTHelper/Warn";
                 const char* Error = "SettingsUI/PlugIn/PPTHelper/Error";
+                const char* UseSection = "SettingsUI/PlugIn/PPTHelper/UseSection";
+                const char* EnableTitle = "SettingsUI/PlugIn/PPTHelper/EnableTitle";
+                const char* EnableDescription = "SettingsUI/PlugIn/PPTHelper/EnableDescription";
+                const char* PresentationSceneDescription = "SettingsUI/PlugIn/PPTHelper/PresentationSceneDescription";
+                const char* Details = "SettingsUI/PlugIn/PPTHelper/Details";
                 struct Node__SettingsUI__PlugIn__PPTHelper__BasicLogic
                 {
                     const char* N = "SettingsUI/PlugIn/PPTHelper/BasicLogic/N";
@@ -739,6 +1587,13 @@ inline constexpr struct I18nKeyRoot
                     const char* BottomBoth = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/BottomBoth";
                     const char* MiddleBoth = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/MiddleBoth";
                     const char* BottomMiddle = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/BottomMiddle";
+                    const char* IdleFade = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/IdleFade";
+                    const char* IdleFadeE = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/IdleFadeE";
+                    const char* IdleFadeOff = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/IdleFadeOff";
+                    const char* IdleFadeSeconds = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/IdleFadeSeconds";
+                    const char* IdleFadeBottomPair = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/IdleFadeBottomPair";
+                    const char* IdleFadeMiddlePair = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/IdleFadeMiddlePair";
+                    const char* IdleFadeMainBar = "SettingsUI/PlugIn/PPTHelper/WidgetDisplay/IdleFadeMainBar";
                 } WidgetDisplay{};
                 struct Node__SettingsUI__PlugIn__PPTHelper__WidgetPosition
                 {
@@ -772,6 +1627,7 @@ inline constexpr struct I18nKeyRoot
                     const char* AutoTakeOverExpand = "SettingsUI/PlugIn/PPTHelper/Tentative/AutoTakeOverExpand";
                     const char* EnablePageButtonLongPress = "SettingsUI/PlugIn/PPTHelper/Tentative/EnablePageButtonLongPress";
                 } Tentative{};
+                const char* SupportNote = "SettingsUI/PlugIn/PPTHelper/SupportNote";
             } PPTHelper{};
             struct Node__SettingsUI__PlugIn__SuperTop
             {
@@ -784,14 +1640,52 @@ inline constexpr struct I18nKeyRoot
                     const char* SuperTop = "SettingsUI/PlugIn/SuperTop/Capability/SuperTop";
                     const char* SuperTopE1 = "SettingsUI/PlugIn/SuperTop/Capability/SuperTopE1";
                     const char* SuperTopE2 = "SettingsUI/PlugIn/SuperTop/Capability/SuperTopE2";
-                    const char* Indicator = "SettingsUI/PlugIn/SuperTop/Capability/Indicator";
-                    const char* IndicatorE = "SettingsUI/PlugIn/SuperTop/Capability/IndicatorE";
+                    const char* SuperTopNote = "SettingsUI/PlugIn/SuperTop/Capability/SuperTopNote";
                 } Capability{};
+                const char* SupportNote = "SettingsUI/PlugIn/SuperTop/SupportNote";
             } SuperTop{};
             struct Node__SettingsUI__PlugIn__DesktopDrawpadBlocker
             {
                 const char* N = "SettingsUI/PlugIn/DesktopDrawpadBlocker/N";
                 const char* E = "SettingsUI/PlugIn/DesktopDrawpadBlocker/E";
+                const char* LicenseTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/LicenseTitle";
+                const char* LicenseDescription = "SettingsUI/PlugIn/DesktopDrawpadBlocker/LicenseDescription";
+                const char* UseSection = "SettingsUI/PlugIn/DesktopDrawpadBlocker/UseSection";
+                const char* EnableTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/EnableTitle";
+                const char* EnableDescription = "SettingsUI/PlugIn/DesktopDrawpadBlocker/EnableDescription";
+                const char* GeneralSection = "SettingsUI/PlugIn/DesktopDrawpadBlocker/GeneralSection";
+                const char* AdministratorTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/AdministratorTitle";
+                const char* AdministratorDescription = "SettingsUI/PlugIn/DesktopDrawpadBlocker/AdministratorDescription";
+                const char* IntervalTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IntervalTitle";
+                const char* IntervalDescription = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IntervalDescription";
+                const char* IntervalShort = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IntervalShort";
+                const char* IntervalMediumShort = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IntervalMediumShort";
+                const char* IntervalMedium = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IntervalMedium";
+                const char* IntervalMediumLong = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IntervalMediumLong";
+                const char* IntervalLong = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IntervalLong";
+                const char* PrecisionSection = "SettingsUI/PlugIn/DesktopDrawpadBlocker/PrecisionSection";
+                const char* Seewo3Title = "SettingsUI/PlugIn/DesktopDrawpadBlocker/Seewo3Title";
+                const char* Seewo5Title = "SettingsUI/PlugIn/DesktopDrawpadBlocker/Seewo5Title";
+                const char* Seewo5CTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/Seewo5CTitle";
+                const char* PincoSidebarTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/PincoSidebarTitle";
+                const char* PincoDrawingTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/PincoDrawingTitle";
+                const char* SeewoPptTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/SeewoPptTitle";
+                const char* IwbAssistantTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IwbAssistantTitle";
+                const char* YiouTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/YiouTitle";
+                const char* AiClassTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/AiClassTitle";
+                const char* ClassInXTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/ClassInXTitle";
+                const char* IntelligentClassTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IntelligentClassTitle";
+                const char* ChangYan4Title = "SettingsUI/PlugIn/DesktopDrawpadBlocker/ChangYan4Title";
+                const char* ChangYan5Title = "SettingsUI/PlugIn/DesktopDrawpadBlocker/ChangYan5Title";
+                const char* Iclass30SidebarTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/Iclass30SidebarTitle";
+                const char* Iclass30DrawingTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/Iclass30DrawingTitle";
+                const char* SeewoDesktopSidebarTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/SeewoDesktopSidebarTitle";
+                const char* SeewoDesktopDrawingTitle = "SettingsUI/PlugIn/DesktopDrawpadBlocker/SeewoDesktopDrawingTitle";
+                const char* IncludesPptNote = "SettingsUI/PlugIn/DesktopDrawpadBlocker/IncludesPptNote";
+                const char* RestoresWhiteboardNote = "SettingsUI/PlugIn/DesktopDrawpadBlocker/RestoresWhiteboardNote";
+                const char* WindowTrackingNote = "SettingsUI/PlugIn/DesktopDrawpadBlocker/WindowTrackingNote";
+                const char* SeewoDesktopVersionsNote = "SettingsUI/PlugIn/DesktopDrawpadBlocker/SeewoDesktopVersionsNote";
+                const char* AdministratorNote = "SettingsUI/PlugIn/DesktopDrawpadBlocker/AdministratorNote";
             } DesktopDrawpadBlocker{};
             struct Node__SettingsUI__PlugIn__LnkHelper
             {
@@ -811,10 +1705,119 @@ inline constexpr struct I18nKeyRoot
                 } Expansion{};
             } LnkHelper{};
         } PlugIn{};
+        struct Node__SettingsUI__Related
+        {
+            const char* Layout = "SettingsUI/Related/Layout";
+            const char* SuperTop = "SettingsUI/Related/SuperTop";
+            const char* Device = "SettingsUI/Related/Device";
+            const char* Performance = "SettingsUI/Related/Performance";
+            const char* Position = "SettingsUI/Related/Position";
+            const char* Collapse = "SettingsUI/Related/Collapse";
+            const char* Cache = "SettingsUI/Related/Cache";
+            const char* Animation = "SettingsUI/Related/Animation";
+            const char* Section = "SettingsUI/Related/Section";
+            const char* EditBar = "SettingsUI/Related/EditBar";
+            const char* EditHelp = "SettingsUI/Related/EditHelp";
+        } Related{};
         struct Node__SettingsUI__Component
         {
             const char* N = "SettingsUI/Component/N";
+            const char* SoftwareSection = "SettingsUI/Component/SoftwareSection";
+            const char* SystemSection = "SettingsUI/Component/SystemSection";
+            const char* KeyboardSection = "SettingsUI/Component/KeyboardSection";
+            const char* RollCallSection = "SettingsUI/Component/RollCallSection";
+            const char* ClassIslandSection = "SettingsUI/Component/ClassIslandSection";
+            const char* ExplorerTitle = "SettingsUI/Component/ExplorerTitle";
+            const char* TaskManagerTitle = "SettingsUI/Component/TaskManagerTitle";
+            const char* ControlPanelTitle = "SettingsUI/Component/ControlPanelTitle";
+            const char* ShowDesktopTitle = "SettingsUI/Component/ShowDesktopTitle";
+            const char* LockScreenTitle = "SettingsUI/Component/LockScreenTitle";
+            const char* EscapeTitle = "SettingsUI/Component/EscapeTitle";
+            const char* AltF4Title = "SettingsUI/Component/AltF4Title";
+            const char* NamePickerTitle = "SettingsUI/Component/NamePickerTitle";
+            const char* ClassIslandSettingsTitle = "SettingsUI/Component/ClassIslandSettingsTitle";
+            const char* ClassIslandProfileTitle = "SettingsUI/Component/ClassIslandProfileTitle";
+            const char* ClassIslandSwapTitle = "SettingsUI/Component/ClassIslandSwapTitle";
+            const char* NamePickerRequirement = "SettingsUI/Component/NamePickerRequirement";
+            const char* ClassIslandProtocolNote = "SettingsUI/Component/ClassIslandProtocolNote";
+            const char* ClassIslandSwapNote = "SettingsUI/Component/ClassIslandSwapNote";
+            const char* ShortcutTitle = "SettingsUI/Component/ShortcutTitle";
+            const char* ShortcutDescription = "SettingsUI/Component/ShortcutDescription";
+            const char* ResetTitle = "SettingsUI/Component/ResetTitle";
+            const char* ResetDescription = "SettingsUI/Component/ResetDescription";
+            const char* ResetButton = "SettingsUI/Component/ResetButton";
+            const char* ResetConfirm = "SettingsUI/Component/ResetConfirm";
+            const char* AddSection = "SettingsUI/Component/AddSection";
+            const char* TabAll = "SettingsUI/Component/TabAll";
+            const char* TabDesktop = "SettingsUI/Component/TabDesktop";
+            const char* BuiltinSection = "SettingsUI/Component/BuiltinSection";
+            const char* PluginSection = "SettingsUI/Component/PluginSection";
+            const char* UnknownHint = "SettingsUI/Component/UnknownHint";
+            const char* AddTooltip = "SettingsUI/Component/AddTooltip";
+            const char* RemoveTooltip = "SettingsUI/Component/RemoveTooltip";
+            const char* DividerTitle = "SettingsUI/Component/DividerTitle";
+            const char* DividerShort = "SettingsUI/Component/DividerShort";
+            const char* DividerDescription = "SettingsUI/Component/DividerDescription";
+            const char* ExplorerShort = "SettingsUI/Component/ExplorerShort";
+            const char* ExplorerDescription = "SettingsUI/Component/ExplorerDescription";
+            const char* TaskManagerShort = "SettingsUI/Component/TaskManagerShort";
+            const char* TaskManagerDescription = "SettingsUI/Component/TaskManagerDescription";
+            const char* ControlPanelShort = "SettingsUI/Component/ControlPanelShort";
+            const char* ControlPanelDescription = "SettingsUI/Component/ControlPanelDescription";
+            const char* ShowDesktopShort = "SettingsUI/Component/ShowDesktopShort";
+            const char* ShowDesktopDescription = "SettingsUI/Component/ShowDesktopDescription";
+            const char* LockScreenShort = "SettingsUI/Component/LockScreenShort";
+            const char* LockScreenDescription = "SettingsUI/Component/LockScreenDescription";
+            const char* EscapeShort = "SettingsUI/Component/EscapeShort";
+            const char* EscapeDescription = "SettingsUI/Component/EscapeDescription";
+            const char* AltF4Short = "SettingsUI/Component/AltF4Short";
+            const char* AltF4Description = "SettingsUI/Component/AltF4Description";
+            const char* NamePickerShort = "SettingsUI/Component/NamePickerShort";
+            const char* NamePickerDescription = "SettingsUI/Component/NamePickerDescription";
+            const char* ClassIslandSettingsShort = "SettingsUI/Component/ClassIslandSettingsShort";
+            const char* ClassIslandSettingsDescription = "SettingsUI/Component/ClassIslandSettingsDescription";
+            const char* ClassIslandProfileShort = "SettingsUI/Component/ClassIslandProfileShort";
+            const char* ClassIslandProfileDescription = "SettingsUI/Component/ClassIslandProfileDescription";
+            const char* ClassIslandSwapShort = "SettingsUI/Component/ClassIslandSwapShort";
+            const char* ClassIslandSwapDescription = "SettingsUI/Component/ClassIslandSwapDescription";
+            const char* DragInsert = "SettingsUI/Component/DragInsert";
+            const char* DragStore = "SettingsUI/Component/DragStore";
+            const char* DragDelete = "SettingsUI/Component/DragDelete";
+            const char* DragCancelAdd = "SettingsUI/Component/DragCancelAdd";
+            const char* TrashLabel = "SettingsUI/Component/TrashLabel";
+            const char* DragNotAllowed = "SettingsUI/Component/DragNotAllowed";
+            const char* DragFixed = "SettingsUI/Component/DragFixed";
+            const char* DragNotHere = "SettingsUI/Component/DragNotHere";
+            const char* DragSwap = "SettingsUI/Component/DragSwap";
         } Component{};
+        struct Node__SettingsUI__StatusIndicator
+        {
+            const char* N = "SettingsUI/StatusIndicator/N";
+            const char* E = "SettingsUI/StatusIndicator/E";
+            struct Node__SettingsUI__StatusIndicator__Enable
+            {
+                const char* N = "SettingsUI/StatusIndicator/Enable/N";
+                const char* E = "SettingsUI/StatusIndicator/Enable/E";
+            } Enable{};
+            const char* Types = "SettingsUI/StatusIndicator/Types";
+            const char* TypeSlideshow = "SettingsUI/StatusIndicator/TypeSlideshow";
+            const char* TypeSuperTop = "SettingsUI/StatusIndicator/TypeSuperTop";
+            const char* TypeNewVersion = "SettingsUI/StatusIndicator/TypeNewVersion";
+        } StatusIndicator{};
+        struct Node__SettingsUI__DesktopShortcut
+        {
+            const char* N = "SettingsUI/DesktopShortcut/N";
+            const char* ApplicationSection = "SettingsUI/DesktopShortcut/ApplicationSection";
+            const char* WhiteboardSection = "SettingsUI/DesktopShortcut/WhiteboardSection";
+            const char* NameLabel = "SettingsUI/DesktopShortcut/NameLabel";
+            const char* CustomName = "SettingsUI/DesktopShortcut/CustomName";
+            const char* CustomHint = "SettingsUI/DesktopShortcut/CustomHint";
+            const char* InvalidName = "SettingsUI/DesktopShortcut/InvalidName";
+            const char* NameConflict = "SettingsUI/DesktopShortcut/NameConflict";
+            const char* PresetWhiteboard = "SettingsUI/DesktopShortcut/PresetWhiteboard";
+            const char* PresetAnnotation = "SettingsUI/DesktopShortcut/PresetAnnotation";
+            const char* PresetAnnotationTool = "SettingsUI/DesktopShortcut/PresetAnnotationTool";
+        } DesktopShortcut{};
         struct Node__SettingsUI__HotKey
         {
             const char* N = "SettingsUI/HotKey/N";
@@ -841,6 +1844,7 @@ inline constexpr struct I18nKeyRoot
             const char* SynchronizationPending = "SettingsUI/HotKey/SynchronizationPending";
             const char* HookReady = "SettingsUI/HotKey/HookReady";
             const char* HookFailed = "SettingsUI/HotKey/HookFailed";
+            const char* FreezeNote = "SettingsUI/HotKey/FreezeNote";
         } HotKey{};
         struct Node__SettingsUI__Community
         {
@@ -849,6 +1853,7 @@ inline constexpr struct I18nKeyRoot
         struct Node__SettingsUI__Sponsor
         {
             const char* N = "SettingsUI/Sponsor/N";
+            const char* Thanks = "SettingsUI/Sponsor/Thanks";
         } Sponsor{};
         struct Node__SettingsUI__RestartSoftware
         {
@@ -861,6 +1866,71 @@ inline constexpr struct I18nKeyRoot
         struct Node__SettingsUI__DebugSoftware
         {
             const char* N = "SettingsUI/DebugSoftware/N";
+            const char* RenderingSection = "SettingsUI/DebugSoftware/RenderingSection";
+            struct Node__SettingsUI__DebugSoftware__DirtyRegions
+            {
+                const char* N = "SettingsUI/DebugSoftware/DirtyRegions/N";
+                const char* E = "SettingsUI/DebugSoftware/DirtyRegions/E";
+            } DirtyRegions{};
+            struct Node__SettingsUI__DebugSoftware__FrameRate
+            {
+                const char* N = "SettingsUI/DebugSoftware/FrameRate/N";
+                const char* E = "SettingsUI/DebugSoftware/FrameRate/E";
+            } FrameRate{};
+            const char* CanvasSection = "SettingsUI/DebugSoftware/CanvasSection";
+            struct Node__SettingsUI__DebugSoftware__CanvasDebug
+            {
+                const char* N = "SettingsUI/DebugSoftware/CanvasDebug/N";
+                const char* E = "SettingsUI/DebugSoftware/CanvasDebug/E";
+            } CanvasDebug{};
+            struct Node__SettingsUI__DebugSoftware__PerformancePreview
+            {
+                const char* N = "SettingsUI/DebugSoftware/PerformancePreview/N";
+                const char* E = "SettingsUI/DebugSoftware/PerformancePreview/E";
+                const char* Off = "SettingsUI/DebugSoftware/PerformancePreview/Off";
+                const char* Empty = "SettingsUI/DebugSoftware/PerformancePreview/Empty";
+                const char* Ample = "SettingsUI/DebugSoftware/PerformancePreview/Ample";
+                const char* Moderate = "SettingsUI/DebugSoftware/PerformancePreview/Moderate";
+                const char* Tight = "SettingsUI/DebugSoftware/PerformancePreview/Tight";
+                const char* Overloaded = "SettingsUI/DebugSoftware/PerformancePreview/Overloaded";
+                const char* Previous = "SettingsUI/DebugSoftware/PerformancePreview/Previous";
+            } PerformancePreview{};
+            struct Node__SettingsUI__DebugSoftware__DelayWaiting
+            {
+                const char* N = "SettingsUI/DebugSoftware/DelayWaiting/N";
+                const char* E = "SettingsUI/DebugSoftware/DelayWaiting/E";
+            } DelayWaiting{};
+            struct Node__SettingsUI__DebugSoftware__StatusIndicator
+            {
+                const char* Section = "SettingsUI/DebugSoftware/StatusIndicator/Section";
+                const char* N = "SettingsUI/DebugSoftware/StatusIndicator/N";
+                const char* E = "SettingsUI/DebugSoftware/StatusIndicator/E";
+                const char* Add = "SettingsUI/DebugSoftware/StatusIndicator/Add";
+                const char* Remove = "SettingsUI/DebugSoftware/StatusIndicator/Remove";
+            } StatusIndicator{};
+            struct Node__SettingsUI__DebugSoftware__CrashTest
+            {
+                const char* Section = "SettingsUI/DebugSoftware/CrashTest/Section";
+                const char* N = "SettingsUI/DebugSoftware/CrashTest/N";
+                const char* E = "SettingsUI/DebugSoftware/CrashTest/E";
+                const char* WildPointer = "SettingsUI/DebugSoftware/CrashTest/WildPointer";
+                const char* Draw3Fatal = "SettingsUI/DebugSoftware/CrashTest/Draw3Fatal";
+                const char* UiHang = "SettingsUI/DebugSoftware/CrashTest/UiHang";
+                const char* ConfirmWildPointer = "SettingsUI/DebugSoftware/CrashTest/ConfirmWildPointer";
+                const char* ConfirmDraw3Fatal = "SettingsUI/DebugSoftware/CrashTest/ConfirmDraw3Fatal";
+                const char* ConfirmUiHang = "SettingsUI/DebugSoftware/CrashTest/ConfirmUiHang";
+            } CrashTest{};
+            struct Node__SettingsUI__DebugSoftware__WindowSnapshot
+            {
+                const char* N = "SettingsUI/DebugSoftware/WindowSnapshot/N";
+                const char* Record = "SettingsUI/DebugSoftware/WindowSnapshot/Record";
+                const char* Pending = "SettingsUI/DebugSoftware/WindowSnapshot/Pending";
+            } WindowSnapshot{};
+            const char* ConsoleSection = "SettingsUI/DebugSoftware/ConsoleSection";
+            const char* CanvasInformation = "SettingsUI/DebugSoftware/CanvasInformation";
+            const char* PresentationFallback = "SettingsUI/DebugSoftware/PresentationFallback";
+            const char* InputFallback = "SettingsUI/DebugSoftware/InputFallback";
+            const char* DisplayInformation = "SettingsUI/DebugSoftware/DisplayInformation";
         } DebugSoftware{};
         struct Node__SettingsUI__Update
         {

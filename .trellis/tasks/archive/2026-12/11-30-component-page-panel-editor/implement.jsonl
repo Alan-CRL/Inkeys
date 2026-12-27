@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/native-desktop/settings-component-editor.md", "reason": "预览实例、拖放、宿主与相机合同"}
+{"file": ".trellis/spec/native-desktop/eraser-attributes.md", "reason": "橡皮面板布局、动画与列表规则"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "形状面板分页、网格与排序合同"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "绘制属性面板槽位与主栏渲染合同"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "UI.Bar.Panels 列表与 ApplyPanelLayout 合同"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "Bar 模块表与新模块登记"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 模块与编码约定"}

@@ -4,6 +4,7 @@ import Inkeys.Text.Split;
 #define NOMINMAX
 #endif
 #include "IdtPerformanceLaunch.h"
+#include "IdtSingleInstance.h"
 #include "../Inkeys/Drawing/Draw3/Draw3.Performance.h"
 #include <json/json.h>
 #include <objbase.h>
@@ -163,6 +164,8 @@ namespace Inkeys::Launch
 			{
 				if (index == captureIndex || index == captureIndex + 1) continue;
 				const std::wstring_view argument(arguments[index]);
+				// SuperTop 最终进程带启动交接参数，实际身份仍交由 Adopt 完整校验。
+				if (argument.starts_with(HandoffPrefix) && argument.size() > ARRAYSIZE(HandoffPrefix) - 1) continue;
 				if (argument != L"-SuperTopComplete" && argument != L"-WarnTry"
 					&& argument != L"-CrashTry" && argument != L"-Restart")
 				{
@@ -493,7 +496,8 @@ namespace Inkeys::Launch
 				if (helper.size() != 2) return 1;
 				const size_t first = helper[0].find(L'?'), last = helper[0].rfind(L'?');
 				PerformanceLaunch finalArguments;
-				if (parse(finalArguments, L"Inkeys.exe -SuperTopComplete " + helper[0].substr(first + 1, last - first - 1))
+				if (parse(finalArguments, L"Inkeys.exe -SuperTopComplete " + helper[0].substr(first + 1, last - first - 1)
+					+ L" " + HandoffPrefix + L"Local\\Inkeys.Handoff.{00000000-0000-0000-0000-000000000001}")
 					!= PerformanceArgumentResult::Capture || finalArguments.OutputDirectory() != directory) return 1;
 				if (test == 3)
 				{

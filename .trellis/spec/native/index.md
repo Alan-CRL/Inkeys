@@ -12,6 +12,7 @@
 | [Runtime and Rendering](./runtime-and-rendering.md) | 输入、建模、工具、L0/L1/L2、脏矩形和帧循环 |
 | [Platform and Resources](./platform-and-resources.md) | COM/D3D 生命周期、resize、透明 presenter 与错误回退 |
 | [Quality and Validation](./quality-and-validation.md) | 修改边界、构建命令、人工验证和审查清单 |
+| [测试](../native-desktop/testing.md) | 自动测试的唯一入口与写法；本层用例用 `modeler`、`draw3` 筛选；运行前先把看板地址发给用户 |
 | [Terminal Tail Reconstruction](./terminal-tail-reconstruction.md) | 阶段2独立本地终态模块、硬边界、失败回退与离线验收 |
 
 ## Pre-Development Checklist
@@ -26,6 +27,7 @@
 
 ## Quality Check
 
+- [ ] 运行测试前已把 `python Tests/run.py --board` 打印的看板地址发给用户；测试按 [testing.md](../native-desktop/testing.md) 执行，并如实报告退出码。
 - [ ] 只修改任务需要的文件，没有顺手重构第三方或历史代码。
 - [ ] `.cppm` 导出契约和 `.cpp` 实现同步。
 - [ ] D3D 操作仍在绘制线程执行，窗口回调只发布请求。

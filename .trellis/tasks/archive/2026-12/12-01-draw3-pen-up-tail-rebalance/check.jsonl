@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/native/index.md", "reason": "native 层规范索引"}
+{"file": ".trellis/spec/native/runtime-and-rendering.md", "reason": "停笔收敛、端点门禁、物理 Up 的现有合同"}
+{"file": ".trellis/spec/native/terminal-tail-reconstruction.md", "reason": "旧尾段修正合同，本任务停止调用"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "构建与验证要求"}
+{"file": ".trellis/tasks/12-01-draw3-pen-up-tail-rebalance/research/fold-cause-20261201.md", "reason": "抬笔折线成因的实测"}
+{"file": ".trellis/tasks/12-01-draw3-pen-up-tail-rebalance/research/source-fix-20261201.md", "reason": "续写方案的回放数据与对照"}

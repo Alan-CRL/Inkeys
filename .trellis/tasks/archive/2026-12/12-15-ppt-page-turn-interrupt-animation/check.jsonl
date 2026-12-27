@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/ppt-interop/com-contract.md", "reason": "核对每笔 COM 取得在 finally 释放、无链式 dynamic、无 GC/FinalRelease 替代"}
+{"file": ".trellis/spec/ppt-interop/native-session-ui3.md", "reason": "核对墨迹准入与同场 busy 行为未被改变"}
+{"file": ".trellis/tasks/12-15-ppt-page-turn-interrupt-animation/research/investigation.md", "reason": "验收依据与已排除项"}

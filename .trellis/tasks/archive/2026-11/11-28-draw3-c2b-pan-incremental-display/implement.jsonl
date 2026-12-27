@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/native-desktop/canvas-pan.md", "reason": "平移输入、释放与惯性合同"}
+{"file": ".trellis/spec/native-desktop/canvas-pan-release-quality.md", "reason": "释放质量与 Touch 运动证据"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板平移、快照垫底与背景"}
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "Draw3 渲染、呈现与自检约束"}
+{"file": ".trellis/spec/native/runtime-and-rendering.md", "reason": "渲染运行时与资源约束"}
+{"file": ".trellis/spec/shaders/cpu-gpu-contracts.md", "reason": "合成着色器常量契约（小数采样、概览遮罩）"}
+{"file": ".trellis/tasks/11-24-draw3-phase-c2-canvas-tile-cache/research/baseline-pan-display-20261128.md", "reason": "平移显示基线"}
+{"file": ".trellis/tasks/11-28-draw3-c2b-pan-incremental-display/research/r3-pan-incremental.md", "reason": "C2b 技术调研"}
+{"file": ".trellis/tasks/archive/2026-11/11-28-draw3-c2a-raster-cold-flip-index/design.md", "reason": "C2a 就绪表、概览、索引（C2b 前置）"}

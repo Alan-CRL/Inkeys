@@ -1,4 +1,4 @@
-#ifndef NOMINMAX
+﻿#ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <Windows.h>
@@ -26,7 +26,7 @@ namespace Inkeys::Business
 		if (pageEvidence && rawPage > 0 && rawPage <= rawTotal
 			&& descriptor.currentPage == static_cast<std::uint32_t>(rawPage))
 			return { rawPage, rawTotal, true };
-		if (state.pageStatus == PptPageStatus::EndScreen && rawPage < 0
+		if (state.pageStatus == PptPageStatus::EndScreen && rawPage == -1
 			&& descriptor.currentPage == 0 && !descriptor.currentSlideId)
 			return { -1, rawTotal, true };
 		return {};
@@ -63,7 +63,8 @@ namespace Inkeys::Business
 			std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
 			Json::Value root;
 			if (!reader->parse(bytes.data(), bytes.data() + bytes.size(), &root,
-				&result.error) || !root.isObject() || root.size() != 7
+				&result.error) || !root.isObject()
+				|| root.size() != (root.isMember("continuousSettledPressId") ? 8u : 7u)
 				|| !root["schemaVersion"].isInt() || root["schemaVersion"].asInt() != 1)
 			{
 				result.error = "session_schema";
@@ -80,6 +81,8 @@ namespace Inkeys::Business
 			if (!ReadRevision("stateRevision", snapshot.stateRevision)
 				|| !ReadRevision("showSessionRevision", snapshot.showSessionRevision)
 				|| !ReadRevision("bindingRevision", snapshot.bindingRevision)
+				|| (root.isMember("continuousSettledPressId") &&
+					!ReadRevision("continuousSettledPressId", snapshot.continuousSettledPressId))
 				|| !root["lifecycle"].isString() || !root["pageStatus"].isString())
 			{
 				result.error = "session_fields";

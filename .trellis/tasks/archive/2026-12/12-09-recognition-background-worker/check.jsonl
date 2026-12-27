@@ -1,0 +1,7 @@
+{"file":".trellis/spec/native-desktop/draw3-integration.md","reason":"核对识别、条件渲染修正与诊断是否符合合同，以及该节是否已按后台识别更新。"}
+{"file":".trellis/spec/native-desktop/input-and-ink.md","reason":"核对提交路径上新增的复制没有改变 Stroke 提交与接触回收的顺序。"}
+{"file":".trellis/spec/native-desktop/palm-eraser.md","reason":"核对设备模式与标尺的取用方式与既有功能一致。"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"核对编码、换行、注释与最小改动。"}
+{"file":".trellis/spec/native/quality-and-validation.md","reason":"核对构建与无窗口验证是否按质量门执行。"}
+{"file":".trellis/tasks/12-09-recognition-background-worker/handoff.md","reason":"核对是否遵守用户的约定（不开窗、提交时机、诊断写日志文件）与回放对照的做法。"}
+{"file":".trellis/tasks/12-09-recognition-background-worker/research/codex-design-review3.md","reason":"核对三轮审阅指出的各项是否在实现中落实。"}

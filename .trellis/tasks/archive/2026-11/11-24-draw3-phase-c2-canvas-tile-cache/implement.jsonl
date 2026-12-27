@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "C2a/C2b/C2c 场景合同"}
+{"file": ".trellis/spec/native-desktop/memory-resource-lifecycle.md", "reason": "缓存与纹理生命周期"}
+{"file": ".trellis/spec/native-desktop/canvas-pan.md", "reason": "平移与恢复"}
+{"file": ".trellis/tasks/archive/2026-11/11-28-draw3-c2c-hot-preimage-world/design.md", "reason": "C2c 最新定案 §8"}
+{"file": ".trellis/tasks/11-24-draw3-phase-c2-canvas-tile-cache/research/final-review-20261129.md", "reason": "C2 最终审查与裁定"}

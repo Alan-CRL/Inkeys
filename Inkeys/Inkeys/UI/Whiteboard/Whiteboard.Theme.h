@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <d2d1_1.h>
 #include <wrl/client.h>
@@ -12,7 +12,8 @@ namespace Inkeys::UI::WhiteboardVisual
 	inline constexpr std::array<std::uint32_t,6> ThemeColors{
 		0x123B32,0x172A46,0x000000,0xFFFFFF,0xE5E7EB,0xF5F1E6};
 
-	// 预览和整幅背景共用纹理相位；预览的底色、圆角和边框由标准 UI3 Shape 绘制。
+	// 主栏主题预览绘制纹理（预览的底色、圆角和边框由标准 UI3 Shape 绘制），同时是画布背景纹理的几何基准：
+	// 24 DIP 间距、1 DIP 点半径/线宽、18% 黑/白、以 bounds 中心为相位。
 	inline void DrawThemePattern(ID2D1DeviceContext* context,D2D1_RECT_F bounds,
 		std::uint32_t rgb,int pattern,float scale=1,ID2D1SolidColorBrush* sharedBrush=nullptr)
 	{
@@ -34,13 +35,5 @@ namespace Inkeys::UI::WhiteboardVisual
 		if(pattern==2)for(float y=startY;y<bounds.bottom;y+=step)
 			context->DrawLine({bounds.left,y},{bounds.right,y},sharedBrush,scale);
 		context->PopAxisAlignedClip();sharedBrush->SetColor(previous);
-	}
-	inline void DrawTheme(ID2D1DeviceContext* context,D2D1_RECT_F bounds,
-		std::uint32_t rgb,int pattern)
-	{
-		Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
-		if(!context || FAILED(context->CreateSolidColorBrush(D2D1::ColorF(rgb),&brush)))return;
-		context->FillRectangle(bounds,brush.Get());
-		DrawThemePattern(context,bounds,rgb,pattern,1,brush.Get());
 	}
 }

@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "产品接入、PPT 槽、滚动呈现、自检门禁；C3c 四态合同写入处"}
+{"file": ".trellis/spec/native-desktop/input-and-ink.md", "reason": "Pointer producer 合同、公式 E、接触面积；C3d 测量会话合同写入处"}
+{"file": ".trellis/spec/native-desktop/draw3-cursors.md", "reason": "光标规则，C3a 叠加物"}
+{"file": ".trellis/spec/native-desktop/canvas-pan.md", "reason": "平移与叠加物重画范围"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "kWhiteboardPatternOwner 约束，C3b 背景种类"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 模块与编码约定"}
+{"file": ".trellis/spec/native/runtime-and-rendering.md", "reason": "画布层与白板纹理归属"}
+{"file": ".trellis/tasks/12-01-draw3-phase-c3-encapsulation/research/c3-draw-canvas-overlay-current-state.md", "reason": "绘制侧现状与 file:line"}
+{"file": ".trellis/tasks/12-01-draw3-phase-c3-encapsulation/research/c3-input-measurement-current-state.md", "reason": "输入侧现状与 file:line"}

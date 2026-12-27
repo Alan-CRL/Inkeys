@@ -1,0 +1,28 @@
+; W7f haptic trace baseline (E2b W7: untrusted, other-pen and pre-Leave samples change no command)
+#setup
+s- B1 SetEnabled 1
+#1 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 untrusted hover 200,50
+  sections=1 b6=1 leave0=1 click0=1
+#3 hover 200,50
+  sections=1 b6=1 leave0=1 click0=1
+#4 leave
+s1 mb TakeLeave
+s1 B8 Detach
+  sections=1 b6=1 leave0=0 click0=1
+#5 enter
+s1 mb Take p1 cursor=7 rev=3 hint=0
+s1 B9 Detach
+s1 B11 Attach p1 -> 1
+s1 B12 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#6 wake
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

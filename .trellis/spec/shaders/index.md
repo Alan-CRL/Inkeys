@@ -17,6 +17,7 @@
 |---|---|
 | [CPU/GPU Contracts](./cpu-gpu-contracts.md) | 结构布局、寄存器、shape/operator 和混合语义 |
 | [Build and Encoding](./build-and-encoding.md) | BOM/CRLF、FXC 临时副本、`.cso` 与资源脚本 |
+| [测试](../native-desktop/testing.md) | 自动测试的唯一入口；着色器改动会跑全部带资源的测试程序（`app`、`setting`、`platform`，含画面对比）；运行前先把看板地址发给用户 |
 
 ## Pre-Development Checklist
 
@@ -27,6 +28,7 @@
 
 ## Quality Check
 
+- [ ] 运行测试前已把 `python Tests/run.py --board` 打印的看板地址发给用户；测试按 [testing.md](../native-desktop/testing.md) 执行，并如实报告退出码。
 - [ ] C++/HLSL 字段顺序、大小、stride 和枚举值一致。
 - [ ] 常量缓冲区仍是 16 字节倍数，并同时绑定到需要的 shader stage。
 - [ ] SRV/RTV 绑定解除完整，没有资源冲突。

@@ -1,0 +1,4 @@
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"核对 ARM64 完整解决方案、兼容性和构建证据。"}
+{"file":".trellis/spec/native-desktop/settings-navigation.md","reason":"检查导航树、分组与详情页定位及无窗口回归。"}
+{"file":".trellis/spec/native-desktop/setting-motion.md","reason":"验证快速跳转、条件开关、开屏与滚动。"}
+{"file":".trellis/tasks/12-18-settings-search/research/settings-search.md","reason":"复核多语言回退、独立弹层、原生窗口命中、插件目标及键盘回归样例。"}

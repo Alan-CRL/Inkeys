@@ -98,8 +98,9 @@ namespace PptCOM.Tests
             {
                 FailureStage = "slides.Count", Failure = new MissingMemberException("Count")
             };
-            Descriptor(done, failedCount, 7, out status);
-            Check(status == "Unknown" && failedCount.IsBalanced(), "done with unreadable total remains unknown");
+            var noCount = Descriptor(done, failedCount, 7, out status);
+            Check(status == "EndScreen" && noCount.status == "Unavailable" && noCount.totalPage == 0 &&
+                noCount.slideIds.Length == 0 && failedCount.IsBalanced(), "done without a total has controls only");
         }
 
         private static void TestEndScreenColdStartAndFailures()
@@ -137,7 +138,7 @@ namespace PptCOM.Tests
                     Failure = new COMException("busy", unchecked((int)0x8001010A))
                 };
                 descriptor = Descriptor(graph, busy, 7, out status);
-                Check(status == "Unknown" && descriptor.status == "TransientBusy" &&
+                Check(status == "EndScreen" && descriptor.status == "TransientBusy" &&
                     descriptor.slideIds.Length == 0 && busy.IsBalanced(),
                     stage + " busy done scan stays retryable");
             }
@@ -224,6 +225,95 @@ namespace PptCOM.Tests
             Check(Convert.ToInt64(binding["bindingRevision"]) ==
                 Convert.ToInt64(((Dictionary<string, object>)binding["descriptor"])["bindingRevision"]),
                 "unknown envelope and descriptor binding remain coherent");
+        }
+
+        private static void TestPagePending()
+        {
+            // 1. 已发布活动页后，换页事件发布同场 TransientBusy 形状并使旧戳记失效。
+            SlideShowSessionCache cache = new SlideShowSessionCache();
+            cache.Begin(7);
+            FakeGraph graph = new FakeGraph("Microsoft PowerPoint");
+            string pageStatus;
+            PresentationDescriptorValue descriptor = Descriptor(graph, new FakeAccessor(), 7, out pageStatus);
+            Check(cache.Publish(cache.Capture(), descriptor, pageStatus) && pageStatus == "Valid",
+                "pending setup publishes a valid page");
+            SlideShowObservationStamp inFlight = cache.Capture();
+            long validRevision = Convert.ToInt64(Json(cache.GetSince(0))["stateRevision"]);
+            cache.MarkPagePending();
+            Check(!string.IsNullOrEmpty(cache.GetSince(validRevision)), "page event publishes a new pending revision");
+            Check(!cache.IsCurrent(inFlight), "page event invalidates observations started before it");
+            Dictionary<string, object> pending = Json(cache.GetSince(0));
+            Dictionary<string, object> pendingDescriptor = (Dictionary<string, object>)pending["descriptor"];
+            long pendingRevision = Convert.ToInt64(pending["stateRevision"]);
+            Check(pendingRevision == validRevision + 1 && (string)pending["pageStatus"] == "Unknown" &&
+                (string)pending["lifecycle"] == "Active" &&
+                Convert.ToInt64(pending["showSessionRevision"]) == inFlight.Session &&
+                Convert.ToInt64(pending["bindingRevision"]) == 7 && cache.Matches(inFlight.Session),
+                "pending keeps the same active show and binding with an unknown page");
+            Check(pendingDescriptor.Count == 12 && (string)pendingDescriptor["status"] == "TransientBusy" &&
+                pendingDescriptor["currentSlideId"] == null &&
+                ((System.Collections.ICollection)pendingDescriptor["slideIds"]).Count == 0 &&
+                Convert.ToInt32(pendingDescriptor["currentPage"]) == 2 &&
+                Convert.ToInt32(pendingDescriptor["totalPage"]) == 3 &&
+                Convert.ToInt64(pendingDescriptor["slideShowHwnd"]) == 100 &&
+                Convert.ToInt32(pendingDescriptor["applicationProcessId"]) == 42 &&
+                (string)pendingDescriptor["fullName"] == descriptor.fullName &&
+                (string)pendingDescriptor["presentationName"] == descriptor.presentationName &&
+                (string)pendingDescriptor["provider"] == "PowerPoint" &&
+                Convert.ToInt64(pendingDescriptor["bindingRevision"]) == 7,
+                "pending descriptor uses the same-show busy shape and keeps old page numbers");
+            SlideShowObservationStamp between = cache.Capture();
+            cache.MarkPagePending();
+            Check(!cache.IsCurrent(between) && cache.GetSince(pendingRevision) == string.Empty,
+                "repeated page event advances generation without a duplicate revision");
+
+            // 2. 换页前开始的 owner 读取不能覆盖待定状态。
+            Check(!cache.Publish(inFlight, descriptor.Clone(), "Valid") &&
+                cache.GetSince(pendingRevision) == string.Empty &&
+                (string)Json(cache.GetSince(0))["pageStatus"] == "Unknown",
+                "observation started before the page event cannot overwrite pending");
+
+            // 4. 换页后的新鲜观察重新发布 Valid 新页。
+            SlideShowObservationStamp fresh = cache.Capture();
+            FakeNode currentSlide = (FakeNode)((FakeNode)graph.Window.Properties["View"]).Properties["Slide"];
+            currentSlide.Properties["SlideIndex"] = 3;
+            currentSlide.Properties["SlideID"] = 303;
+            descriptor = Descriptor(graph, new FakeAccessor(), 7, out pageStatus);
+            Check(cache.Publish(fresh, descriptor, pageStatus) && !string.IsNullOrEmpty(cache.GetSince(pendingRevision)),
+                "fresh observation after the page event publishes again");
+            Dictionary<string, object> next = Json(cache.GetSince(0));
+            Dictionary<string, object> nextDescriptor = (Dictionary<string, object>)next["descriptor"];
+            Check((string)next["pageStatus"] == "Valid" && (string)nextDescriptor["status"] == "StableSlideIds" &&
+                Convert.ToInt32(nextDescriptor["currentPage"]) == 3 &&
+                Convert.ToInt32(nextDescriptor["currentSlideId"]) == 303 &&
+                ((System.Collections.ICollection)nextDescriptor["slideIds"]).Count == 3 &&
+                Convert.ToInt64(next["showSessionRevision"]) == inFlight.Session,
+                "new page returns to valid in the same show");
+
+            // 3. 非 Active、尚无本场发布或已结束时只推进代次，不发布新状态。
+            SlideShowSessionCache idle = new SlideShowSessionCache();
+            SlideShowObservationStamp idleStamp = idle.Capture();
+            string idleJson = idle.GetSince(0);
+            idle.MarkPagePending();
+            Check(!idle.IsCurrent(idleStamp) && idle.GetSince(0) == idleJson,
+                "page event without an active show only advances generation");
+            idle.Begin(7);
+            SlideShowObservationStamp unpublished = idle.Capture();
+            idle.MarkPagePending();
+            Check(!idle.IsCurrent(unpublished) && idle.GetSince(0) == idleJson,
+                "active show without its own publication publishes nothing");
+            SlideShowObservationStamp oldShow = cache.Capture();
+            cache.Begin(7);
+            SlideShowObservationStamp newShow = cache.Capture();
+            string oldShowJson = cache.GetSince(0);
+            cache.MarkPagePending();
+            Check(newShow.Session != oldShow.Session && !cache.IsCurrent(newShow) && cache.GetSince(0) == oldShowJson,
+                "new show never inherits the previous show's descriptor");
+            cache.Observe(7, false, 0);
+            SlideShowObservationStamp ended = cache.Capture();
+            cache.MarkPagePending();
+            Check(!cache.IsCurrent(ended) && cache.GetSince(0) == oldShowJson,
+                "page event after End publishes nothing");
         }
 
         private static void TestExitExecution()
@@ -434,6 +524,7 @@ namespace PptCOM.Tests
             TestStateReadAndOwnership();
             TestEndScreenColdStartAndFailures();
             TestPublication();
+            TestPagePending();
             TestExitExecution();
             TestWindowGuard();
             TestNativeObservationGap();

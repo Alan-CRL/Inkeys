@@ -1,0 +1,21 @@
+## 结论
+
+**E0 需修改，暂不能冻结并进入 E1。** r1 的三个阻塞项仍各有一个可定位的缺口。已核对 8 轮比较及仓库基线比较，每轮均为 84 PASS、0 FAIL。原版 G0 自测拒绝了 7 个变异。此次复审只读，变异均在内存中验证，未重跑构建或无窗口自测。[构建日志](C:/Users/alan-/AppData/Local/Temp/inkeys-codex/build-e0k.log:23) · [仓库基线比较](C:/Users/alan-/AppData/Local/Temp/inkeys-codex/trace-repo3.log:854)
+
+## 仍未闭合
+
+1. **等待协议。** `WaitStopped()` 可以在看到 `Waiting` 后返回。若绘制线程随即结束等待并处理控制命令，`Settle()` 重新拿锁时会看到 `Running`，随后在第 426 行直接返回成功。测试线程因此仍可能在绘制线程运行期间开始下一步。应以本轮之后的新 `Park` 确认普通步骤已结束。`a=5` 能确认执行到了 `WaitDequeue` 调用前，实际阻塞仍需单独证明。[夹具](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:419) · [DC](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:34649)
+2. **G0。** 剥离规则没有绑定标记的具体位置。实测在 DC 第 33875 行的无花括号 `if` 和 `StopFeedback()` 之间插入合法 `ClickPass`，G0 仍通过，空 `trace_` 下 `StopFeedback()` 已变成无条件调用。移动 `else HAPTIC_TRACE`、在标记参数里读 `volatile`、迁移锚点为 `};` 的冻结块也通过。冻结文件块外追加语句、删除普通生产语句及坏 base 均被拒绝。现有 JSON 各块属于测试接缝，`IdtMain` 入口符合设计，但 §7/§9 的白名单应显式列出它。冻结前应把接缝绑定到原文位置，校验标记正文，并加入上述反例。[G0](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/scripts/g0_check.py:118) · [冻结块](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/scripts/g0_seams.json:42) · [自检入口](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/scripts/g0_seams.json:78)
+3. **结果证据。** M5、Click 门禁和空取计数已补齐。M18 的成功值仍可由后续任意普通标记或步骤收尾补成 `1`。当前 `S32.txt:25–26` 有紧随其后的 `B20 Stop`，这次结果成立。冻结前应只允许实际 B20 确认 M18 成功，未配对的 End 应报错。[夹具](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:205) · [步骤收尾](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:514) · [S32](D:/Project/Inkeys/Repo/Inkeys/InkeysHeadlessTests/data/haptic-trace/S32.txt:25)
+
+## 新问题
+
+- **本轮 DC 标记本身通过审查。** 两个 `else` 各自绑定预期的 `if`。M18 的 `StopFeedback()` 仍在原复合条件下执行。`ClickPass` 在门禁通过后，两个 `Route` 标记夹住原 ACK，`a=4/a=5` 在原等待分支前。空 `trace_` 时标记参数不求值，原分支、短路和调用顺序保留。`Draw3.DrawingController.cpp:105、27441、27857、33969、34649、34752、36991`。
+- **基线的夹具边界。** `X6a/X6b:5`、`X7a/X7b:20` 的失败条件来自注入，随后的 `continue` 和恢复服务顺序由 DC 执行。`W5c:8` 的发送失败由录制后端指定，B19 和第二项服务是实际 DC 路径。`Z3cBefore/After:16` 是夹具标题，ACK 前后由源码屏障保证，基线正文只冻结 Click 服务结果。`S14` 的推进时钟在 `skip pump` 之后。`N2`、`S35a/b`、`S30b`、`S32`、`N4` 的事件顺序与生产调用相符。[失败注入与泵](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:1110) · [W5c 与 ACK 屏障](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:1405)
+- **四处覆盖声明需收紧。** `S33:19–34` 证明强制 seal 和持续挂起，夹具只登记重建请求，缺替换目标后的恢复回执。`X5:4–9` 只比较 Click 服务，本轮日志另证实恢复成功，场景自身仍缺恢复回执。`N5:13` 只是 `canvas-hit`，缺探针分支的直接回执及加载拒绝用例。`X9:19–20` 冻结了空尾部，本轮日志证实指定异常，夹具却接受任意异常，而且 B21 检查起点晚于异常退出。[夹具 S33/X5/N5](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:1435) · [加载拒绝](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:27886) · [X9 检查](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.HapticTraceTests.inl:759) · [运行日志](C:/Users/alan-/AppData/Local/Temp/inkeys-codex/trace-repo3.log:773)
+
+## 是否接受推迟与降级
+
+**有条件接受 §9.10 的分阶段补录，以及 §9.11 对 X8/C6 的静态降级。** `WaitDequeue` 会复查队列和唤醒代次，出队返回后 DC 立即处理记录。S15/W6 的停点轨迹覆盖显式唤醒后的 B8，真实无限阻塞及其唤醒交错按代码审查结论记录。P1–P3、S27 可在 E2a 前补录，E1 前应保留 Pointer `PublishDown/Up/Cancelled` 与 DC Begin/End、取消顺序的逐项映射。其余项目可按 §9.10 的阶段期限执行。[等待实现](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.ContactInput.cpp:1411) · [Pointer 终态发布](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.WindowControl.cpp:1564) · [阶段期限](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/research/e0-scenario-reachability.md:356)
+
+**E1 前必做**是关闭上述三项阻塞，补齐 S33、X5、N5、X9 的回执缺口，并明确处置 r1 尚未结项的 S34c Selection 最终回执及 `skip recovery`。后者可沿用真实 resize 失败的静态降级，明确核对该 `continue` 位于触觉段之前。之后重跑 G0 反例及仓库基线比较，再冻结 E0。[r1 门槛](D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/research/codex-e0-stage-review-r1.md:57) · [恢复跳过](D:/Project/Inkeys/Repo/Inkeys/Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp:33512)

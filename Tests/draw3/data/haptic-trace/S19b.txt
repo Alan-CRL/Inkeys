@@ -1,0 +1,14 @@
+; S19b haptic trace baseline (E2a W5: expected change from the E0 baseline)
+#setup
+s- B1 SetEnabled 1
+#1 activation order opposite to slot order
+s1 click take late
+s1 click take early
+s1 B16 Detach
+s1 B17 Attach p202 -> 1
+s1 B18 Play Click 0.50 -> 1
+s1 click hold late
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

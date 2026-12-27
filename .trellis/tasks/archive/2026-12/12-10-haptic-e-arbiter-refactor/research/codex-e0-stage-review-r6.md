@@ -1,0 +1,2 @@
+能。[g0_check.py:170](/D:/Project/Inkeys/Repo/Inkeys/.trellis/tasks/12-10-haptic-e-arbiter-refactor/scripts/g0_check.py:170) 漏检 Git 忽略的构建输入。只读核实了 ARM64 产品编译使用的 `VcpkgInstalled/Arm64/arm64-windows-static-v143/include/ft2build.h`：修改它不会出现在门禁的两份路径清单里。  
+**否，E0 暂不冻结，E1 暂不启动。**

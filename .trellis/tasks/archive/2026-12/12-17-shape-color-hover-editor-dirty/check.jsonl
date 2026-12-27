@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 帧计划、Draw3 光栅确认与交互对账合同"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "调色层、编辑器输入命中与局部重画回归"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "视觉登记、旧新包络与绘制纯度"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "主 Solution、ARM64 与无交互窗口的验证边界"}

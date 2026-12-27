@@ -1,0 +1,378 @@
+﻿// Inkeys 插件二进制接口（ABI）
+//
+// 这份头文件是宿主（Inkeys.exe）与插件之间唯一的二进制约定，宿主与 SDK 引用同一份。
+// 它只依赖 Windows SDK 的 <unknwn.h>，不出现任何 C++ 标准库类型。
+//
+// 通用规则（每一条都是约定的一部分）：
+//  1. 接口都派生自 IUnknown，方法为 __stdcall，以 HRESULT 表示成败。
+//  2. 字符串一律 UTF-16、以 0 结尾。传入的字符串只在本次调用期间有效，要留用必须自己复制。
+//     需要返回字符串时用 IInkeysString 承载，拿到的一方负责 Release。
+//  3. 带 size 字段的结构体：调用方先把 size 填成 sizeof，被调用方只读写 size 覆盖到的部分。
+//  4. 异常不得越过这条边界。插件回调里抛出的 C++ 异常必须在插件内部接住（SDK 的封装已代劳）。
+//  5. 线程：插件的全部回调（IInkeysPlugin 与 IInkeysCallback）都在该插件专属的工作线程上
+//     依次执行，不会并发。宿主服务可以从插件的任意线程调用。
+//  6. 回调应尽快返回。耗时工作请放到插件自己的线程里做，做完再用 IInkeysTasks::Post 回到工作线程。
+//  7. 已发布的接口永不修改；新能力以新的服务名或新的服务版本出现。
+//     插件通过 IInkeysHost::QueryService 按“名称 + 版本”取服务，取不到就说明宿主没有这项能力。
+//  8. 插件 DLL 一旦加载就不会被卸载，直到进程结束。
+//  9. 交给宿主的回调对象（IInkeysCallback）：宿主在受理时 AddRef（发生在调用方线程上，受理失败会当场 Release），
+//     用完后在插件工作线程上 Release。退出回调（或返回失败的阶段回调）返回之后，宿主停止受理新的工作，
+//     并在同一工作线程上释放此前交还给宿主待释放的对象（取消的定时器、注销的组件、被替换的接收对象）
+//     以及尚未执行的回调与定时器的回调对象（只 Release，不调用）；这是宿主最后一次调用插件的代码。
+//     插件因出错被宿主停用之后、退出回调超时被放弃之后，宿主不再调用插件的任何代码，
+//     包括尚未释放的对象的 Release——这些对象随进程结束而消失。
+// 10. 阶段回调（OnStage）返回失败的 HRESULT 表示插件无法继续工作：宿主把它标为出错，不再向它派发任何回调。
+//     遇到不认识的阶段编号必须返回 S_OK。
+// 11. 本头文件用 __declspec(uuid) 与 __uuidof，要求 MSVC 或兼容它的编译器（如 clang-cl）。
+// 12. 由插件实现并交给宿主的事件接收对象（IInkeysBarComponentSink、IInkeysSettingsSink）与回调对象一样，
+//     只在插件工作线程上被调用，引用计数规则同第 9 条。事件是排队送达的：收到时宿主一侧的状态可能已经又变了，
+//     需要当前值时应重新读取。
+// 13. 宿主交给插件的句柄对象（IInkeysBarComponent、IInkeysPolicyToken）：最后一次 Release 等同于
+//     调用它的 Remove / Revoke。插件停止后这些对象的方法返回失败，宿主会自动撤掉它们代表的东西。
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include <unknwn.h>
+
+// ---------------------------------------------------------------------------
+// 接口版本
+// ---------------------------------------------------------------------------
+// 兼容判断：主版本必须相等；插件的次版本不得高于宿主的次版本；修订号不参与判断。
+// 主版本为 0 期间接口尚未冻结，次版本也必须完全相等。
+#define INKEYS_PLUGIN_ABI_MAJOR 0
+#define INKEYS_PLUGIN_ABI_MINOR 2
+#define INKEYS_PLUGIN_ABI_PATCH 0
+
+// 版本结构的布局永久冻结，不再追加字段（不受第 3 条“按 size 扩展”的约定）：
+// 新旧宿主与插件都要能读懂对方的版本号，扩展它会让旧的一方读不到版本。需要更多握手信息时另加新的入口。
+struct InkeysPluginAbiVersion
+{
+	uint32_t size;     // 调用方填 sizeof(InkeysPluginAbiVersion)
+	uint16_t major;
+	uint16_t minor;
+	uint16_t patch;
+	uint16_t reserved; // 置 0
+};
+static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVersion, size) == 0
+	&& offsetof(InkeysPluginAbiVersion, major) == 4 && offsetof(InkeysPluginAbiVersion, minor) == 6
+	&& offsetof(InkeysPluginAbiVersion, patch) == 8 && offsetof(InkeysPluginAbiVersion, reserved) == 10,
+	"InkeysPluginAbiVersion layout is frozen");
+
+// ---------------------------------------------------------------------------
+// 常量
+// ---------------------------------------------------------------------------
+// 生命周期阶段（IInkeysPlugin::OnStage 的参数）。遇到不认识的阶段应直接返回 S_OK。
+#define INKEYS_STAGE_EARLY   0u // 保留：早于启动动画的阶段，当前版本不会发出
+#define INKEYS_STAGE_STARTUP 1u // 启动：日志、配置、多语言已就绪；窗口与画布尚未创建
+#define INKEYS_STAGE_READY   2u // 就绪：宿主启动完成
+
+// 日志等级（IInkeysLog::Write）
+#define INKEYS_LOG_DEBUG 0u
+#define INKEYS_LOG_INFO  1u
+#define INKEYS_LOG_WARN  2u
+#define INKEYS_LOG_ERROR 3u
+
+// 进程架构（IInkeysHostInfo::GetArchitecture）
+#define INKEYS_ARCH_X86   1u
+#define INKEYS_ARCH_X64   2u
+#define INKEYS_ARCH_ARM64 3u
+
+// 定时器标志（IInkeysTasks::SetTimer）
+#define INKEYS_TIMER_ONCE   0u // 只触发一次
+#define INKEYS_TIMER_REPEAT 1u // 按间隔重复触发，直到取消
+
+// 服务名与版本（IInkeysHost::QueryService）
+#define INKEYS_SERVICE_LOG       L"inkeys.log"
+#define INKEYS_SERVICE_PATHS     L"inkeys.paths"
+#define INKEYS_SERVICE_TASKS     L"inkeys.tasks"
+#define INKEYS_SERVICE_HOST_INFO L"inkeys.hostinfo"
+
+#define INKEYS_SERVICE_LOG_VERSION       1u
+#define INKEYS_SERVICE_PATHS_VERSION     1u
+#define INKEYS_SERVICE_TASKS_VERSION     1u
+#define INKEYS_SERVICE_HOST_INFO_VERSION 1u
+
+// 0.2.0 新增的服务
+#define INKEYS_SERVICE_BAR      L"inkeys.bar"
+#define INKEYS_SERVICE_SETTINGS L"inkeys.settings"
+#define INKEYS_SERVICE_POLICY   L"inkeys.policy"
+
+#define INKEYS_SERVICE_BAR_VERSION      1u
+#define INKEYS_SERVICE_SETTINGS_VERSION 1u
+#define INKEYS_SERVICE_POLICY_VERSION   1u
+
+// 主栏所在环境（InkeysBarClick::environment）
+#define INKEYS_BAR_ENVIRONMENT_DESKTOP    1u // 桌面主栏（含放映时）
+#define INKEYS_BAR_ENVIRONMENT_WHITEBOARD 2u // 白板主栏
+
+// 功能点（IInkeysPolicy::Deny 的 featureId）。命名规则：小写、点分，“域.动作[:对象]”。
+#define INKEYS_FEATURE_ANNOTATION_ENTER  L"annotation.enter" // 开始批注，以及在批注工具之间切换
+#define INKEYS_FEATURE_BAR_BUTTON_PREFIX L"bar.button:"      // 后接主栏组件的完整 ID
+
+// 插件自定义错误之外，宿主服务常用的失败码（都是标准 HRESULT）：
+//   E_INVALIDARG                                  参数不合法（空指针、越界、格式不对；图标路径不合规、扩展名不对、
+//                                                 过大或不是合法的 SVG / PNG 也返回它）
+//   HRESULT_FROM_WIN32(ERROR_NOT_FOUND)           找不到指定的条目或功能点
+//   HRESULT_FROM_WIN32(ERROR_DATATYPE_MISMATCH)   条目的类型与所调用的方法不符
+//   HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)      同名的东西已经存在
+//   HRESULT_FROM_WIN32(ERROR_INVALID_STATE)       插件已停止，句柄已失效；或在启动回调之前调用
+//   HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)    超过数量上限（例如每个插件的组件数）
+//   HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)      找不到指定的文件（例如图标）
+//   E_FAIL                                        文件存在但读不了
+
+// ---------------------------------------------------------------------------
+// 基础接口
+// ---------------------------------------------------------------------------
+
+// 只读字符串。Data 返回的指针在对象存活期间有效，以 0 结尾；Length 不含结尾的 0。
+struct __declspec(uuid("546756AD-CB69-4CED-BC33-9813DE5210D7")) __declspec(novtable)
+IInkeysString : public IUnknown
+{
+	virtual const wchar_t* STDMETHODCALLTYPE Data() = 0;
+	virtual uint32_t STDMETHODCALLTYPE Length() = 0;
+};
+
+// 由插件实现的回调对象，用于投递任务与定时器。Invoke 在插件工作线程上执行。
+struct __declspec(uuid("45466202-0704-414F-AE0F-82C0958B84E5")) __declspec(novtable)
+IInkeysCallback : public IUnknown
+{
+	virtual HRESULT STDMETHODCALLTYPE Invoke() = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 宿主入口（宿主实现，插件持有）
+// ---------------------------------------------------------------------------
+struct __declspec(uuid("7AE2DA5C-3621-4626-AC1B-16F38A924E5F")) __declspec(novtable)
+IInkeysHost : public IUnknown
+{
+	// 按“名称 + 版本”取服务。成功时 *service 是已 AddRef 的接口指针，类型由 iid 指定。
+	// 宿主没有该服务或该版本时返回 E_NOINTERFACE，此时插件应当降级而不是失败。
+	virtual HRESULT STDMETHODCALLTYPE QueryService(
+		const wchar_t* name, uint32_t version, REFIID iid, void** service) = 0;
+
+	// 本插件的 ID（即清单里的 id）。
+	virtual HRESULT STDMETHODCALLTYPE GetPluginId(IInkeysString** id) = 0;
+
+	// 宿主实现的接口版本。
+	virtual HRESULT STDMETHODCALLTYPE GetAbiVersion(InkeysPluginAbiVersion* version) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 插件对象（插件实现，宿主持有）
+// ---------------------------------------------------------------------------
+struct __declspec(uuid("78F6909D-7B60-45F8-8FD0-8677E8EF08CC")) __declspec(novtable)
+IInkeysPlugin : public IUnknown
+{
+	// 生命周期阶段通知，stage 取 INKEYS_STAGE_*。返回失败的 HRESULT 表示插件无法继续工作，
+	// 宿主会停止向它派发后续回调并把它标为出错。
+	virtual HRESULT STDMETHODCALLTYPE OnStage(uint32_t stage) = 0;
+
+	// 宿主即将退出。deadlineMs 是留给本次回调的时间（毫秒），超时后宿主不再等待，
+	// 进程随即结束。应在这里保存数据、停掉自己的线程。
+	virtual HRESULT STDMETHODCALLTYPE OnShutdown(uint32_t deadlineMs) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 宿主服务
+// ---------------------------------------------------------------------------
+
+// inkeys.log v1：写入 Inkeys 的日志文件，宿主自动附上插件 ID。
+struct __declspec(uuid("22BFBBF9-1F59-4476-BA63-56F2C094524E")) __declspec(novtable)
+IInkeysLog : public IUnknown
+{
+	// level 取 INKEYS_LOG_*。message 为一行文本，不必带换行。
+	virtual HRESULT STDMETHODCALLTYPE Write(uint32_t level, const wchar_t* message) = 0;
+};
+
+// inkeys.paths v1：插件相关的目录。返回的路径都是绝对路径，末尾带反斜杠。
+struct __declspec(uuid("0DDF0575-8924-40DB-974F-3E39B2E47D36")) __declspec(novtable)
+IInkeysPaths : public IUnknown
+{
+	// 插件目录（plugin.json 所在目录）。
+	virtual HRESULT STDMETHODCALLTYPE GetPluginDirectory(IInkeysString** path) = 0;
+
+	// 插件的数据目录（插件目录下的 Data\）。宿主保证它存在；宿主更新插件时不会动它。
+	virtual HRESULT STDMETHODCALLTYPE GetDataDirectory(IInkeysString** path) = 0;
+};
+
+// inkeys.tasks v1：把回调投递到插件工作线程，以及定时器。
+struct __declspec(uuid("7309ED06-B537-490F-A96A-0B2E050EFC1E")) __declspec(novtable)
+IInkeysTasks : public IUnknown
+{
+	// 尽快在插件工作线程上执行一次 callback。可从任意线程调用。
+	virtual HRESULT STDMETHODCALLTYPE Post(IInkeysCallback* callback) = 0;
+
+	// 创建定时器。intervalMs 至少为 10；flags 取 INKEYS_TIMER_*。
+	// 回调在插件工作线程上执行；*timerId 用于取消。
+	virtual HRESULT STDMETHODCALLTYPE SetTimer(
+		uint32_t intervalMs, uint32_t flags, IInkeysCallback* callback, uint64_t* timerId) = 0;
+
+	// 取消定时器。取消之后不会再有新的触发；正在执行的那一次会执行完。
+	virtual HRESULT STDMETHODCALLTYPE CancelTimer(uint64_t timerId) = 0;
+};
+
+// inkeys.hostinfo v1：宿主与环境的只读信息。
+struct __declspec(uuid("0E78026B-51F5-422C-8544-AAF5CFD6C29F")) __declspec(novtable)
+IInkeysHostInfo : public IUnknown
+{
+	// 宿主版本号的数字部分 x.y.z。
+	virtual HRESULT STDMETHODCALLTYPE GetHostVersion(
+		uint32_t* major, uint32_t* minor, uint32_t* patch) = 0;
+
+	// 宿主完整的版本串（可能带后缀）。
+	virtual HRESULT STDMETHODCALLTYPE GetHostVersionString(IInkeysString** version) = 0;
+
+	// 宿主进程的架构，取 INKEYS_ARCH_*。
+	virtual HRESULT STDMETHODCALLTYPE GetArchitecture(uint32_t* architecture) = 0;
+
+	// 操作系统版本（主、次、内部版本号）。
+	virtual HRESULT STDMETHODCALLTYPE GetSystemVersion(
+		uint32_t* major, uint32_t* minor, uint32_t* build) = 0;
+
+	// 当前界面语言的标记，例如 zh-CN、en-US。
+	virtual HRESULT STDMETHODCALLTYPE GetLanguage(IInkeysString** languageTag) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 主栏组件（inkeys.bar v1）
+// ---------------------------------------------------------------------------
+
+// 注册一个主栏组件所需的描述。字符串只在调用期间有效，宿主会复制。
+// 长度上限（UTF-16 码元）：title 64、label 32、description 256，超出部分截断。
+// iconPath 按 UTF-8 编码后不超过 240 字节，超出则失败。
+struct InkeysBarComponentDesc
+{
+	uint32_t size;              // 调用方填 sizeof(InkeysBarComponentDesc)
+	uint32_t reserved;          // 置 0
+	const wchar_t* localId;     // 本地 ID：1–64 个字符，只含字母、数字、'-'、'_'。完整 ID 为“插件ID.本地ID”
+	const wchar_t* title;       // 设置里组件库显示的名称，必填
+	const wchar_t* label;       // 主栏按钮下方的短文字，可为空
+	const wchar_t* description; // 组件库里的说明，可为空
+	const wchar_t* iconPath;    // 图标文件，相对插件目录，扩展名 .svg 或 .png，必填
+};
+
+// 一次点击的信息。
+struct InkeysBarClick
+{
+	uint32_t size;        // 宿主填 sizeof(InkeysBarClick)
+	uint32_t environment; // 取 INKEYS_BAR_ENVIRONMENT_*
+};
+
+// 由插件实现：接收组件的点击。在插件工作线程上执行，不会阻塞主栏。
+struct __declspec(uuid("2D3E4C72-19EF-4352-9E74-CD193C703461")) __declspec(novtable)
+IInkeysBarComponentSink : public IUnknown
+{
+	virtual HRESULT STDMETHODCALLTYPE OnClick(const InkeysBarClick* click) = 0;
+};
+
+// 已注册的组件。可从任意线程调用；改动会在主栏的下一帧生效。
+struct __declspec(uuid("A063BF86-3A77-4046-8CF2-C57C80718F0F")) __declspec(novtable)
+IInkeysBarComponent : public IUnknown
+{
+	// 是否可点。禁用时按钮灰显且不产生点击。默认可点。
+	virtual HRESULT STDMETHODCALLTYPE SetEnabled(BOOL enabled) = 0;
+
+	// 是否显示为选中。禁用优先于选中。默认不选中。
+	virtual HRESULT STDMETHODCALLTYPE SetSelected(BOOL selected) = 0;
+
+	// 改主栏按钮下方的短文字；传空指针恢复注册时的文字。
+	virtual HRESULT STDMETHODCALLTYPE SetLabel(const wchar_t* label) = 0;
+
+	// 注销组件。按钮从主栏与组件库消失；用户布局里的位置保留，同一 ID 再次注册时回到原位。
+	virtual HRESULT STDMETHODCALLTYPE Remove() = 0;
+};
+
+struct __declspec(uuid("44CA82A6-7245-4267-8BF8-40D113B21FD3")) __declspec(novtable)
+IInkeysBar : public IUnknown
+{
+	// 注册一个组件。图标在此时读入：SVG 须为 UTF-8 文本（不超过 256 KiB），其中的主题占位色会随深浅色替换；
+	// PNG 不超过 1 MiB，按原样绘制并保留透明通道。每个插件最多 16 个组件。
+	// 注册后组件出现在设置的组件库里，由用户决定是否加入主栏。
+	virtual HRESULT STDMETHODCALLTYPE RegisterComponent(
+		const InkeysBarComponentDesc* desc, IInkeysBarComponentSink* sink,
+		IInkeysBarComponent** component) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 设置项（inkeys.settings v1）
+// ---------------------------------------------------------------------------
+// 设置项由插件目录里的声明文件给出（清单的 settings 字段），宿主负责画界面与保存。
+// 条目类型与取值方法的对应：toggle → Bool；integer → Int；slider、number → Number；
+// select（值为选项的 value）、text → String；button、section、note 没有值。
+
+// 由插件实现：接收设置项的事件。在插件工作线程上执行。
+struct __declspec(uuid("78362710-A93B-43FA-BF98-C8B84B5DED4C")) __declspec(novtable)
+IInkeysSettingsSink : public IUnknown
+{
+	// 用户在设置页改了某一项的值。插件自己调用 Set* 不会触发。
+	virtual HRESULT STDMETHODCALLTYPE OnChanged(const wchar_t* itemId) = 0;
+
+	// 用户点了某个按钮项。
+	virtual HRESULT STDMETHODCALLTYPE OnButton(const wchar_t* itemId) = 0;
+};
+
+struct __declspec(uuid("3844FC8A-1174-4286-95DE-4B90CD7A3563")) __declspec(novtable)
+IInkeysSettings : public IUnknown
+{
+	// 读当前值（用户没改过时是声明里的默认值）。
+	virtual HRESULT STDMETHODCALLTYPE GetBool(const wchar_t* itemId, BOOL* value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE GetInt(const wchar_t* itemId, int64_t* value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE GetNumber(const wchar_t* itemId, double* value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE GetString(const wchar_t* itemId, IInkeysString** value) = 0;
+
+	// 写值。超出声明的范围、不是声明里的选项、超过文本长度上限时返回 E_INVALIDARG。宿主负责保存：
+	// 值一经接受就在内存里生效并返回 S_OK；写盘失败时宿主记一条警告，之后的任何一次 Set*（包括写入同样的值）
+	// 或用户在设置页的改动都会再试。
+	virtual HRESULT STDMETHODCALLTYPE SetBool(const wchar_t* itemId, BOOL value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE SetInt(const wchar_t* itemId, int64_t value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE SetNumber(const wchar_t* itemId, double value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE SetString(const wchar_t* itemId, const wchar_t* value) = 0;
+
+	// 某一项在设置页上是否可操作。只影响界面，不影响读写。本次运行有效，不保存。
+	virtual HRESULT STDMETHODCALLTYPE SetItemEnabled(const wchar_t* itemId, BOOL enabled) = 0;
+
+	// 改某一项的说明文字（例如显示校验结果）；传空指针恢复声明里的说明。本次运行有效，不保存。
+	virtual HRESULT STDMETHODCALLTYPE SetItemDescription(const wchar_t* itemId, const wchar_t* description) = 0;
+
+	// 订阅事件。每个插件只有一个接收对象，再次调用即替换；传空指针取消订阅。
+	virtual HRESULT STDMETHODCALLTYPE Subscribe(IInkeysSettingsSink* sink) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 策略开关（inkeys.policy v1）
+// ---------------------------------------------------------------------------
+
+// 一次“禁用”的凭据。
+struct __declspec(uuid("3BA9304F-108F-4313-9178-3B6E1A859B80")) __declspec(novtable)
+IInkeysPolicyToken : public IUnknown
+{
+	// 解除这次禁用。重复调用无害。
+	virtual HRESULT STDMETHODCALLTYPE Revoke() = 0;
+};
+
+struct __declspec(uuid("1477BEB6-11D5-4F6F-89E2-D8B8D31B837A")) __declspec(novtable)
+IInkeysPolicy : public IUnknown
+{
+	// 禁用一个功能点，featureId 取 INKEYS_FEATURE_*。reason 是给用户看的一句原因，必填。
+	// 多个插件可以同时禁用同一个功能点，全部解除后才恢复。
+	// 不认识的功能点返回 HRESULT_FROM_WIN32(ERROR_NOT_FOUND)。
+	virtual HRESULT STDMETHODCALLTYPE Deny(
+		const wchar_t* featureId, const wchar_t* reason, IInkeysPolicyToken** token) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 插件 DLL 的两个导出函数
+// ---------------------------------------------------------------------------
+// 导出名固定，调用约定为 __cdecl（这样三种架构下导出名都不带修饰）。
+// SDK 的 INKEYS_PLUGIN_ENTRY 宏会生成它们，一般不需要手写。
+#define INKEYS_PLUGIN_EXPORT_GET_ABI_VERSION "InkeysPluginGetAbiVersion"
+#define INKEYS_PLUGIN_EXPORT_CREATE          "InkeysPluginCreate"
+
+// 返回插件构建时所用的接口版本。宿主在创建插件对象之前先调用它，不兼容则不再继续。
+typedef void(__cdecl* InkeysPluginGetAbiVersionFn)(InkeysPluginAbiVersion* version);
+
+// 创建插件对象。host 在插件对象存活期间有效，插件要留用须自行 AddRef。
+// 成功时 *plugin 是已 AddRef 的插件对象。此函数里不要做耗时工作，也不要创建线程；
+// 真正的初始化放到 OnStage(INKEYS_STAGE_STARTUP)。
+typedef HRESULT(__cdecl* InkeysPluginCreateFn)(IInkeysHost* host, IInkeysPlugin** plugin);

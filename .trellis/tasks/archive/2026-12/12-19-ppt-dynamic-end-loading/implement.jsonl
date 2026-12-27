@@ -1,0 +1,4 @@
+{"file":".trellis/spec/ppt-interop/index.md","reason":"确认互操作责任、产物同步和支持范围"}
+{"file":".trellis/spec/ppt-interop/com-contract.md","reason":"核对 dynamic 分派、COM 所有权、会话和诊断"}
+{"file":".trellis/spec/ppt-interop/native-session-ui3.md","reason":"核对结束页、基础控制、页面回执与长按规则"}
+{"file":".trellis/tasks/12-19-ppt-dynamic-end-loading/research/diagnosis.md","reason":"区分故障机证据、无窗口复现及未确认条件"}

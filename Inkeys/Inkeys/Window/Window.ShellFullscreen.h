@@ -1,9 +1,11 @@
-#pragma once
+﻿#pragma once
+
+#include "../Log/Log.h"
+#include "Window.DiagnosticSnapshot.h"
 
 #include <objbase.h>
 #include <shobjidl.h>
 #include <windows.h>
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -25,10 +27,9 @@ namespace Inkeys::Window::Detail
 			bool enabled = false;
 			bool operator==(const Target&) const noexcept = default;
 		};
-		using Targets = std::array<Target, 3>;
 		struct Request
 		{
-			Targets targets{};
+			Target target{};
 			std::uint64_t revision = 0;
 		};
 		std::mutex mutex;
@@ -44,31 +45,18 @@ namespace Inkeys::Window::Detail
 		HANDLE cancelWake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 		~ShellFullscreenState() { if (wake) CloseHandle(wake); if (cancelWake) CloseHandle(cancelWake); }
 
-		[[nodiscard]] static Targets ResolveTargets(Target root, Target freeze, Target drawpad,
-			bool whiteboard, bool enabled, bool minimized) noexcept
+		[[nodiscard]] static Target WhiteboardTarget(Target target, bool shown, bool visible, bool iconic) noexcept
 		{
-			enabled &= !minimized;
-			root.enabled = enabled && !whiteboard;
-			freeze.enabled = drawpad.enabled = enabled && whiteboard;
-			Targets targets{ root, freeze, drawpad };
-			// root 可能就是 Freeze/Drawpad；同一代 HWND 只通知一次，不能用随后 FALSE 抹掉 TRUE。
-			for (std::size_t i = 0; i < targets.size(); ++i)
-				for (std::size_t j = 0; targets[i].hwnd && j < i; ++j)
-					if (targets[i].hwnd == targets[j].hwnd && targets[i].generation == targets[j].generation
-						&& targets[i].thread == targets[j].thread && targets[i].process == targets[j].process)
-					{
-						targets[j].enabled |= targets[i].enabled;
-						targets[i] = {};
-					}
-			return targets;
+			target.enabled = target.hwnd && shown && visible && !iconic;
+			return target;
 		}
-		void Publish(const Targets& targets, bool invalidate = false) noexcept
+		void Publish(const Target& target, bool invalidate = false) noexcept
 		{
 			{
 				std::scoped_lock lock(mutex);
 				if (stopping.load(std::memory_order_acquire)) return;
-				if (!invalidate && desired.targets == targets) return;
-				desired = { targets, desired.revision + 1 };
+				if (!invalidate && desired.target == target) return;
+				desired = { target, desired.revision + 1 };
 			}
 			if (wake) SetEvent(wake);
 			if (cancelWake) SetEvent(cancelWake);
@@ -102,7 +90,7 @@ namespace Inkeys::Window::Detail
 		}
 		[[nodiscard]] bool Complete(const Request& request, HRESULT result) noexcept
 		{
-			// 整批版本检查与确认共用邮箱锁，不能让迟到 TRUE 替随后全组 FALSE 记账。
+			// 版本检查与确认共用邮箱锁，不能让迟到的 TRUE 替最小化后的 FALSE 记账。
 			std::scoped_lock lock(mutex);
 			if (stopping.load(std::memory_order_acquire) || desired.revision != request.revision) return false;
 			lastResult.store(result, std::memory_order_release);
@@ -136,13 +124,17 @@ namespace Inkeys::Window::Detail
 		const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 		if (FAILED(initialized))
 		{
+			Log::TryFormat(Log::Level::Warn, Log::Module::Window,
+				"[ShellFullscreen] result=failed operation=CoInitializeEx hr=0x{:08X}", static_cast<DWORD>(initialized));
 			state->stopping.store(true, std::memory_order_release);
 			SetEvent(state->cancelWake);
 			return 0;
 		}
 		const bool cancellable = SUCCEEDED(CoEnableCallCancellation(nullptr));
 		std::uint64_t applied = 0;
+		ShellFullscreenState::Target marked{};
 		unsigned failures = 0;
+		bool failureActive = false;
 		DWORD delay = INFINITE;
 		while (!state->stopping.load(std::memory_order_acquire))
 		{
@@ -160,20 +152,35 @@ namespace Inkeys::Window::Detail
 				__uuidof(ITaskbarList2), reinterpret_cast<void**>(&taskbar));
 			if (SUCCEEDED(result) && !taskbar) result = E_NOINTERFACE;
 			if (SUCCEEDED(result) && taskbar && state->Current(request)) result = taskbar->HrInit();
-			if (SUCCEEDED(result) && taskbar)
-				for (const auto& target : request.targets)
-				{
-					if (!state->Current(request)) break;
-					if (!state->TargetAlive(target)) continue;
-					result = taskbar->MarkFullscreenWindow(target.hwnd, target.enabled ? TRUE : FALSE);
-					if (FAILED(result)) break;
-					if (!state->TargetAlive(target)) { result = HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE); break; }
-				}
+			const auto& target = request.target;
+			// 同环境换窗可能覆盖中间的 FALSE 请求；先撤销上一个 HWND 上实际成功的标记。
+			if (SUCCEEDED(result) && taskbar && state->Current(request) && marked.hwnd &&
+				(marked.hwnd != target.hwnd || marked.generation != target.generation))
+			{
+				if (state->TargetAlive(marked))
+					result = taskbar->MarkFullscreenWindow(marked.hwnd, FALSE);
+				if (SUCCEEDED(result) || !state->TargetAlive(marked)) { marked = {}; result = S_OK; }
+			}
+			if (SUCCEEDED(result) && taskbar && state->Current(request) && state->TargetAlive(target))
+			{
+				result = taskbar->MarkFullscreenWindow(target.hwnd, target.enabled ? TRUE : FALSE);
+				if (SUCCEEDED(result)) marked = target.enabled ? target : ShellFullscreenState::Target{};
+				if (SUCCEEDED(result) && !state->TargetAlive(target))
+					result = HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE);
+			}
 			if (taskbar) taskbar->Release();
 			state->calling.store(false, std::memory_order_release);
 			SetEvent(state->cancelWake);
 			if (state->Complete(request, result))
 			{
+				// 只记当前绝对请求的失败／恢复，过期回执不改变故障边沿。
+				const bool failed = FAILED(result);
+				if (RecordFailureEdge(failureActive, failed) != FailureEdge::None)
+				{
+					Log::TryFormat(failed ? Log::Level::Warn : Log::Level::Info, Log::Module::Window,
+						"[ShellFullscreen] result={} revision={} hr=0x{:08X}",
+						failed ? "failed" : "recovered", request.revision, static_cast<DWORD>(result));
+				}
 				if (SUCCEEDED(result)) { applied = request.revision; failures = 0; delay = INFINITE; }
 				else { if (failures < 3) ++failures; delay = 250u << failures; }
 			}

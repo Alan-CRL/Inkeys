@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <algorithm>
 #include <cmath>
@@ -51,6 +51,20 @@ namespace Inkeys::Business::PenWidth
         return std::isfinite(context.effectiveDpi) && context.effectiveDpi >= 1.0
             && context.effectiveDpi <= 1536.0 ? context.effectiveDpi / 96.0 : 1.0;
     }
+    // 所有粗细的唯一精度：0.1 DIP。预设、显式值与各 setter 共用同一表达式，严格 double 比较可直接相等。
+    inline constexpr double WidthStepDip = 0.1;
+    inline double QuantizeDip(double value) noexcept
+    {
+        if (!std::isfinite(value) || value <= 0.0) return value; // 非法值交给 IsValidDip 判定，不在此修补。
+        return (std::max)(WidthStepDip, std::round(value * 10.0) / 10.0);
+    }
+    // 下限类边界（如 1 画布像素 ÷ 系统缩放）向上取整，量化后仍不低于原边界。
+    inline double QuantizeDipUp(double value) noexcept
+    {
+        if (!std::isfinite(value) || value <= 0.0) return value;
+        // 只去掉 1e-8 DIP 级的浮点噪声再向上取整，避免 1.0000000001 被抬到 1.1，又不低于输入超过噪声量级。
+        return (std::max)(WidthStepDip, std::ceil(std::round(value * 1.0e9) / 1.0e8) / 10.0);
+    }
     inline double PresetDip(Preset preset, Family family, const Context& context) noexcept
     {
         const int index = IsValidPreset(preset) ? static_cast<int>(preset) : 1;
@@ -68,9 +82,9 @@ namespace Inkeys::Business::PenWidth
             contentScale = (std::min)((std::max)(context.pixelWidth, context.pixelHeight) / 1920.0,
                 (std::min)(context.pixelWidth, context.pixelHeight) / 1080.0);
         }
-        const double result = (family == Family::Highlighter ? highlighter[index] : largeBrush[index])
-            * contentScale / SystemScale(context);
-        return IsValidDip(result) ? result : (family == Family::Highlighter ? 24.0 : 4.0) / SystemScale(context);
+        const double result = QuantizeDip((family == Family::Highlighter ? highlighter[index] : largeBrush[index])
+            * contentScale / SystemScale(context));
+        return IsValidDip(result) ? result : QuantizeDip((family == Family::Highlighter ? 24.0 : 4.0) / SystemScale(context));
     }
     inline double CanvasWidthPx(double widthDip, const Context& context) noexcept
     {
@@ -82,8 +96,9 @@ namespace Inkeys::Business::PenWidth
     inline Metrics Resolve(Selection selection, Family family, const Context& context) noexcept
     {
         if (!IsValidSelection(selection)) selection = {};
+        // 显式值同样量化：旧记忆与未经 setter 的路径也落在 0.1 DIP 网格上。
         const double dip = selection.source == Source::Preset
-            ? PresetDip(selection.preset, family, context) : selection.explicitDip;
+            ? PresetDip(selection.preset, family, context) : QuantizeDip(selection.explicitDip);
         const double pixels = CanvasWidthPx(dip, context);
         return { dip, pixels, pixels };
     }

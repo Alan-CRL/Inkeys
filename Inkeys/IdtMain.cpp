@@ -11,14 +11,27 @@
  * @email		alan-crl@foxmail.com
 */
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "Inkeys/Helper/Ui3PresentationFixtureAuth.h"
+#include <cstddef>
+#include <cstdint>
+
+#ifdef MessageBox
+#undef MessageBox
+#endif
+
 import Inkeys.Helper.CrashHandler;
 import Inkeys.UI.Setting;
 import Inkeys.UI.Bar;
+import Inkeys.UI.Freeze;
 import Inkeys.UI.Ppt;
 import Inkeys.UI.PageControl;
-import Inkeys.UI.Whiteboard;
+import Inkeys.UI.UI3;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.Helper.Thread;
+import Inkeys.Helper.ProcessScheduling;
 import Inkeys.Net.Update;
 import Inkeys.Load;
 import Inkeys.Other.Gesture;
@@ -32,37 +45,48 @@ import Inkeys.Display;
 import Inkeys.UI.MessageBox;
 import Inkeys.UI.StartupPreview;
 import Inkeys.Startup.Progress;
+import Inkeys.Plugin.Host;
+import Inkeys.Plugin.Runtime;
+import Inkeys.Drawing.Draw3.contact_measurement;
 import Inkeys.Drawing.Draw3.diagnostics;
+import Inkeys.Drawing.Draw3.shape_recognition;
 import Inkeys.Drawing.Draw3.drawing_controller;
 import Inkeys.Drawing.Draw3.graphics_initialization;
 import Inkeys.Drawing.Draw3.renderer;
 import Inkeys.Drawing.Draw3.ink_prediction;
 import Inkeys.Drawing.Draw3.transparent_presentation;
+import Inkeys.UI.UI3.PresentationProbe;
+
+using namespace Inkeys::UI::UI3;
 
 #include "IdtMain.h"
 #include "Inkeys/Drawing/Draw3/Draw3.DiagnosticOutput.h"
 #include "Inkeys/Drawing/Draw3/Draw3.PptTiming.h"
 #include "Inkeys/Helper/FailedCleanupDeadline.h"
 #include "Inkeys/Helper/FailedCleanupRealCases.h"
-#include "Inkeys/Helper/Ui3PresentationFixtureAuth.h"
-#include "Inkeys/UI/Bar/Bar.Presentation.Source.h"
-#include "Inkeys/UI/Bar/Bar.InteractionWorker.h"
-#include "Inkeys/UI/StartupPlacement.h"
+#include "Inkeys/Helper/Helper.Fatal.h"
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include "Inkeys/UI/StartupPreview.Effect.h"
+#include "Inkeys/UI/Setting/Setting.PointerInput.h"
 #include "PptSettingsPersistence.h"
+#include "EmbeddedResourceFile.h"
+#include "ShutdownProgressTrace.h"
+#include "PptWaitingDiagnostics.h"
 #include "resource.h"
 #include <array>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
-#include <exception>
 #include <fstream>
 #include <iterator>
 #include <io.h>
 
 #include "IdtConfiguration.h"
 #include "Inkeys/Drawing/Draw3/Draw3.HapticDiagnostics.h"
+#include "Inkeys/Input/UiPointerDiagnostics.h"
 #include "IdtDraw.h"
-#include "IdtDrawpad.h"
-#include "IdtFreezeFrame.h"
 #include "IdtGuid.h"
 #include "IdtI18n.h"
 #include "IdtI18nKeys.g.h"
@@ -70,27 +94,34 @@ import Inkeys.Drawing.Draw3.transparent_presentation;
 #include "IdtMagnification.h"
 #include "IdtOther.h"
 #include "IdtPlug-in.h"
-#include "IdtRts.h"
 #include "IdtStart.h"
 #include "IdtState.h"
 #include "IdtTime.h"
 #include "Inkeys/Window/Window.Legacy.hpp"
+#include "Inkeys/Window/Window.ZOrderPolicy.h"
 #include "Inkeys/Drawing/Draw3/Draw3.HiddenWindowTest.h"
-#include "Inkeys/Drawing/Draw3/Draw3.PerformanceProbe.h"
-#include "Inkeys/Drawing/Draw3/Draw3.Performance.h"
-#include "Inkeys/Drawing/Draw3/Draw3.ResourceProbe.h"
-#include "Inkeys/Drawing/Draw3/Draw3.HistoryProbe.h"
 #include "Inkeys/Drawing/Draw3/Draw3.Product.h"
 #include "Inkeys/Helper/ShutdownSupervisor.h"
 #include "Inkeys/Net/UpdatePathSafety.h"
-#include "Launch/IdtLaunchState.h"
+#include <exception>
+#include "Inkeys/Drawing/Draw3/Draw3.Performance.h"
+#include "Inkeys/Drawing/Draw3/Draw3.ResourceProbe.h"
 #include "Launch/IdtPerformanceLaunch.h"
+#include "Launch/IdtLaunchState.h"
+#include "Launch/IdtSingleInstance.h"
+#include "Launch/IdtCommandPipe.h"
 #include "SuperTop/IdtSuperTop.h"
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <lm.h>
 #include <shellscalingapi.h>
+#include <shellapi.h>
 #include <shlobj.h>
+
+import Inkeys.UI.StartupPlacement;
+import Inkeys.UI.Bar.PresentationSource;
 #pragma comment(lib, "netapi32.lib")
 
 #ifdef MessageBox
@@ -98,24 +129,53 @@ import Inkeys.Drawing.Draw3.transparent_presentation;
 #endif
 
 wstring buildTime = __DATE__ L" " __TIME__;		// 构建时间
-wstring editionVersion = L"3.0.0-dev.12112";	// 程序发布版本
-wstring editionDate = L"3.0.0-20261028a";		// 程序发布日期
+wstring editionVersion = L"3.1.3";				// 程序发布版本
+wstring editionDate = L"3.1.3-20261224a";		// 程序发布日期
 
-wstring userId;									// 用户GUID
-wstring globalPath;								// 程序当前路径
-wstring pluginPath;								// 数据保存的路径
-
-wstring programArchitecture = L"win32";
-wstring targetArchitecture = L"win32";
-wstring windowsEdition;
-
-IdtAtomic<int> offSignal;						// 关闭指令
 namespace
 {
-	// PptCOM 会长期持有该地址；不要把原子包装对象强转成 LONG 指针。
-	LONG offSignalInterop = 0;
 	Inkeys::Display::Subscription displaySubscription;
+
+	// 快照回调在绘制线程的发布锁内运行，只投递恢复动作；实际切工具会重新发布 Draw3 状态。
+	void SubmitShapeToolRestore(std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> next = {}) noexcept
+	{
+		// 同一把锁排定发布与重试顺序；拥塞时保留最新的会话代次，直到业务队列收下。
+		static std::mutex mutex;
+		static std::shared_ptr<const Inkeys::Drawing::Draw3::ShapeUiSnapshot> pending;
+		static std::atomic_bool retry = false;
+		if (!next && !retry.load(std::memory_order_acquire)) return;
+		std::scoped_lock lock(mutex);
+		if (next) pending = std::move(next);
+		if (!pending) return;
+		if (Inkeys::UI::UI3::QueueInteractionComponentAction(
+			[workspace = pending->finishedEditingWorkspace, epoch = pending->finishedEditingEntryEpoch]
+			{ RestoreToolAfterShapeEditing(workspace, epoch); }))
+			pending.reset();
+		retry.store(static_cast<bool>(pending), std::memory_order_release);
+	}
+	void ShapeSnapshotPublished(void*) noexcept
+	{
+		const auto snapshot = Inkeys::Drawing::Draw3::ProductShapeUiSnapshot();
+		const bool editing = snapshot && snapshot->object.has_value();
+		const bool constructing = snapshot && snapshot->construction.active;
+		const auto session = snapshot ? snapshot->identity.session : 0;
+		static bool previousEditing = false, previousConstructing = false;
+		static std::uint64_t previousSession = 0, finishedSession = 0, finishedEpoch = 0;
+		if (constructing || constructing != previousConstructing || editing != previousEditing || session != previousSession)
+			Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+		previousEditing = editing;
+		previousConstructing = constructing;
+		previousSession = session;
+		if (!snapshot || !snapshot->finishedEditingSession ||
+			(snapshot->finishedEditingSession == finishedSession && snapshot->finishedEditingEntryEpoch == finishedEpoch)) return;
+		finishedSession = snapshot->finishedEditingSession;
+		finishedEpoch = snapshot->finishedEditingEntryEpoch;
+		SubmitShapeToolRestore(snapshot);
+	}
+
 	std::atomic_bool startupPreviewManualDelayRequested = false;
+	// 首帧后的根置顶刷新失败时置位，由之后首次成功的刷新补报启动里程碑。
+	std::atomic_bool initialTopmostMilestonePending = false;
 	constexpr LONGLONG kMaximumUpdateInstructionBytes = 64LL * 1024LL;
 	Inkeys::Launch::PerformanceLaunch* performanceLaunchState = nullptr;
 
@@ -140,6 +200,24 @@ namespace
 			performanceLaunchState = nullptr;
 		}
 	};
+
+#ifndef IDT_RELEASE
+	bool HasCommandLineSwitch(const wchar_t* first, const wchar_t* second) noexcept
+	{
+		int argumentCount = 0;
+		LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
+		if (!arguments) return false;
+		bool found = false;
+		for (int index = 1; index < argumentCount && !found; ++index)
+		{
+			found = CompareStringOrdinal(arguments[index], -1, first, -1, TRUE) == CSTR_EQUAL ||
+				CompareStringOrdinal(arguments[index], -1, second, -1, TRUE) == CSTR_EQUAL;
+		}
+		LocalFree(arguments);
+		return found;
+	}
+
+#endif
 
 	[[nodiscard]] HMODULE LoadSystemLibrary(const wchar_t* fileName) noexcept
 	{
@@ -183,6 +261,8 @@ namespace
 
 	void ShowStartupMessage(const wchar_t* body) noexcept
 	{
+		// 先取消恢复询问，避免它占住启动报错所需的全局弹窗准入。
+		Inkeys::Drawing::Draw3::CancelInkRecoveryPrompts();
 		if (Inkeys::Shutdown::IsAuthorizedStartupFailureChild())
 		{
 			const auto failure = Inkeys::Startup::ActiveSnapshot();
@@ -195,6 +275,18 @@ namespace
 		request.fallback.modality =
 			Inkeys::UI::MessageBox::SystemModality::System;
 		(void)Inkeys::UI::MessageBox::Show(request);
+	}
+
+	bool StartWhiteboardReplacement(const std::wstring& image)
+	{
+		using namespace Inkeys::Launch::CommandPipe;
+		const bool requested = TakeHandoffIntent(LaunchState::openWhiteboard);
+		const bool started = Inkeys::Launch::StartReplacement(image, requested ? WhiteboardArgument : L"");
+		const DWORD replacementError = GetLastError();
+		// 替换失败的这次意图作废；原进程继续时只接收后续新请求。
+		if (!started) (void)server.Start(Inkeys::Launch::logicalRoot);
+		SetLastError(replacementError); // 保留取消提升等原始失败原因。
+		return started;
 	}
 
 	void ReportStartupMilestoneForManualTest(
@@ -215,6 +307,14 @@ namespace
 		// 仅显式人工测试时放慢阶段，普通启动和渲染回调都不得等待。
 		std::this_thread::sleep_for(delay);
 	}
+
+	// 预览路径与普通启动路径共用同一 0xD002 文案。共享渲染管线依赖 D2D 1.1 / DWrite 1.1，
+	// Win7 SP1 需要平台更新 KB2670838，因此附带安装提示。
+	constexpr const wchar_t* RenderPipelineStartupFailureMessage =
+		L"Unable to initialize the shared rendering pipeline.\n"
+		L"On Windows 7, please try installing update KB2670838 (see www.inkeys.top/win7).\n"
+		L"共享渲染管线初始化失败。\n"
+		L"Windows 7 用户请尝试安装 KB2670838 更新（详情见 www.inkeys.top/win7）。";
 
 	void PublishFatalStartupFailure(
 		std::uint32_t code, const wchar_t* message) noexcept
@@ -240,7 +340,7 @@ namespace
 		Inkeys::UI::StartupPreview::Stop();
 	}
 
-#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	bool RunStartupPreviewRetryFailureForManualTest() noexcept
 	{
 		// 仅测试构建且同时明确开启慢速观察和故障注入；命令行慢速开关不授权故障。
@@ -260,8 +360,8 @@ namespace
 		SetOffSignal(1);
 		if (!LaunchState::warnTry)
 		{
-			if (IDTLogger) IDTLogger->warn(
-				"[主线程][IdtMain] 人工测试阶段首次失败，淡出后以 -WarnTry 重试");
+			Inkeys::Log::Warn(Inkeys::Log::Module::Launch,
+				"人工测试阶段首次失败，淡出后以 -WarnTry 重试");
 			// 首次重试保持普通颜色，等 Preview 淡出再启动继承两项环境开关的子进程。
 			Inkeys::UI::StartupPreview::RequestFadeOutForExit();
 			(void)Inkeys::UI::StartupPreview::WaitForFadeOut(
@@ -272,8 +372,8 @@ namespace
 				L"-WarnTry", nullptr, SW_SHOWNORMAL));
 			if (launchResult <= 32)
 			{
-				if (IDTLogger) IDTLogger->critical(
-					"[主线程][IdtMain] 人工测试重试进程启动失败, shellResult={}",
+				Inkeys::Log::Critical(Inkeys::Log::Module::Launch,
+					"人工测试重试进程启动失败, shellResult={}",
 					launchResult);
 				PublishFatalStartupFailure(0xD0FEu,
 					L"人工测试：无法启动模拟重试进程，测试已停止。");
@@ -281,8 +381,8 @@ namespace
 			return false;
 		}
 
-		if (IDTLogger) IDTLogger->critical(
-			"[主线程][IdtMain] 人工测试阶段重试后仍失败");
+		Inkeys::Log::Critical(Inkeys::Log::Module::Launch,
+			"人工测试阶段重试后仍失败");
 		PublishFatalStartupFailure(0xD0FEu,
 			L"人工测试：模拟初始化阶段重试后仍失败。");
 		return false;
@@ -326,713 +426,140 @@ namespace
 			return false;
 		}
 	}
-
-	// 正式构建也按实验开关创建控制台；全部关闭时不会调用此入口。
-	void InitializeDebugConsole()
-	{
-		static std::once_flag consoleOnce;
-		std::call_once(consoleOnce, []
-			{
-				const HANDLE outputHandle = GetStdHandle(STD_OUTPUT_HANDLE);
-				const HANDLE errorHandle = GetStdHandle(STD_ERROR_HANDLE);
-				const auto isRedirected = [](HANDLE handle)
-					{
-						if (!handle || handle == INVALID_HANDLE_VALUE) return false;
-						const DWORD type = GetFileType(handle);
-						return type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE;
-					};
-				const bool outputRedirected = isRedirected(outputHandle);
-				const bool errorRedirected = isRedirected(errorHandle);
-				// 保留采集脚本的文件/管道；两路均重定向时不创建交互控制台。
-				if (!outputRedirected || !errorRedirected)
-				{
-					AllocConsole();
-					FILE* fp;
-					if (outputRedirected) SetStdHandle(STD_OUTPUT_HANDLE, outputHandle);
-					else freopen_s(&fp, "CONOUT$", "w", stdout);
-					if (errorRedirected) SetStdHandle(STD_ERROR_HANDLE, errorHandle);
-					else freopen_s(&fp, "CONOUT$", "w", stderr);
-					freopen_s(&fp, "CONIN$", "r", stdin);
-				}
-				std::ios::sync_with_stdio(true);
-				std::wcout.clear();
-				std::wcin.clear();
-				std::wcerr.clear();
-				std::cout.clear();
-				std::cin.clear();
-				std::cerr.clear();
-				std::wcout.imbue(std::locale("chs"));
-			});
-	}
 }
 
-void SetOffSignal(int signal)
-{
-	if (signal != 1 && signal != 2) return;
-	// 首次请求决定关闭或重启；先建立独立监督，再进入任何可能卡住的清理。
-	if (InterlockedCompareExchange(&offSignalInterop,
-		static_cast<LONG>(signal), 0) != 0) return;
-	Inkeys::Window::GetService().BeginShutdown();
-	const auto supervisor = Inkeys::Shutdown::ArmShutdownSupervisor(
-		signal == 2 ? Inkeys::Shutdown::Intent::Restart
-		: Inkeys::Shutdown::Intent::Close);
-	const DWORD supervisorError = GetLastError();
-	offSignal.store(signal, std::memory_order_release);
-	if (supervisor == Inkeys::Shutdown::ArmResult::Failed)
-	{
-		// 首次普通owner的合法Arm已双失败，当前线程接管原截止，先于任何隐藏/日志/清理等待。
-		Inkeys::UI::RenderPipeline::WakeForStop();
-		Inkeys::Shutdown::EnforceFailedShutdownDeadline(
-			signal == 2 ? Inkeys::Shutdown::Intent::Restart
-			: Inkeys::Shutdown::Intent::Close);
-	}
-	(void)Inkeys::Window::GetService().RequestHideAllUserWindows();
-	// 退出标志与调度器休眠事件必须同时发布，不能依赖 Bar 线程代为唤醒。
-	Inkeys::UI::RenderPipeline::WakeForStop();
-	if (supervisor == Inkeys::Shutdown::ArmResult::FallbackArmed && IDTLogger)
-		IDTLogger->warn("[退出监督] 外部监督未建立；自身15秒退场已启动，不能保证重启，错误码={}",
-			supervisorError);
-	else if (supervisor != Inkeys::Shutdown::ArmResult::Armed && IDTLogger)
-		IDTLogger->error("[退出监督] 15 秒保护未建立，错误码={}", supervisorError);
-	// 受控退出清理期异常不应再由未处理异常过滤器误判为普通崩溃。
-	CrashHandler::Shutdown();
-	StopMagnifierCoordinator();
-}
-
-namespace Inkeys::Shutdown
-{
-	ULONGLONG PublishFatalFailedCleanupNoWait() noexcept
-	{
-		// 失败清理owner已能自守截止；不能在这里重新建线程、Arm、日志或等待业务清理。
-		LONG intent = InterlockedCompareExchange(&offSignalInterop, 1, 0);
-		if (intent == 0) intent = 1;
-		Inkeys::Window::GetService().BeginShutdown();
-		if (intent == 1 || intent == 2)
-			offSignal.store(static_cast<int>(intent), std::memory_order_release);
-		Inkeys::UI::RenderPipeline::WakeForStop();
-		return PublishedShutdownDeadlineTick();
-	}
-}
-
-LONG* GetOffSignalInteropPointer()
-{
-	return &offSignalInterop;
-}
-
-shared_ptr<spdlog::logger> IDTLogger;
-IdtAtomic<bool> useMouseInput;
+namespace ShutdownTrace = Inkeys::Shutdown::ProgressTrace;
 
 using namespace Inkeys;
 
 namespace
 {
-	bool PublishEmbeddedResourceFileAtomically(const std::wstring& path,
-		LPCWSTR type, LPCWSTR name) noexcept
+	// C1.6b：崩溃场景是白板且已恢复时，由主循环在启动完成后请求进入白板（走现有准入与交接）。
+	std::atomic<bool> g_recoveryEnterWhiteboard{ false };
+	void RequestRecoveryEnterWhiteboard(void*)
 	{
-		const HRSRC resource = FindResourceW(nullptr, name, type);
-		if (!resource) return false;
-		const DWORD size = SizeofResource(nullptr, resource);
-		const HGLOBAL loaded = LoadResource(nullptr, resource);
-		const auto* bytes = loaded
-			? static_cast<const char*>(LockResource(loaded)) : nullptr;
-		if (!bytes || !size) return false;
-		const DWORD attributes = GetFileAttributesW(path.c_str());
-		if (attributes != INVALID_FILE_ATTRIBUTES)
-		{
-			if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-				return false;
-		}
-		else
-		{
-			const DWORD error = GetLastError();
-			if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
-				return false;
-		}
-		try
-		{
-			// 同目录新临时文件完整写入后再发布，失败不截断原 DLL。
-			return Inkeys::PptSettings::WriteAtomically(path,
-				std::string(bytes, size));
-		}
-		catch (...) { return false; }
+		g_recoveryEnterWhiteboard.store(true, std::memory_order_release);
+	}
+	// C1.6b：恢复的墨迹在当前画面上可见时切到绘制（用户决定，2026-11-27）。可能来自绘制线程，只置标志，由主循环处理。
+	std::atomic<bool> g_recoveryEnterDrawing{ false };
+	void RequestRecoveryEnterDrawing(void*)
+	{
+		g_recoveryEnterDrawing.store(true, std::memory_order_release);
 	}
 
-	HANDLE OpenVerifiedEmbeddedResourceFile(const std::wstring& path,
-		LPCWSTR type, LPCWSTR name) noexcept
+	// C1.6b 崩溃恢复弹窗：在 Draw3 的恢复线程上同步调用。scene 0 桌面、1 白板；正文给出场景与最后保存时间。
+	Inkeys::Drawing::Draw3::RecoveryPromptResult PromptInkRecovery(
+		void*, int scene, std::uint64_t lastWriteFileTime, std::stop_token cancellation)
 	{
-		const HRSRC resource = FindResourceW(nullptr, name, type);
-		if (!resource) return INVALID_HANDLE_VALUE;
-		const DWORD expectedSize = SizeofResource(nullptr, resource);
-		const HGLOBAL loaded = LoadResource(nullptr, resource);
-		const auto* expected = loaded
-			? static_cast<const unsigned char*>(LockResource(loaded)) : nullptr;
-		if (!expected || !expectedSize) return INVALID_HANDLE_VALUE;
-		const DWORD attributes = GetFileAttributesW(path.c_str());
-		if (attributes == INVALID_FILE_ATTRIBUTES ||
-			(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
-			return INVALID_HANDLE_VALUE;
-		// 验证时独占写入/删除共享权，并保持句柄到 LoadLibrary 返回。
-		HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
-			nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-		if (file == INVALID_HANDLE_VALUE) return file;
-		BY_HANDLE_FILE_INFORMATION info = {};
-		LARGE_INTEGER actualSize = {};
-		if (!GetFileInformationByHandle(file, &info) ||
-			(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
-			!GetFileSizeEx(file, &actualSize) || actualSize.QuadPart != expectedSize)
+		using Inkeys::Drawing::Draw3::RecoveryPromptResult;
+		using Inkeys::UI::MessageBox::Result;
+		if (cancellation.stop_requested()) return RecoveryPromptResult::Unavailable;
+		std::wstring title = L"Recover ink";
+		std::wstring body = scene == 1
+			? L"Inkeys did not exit normally last time. Recover the ink in the whiteboard?\nLast saved: {}"
+			: L"Inkeys did not exit normally last time. Recover the ink on the desktop canvas?\nLast saved: {}";
+		std::wstring yes = L"Recover", no = L"Don't recover";
+		LANGID language = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+		I18n::TextSnapshot localized;
+		if (I18n::capture({ I18nKey.Dialogs.InkRecovery.Title,
+			scene == 1 ? I18nKey.Dialogs.InkRecovery.Whiteboard : I18nKey.Dialogs.InkRecovery.Desktop,
+			I18nKey.Dialogs.InkRecovery.Yes, I18nKey.Dialogs.InkRecovery.No }, localized)
+			&& localized.text.size() == 4)
 		{
-			CloseHandle(file);
-			return INVALID_HANDLE_VALUE;
+			title = localized.text[0]; body = localized.text[1];
+			yes = localized.text[2]; no = localized.text[3]; language = localized.language;
 		}
-		std::array<unsigned char, 64 * 1024> buffer = {};
-		DWORD offset = 0;
-		while (offset < expectedSize)
+		// 最后保存时间：今天只显示时分，否则带日期。
+		std::wstring when = L"-";
+		if (lastWriteFileTime != 0)
 		{
-			const DWORD count = (std::min)(static_cast<DWORD>(buffer.size()),
-				expectedSize - offset);
-			DWORD read = 0;
-			if (!ReadFile(file, buffer.data(), count, &read, nullptr) ||
-				read != count || std::memcmp(buffer.data(), expected + offset, count) != 0)
+			FILETIME utc{ static_cast<DWORD>(lastWriteFileTime), static_cast<DWORD>(lastWriteFileTime >> 32) };
+			FILETIME local{};
+			SYSTEMTIME saved{}, today{};
+			if (FileTimeToLocalFileTime(&utc, &local) && FileTimeToSystemTime(&local, &saved))
 			{
-				CloseHandle(file);
-				return INVALID_HANDLE_VALUE;
+				GetLocalTime(&today);
+				wchar_t buffer[64]{};
+				if (saved.wYear == today.wYear && saved.wMonth == today.wMonth && saved.wDay == today.wDay)
+					swprintf_s(buffer, L"%02u:%02u", saved.wHour, saved.wMinute);
+				else
+					swprintf_s(buffer, L"%04u-%02u-%02u %02u:%02u", saved.wYear, saved.wMonth, saved.wDay,
+						saved.wHour, saved.wMinute);
+				when = buffer;
 			}
-			offset += count;
 		}
-		return file;
+		if (const auto position = body.find(L"{}"); position != std::wstring::npos) body.replace(position, 2, when);
+		auto request = Inkeys::UI::MessageBox::MakeYesNoRequest(title.c_str(), body.c_str());
+		request.language = language;
+		request.labels.yes = yes.c_str();
+		request.labels.no = no.c_str();
+		// 主栏已建立：与运行中的其他确认框一样挂在主栏下，随置顶链一起保持在上层。
+		// 主栏还没建好时不要求所有者，退回无所有者置顶（MessageBox 会周期重新置顶）。
+		request.cancellation = cancellation; // 程序退出时关闭询问
+		const HWND bar = Inkeys::Window::GetService().Handle(Inkeys::Window::WindowRole::Bar);
+		if (bar && IsWindow(bar)) request.owner = bar;
+		else request.ownerlessTopmostAtCreation = true;
+		auto result = Inkeys::UI::MessageBox::Show(request);
+		if (request.owner && result == Result::Failed && !cancellation.stop_requested())
+		{
+			// 主栏探测或建窗失败时，改用无所有者置顶框重试一次。
+			request.owner = nullptr;
+			request.ownerlessTopmostAtCreation = true;
+			result = Inkeys::UI::MessageBox::Show(request);
+		}
+		if (cancellation.stop_requested()) return RecoveryPromptResult::Unavailable;
+		if (result == Result::Yes) return RecoveryPromptResult::Accepted;
+		if (result == Result::No) return RecoveryPromptResult::Declined;
+		return RecoveryPromptResult::Unavailable;
 	}
 
-	HANDLE EnsureVerifiedEmbeddedResourceFile(const std::wstring& path,
-		LPCWSTR type, LPCWSTR name) noexcept
-	{
-		// 正确的只读文件可直接复用；验证获得的 read pin 仍须持有到 LoadLibrary 返回。
-		const HANDLE verified = OpenVerifiedEmbeddedResourceFile(path, type, name);
-		if (verified != INVALID_HANDLE_VALUE) return verified;
-		if (!PublishEmbeddedResourceFileAtomically(path, type, name))
-			return INVALID_HANDLE_VALUE;
-		return OpenVerifiedEmbeddedResourceFile(path, type, name);
-	}
-
-	LONG WINAPI CrashFilterLifecycleSentinel(EXCEPTION_POINTERS*)
-	{
-		return EXCEPTION_CONTINUE_SEARCH;
-	}
-
-	int RunCrashFilterLifecycleTest() noexcept
-	{
-		// 仅显式无窗口测试进程触碰 UEF；退出前恢复进入测试时的原处理器。
-		const auto original = SetUnhandledExceptionFilter(nullptr);
-		CrashHandler::Initialize();
-		CrashHandler::Initialize();
-		const auto installed = SetUnhandledExceptionFilter(nullptr);
-		SetUnhandledExceptionFilter(installed);
-		CrashHandler::Shutdown();
-		CrashHandler::Shutdown();
-		const auto afterNull = SetUnhandledExceptionFilter(CrashFilterLifecycleSentinel);
-		if (!installed || afterNull != nullptr)
-		{
-			SetUnhandledExceptionFilter(original);
-			std::fputs("[CrashFilter] FAIL: null previous filter was not restored\n", stderr);
-			return 1;
-		}
-
-		CrashHandler::Initialize();
-		const auto installedWithSentinel = SetUnhandledExceptionFilter(nullptr);
-		SetUnhandledExceptionFilter(installedWithSentinel);
-		CrashHandler::Shutdown();
-		const auto afterSentinel = SetUnhandledExceptionFilter(original);
-		if (!installedWithSentinel ||
-			installedWithSentinel == CrashFilterLifecycleSentinel ||
-			afterSentinel != CrashFilterLifecycleSentinel)
-		{
-			std::fputs("[CrashFilter] FAIL: non-null previous filter was not restored\n", stderr);
-			return 1;
-		}
-		std::fputs("[CrashFilter] PASS: install and shutdown restore both previous filters\n", stderr);
-		return 0;
-	}
-
-	int RunConfigBoundaryTest() noexcept
-	{
-		const char* stage = "setup";
-		try
-		{
-			// 仅在仓库忽略目录放隔离配置，精确参数返回后绝不进入产品启动链。
-			const auto root = std::filesystem::current_path() /
-				"TestResults" / "release-hardening" /
-				("config-boundary-" + std::to_string(GetCurrentProcessId()));
-			std::filesystem::create_directories(root / "opt");
-			std::filesystem::create_directories(root / "Inkeys" / "Config");
-			globalPath = root.wstring() + L"\\";
-			const auto deploy = root / "opt" / "deploy.json";
-			const auto pptConfig = root / "opt" / "pptcom_configuration.json";
-			const auto mainConfig = root / "Inkeys" / "Config" / "main.json";
-			const auto writeBytes = [](const std::filesystem::path& path,
-				const std::string& bytes)
-				{
-					std::ofstream file(path, std::ios::binary | std::ios::trunc);
-					file.write(bytes.data(), bytes.size());
-					return file.good();
-				};
-			const auto readBytes = [](const std::filesystem::path& path)
-				{
-					std::ifstream file(path, std::ios::binary);
-					return std::string(std::istreambuf_iterator<char>(file),
-						std::istreambuf_iterator<char>());
-				};
-			if (!writeBytes(deploy, "{broken") ||
-				!writeBytes(pptConfig, "{broken") ||
-				!writeBytes(mainConfig, "{broken")) return 1;
-			stage = "legacy malformed";
-			const bool badDeployRead = ReadSetting();
-			const bool badDeployWrite = WriteSetting();
-			stage = "ppt malformed";
-			const bool badPptRead = PptComReadSetting();
-			const bool badPptWrite = PptComWriteSetting();
-			stage = "main malformed";
-			Inkeys::Config isolatedConfig;
-			const bool badMainRead = isolatedConfig.ReadAll();
-			const bool badMainWrite = isolatedConfig.Write();
-			const bool badPreserved = !badDeployRead && !badDeployWrite &&
-				!badPptRead && !badPptWrite &&
-				!badMainRead && !badMainWrite &&
-				readBytes(deploy) == "{broken" &&
-				readBytes(pptConfig) == "{broken" &&
-				readBytes(mainConfig) == "{broken";
-			if (!badPreserved)
-			{
-				std::fputs("[ConfigBoundary] FAIL: malformed existing file was overwritten\n", stderr);
-				return 1;
-			}
-			for (const char* nonObject : { "[]", "1", "\"x\"" })
-			{
-				Inkeys::Config nonObjectConfig;
-				if (!writeBytes(deploy, nonObject)) return 1;
-				stage = "non-object deploy read";
-				const bool deployRead = ReadSetting();
-				stage = "non-object deploy write";
-				const bool deployWrite = WriteSetting();
-				if (!writeBytes(pptConfig, nonObject)) return 1;
-				stage = "non-object ppt read";
-				const bool pptRead = PptComReadSetting();
-				stage = "non-object ppt write";
-				const bool pptWrite = PptComWriteSetting();
-				if (!writeBytes(mainConfig, nonObject)) return 1;
-				stage = "non-object main read";
-				const bool mainRead = nonObjectConfig.ReadAll();
-				stage = "non-object main write";
-				const bool mainWrite = nonObjectConfig.Write();
-				if (deployRead || deployWrite || readBytes(deploy) != nonObject ||
-					pptRead || pptWrite || readBytes(pptConfig) != nonObject ||
-					mainRead || mainWrite || readBytes(mainConfig) != nonObject)
-				{
-					std::fputs("[ConfigBoundary] FAIL: non-object JSON was accepted\n", stderr);
-					return 1;
-				}
-			}
-			std::string oversized = "{}";
-			stage = "oversized";
-			oversized.resize(16 * 1024 * 1024 + 1, ' ');
-			if (!writeBytes(deploy, oversized) || ReadSetting())
-			{
-				std::fputs("[ConfigBoundary] FAIL: oversized JSON was accepted\n", stderr);
-				return 1;
-			}
-			stage = "deeply nested";
-			const std::string deeplyNested = "{\"unknown\":" +
-				std::string(80, '[') + "0" + std::string(80, ']') + "}";
-			Inkeys::Config deepConfig;
-			if (!writeBytes(deploy, deeplyNested) || ReadSetting() ||
-				WriteSetting() || readBytes(deploy) != deeplyNested ||
-				!writeBytes(mainConfig, deeplyNested) || deepConfig.ReadAll() ||
-				deepConfig.Write() || readBytes(mainConfig) != deeplyNested)
-			{
-				std::fputs("[ConfigBoundary] FAIL: deeply nested JSON replaced the last file\n", stderr);
-				return 1;
-			}
-			stage = "near limit";
-			std::string nearLimit = "{\"unknown\":\"";
-			nearLimit.append(16 * 1024 * 1024 - 128, 'x');
-			nearLimit += "\"}";
-			Inkeys::Config nearLimitConfig;
-			if (!writeBytes(mainConfig, nearLimit) ||
-				!nearLimitConfig.ReadAll() || nearLimitConfig.Write() ||
-				readBytes(mainConfig) != nearLimit)
-			{
-				std::fputs("[ConfigBoundary] FAIL: expanded JSON replaced the last readable file\n", stderr);
-				return 1;
-			}
-			stage = "touch reconnect configuration";
-			// 旧配置缺键默认开启；关闭及重新开启都必须经真实 main.json 写入/读取恢复。
-			Inkeys::Config reconnectDefaults;
-			if (!reconnectDefaults.Experimental.Inkeys3.Draw3.InterruptedStrokeReconnect ||
-				!writeBytes(mainConfig, "{}") || !reconnectDefaults.ReadAll() ||
-				!reconnectDefaults.Experimental.Inkeys3.Draw3.InterruptedStrokeReconnect)
-			{
-				std::fputs("[ConfigBoundary] FAIL: touch reconnect default was not enabled\n", stderr);
-				return 1;
-			}
-			for (const bool enabled : { false, true })
-			{
-				reconnectDefaults.Experimental.Inkeys3.Draw3.InterruptedStrokeReconnect = enabled;
-				Inkeys::Config restoredReconnect;
-				if (!reconnectDefaults.Write() || !restoredReconnect.ReadAll() ||
-					restoredReconnect.Experimental.Inkeys3.Draw3.InterruptedStrokeReconnect.load() != enabled)
-				{
-					std::fputs("[ConfigBoundary] FAIL: touch reconnect preference did not round-trip\n", stderr);
-					return 1;
-				}
-			}
-			stage = "Draw3 performance configuration";
-			Inkeys::Config performanceDefaults;
-			if (performanceDefaults.Experimental.Inkeys3.ConsoleOutput.Performance
-				|| !writeBytes(mainConfig, "{}") || !performanceDefaults.ReadAll()
-				|| performanceDefaults.Experimental.Inkeys3.ConsoleOutput.Performance) return 1;
-			for (const bool enabled : { false, true })
-			{
-				performanceDefaults.Experimental.Inkeys3.ConsoleOutput.Performance = enabled;
-				Inkeys::Config restoredPerformance;
-				if (!performanceDefaults.Write() || !restoredPerformance.ReadMini({
-					"Experimental.Inkeys3.ConsoleOutput.Performance" })
-					|| restoredPerformance.Experimental.Inkeys3.ConsoleOutput.Performance.load() != enabled)
-				{
-					std::fputs("[ConfigBoundary] FAIL: Draw3 performance preference did not round-trip\n", stderr);
-					return 1;
-				}
-			}
-			stage = "whiteboard theme preference";
-			Inkeys::Config themeConfig;
-			if (!themeConfig.SetWhiteboardThemeDefault(0xE5E7EB,2) || !themeConfig.Write()) return 1;
-			Inkeys::Config restartedTheme;
-			if (!restartedTheme.ReadAll()) return 1;
-			const auto rememberedTheme=restartedTheme.Drawing.Whiteboard.DefaultTheme.load();
-			if (rememberedTheme.backgroundRgb!=0xE5E7EB || rememberedTheme.pattern!=2 ||
-				Inkeys::Drawing::Draw3::RunWhiteboardThemePreferenceProductionTest({rememberedTheme.backgroundRgb,
-					static_cast<Inkeys::Drawing::Draw3::WhiteboardPattern>(rememberedTheme.pattern)})!=0)
-			{
-				std::fputs("[ConfigBoundary] FAIL: persisted theme did not initialize a fresh whiteboard Controller\n",stderr);
-				return 1;
-			}
-			stage = "pen haptic configuration";
-			Inkeys::Config hapticDefaults;
-			if (!hapticDefaults.Drawing.Haptics.Drawing || !hapticDefaults.Drawing.Haptics.Buttons ||
-				!writeBytes(mainConfig, "{}") || !hapticDefaults.ReadAll() ||
-				!hapticDefaults.Drawing.Haptics.Drawing || !hapticDefaults.Drawing.Haptics.Buttons)
-			{
-				std::fputs("[ConfigBoundary] FAIL: pen haptic defaults were not enabled\n", stderr);
-				return 1;
-			}
-			for (const bool drawing : { false, true }) for (const bool buttons : { false, true })
-			{
-				hapticDefaults.Drawing.Haptics.Drawing = drawing;
-				hapticDefaults.Drawing.Haptics.Buttons = buttons;
-				Inkeys::Config restoredHaptics;
-				if (!hapticDefaults.Write() || !restoredHaptics.ReadAll() ||
-					restoredHaptics.Drawing.Haptics.Drawing.load() != drawing ||
-					restoredHaptics.Drawing.Haptics.Buttons.load() != buttons)
-				{
-					std::fputs("[ConfigBoundary] FAIL: independent pen haptic preferences did not round-trip\n", stderr);
-					return 1;
-				}
-			}
-			stage = "Draw3 device preferences";
-			Inkeys::Config deviceDefaults;
-			if (!deviceDefaults.Experimental.Inkeys3.Draw3.EnableHardwareAcceleration ||
-				!deviceDefaults.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility ||
-				!writeBytes(mainConfig, "{}") || !deviceDefaults.ReadAll() ||
-				!deviceDefaults.Experimental.Inkeys3.Draw3.EnableHardwareAcceleration ||
-				!deviceDefaults.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility)
-			{
-				std::fputs("[ConfigBoundary] FAIL: Draw3 device preferences defaulted off\n", stderr);
-				return 1;
-			}
-			for (const bool hardware : { false, true })
-				for (const bool compatibility : { false, true })
-				{
-					deviceDefaults.Experimental.Inkeys3.Draw3.EnableHardwareAcceleration = hardware;
-					deviceDefaults.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility = compatibility;
-					Inkeys::Config restoredDevice;
-					if (!deviceDefaults.Write() || !restoredDevice.ReadAll() ||
-						restoredDevice.Experimental.Inkeys3.Draw3.EnableHardwareAcceleration.load() != hardware ||
-						restoredDevice.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility.load() != compatibility)
-					{
-						std::fputs("[ConfigBoundary] FAIL: Draw3 device preferences did not round-trip\n", stderr);
-						return 1;
-					}
-					Inkeys::Config copiedDevice;
-					copiedDevice = restoredDevice;
-					Inkeys::Config miniDevice;
-					if (!miniDevice.ReadMini({ "Experimental.Inkeys3.Draw3.EnableHardwareAcceleration",
-						"Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility" }) ||
-						miniDevice.Experimental.Inkeys3.Draw3.EnableHardwareAcceleration.load() != hardware ||
-						miniDevice.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility.load() != compatibility ||
-						copiedDevice.Experimental.Inkeys3.Draw3.EnableHardwareAcceleration.load() != hardware ||
-						copiedDevice.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility.load() != compatibility)
-						return 1;
-					const auto uploadInfo = restoredDevice.GetUploadInfo();
-					if (uploadInfo.find("EnableHardwareAcceleration") != std::string::npos ||
-						uploadInfo.find("EnableZhaoxinCompatibility") != std::string::npos) return 1;
-				}
-			for (const char* invalid : { "0", "1", "\"false\"", "null", "{}", "[]" })
-			{
-				Inkeys::Config invalidDevice;
-				const std::string invalidJson = "{\"Experimental\":{\"Inkeys3\":{\"Draw3\":{" +
-					std::string("\"EnableHardwareAcceleration\":") + invalid +
-					",\"EnableZhaoxinCompatibility\":" + invalid + "}}}}";
-				if (!writeBytes(mainConfig, invalidJson) || !invalidDevice.ReadAll() ||
-					!invalidDevice.Experimental.Inkeys3.Draw3.EnableHardwareAcceleration ||
-					!invalidDevice.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility)
-				{
-					std::fputs("[ConfigBoundary] FAIL: non-bool Draw3 device preferences were accepted\n", stderr);
-					return 1;
-				}
-			}
-			stage = "taskbar scale device defaults";
-			struct RestoreDeviceDefault final
-			{
-				bool previous = Inkeys::ConfigDetail::GetDefaultLargeScreenDevice();
-				~RestoreDeviceDefault() { Inkeys::ConfigDetail::SetDefaultLargeScreenDevice(previous); }
-			} restoreDeviceDefault;
-			for (const bool largeScreen : { false, true })
-			{
-				Inkeys::ConfigDetail::SetDefaultLargeScreenDevice(largeScreen);
-				const int defaultMode = largeScreen ? 1 : 0;
-				Inkeys::Config scaleDefaults;
-				if (scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase.load() != defaultMode)
-					return 1;
-				for (const char* value : { "missing", "-1", "3", "1.0", "2.0", "\"1\"", "\"false\"", "4294967297", "null", "{}", "[]" })
-				{
-					const std::string document = std::string(value) == "missing" ? "{}"
-						: "{\"UI\":{\"Bar\":{\"UseTaskbarHeightAsScaleBase\":" + std::string(value) + "}}}";
-					if (!writeBytes(mainConfig, document)) return 1;
-					scaleDefaults.UI.Bar.Zoom2 = 1.5;
-					scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase = 2;
-					if (!scaleDefaults.ReadMini({ "UI.Bar.UseTaskbarHeightAsScaleBase" }) ||
-						scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase.load() != defaultMode ||
-						scaleDefaults.UI.Bar.Zoom2.load() != 1.5) return 1;
-					scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase = 2;
-					if (!scaleDefaults.ReadAll() ||
-						scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase.load() != defaultMode) return 1;
-				}
-				struct ScaleModeCase final
-				{
-					const char* json;
-					int expected;
-				};
-				for (const auto& test : { ScaleModeCase{ "false", 0 }, ScaleModeCase{ "true", 2 },
-					ScaleModeCase{ "0", 0 }, ScaleModeCase{ "1", 1 }, ScaleModeCase{ "2", 2 } })
-				{
-					const std::string document = "{\"UI\":{\"Bar\":{\"UseTaskbarHeightAsScaleBase\":"
-						+ std::string(test.json) + "}}}";
-					if (!writeBytes(mainConfig, document) || !scaleDefaults.ReadAll() ||
-						scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase.load() != test.expected) return 1;
-					scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase = (test.expected + 1) % 3;
-					if (!scaleDefaults.ReadMini({ "UI.Bar.UseTaskbarHeightAsScaleBase" }) ||
-						scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase.load() != test.expected) return 1;
-					Inkeys::Config frozenScale;
-					frozenScale = scaleDefaults;
-					scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase = (test.expected + 1) % 3;
-					if (!frozenScale.Write()) return 1;
-					Inkeys::Config restoredScale;
-					if (!restoredScale.ReadAll() ||
-						restoredScale.UI.Bar.UseTaskbarHeightAsScaleBase.load() != test.expected ||
-						!restoredScale.ReadMini({ "UI.Bar.UseTaskbarHeightAsScaleBase" }) ||
-						restoredScale.UI.Bar.UseTaskbarHeightAsScaleBase.load() != test.expected) return 1;
-					const auto scaleUpload = restoredScale.GetUploadInfo();
-					restoredScale.UI.Bar.UseTaskbarHeightAsScaleBase = (test.expected + 1) % 3;
-					if (restoredScale.GetUploadInfo() != scaleUpload) return 1;
-				}
-				scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase = 2;
-				scaleDefaults.ResetToDefaults();
-				if (scaleDefaults.UI.Bar.UseTaskbarHeightAsScaleBase.load() != defaultMode) return 1;
-			}
-			stage = "fresh file";
-			globalPath = (root / "fresh").wstring() + L"\\";
-			std::filesystem::create_directories(root / "fresh" / "opt");
-			const bool freshCreated = WriteSetting() &&
-				std::filesystem::exists(root / "fresh" / "opt" / "deploy.json");
-			if (!freshCreated)
-			{
-				std::fputs("[ConfigBoundary] FAIL: first-run file creation was blocked\n", stderr);
-				return 1;
-			}
-			std::fputs("[ConfigBoundary] PASS: bounded reads, first-run creation, touch reconnect, Draw3 and device-based UI scale defaults\n", stderr);
-			return 0;
-		}
-		catch (...)
-		{
-			std::fprintf(stderr,
-				"[ConfigBoundary] FAIL: isolated test exception at %s\n", stage);
-			return 1;
-		}
-	}
-
-	int RunDdbDisabledPreservationTest() noexcept
-	{
-		try
-		{
-			const auto root = std::filesystem::current_path() /
-				"TestResults" / "release-hardening" /
-				("ddb-disabled-" + std::to_string(GetCurrentProcessId()));
-			const auto directory = root / "DesktopDrawpadBlocker";
-			std::filesystem::create_directories(directory);
-			const auto sentinel = directory / "user-data.txt";
-			std::ofstream file(sentinel, std::ios::binary | std::ios::trunc);
-			file << "preserve";
-			file.close();
-			pluginPath = root.wstring() + L"\\";
-			ddbInteractionSetList.enable = false;
-			StartDesktopDrawpadBlocker();
-			std::ifstream after(sentinel, std::ios::binary);
-			const std::string content(std::istreambuf_iterator<char>{ after },
-				std::istreambuf_iterator<char>{});
-			if (content != "preserve")
-			{
-				std::fputs("[DdbDisabled] FAIL: unknown file was removed\n", stderr);
-				return 1;
-			}
-			std::fputs("[DdbDisabled] PASS: unknown directory contents preserved\n", stderr);
-			return 0;
-		}
-		catch (...)
-		{
-			std::fputs("[DdbDisabled] FAIL: isolated test exception\n", stderr);
-			return 1;
-		}
-	}
-
-	int RunPptComResourceVerificationTest() noexcept
-	{
-		try
-		{
-			const auto root = std::filesystem::current_path() /
-				"TestResults" / "release-hardening" /
-				("pptcom-resource-" + std::to_string(GetCurrentProcessId()));
-			std::filesystem::create_directories(root);
-			const auto file = root / "PptCOM.dll";
-			if (!PublishEmbeddedResourceFileAtomically(file.wstring(),
-				L"DLL", MAKEINTRESOURCE(222))) return 1;
-			const HANDLE verified = OpenVerifiedEmbeddedResourceFile(
-				file.wstring(), L"DLL", MAKEINTRESOURCE(222));
-			if (verified == INVALID_HANDLE_VALUE) return 1;
-			const HANDLE writer = CreateFileW(file.c_str(), GENERIC_WRITE,
-				FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-			const bool writeBlocked = writer == INVALID_HANDLE_VALUE;
-			if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
-			ACTCTX actCtx = {};
-			actCtx.cbSize = sizeof(actCtx);
-			actCtx.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID | ACTCTX_FLAG_HMODULE_VALID;
-			actCtx.lpResourceName = MAKEINTRESOURCE(221);
-			actCtx.hModule = GetModuleHandleW(nullptr);
-			const HANDLE activation = CreateActCtxW(&actCtx);
-			ULONG_PTR cookie = 0;
-			const bool active = activation != INVALID_HANDLE_VALUE &&
-				ActivateActCtx(activation, &cookie) != FALSE;
-			const HMODULE loaded = active ? LoadLibraryW(file.c_str()) : nullptr;
-			if (loaded) FreeLibrary(loaded);
-			if (active) DeactivateActCtx(0, cookie);
-			if (activation != INVALID_HANDLE_VALUE) ReleaseActCtx(activation);
-			CloseHandle(verified);
-			const HANDLE publicationLock = CreateFileW(file.c_str(), GENERIC_READ,
-				FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-			const bool atomicFailurePreserved = publicationLock != INVALID_HANDLE_VALUE &&
-				!PublishEmbeddedResourceFileAtomically(file.wstring(),
-					L"DLL", MAKEINTRESOURCE(222));
-			if (publicationLock != INVALID_HANDLE_VALUE) CloseHandle(publicationLock);
-			const HANDLE stillVerified = OpenVerifiedEmbeddedResourceFile(
-				file.wstring(), L"DLL", MAKEINTRESOURCE(222));
-			if (stillVerified != INVALID_HANDLE_VALUE) CloseHandle(stillVerified);
-			const std::wstring resourcePath = file.wstring();
-			const DWORD originalAttributes = GetFileAttributesW(file.c_str());
-			// 仅本测试新建的私有文件设只读；生产助手不修改 attributes。
-			const bool correctReadonlySet = originalAttributes != INVALID_FILE_ATTRIBUTES &&
-				SetFileAttributesW(file.c_str(), originalAttributes | FILE_ATTRIBUTE_READONLY) != FALSE;
-			const HANDLE correctReadonly = correctReadonlySet
-				? EnsureVerifiedEmbeddedResourceFile(resourcePath, L"DLL", MAKEINTRESOURCE(222))
-				: INVALID_HANDLE_VALUE;
-			BY_HANDLE_FILE_INFORMATION readonlyInfo = {};
-			const bool correctReadonlyVerified = correctReadonly != INVALID_HANDLE_VALUE &&
-				GetFileInformationByHandle(correctReadonly, &readonlyInfo) != FALSE &&
-				(readonlyInfo.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0;
-			if (correctReadonly != INVALID_HANDLE_VALUE) CloseHandle(correctReadonly);
-			const bool correctReadonlyRestored = correctReadonlySet &&
-				SetFileAttributesW(file.c_str(), originalAttributes) != FALSE;
-			std::ofstream corrupted(file, std::ios::binary | std::ios::trunc);
-			corrupted << "untrusted";
-			corrupted.close();
-			const HANDLE rejected = OpenVerifiedEmbeddedResourceFile(
-				file.wstring(), L"DLL", MAKEINTRESOURCE(222));
-			if (rejected != INVALID_HANDLE_VALUE) CloseHandle(rejected);
-			const bool wrongReadonlySet = originalAttributes != INVALID_FILE_ATTRIBUTES &&
-				SetFileAttributesW(file.c_str(), originalAttributes | FILE_ATTRIBUTE_READONLY) != FALSE;
-			const HANDLE wrongReadonly = wrongReadonlySet
-				? EnsureVerifiedEmbeddedResourceFile(resourcePath, L"DLL", MAKEINTRESOURCE(222))
-				: INVALID_HANDLE_VALUE;
-			if (wrongReadonly != INVALID_HANDLE_VALUE) CloseHandle(wrongReadonly);
-			const HANDLE preservedFile = CreateFileW(file.c_str(), GENERIC_READ,
-				FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-			std::array<char, 9> preservedBytes = {};
-			DWORD preservedCount = 0;
-			LARGE_INTEGER preservedSize = {};
-			const bool wrongReadonlyPreserved = wrongReadonlySet && wrongReadonly == INVALID_HANDLE_VALUE &&
-				preservedFile != INVALID_HANDLE_VALUE && GetFileSizeEx(preservedFile, &preservedSize) != FALSE &&
-				preservedSize.QuadPart == static_cast<LONGLONG>(preservedBytes.size()) &&
-				ReadFile(preservedFile, preservedBytes.data(), static_cast<DWORD>(preservedBytes.size()), &preservedCount, nullptr) != FALSE &&
-				preservedCount == preservedBytes.size() && std::memcmp(preservedBytes.data(), "untrusted", preservedBytes.size()) == 0;
-			if (preservedFile != INVALID_HANDLE_VALUE) CloseHandle(preservedFile);
-			const bool wrongReadonlyRestored = wrongReadonlySet &&
-				SetFileAttributesW(file.c_str(), originalAttributes) != FALSE;
-			if (!writeBlocked || !loaded || !atomicFailurePreserved ||
-				stillVerified == INVALID_HANDLE_VALUE ||
-				rejected != INVALID_HANDLE_VALUE)
-			{
-				std::fputs("[PptComResource] FAIL: load, corruption or concurrent writer contract\n", stderr);
-				return 1;
-			}
-			if (!correctReadonlyVerified || !correctReadonlyRestored || !wrongReadonlyPreserved || !wrongReadonlyRestored)
-			{
-				std::fprintf(stderr, "[PptComResource] FAIL: readonly correct=%d restored=%d wrong_preserved=%d restored=%d\n",
-					correctReadonlyVerified, correctReadonlyRestored, wrongReadonlyPreserved, wrongReadonlyRestored);
-				return 1;
-			}
-			std::fputs("[PptComResource] PASS: embedded bytes verified under read lock; correct readonly reuse and wrong readonly preservation\n", stderr);
-			return 0;
-		}
-		catch (...)
-		{
-			std::fputs("[PptComResource] FAIL: isolated test exception\n", stderr);
-			return 1;
-		}
-	}
-
-	bool PrepareDraw3WindowTopmost(Inkeys::Window::Service& service, HWND drawpad, const char* phase)
+	bool PrepareDraw3WindowTopmost(Inkeys::Window::Service& service, HWND drawpad,
+		Inkeys::Window::RootRaiseTrigger trigger)
 	{
 		using Role = Inkeys::Window::WindowRole;
-		constexpr std::array<Role, 4> roles{
-			Role::MagnifierHost, Role::Freeze, Role::DrawpadPresentation, Role::Drawpad };
-		constexpr std::array<const char*, 4> names{ "Mag", "Freeze", "Presentation", "Drawpad" };
-		std::array<HWND, 4> windows{}, owners{};
-		std::array<LONG_PTR, 4> styles{};
-		std::array<DWORD, 4> styleErrors{};
-		std::array<bool, 4> valid{};
-		for (size_t i = 0; i != roles.size(); ++i) windows[i] = service.Handle(roles[i]);
-		const HWND root = service.OverlayRoot();
-		const HWND expectedRoot = windows[0] ? windows[0] : windows[1];
-		const bool desktopTopmost = service.OverlayTopmost() && !service.WhiteboardWindowMode();
-		const char* failure = nullptr;
-		const char* failedRole = "Root";
-		if (!desktopTopmost) failure = "desktop-policy";
-		else if (!root || root != expectedRoot) failure = "root-mismatch";
-		else if (!drawpad || drawpad != windows[3]) failure = "drawpad-mismatch";
-
-		// 沿用历史合同：隐藏窗口链必须先完成根置顶，再注册 RTS；策略值不能代替实际 HWND 状态。
-		// 刷新在窗口所属线程同步执行，错误码由服务捕获，不能在此读取跨线程的 GetLastError。
-		constexpr DWORD startupRefreshMilliseconds = 5000;
-		if (!failure && !service.RequestTopmostRefresh(startupRefreshMilliseconds))
-			failure = "root-refresh";
+		constexpr std::array<Role, 3> roles{
+			Role::MagnifierHost, Role::DrawpadPresentation, Role::Drawpad };
+		constexpr std::array<const char*, 3> names{ "Mag", "Presentation", "Drawpad" };
+		std::array<HWND, roles.size()> windows{}, owners{};
+		std::array<LONG_PTR, roles.size()> styles{};
+		std::array<DWORD, roles.size()> styleErrors{};
+		std::array<bool, roles.size()> valid{};
+		std::array<std::uint64_t, roles.size()> generations{};
 		for (size_t i = 0; i != roles.size(); ++i)
 		{
-			if (i == 0 && !windows[i]) continue; // Mag 为可选窗口，缺失时 Freeze 是根。
+			windows[i] = service.Handle(roles[i]);
+			generations[i] = service.WindowGeneration(roles[i]);
+		}
+		const HWND root = service.OverlayRoot();
+		const bool desktopTopmost = service.OverlayTopmost() && !service.WhiteboardWindowMode();
+		const char* phase = trigger == Inkeys::Window::RootRaiseTrigger::StartupRebuild ? "rebuilt-ulw" : "initial";
+		const char* failedRole = "Drawpad";
+
+		// 根置顶仍先于 RTS 注册，失败由窗口线程记录，启动只核验窗口身份。
+		constexpr DWORD startupRefreshMilliseconds = 5000;
+		using namespace Inkeys::Window::Detail;
+		const auto identity = PrepareDraw3WindowIdentity(
+			drawpad && drawpad == windows[2] && IsWindow(drawpad),
+			[&] { return service.RequestTopmostRefresh(trigger, startupRefreshMilliseconds); },
+			[&]
+			{
+				for (size_t i = 0; i != roles.size(); ++i)
+				{
+					if (windows[i] != service.Handle(roles[i])
+						|| generations[i] != service.WindowGeneration(roles[i]))
+					{
+						failedRole = names[i];
+						return false;
+					}
+				}
+				return true;
+			});
+		const char* failure = identity == Draw3WindowIdentity::DrawpadMismatch ? "drawpad-mismatch"
+			: identity == Draw3WindowIdentity::WindowGeneration ? "window-generation" : nullptr;
+		if (!failure) failedRole = "Root";
+		for (size_t i = 0; i != roles.size(); ++i)
+		{
+			if (i == 0 && !windows[i]) continue; // Mag 为可选窗口，缺失时由辅助呈现窗作为根。
 			valid[i] = IsWindow(windows[i]) != FALSE;
 			if (valid[i])
 			{
@@ -1041,37 +568,14 @@ namespace
 				styles[i] = GetWindowLongPtrW(windows[i], GWL_EXSTYLE);
 				styleErrors[i] = styles[i] == 0 ? GetLastError() : ERROR_SUCCESS;
 			}
-			const HWND expectedOwner = i == 0 ? nullptr : windows[i - 1];
-			const char* nodeFailure = !valid[i] ? "invalid-window"
-				: styleErrors[i] != ERROR_SUCCESS ? "read-style"
-				: owners[i] != expectedOwner ? "owner-mismatch"
-				: (styles[i] & WS_EX_TOPMOST) == 0 ? "missing-topmost" : nullptr;
-			if (!failure && nodeFailure)
-			{
-				failure = nodeFailure;
-				failedRole = names[i];
-			}
 		}
-		// 启动与重建由主线程串行协调；复核句柄，不能将上一代窗口的成功状态用于新 Host。
-		for (size_t i = 0; i != roles.size(); ++i)
-		{
-			if (!failure && service.Handle(roles[i]) != windows[i])
-			{
-				failure = "window-generation";
-				failedRole = names[i];
-			}
-		}
-		if (!failure && (service.OverlayRoot() != root
-			|| !service.OverlayTopmost() || service.WhiteboardWindowMode()))
-			failure = "root-or-policy-changed";
 
-		// 有限等待失败后先建立独立退场监督，日志和窗口 join 也不能无限阻塞。
+		// HWND 身份失败后先建立独立退场监督。
 		if (failure) SetOffSignal(1);
 		char message[2048]{};
 		std::snprintf(message, sizeof(message),
 			"[Draw3Topmost] phase=%s result=%s cause=%s role=%s root=%p desktop=%d "
 			"Mag={hwnd=%p owner=%p valid=%d exstyle=0x%llX error=%lu} "
-			"Freeze={hwnd=%p owner=%p valid=%d exstyle=0x%llX error=%lu} "
 			"Presentation={hwnd=%p owner=%p valid=%d exstyle=0x%llX error=%lu} "
 			"Drawpad={hwnd=%p owner=%p valid=%d exstyle=0x%llX error=%lu}",
 			phase, failure ? "failed" : "ready", failure ? failure : "none", failedRole,
@@ -1081,13 +585,12 @@ namespace
 			static_cast<void*>(windows[1]), static_cast<void*>(owners[1]), valid[1],
 			static_cast<unsigned long long>(styles[1]), styleErrors[1],
 			static_cast<void*>(windows[2]), static_cast<void*>(owners[2]), valid[2],
-			static_cast<unsigned long long>(styles[2]), styleErrors[2],
-			static_cast<void*>(windows[3]), static_cast<void*>(owners[3]), valid[3],
-			static_cast<unsigned long long>(styles[3]), styleErrors[3]);
-		if (IDTLogger)
+			static_cast<unsigned long long>(styles[2]), styleErrors[2]);
+		// 日志服务未启动（私有测试 child）时保留原 stderr 回退。
+		if (Inkeys::Log::Started())
 		{
-			if (failure) IDTLogger->error("{}", message);
-			else IDTLogger->info("{}", message);
+			if (failure) Inkeys::Log::Error(Inkeys::Log::Module::Window, "{}", message);
+			else Inkeys::Log::Info(Inkeys::Log::Module::Window, "{}", message);
 		}
 		else std::fprintf(stderr, "%s\n", message);
 		return failure == nullptr;
@@ -1099,21 +602,28 @@ namespace
 		Inkeys::Drawing::Draw3::HostStyleCallbacks draw3StyleCallbacks,
 		Inkeys::Drawing::Draw3::HostStartOptions& draw3StartOptions,
 		Inkeys::Drawing::Draw3::HostRuntimeCallbacks draw3RuntimeCallbacks,
-		bool preferDraw3DirectComposition, StartWindows&& StartWindowService,
+		bool retryWithLegacyWindows, StartWindows&& StartWindowService,
 		Inkeys::Shutdown::CleanupRealPacket* observation = nullptr)
 	{
-		if (!PrepareDraw3WindowTopmost(windowService, drawpad_window, "initial")) return false;
+		if (!PrepareDraw3WindowTopmost(windowService, drawpad_window, Inkeys::Window::RootRaiseTrigger::Startup)) return false;
 		Inkeys::Shutdown::FailedCleanupDeadline firstHostCleanup(
 			observation ? &Inkeys::Shutdown::PublishAuthorizedCleanupFatal
 			: &Inkeys::Shutdown::PublishFatalFailedCleanupNoWait);
 		firstHostCleanup.PrepareOrFatal();
 		const auto firstHostFailure = firstHostCleanup.Signal();
+		// 兼容路径可能重建窗口链，每次启动都从窗口服务取同一代的目标。
+		const auto desktopTarget = [&]
+		{
+			using namespace Inkeys::Drawing::Draw3;
+			using Role = Inkeys::Window::WindowRole;
+			return EnvironmentTarget{ Bridge::Workspace::Desktop, drawpad_window,
+				windowService.Handle(Role::DrawpadPresentation), TargetPresentationKind::TransparentOverlay,
+				windowService.WindowGeneration(Role::Drawpad) };
+		};
 		draw3StartOptions.failedCleanup = firstHostFailure;
 		bool draw3Started = Inkeys::Drawing::Draw3::StartProduct(
-			drawpad_window, windowService.Handle(
-				Inkeys::Window::WindowRole::DrawpadPresentation),
-			draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks);
-		if (!draw3Started && preferDraw3DirectComposition)
+			desktopTarget(), draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks);
+		if (!draw3Started && retryWithLegacyWindows)
 		{
 			// 同一失败episode覆盖Host内部清理、失败日志和旧Window owner join。
 			const ULONGLONG firstGrace = firstHostFailure.BeginKnownFailure();
@@ -1123,7 +633,9 @@ namespace
 				observation->trace.graceDeadline = firstGrace;
 			}
 			// NOREDIRECTIONBITMAP 在绑定 DComp 后不可清除；显示前顺序重建唯一 HWND 链再走 legacy fallback。
-			if (!observation) IDTLogger->warn("[主线程][IdtMain] Draw3 Host 启动失败，重建隐藏窗口链并以 ULW 重试");
+			if (!observation) Inkeys::Log::Warn(Inkeys::Log::Module::Draw3, "Draw3 Host 启动失败，重建隐藏窗口链并以 ULW 重试");
+			// 重建窗口会开始新的 Host 代次，先保留首次尝试的实际错误供软件调试页显示。
+			draw3StartOptions.previousAttempt = Inkeys::Drawing::Draw3::ProductHost().CanvasFallbackReport();
 			const HWND oldDrawpad = observation ? drawpad_window : nullptr;
 			const HWND oldPresentation = observation ? windowService.Handle(
 				Inkeys::Window::WindowRole::DrawpadPresentation) : nullptr;
@@ -1143,19 +655,19 @@ namespace
 				spec.exStyle &= ~(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED);
 				break;
 			}
-			if (InterlockedCompareExchange(&offSignalInterop, 0, 0) == 0 && StartWindowService())
+			if (InterlockedCompareExchange(GetOffSignalInteropPointer(), 0, 0) == 0 && StartWindowService())
 			{
-				if (!PrepareDraw3WindowTopmost(windowService, drawpad_window, "rebuilt-ulw")) return false;
+				if (!PrepareDraw3WindowTopmost(windowService, drawpad_window, Inkeys::Window::RootRaiseTrigger::StartupRebuild)) return false;
 				Inkeys::Shutdown::FailedCleanupDeadline ulwHostCleanup(
 					observation ? &Inkeys::Shutdown::PublishAuthorizedCleanupFatal
 					: &Inkeys::Shutdown::PublishFatalFailedCleanupNoWait);
 				ulwHostCleanup.PrepareOrFatal();
 				draw3StartOptions.failedCleanup = ulwHostCleanup.Signal();
 				draw3StartOptions.allowDirectComposition = false;
+				// 保留原偏好用于诊断，重建的窗口链只尝试 ULW。
+				draw3StartOptions.requiredPresentationMode = Inkeys::Drawing::Draw3::HostPresentationMode::UlwDirtyRect;
 				draw3Started = Inkeys::Drawing::Draw3::StartProduct(
-					drawpad_window, windowService.Handle(
-						Inkeys::Window::WindowRole::DrawpadPresentation),
-					draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks);
+					desktopTarget(), draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks);
 				if (!draw3Started) (void)draw3StartOptions.failedCleanup.BeginKnownFailure();
 				ulwHostCleanup.CompleteOrFatal();
 			}
@@ -1181,11 +693,11 @@ namespace Inkeys::Shutdown
 			Inkeys::Window::Service* service = nullptr;
 			CleanupRealPacket* packet = nullptr;
 			std::atomic<unsigned> generation{ 0 }, styleRejected{ 0 }, graphicsReady{ 0 };
-			std::array<std::atomic<unsigned>, 4> created{}, destroyed{};
-			std::array<std::atomic<HWND>, 4> windows{};
+			std::array<std::atomic<unsigned>, 3> created{}, destroyed{};
+			std::array<std::atomic<HWND>, 3> windows{};
 		};
 		std::shared_ptr<State> state;
-		std::array<HANDLE, 4> oldOwners{};
+		std::array<HANDLE, 3> oldOwners{};
 		auto& packet = *launch.packet;
 		auto& service = Inkeys::Window::GetService();
 		const auto fail = [&](DWORD error) noexcept
@@ -1207,7 +719,7 @@ namespace Inkeys::Shutdown
 			state->service = &service;
 			state->packet = &packet;
 			std::vector<Inkeys::Window::WindowSpec> specs;
-			constexpr std::array<Role, 4> roles{ Role::MagnifierHost, Role::Freeze, Role::DrawpadPresentation, Role::Drawpad };
+			constexpr std::array<Role, 3> roles{ Role::MagnifierHost, Role::DrawpadPresentation, Role::Drawpad };
 			for (unsigned i = 0; i != roles.size(); ++i)
 			{
 				Inkeys::Window::WindowSpec spec;
@@ -1280,7 +792,7 @@ namespace Inkeys::Shutdown
 					return drawpad && presentation;
 				};
 			if (!startWindows()) return fail(90);
-			const HostStyleCallbacks styles{ state.get(), [](void* context, DWORD set, DWORD clear) -> bool
+			const HostStyleCallbacks styles{ state.get(), [](void* context, HWND primary, DWORD set, DWORD clear) -> bool
 			{
 				auto* state = static_cast<State*>(context);
 				if (state->generation.load(std::memory_order_acquire) == 1)
@@ -1295,7 +807,8 @@ namespace Inkeys::Shutdown
 					}
 					return false; // 首Host所有真实mode都拒绝，不能在其内部ULW成功绕过Main重建。
 				}
-				return state->service->SetExtendedStyleFlags(Role::Drawpad, set, clear);
+				return primary == state->service->Handle(Role::Drawpad) &&
+					state->service->SetExtendedStyleFlags(Role::Drawpad, set, clear);
 			} };
 			HostStartOptions options;
 			options.allowDirectComposition = true;
@@ -1395,32 +908,15 @@ namespace Inkeys::UI::Bar
 // 程序入口点
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpCmdLine, int /*nCmdShow*/)
 {
-	Inkeys::Launch::PerformanceLaunch performanceLaunch;
-	PerformanceLaunchScope performanceLaunchScope{ performanceLaunch };
 	// 内部监督进程和隔离测试必须在配置、单实例与任何 HWND 初始化前退出。
 	int ui3FixtureExitCode = 0;
 	if (Inkeys::UI::Bar::TryRunUi3PresentationFixtureEarly(GetCommandLineW(), ui3FixtureExitCode)) return ui3FixtureExitCode;
 	int supervisorExitCode = 0;
 	if (Inkeys::Shutdown::TryRunShutdownSupervisorEarly(
 		GetCommandLineW(), supervisorExitCode)) return supervisorExitCode;
-	// 自检沿用启动方的重定向；必要时补齐 CRT stderr 句柄，不创建交互控制台。
-	const auto runDraw3SelfTest = [](auto&& test)
-	{
-		const HANDLE errorHandle = GetStdHandle(STD_ERROR_HANDLE);
-		if (!errorHandle || errorHandle == INVALID_HANDLE_VALUE)
-		{
-			const int descriptor = _fileno(stderr);
-			const intptr_t redirected = descriptor >= 0 ? _get_osfhandle(descriptor) : -1;
-			if (redirected != -1 && redirected != -2)
-				(void)SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(redirected));
-		}
-		Inkeys::Drawing::Draw3::DiagnosticOutput::Session diagnostics;
-		(void)diagnostics.Start();
-		const int result = test();
-		(void)diagnostics.Stop();
-		return result;
-	};
-	constexpr wchar_t kHostMetricsSmokeArg[] = L"--draw3-host-metrics-smoke";
+	Inkeys::Launch::PerformanceLaunch performanceLaunch;
+	PerformanceLaunchScope performanceLaunchScope{ performanceLaunch };
+	const char* configuredPerformanceFailure = nullptr;
 	{
 		int count = 0; LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
 		if (!arguments) return 2;
@@ -1447,297 +943,31 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			return 2;
 		}
 		if (performanceLaunch.Enabled()) performanceLaunchState = &performanceLaunch;
-		// 显式无窗口诊断按 argv 验参，错误参数不能落入产品窗口初始化。
-		// 诊断输出自检严格早退，harness 关闭时也不能落入普通 GUI。
-		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
-			L"--draw3-diagnostic-output-test", -1, TRUE) == CSTR_EQUAL)
-		{
-			LocalFree(arguments);
-			if (count != 2) return 2;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
-			return Inkeys::Drawing::Draw3::DiagnosticOutput::RunProductionTest([]() noexcept
-			{
-				using namespace Inkeys::Drawing::Draw3;
-				SetCursorDiagnosticsEnabled(true);
-				RecordCursorDiagnostic("helper=production message=中文 value=%d", 42);
-				FlushCursorDiagnostics();
-				LogFrameTiming(1, 2, 3, 4, 1.25, 16.0, false);
-				LogHResult("[diagnostic-helper]", E_FAIL);
-				LogWin32Error("[diagnostic-helper]", ERROR_INVALID_HANDLE);
-				SetEnvironmentVariableW(L"INKEYS_PPT_TIMING", L"1");
-				TracePptTiming("diagnostic-helper", 1, 2);
-				SetCursorDiagnosticsEnabled(false);
-			});
-#else
-			return 2;
-#endif
-		}
-		// 完成回执自检严格早退，坏参数和关闭harness都不得进入普通窗口。
-		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
-			L"--draw3-ppt-completion-delivery-test", -1, TRUE) == CSTR_EQUAL)
-		{
-			LocalFree(arguments);
-			if (count != 2) return 2;
-#if INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
-			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPresentationCompletionDeliveryTest(); });
-#else
-			return 2;
-#endif
-		}
-		// 生产策略和上传回归仅使用离屏资源；严格验参后在任何产品 HWND 初始化前返回。
-		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
-			L"--draw3-device-policy-test", -1, TRUE) == CSTR_EQUAL)
-		{
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunGraphicsDeviceSelectionTest(); });
-		}
-		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
-			L"--draw3-renderer-upload-test", -1, TRUE) == CSTR_EQUAL)
-		{
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunRendererUploadValidation(); });
-		}
-		// PowerShell 启动可能追加空格；按 argv 识别 GPU 自检，坏参数仍先于产品窗口退出。
-		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
-			L"--draw3-renderer-pixel-test", -1, TRUE) == CSTR_EQUAL)
-		{
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunRendererPixelTest(); });
-		}
-		if (count > 1 && CompareStringOrdinal(arguments[1], -1,
-			L"--draw3-renderer-pixel-test-hardware", -1, TRUE) == CSTR_EQUAL)
-		{
-			// 硬件探针与 WARP 分开，缺硬件时明确退出，不进入产品初始化。
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunRendererHardwarePixelTest(); });
-		}
-		if (count > 1 && wcscmp(arguments[1], L"--state-mode-production-test") == 0)
-		{
-			// 先退出启动链；保存隔离仅用临时目录，FineDial 只检查失效/取消提交。
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			const int stateResult = RunStateModeProductionTest();
-			return stateResult != 0 ? stateResult
-				: Inkeys::UI::Bar::RunThicknessFineDialProductionTest();
-		}
-		if (count > 1 && wcscmp(arguments[1], L"--setting-business-cancellation-test") == 0)
-		{
-			// 无窗口队列取消回归必须先于配置、单实例及产品 HWND 初始化退出。
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			return Inkeys::UI::Setting::RunBusinessCancellationProductionTest();
-		}
-		if (count > 1 && wcscmp(arguments[1], L"--pen-width-production-test") == 0)
-		{
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			const int preferences = RunPenWidthPreferencesProductionTest();
-			if (preferences != 0) return preferences;
-			const int state = RunPenWidthStateProductionTest();
-			return state != 0 ? state
-				: Inkeys::UI::Bar::RunThicknessFineDialProductionTest();
-		}
-		if (count > 1 && wcscmp(arguments[1], L"--draw3-pen-taper-test") == 0)
-		{
-			// 生产几何自检在配置、单实例和窗口初始化之前退出。
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPenTaperProductionProbe(); });
-		}
-		if (count > 1 && wcscmp(arguments[1], L"--draw3-pen-width-test") == 0)
-		{
-			LocalFree(arguments);
-			if (count != 2) return 2;
-			return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPenWidthProductionProbe(); });
-		}
-		// argv 识别也覆盖给 mode 加引号的合法写法；坏形状不能落入普通 GUI。
-		if (count > 1 && wcscmp(arguments[1], kHostMetricsSmokeArg) == 0)
-		{
-			int result = 2;
-			if (count == 4 && wcscmp(arguments[2], L"--output-root") == 0)
-				result = runDraw3SelfTest([&] { return Inkeys::Drawing::Draw3::RunHiddenWindowRuntimeMetricsSmoke(arguments[3]); });
-			LocalFree(arguments);
-			return result;
-		}
 		LocalFree(arguments);
 	}
 	const bool isolatedStartupFailure = Inkeys::Shutdown::IsAuthorizedStartupFailureChild();
-	constexpr wchar_t kUpdateBoundaryArg[] = L"--staged-update-json-boundary-test";
-	if (lpCmdLine && wcsncmp(lpCmdLine, kUpdateBoundaryArg,
-		ARRAYSIZE(kUpdateBoundaryArg) - 1) == 0 &&
-		(lpCmdLine[ARRAYSIZE(kUpdateBoundaryArg) - 1] == L' ' ||
-			lpCmdLine[ARRAYSIZE(kUpdateBoundaryArg) - 1] == L'\0'))
-	{
-		int argumentCount = 0;
-		LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
-		if (!arguments) return 2;
-		int result = 2;
-		if (argumentCount == 4)
-		{
-			const bool valid = CompareStringOrdinal(arguments[3], -1,
-				L"valid", -1, TRUE) == CSTR_EQUAL;
-			const bool invalid = CompareStringOrdinal(arguments[3], -1,
-				L"invalid", -1, TRUE) == CSTR_EQUAL;
-			if (valid || invalid)
-				result = RunStagedUpdateJsonBoundaryProbe(arguments[2], valid);
-		}
-		LocalFree(arguments);
-		return result;
-	}
-	// 隐藏验收必须先于配置、互斥体和任何产品 UI 初始化。
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--pptcom-resource-verification-test", -1, TRUE) == CSTR_EQUAL)
-		return RunPptComResourceVerificationTest();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--ddb-disabled-preserve-test", -1, TRUE) == CSTR_EQUAL)
-		return RunDdbDisabledPreservationTest();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--config-boundary-test", -1, TRUE) == CSTR_EQUAL)
-		return RunConfigBoundaryTest();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--supertop-token-failure-test", -1, TRUE) == CSTR_EQUAL)
-		return RunSuperTopTokenFailureTest();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--crash-filter-lifecycle-test", -1, TRUE) == CSTR_EQUAL)
-		return RunCrashFilterLifecycleTest();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--bar-eraser-offscreen-test", -1, TRUE) == CSTR_EQUAL)
-		return Inkeys::UI::Bar::RunEraserAttributeOffscreenTest();
-	// 多目标 UI3 验收只替换最终 HWND 提交，不创建或显示产品窗口。
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--ui3-multitarget-benchmark", -1, TRUE) == CSTR_EQUAL)
-		return Inkeys::UI::Bar::RunUi3MultiTargetOffscreenBenchmark();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--ui3-workspace-centering-test", -1, TRUE) == CSTR_EQUAL)
-		return Inkeys::UI::Bar::RunUi3WorkspaceCenteringTest();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--ui3-bottom-dock-transition-test", -1, TRUE) == CSTR_EQUAL)
-		return Inkeys::UI::Bar::RunUi3BottomDockTransitionTest();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--ui3-input-worker-test", -1, TRUE) == CSTR_EQUAL)
-		return Inkeys::UI::Bar::RunSharedInteractionWorkerTests();
-	// 显式无窗口诊断在配置、单实例和 Drawpad HWND 初始化前退出。
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-renderer-map-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunRendererMapCompatibilityTest(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-renderer-commit-failure-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunRendererFailureCommitTest(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-laser-raster-failure-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunLaserRasterFailureTest(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-whiteboard-storage-test", -1, TRUE) == CSTR_EQUAL)
-		return Inkeys::Drawing::Draw3::RunWhiteboardStorageProductionTest();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-parked-desktop-exit-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunParkedDesktopExitAutoSaveTest(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-parked-ppt-retained-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunParkedPresentationRetainedSaveTest(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-loaded-retained-install-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPresentationLoadedRetainedInstallTest(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-pending-topology-load-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPendingPresentationTopologyLoadTest(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-control-fence-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunDraw3ControlFenceProductionProbe(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-fallback-stable-controller-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunFallbackStableControllerIsolationProbe(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-fallback-stable-lane-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunFallbackStableControllerLaneProbe(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-ppt-current-load-retry-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunPresentationCurrentLoadRetryProbe(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-geometry-benchmark", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunDraw3GeometryBenchmark(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-history-benchmark", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunDraw3HistoryBenchmark(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-ulw-copy-benchmark", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunUlwDirtyCopyBenchmark(); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--page-control-hidden-test", -1, TRUE) == CSTR_EQUAL)
-		return Inkeys::UI::PageControl::RunHiddenWindowTests();
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-eraser-hidden-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunHiddenWindowIntegrationTest(true); });
-	if (lpCmdLine && CompareStringOrdinal(lpCmdLine, -1,
-		L"--draw3-hidden-test", -1, TRUE) == CSTR_EQUAL)
-		return runDraw3SelfTest([] { return Inkeys::Drawing::Draw3::RunHiddenWindowIntegrationTest(); });
+	// 只在正常入口预热诊断静态对象；不输出、不取时钟，监督/测试早期模式保持原路径。
+	ShutdownTrace::WarmUp();
+	Inkeys::Business::PptWaitTrace::Prepare();
 
 	// 进程级 owner 兜住启动失败返回；Host/RTS 退出后才停止独立输出器。
 	Inkeys::Drawing::Draw3::DiagnosticOutput::Session draw3DiagnosticOutput;
 	bool pptComConsoleOutputEnabled = false;
 	bool draw3ConsoleOutputEnabled = false;
+	bool shapeRecognitionLogEnabled = false;
+#ifndef IDT_RELEASE
+	const bool rtsTraceCommandLineEnabled = HasCommandLineSwitch(
+		L"-rts-trace", L"--rts-trace");
+#endif
 	bool touchAreaConsoleOutputEnabled = false;
 	bool cursorConsoleOutputEnabled = false;
-	const char* configuredPerformanceFailure = nullptr;
+	bool canvasPanConsoleOutputEnabled = false;
 	// 白板入口与启动失败、正常退出清理路径使用同一功能开关。
-	const bool whiteboardFeatureEnabled = IsWhiteboardFeatureEnabled();
 
 	// 路径预处理
 	{
 		globalPath = GetCurrentExeDirectory() + L"\\";
-		{
-			int typeRoot = 0;
 
-			if (globalPath.find(L"C:\\Program Files\\") != globalPath.npos || globalPath.find(L"C:\\Program Files (x86)\\") != globalPath.npos || globalPath.find(L"C:\\Windows\\") != globalPath.npos) typeRoot = 2;
-			else
-			{
-				wstring time = getTimestamp();
-				wstring path = globalPath + L"IdtRootCheck" + time;
-
-				error_code ec;
-				try {
-					// 创建空白文件
-					wofstream ofs(path);
-					if (!ofs) typeRoot = 1;
-					ofs.close();
-					if (_waccess(path.c_str(), 0) == -1) typeRoot = 1;
-
-					// 删除文件
-					filesystem::remove(path, ec);
-					if (ec) typeRoot = 1;
-					if (_waccess(path.c_str(), 0) == 0) typeRoot = 1;
-				}
-				catch (const filesystem::filesystem_error)
-				{
-					typeRoot = 1;
-				}
-			}
-
-			if (typeRoot == 1)
-			{
-				if (performanceLaunch.Enabled())
-				{
-					performanceLaunch.NoteFailure("executable_directory_not_writable", ERROR_ACCESS_DENIED);
-					return 4;
-				}
-				ShowStartupMessage(L"The current directory permissions are restricted, so Inkeys cannot run normally. Move Inkeys to another directory and try again. (#1)");
-				return 0;
-			}
-			else if (typeRoot == 2)
-			{
-				if (performanceLaunch.Enabled())
-				{
-					performanceLaunch.NoteFailure("executable_directory_redirected", ERROR_ACCESS_DENIED);
-					return 4;
-				}
-				ShowStartupMessage(L"The current directory permissions are restricted (file operations are redirected to the virtual store), so Inkeys cannot run normally. Move Inkeys to another directory and try again. (#2)");
-				return 0;
-			}
-		}
 
 		wstring appName = GetCurrentExeName();
 		if (!isAsciiPrintable(appName))
@@ -1765,10 +995,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			}
 		}
 	}
+	struct CommandPipeLifetime
+	{
+		~CommandPipeLifetime() { Inkeys::Launch::CommandPipe::server.Stop(); }
+	} commandPipeLifetime;
 	// 防止重复启动
 	{
 		// 相关标识
 		bool superTopComplete = false;
+		LaunchState::openWhiteboard = Inkeys::Launch::CommandPipe::HasWhiteboardArgument();
 
 		{
 			vector<wstring> args = Inkeys::Split::Run(GetCommandLineW(), L'*');
@@ -1780,7 +1015,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 
 				cout << utf16ToUtf8(commandLine) << endl;
 
-				if (commandLine == L"-Restart") LaunchState::restart = true;
+				if (commandLine.rfind(Inkeys::Launch::HandoffPrefix, 0) == 0) addCommandLine = false;
+				else if (commandLine == L"-Whiteboard" || commandLine == L"\"-Whiteboard\"") addCommandLine = false;
+				else if (commandLine == L"-Restart") LaunchState::restart = true;
 				else if (commandLine == L"-WarnTry") LaunchState::warnTry = true;
 				else if (commandLine == L"-CrashTry") LaunchState::crashTry = true;
 				else if (commandLine == L"-SuperTopComplete") superTopComplete = true, addCommandLine = false;
@@ -1801,46 +1038,100 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			}
 		}
 
-	#ifdef IDT_RELEASE
-		// 重启 helper 已等待旧进程真正结束；-Restart/-CrashTry 仍需正常单实例门。
-		if (!LaunchState::warnTry && !superTopComplete)
+		// 内部接力先验真并等待精确父进程；普通参数不再豁免单实例门。
+		if (!isolatedStartupFailure)
 		{
-			wstring currentExeDirectory = GetCurrentExeDirectory();
+			const int handoff = Inkeys::Launch::Adopt();
+			if (handoff < 0)
 			{
-				wstringstream result;
-				for (wchar_t ch : currentExeDirectory)
-				{
-					if (ch < 128 && ch != L'\\' && ch != L':' && ch != L';' && ch != L'"') result << ch;
-					else if (ch < 128) result << L'_';
-					else result << L"U" << std::hex << std::uppercase << static_cast<int>(ch);
-				}
-				currentExeDirectory = result.str();
+				ShowStartupMessage(L"Inkeys could not validate the startup handoff. The existing instance has been preserved.");
+				return 0;
 			}
-
-			wstring mutexName = L"Inkeys_" + currentExeDirectory;
-			if (mutexName.length() > 255) mutexName = mutexName.substr(0, 255);
-
-			launchMutex = CreateMutexW(
-				NULL,           // 默认安全属性
-				TRUE,           // 请求立即拥有所有权 (bInitialOwner = TRUE)
-				mutexName.c_str()    // 唯一的互斥体名称
-			);
-
-			DWORD lastError = GetLastError();
-			if (launchMutex != NULL && lastError == ERROR_ALREADY_EXISTS)
+			Inkeys::Config startupPolicy;
+			const auto ownRoot = GetCurrentExeDirectory();
+			const auto savedPath = globalPath;
+			if (handoff > 0) globalPath = Inkeys::Launch::logicalRoot + L"\\";
+			(void)startupPolicy.ReadMini({ "Config.AllowMultipleInstances" }, true);
+			globalPath = savedPath;
+			// Adopt已在Ready前完成全部准入，不能在旧进程退出后再次否决。
+			using CommandAdmission = Inkeys::Launch::CommandPipe::Admission;
+			const auto admission = handoff > 0 ? CommandAdmission::Accepted
+				: Inkeys::Launch::CommandPipe::Admit(ownRoot, LaunchState::openWhiteboard, startupPolicy.Config.AllowMultipleInstances);
+			if (admission == CommandAdmission::Forwarded) return 0;
+			if (admission != CommandAdmission::Accepted)
 			{
 				if (performanceLaunch.Enabled())
 				{
-					performanceLaunch.NoteFailure("already_running", lastError);
+					performanceLaunch.NoteFailure("already_running");
 					return 4;
 				}
-				ShowStartupMessage(L"Inkeys is already running. If no Inkeys window is visible, end the existing Inkeys process and open it again.");
-
+				ShowStartupMessage(admission == CommandAdmission::ForwardFailed
+					? L"Inkeys could not forward the whiteboard request. The existing instance has been preserved."
+					: admission == CommandAdmission::Duplicate
+					? L"Inkeys is already running from this installation directory."
+					: L"Inkeys could not establish its startup protection. Check directory and process permissions.");
 				return 0;
 			}
+			// 准入后立即监听，启动中的请求只置位；失败退出由进程级 owner 丢弃。
+			(void)Inkeys::Launch::CommandPipe::server.Start(Inkeys::Launch::logicalRoot);
+			if (!Inkeys::Launch::CommandPipe::server.LifetimeReady())
+			{
+				ShowStartupMessage(L"Inkeys could not establish its whiteboard startup protection. Check process permissions.");
+				return 0;
+			}
+			if (LaunchState::openWhiteboard) Inkeys::Launch::CommandPipe::server.Queue();
 		}
-	#endif
 		if (LaunchState::crashTry) CrashHandler::IsSecond(true);
+	}
+	// 转发已在上方早退；只有实际冷启动才执行会写文件的目录权限探针。
+	{
+		int typeRoot = 0;
+
+		if (globalPath.find(L"C:\\Program Files\\") != globalPath.npos || globalPath.find(L"C:\\Program Files (x86)\\") != globalPath.npos || globalPath.find(L"C:\\Windows\\") != globalPath.npos) typeRoot = 2;
+		else
+		{
+			wstring time = getTimestamp();
+			wstring path = globalPath + L"IdtRootCheck" + time;
+
+			error_code ec;
+			try {
+				// 创建空白文件
+				wofstream ofs(path);
+				if (!ofs) typeRoot = 1;
+				ofs.close();
+				if (_waccess(path.c_str(), 0) == -1) typeRoot = 1;
+
+				// 删除文件
+				filesystem::remove(path, ec);
+				if (ec) typeRoot = 1;
+				if (_waccess(path.c_str(), 0) == 0) typeRoot = 1;
+			}
+			catch (const filesystem::filesystem_error)
+			{
+				typeRoot = 1;
+			}
+		}
+
+		if (typeRoot == 1)
+		{
+			if (performanceLaunch.Enabled())
+			{
+				performanceLaunch.NoteFailure("executable_directory_not_writable");
+				return 4;
+			}
+			ShowStartupMessage(L"The current directory permissions are restricted, so Inkeys cannot run normally. Move Inkeys to another directory and try again. (#1)");
+			return 0;
+		}
+		else if (typeRoot == 2)
+		{
+			if (performanceLaunch.Enabled())
+			{
+				performanceLaunch.NoteFailure("executable_directory_redirected");
+				return 4;
+			}
+			ShowStartupMessage(L"The current directory permissions are restricted (file operations are redirected to the virtual store), so Inkeys cannot run normally. Move Inkeys to another directory and try again. (#2)");
+			return 0;
+		}
 	}
 	// 崩溃助手初始化
 	{
@@ -1918,6 +1209,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			wstring old_name;
 
 			bool flag = true;
+			bool keepUpdateInstruction = false; // 等待旧进程超时时保留暂存指令，不当作损坏指令删除
 			string jsonContent;
 
 			HANDLE fileHandle = NULL;
@@ -2010,23 +1302,43 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				filesystem::path directory(globalPath);
 				wstring main_path = directory.parent_path().parent_path().wstring() + L"\\";
 
-				int times;
-				for (times = 0; times <= 20; times++)
+				// 接力启动时占位不再证明旧进程已死（关闭会提前释放占位），同样要等根目录 EXE 退出；
+				// 接力路径的等待上限略长于 15 秒强杀，超时保留暂存指令，旧版重启后下次再试。
+				const int maxWaitTimes = Inkeys::Launch::adopted ? 200 : 20;
+				const wstring waitedName = old_name.empty() ? wstring(L"智绘教.exe") : old_name;
+				int times = 0;
+				for (; times <= maxWaitTimes; times++)
 				{
-					if (!old_name.empty())
-					{
-						if (!isProcessRunning((main_path + old_name).c_str()))
-							break;
-					}
-					else
-					{
-						if (!isProcessRunning((main_path + L"智绘教.exe").c_str()))
-							break;
-					}
+					if (!isProcessRunning((main_path + waitedName).c_str()) &&
+						!isProcessRunning((main_path + L"Inkeys.exe").c_str()))
+						break;
 
 					this_thread::sleep_for(chrono::milliseconds(100));
 				}
-				if (times > 20) goto fail;
+				if (times > maxWaitTimes)
+				{
+					keepUpdateInstruction = Inkeys::Launch::adopted;
+					goto fail;
+				}
+				// 兼容旧更新器直接拉起的安装包：只有现有指令/哈希已验真且旧进程退出后才绑定安装根。
+				if (!Inkeys::Launch::adopted)
+				{
+					const auto root = filesystem::path(main_path).lexically_normal().wstring();
+					Inkeys::Config policy; const auto savedPath = globalPath; globalPath = main_path;
+					(void)policy.ReadMini({ "Config.AllowMultipleInstances" }, true); globalPath = savedPath;
+					if (Inkeys::Launch::Acquire(root, policy.Config.AllowMultipleInstances) != Inkeys::Launch::Admission::Accepted)
+					{
+						ShowStartupMessage(L"Inkeys is already running or updating from this installation directory.");
+						return 0; // 准入被拒绝不能删除另一条有效更新指令或启动回滚。
+					}
+				}
+
+				(void)Inkeys::Launch::CommandPipe::server.Start(Inkeys::Launch::logicalRoot);
+				if (!Inkeys::Launch::CommandPipe::server.LifetimeReady())
+				{
+					ShowStartupMessage(L"Inkeys could not establish its whiteboard startup protection. Check process permissions.");
+					return 0;
+				}
 
 				bool rollbackSafe = true;
 				const bool launched = [&]() -> bool
@@ -2079,9 +1391,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 							if (hadTarget) filesystem::remove(backupPath, ec);
 							return false;
 						}
-						const HINSTANCE result = ShellExecuteW(
-							nullptr, nullptr, target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-						if (reinterpret_cast<INT_PTR>(result) > 32) return true;
+						if (StartWhiteboardReplacement(target)) return true;
 						// 启动失败时回滚本次替换；备份在启动成功后仍保留供人工恢复。
 						if (hadTarget)
 							rollbackSafe = MoveFileExW(backupPath, target.c_str(),
@@ -2106,8 +1416,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			if (!flag)
 			{
 			fail:
+				Inkeys::Launch::CommandPipe::DiscardIntent(LaunchState::openWhiteboard);
 				error_code ec;
-				filesystem::remove(globalPath + L"update.json", ec);
+				if (!keepUpdateInstruction) filesystem::remove(globalPath + L"update.json", ec);
 
 				filesystem::path directory(globalPath);
 				wstring main_path = directory.parent_path().parent_path().wstring() + L"\\";
@@ -2130,9 +1441,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 						});
 					if (fallbackName.empty()) break;
 					triedNames[triedCount++] = fallbackName;
-					const HINSTANCE result = ShellExecuteW(nullptr, nullptr,
-						(main_path + fallbackName).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-					if (reinterpret_cast<INT_PTR>(result) > 32) return 0;
+					if (!Inkeys::Launch::Equal(Inkeys::Launch::logicalRoot, filesystem::path(main_path).lexically_normal().wstring()))
+					{
+						Inkeys::Config policy; const auto savedPath = globalPath; globalPath = main_path;
+						(void)policy.ReadMini({ "Config.AllowMultipleInstances" }, true); globalPath = savedPath;
+						if (Inkeys::Launch::Acquire(main_path, policy.Config.AllowMultipleInstances) != Inkeys::Launch::Admission::Accepted) return 0;
+					}
+					const auto fallbackPath = main_path + fallbackName;
+					if (StartWhiteboardReplacement(fallbackPath)) return 0;
 					// 用户取消提升后不能再悄悄尝试另一份旧程序。
 					if (GetLastError() == ERROR_CANCELLED) return 0;
 				}
@@ -2229,14 +1545,33 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				}
 			}
 
-			if (flag && (tedition > editionDate || mandatoryUpdate) && _waccess((globalPath + path).c_str(), 0) == 0 && hash_md5 == thash_md5 && hash_sha256 == thash_sha256)
+			if (Inkeys::Launch::CommandPipe::TryStartupUpdate(
+				flag && _waccess((globalPath + path).c_str(), 0) == 0 && hash_md5 == thash_md5 && hash_sha256 == thash_sha256,
+				tedition, editionDate, mandatoryUpdate, LaunchState::openWhiteboard, [&]()
 			{
 				//符合条件，开始替换版本
 
+				// 退出中的旧实例已提前释放单实例占位，但可能仍在清理并占用根目录 EXE；
+				// 此时交给安装进程会因覆盖失败而丢掉暂存更新。先等其他实例消失（上限略长于 15 秒强杀），
+				// 超时则本次不更新、不改写指令（保留 MandatoryUpdate），正常启动，下次再试。
+				{
+					const DWORD selfProcessId = GetCurrentProcessId();
+					const wstring currentImage = GetCurrentExePath();
+					const wstring replacementTarget = globalPath + L"Inkeys.exe";
+					int waitTimes = 0;
+					for (; waitTimes < 200; ++waitTimes)
+					{
+						if (!isProcessRunning(currentImage, selfProcessId) &&
+							!isProcessRunning(replacementTarget, selfProcessId)) break;
+						this_thread::sleep_for(chrono::milliseconds(100));
+					}
+					if (waitTimes >= 200) flag = false;
+				}
+
 				const wstring oldName = GetCurrentExeName();
-				if (!IsSafeUpdateExecutableName(oldName)) flag = false;
+				if (!flag || !IsSafeUpdateExecutableName(oldName)) flag = false;
 				updateVal["old_name"] = Json::Value(utf16ToUtf8(oldName));
-				if (mandatoryUpdate) updateVal["MandatoryUpdate"] = Json::Value(false);
+				if (mandatoryUpdate && flag) updateVal["MandatoryUpdate"] = Json::Value(false);
 
 				if (flag)
 				{
@@ -2279,28 +1614,34 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 
 				if (flag)
 				{
-					HINSTANCE hInst = ShellExecuteW(NULL, NULL, (globalPath + path).c_str(), NULL, NULL, SW_SHOWNORMAL);
-					if ((INT_PTR)hInst > 32) return 0;
+					if (StartWhiteboardReplacement(globalPath + path)) return true;
 					flag = false;
 				}
-			}
-			else flag = false;
-
+				return false;
+			})) return 0;
 			// 无效或发布失败的指令不清理未知文件，也不覆盖最后一次有效更新点。
 		}
 	}
 
 	// InkeysSuperTop 阶段
 	bool SuperTopFailSignal = false;
-	if (!isolatedStartupFailure && _waccess((globalPath + L"opt\\deploy.json").c_str(), 4) == 0)
+	if (!isolatedStartupFailure)
 	{
-		ReadSettingMini();
+		// 主配置尚未加载，只读探测 main.json；旧版 deploy.json 不再兼容。
+		Inkeys::Config superTopProbe;
+		// 插件的开发加载与安全模式参数不会随超级置顶的重启传给最终进程（重启只带按 * 分段的参数），
+		// 调试器也跟不到被重新拉起的进程，所以带这两个参数启动时本次不做超级置顶重启。
+		const Inkeys::Plugin::Host::Arguments pluginArguments = Inkeys::Plugin::Host::ReadCommandLine();
+		const bool pluginRunSkipsSuperTop = pluginArguments.safeMode || !pluginArguments.developerDirectory.empty();
+		const bool superTopEnabled = !pluginRunSkipsSuperTop
+			&& superTopProbe.ReadMini({ "PlugIn.SuperTop.Enable" }, true)
+			&& superTopProbe.PlugIn.SuperTop.Enable;
 
 		HANDLE proc_self = GetCurrentProcess();
 		HANDLE tok_self = nullptr;
 		const bool tokenReady = OpenProcessToken(proc_self, TOKEN_ALL_ACCESS, &tok_self) != FALSE;
 
-		if (setlist.plugInSetting.superTop.enable && tokenReady && !hasUiAccess(tok_self))
+		if (superTopEnabled && tokenReady && !hasUiAccess(tok_self))
 		{
 			while (true)
 			{
@@ -2432,7 +1773,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 						}
 					}
 
-					LaunchSurperTop(LaunchState::commandLine);
+					// SuperTop 三段式只携带此次尚未消费的意图，失败后不重放。
+					const bool whiteboard = Inkeys::Launch::CommandPipe::TakeHandoffIntent(LaunchState::openWhiteboard);
+					LaunchSurperTop(LaunchState::commandLine + (whiteboard ? L" -Whiteboard" : L""));
+					(void)Inkeys::Launch::CommandPipe::server.Start(Inkeys::Launch::logicalRoot);
 				}
 				break;
 			}
@@ -2483,18 +1827,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	}
 	const bool startupPreviewSmokeRequested =
 		!startupPreviewSmokePath.empty();
-	// Mini 和正式配置共用同一次设备缺省；触控设备提前复用正式显示枚举，避免猜测物理尺寸。
+	// Mini 和正式配置共用同一次设备缺省；主屏有触摸映射时提前复用正式显示枚举。
 	const bool startupDpiAwarenessReady = EnsureProcessDpiAwareness();
-	const int startupDigitizerStatus = GetSystemMetrics(SM_DIGITIZER);
-	const bool displayInitializedBeforeMini = startupDpiAwarenessReady
-		&& Inkeys::ConfigDetail::HasReadyTouchDevice(startupDigitizerStatus);
+	const HMONITOR startupTouchMonitor = Inkeys::Display::QueryPrimaryTouchMonitor();
+	const bool displayInitializedBeforeMini = startupDpiAwarenessReady && startupTouchMonitor;
 	const bool earlyDisplayInitializeSucceeded = !displayInitializedBeforeMini
 		|| Inkeys::Display::Initialize();
 	const bool defaultLargeScreenDevice = [&]
 	{
 		const auto snapshot = displayInitializedBeforeMini ? Inkeys::Display::GetSnapshot() : nullptr;
 		const auto* monitor = snapshot ? snapshot->Primary() : nullptr;
-		return Inkeys::ConfigDetail::ResolveDefaultLargeScreenDevice(startupDigitizerStatus,
+		// 两次查询之间若主屏已切换，不能拿旧主屏的触摸映射配新主屏的面积。
+		const bool primaryHasTouch = startupTouchMonitor
+			&& (!monitor || monitor->handle == startupTouchMonitor);
+		return Inkeys::ConfigDetail::ResolveDefaultLargeScreenDevice(primaryHasTouch,
 			monitor && monitor->physicalSize.available,
 			monitor ? monitor->physicalSize.widthCm : 0,
 			monitor ? monitor->physicalSize.heightCm : 0);
@@ -2504,7 +1850,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	(void)startupMiniConfig.ReadMini({
 		"Experimental.Inkeys3.ConsoleOutput.Performance",
 		"Experimental.Inkeys3.UI3.StartupPreview.Enable",
+		"Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations",
+		"Experimental.Inkeys3.UI3.StartupPreview.Effect",
+		"Experimental.Inkeys3.UI3.ThemeMode",
+		"Experimental.Inkeys3.UI3.BackgroundOpacity",
+		"Experimental.Inkeys3.UI3.ContentOpacity",
 		"Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip",
+		"Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDipCompact",
+		"Experimental.Inkeys3.UI3.SizeMode",
 		"UI.Bar.Zoom2", "UI.Bar.UseTaskbarHeightAsScaleBase", "UI.Bar.StartupPlacement" });
 	if (!performanceLaunch.Enabled() && startupMiniConfig.Experimental.Inkeys3.ConsoleOutput.Performance)
 	{
@@ -2521,6 +1874,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		}
 		else performanceLaunchState = &performanceLaunch;
 	}
+	// 调试开关只启用慢速成功观察，不授权失败注入。
+	if (startupMiniConfig.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations)
+		startupPreviewManualDelayRequested.store(true, std::memory_order_release);
 	// Mini 读取后冻结本次启动位置，ReadAll 或设置改动只影响下次启动。
 	const auto startupPlacement = Inkeys::UI::NormalizeStartupPlacement(
 		startupMiniConfig.UI.Bar.StartupPlacement.load());
@@ -2554,8 +1910,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		const HRESULT earlyRenderResult = Inkeys::UI::RenderPipeline::Initialize();
 		if (FAILED(earlyRenderResult))
 		{
-			PublishFatalStartupFailure(0xD002u,
-				L"Unable to initialize the shared rendering pipeline.\n共享渲染管线初始化失败。");
+			PublishFatalStartupFailure(0xD002u, RenderPipelineStartupFailureMessage);
 			return performanceLaunchScope.ReturnCode(1);
 		}
 		// 现有 Initialize 是一个原子握手；三个真实子资源在成功返回后合并报告。
@@ -2571,8 +1926,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		Inkeys::UI::StartupPreview::StartOptions previewOptions;
 		previewOptions.instance = hInstance;
 		previewOptions.startupPlacement = startupPlacement;
-		previewOptions.cachedWidthDip =
-			Inkeys::UI::StartupPreview::ResolveCachedStartupBarWidthDip(
+		// Mini 外观随本次预览冻结，设置改动与后续 ReadAll 不会让启动帧切回默认材质。
+		previewOptions.effect = Inkeys::UI::NormalizeStartupPreviewEffect(
+			startupMiniConfig.Experimental.Inkeys3.UI3.StartupPreview.Effect.load());
+		previewOptions.themeMode = Inkeys::NormalizeThemeMode(startupMiniConfig.Experimental.Inkeys3.UI3.ThemeMode.load());
+		previewOptions.backgroundOpacity = Inkeys::NormalizeResidentBackgroundOpacity(
+			startupMiniConfig.Experimental.Inkeys3.UI3.BackgroundOpacity.load());
+		previewOptions.contentOpacity = Inkeys::NormalizeResidentContentOpacity(
+			startupMiniConfig.Experimental.Inkeys3.UI3.ContentOpacity.load());
+		// 启动预览按本次界面尺寸绘制：小尺寸读取独立缓存宽度，高度与折叠外形按 42.5 DIP，任务栏基础量两档统一为 48。
+		const auto startupSizeMode = NormalizeBarSizeMode(startupMiniConfig.Experimental.Inkeys3.UI3.SizeMode.load());
+		const auto& startupSizeMetrics = ResolveBarSizeMetrics(startupSizeMode);
+		previewOptions.compact = startupSizeMode == BarSizeMode::Compact;
+		previewOptions.cachedWidthDip = previewOptions.compact
+			? Inkeys::UI::StartupPreview::ResolveCachedStartupBarWidthDip(
+				startupMiniConfig.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDipCompact.load(), true)
+			: Inkeys::UI::StartupPreview::ResolveCachedStartupBarWidthDip(
 				startupMiniConfig.Experimental.Inkeys3.UI3.StartupPreview.
 				CachedStartupBarWidthDip);
 		previewOptions.barZoom = startupMiniConfig.UI.Bar.Zoom2;
@@ -2585,21 +1954,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			previewOptions.dpi = taskbarMonitor->effectiveDpiX;
 			previewOptions.uiBaseScale = Inkeys::Display::ResolveUiScaleBase(
 				taskbarMonitor->effectiveDpiX, taskbarMonitor->taskbarThicknessPx, 0, 0,
-				scaleBaseMode);
+				scaleBaseMode, startupSizeMetrics.barHeight, startupSizeMetrics.taskbarBasicQuantity);
 			previewOptions.desktopDockLine = Inkeys::Display::ResolveDesktopBottomDockLine(*taskbarMonitor);
 			monitorInfo.rcMonitor = taskbarMonitor->bounds;
 			monitorInfo.rcWork = taskbarMonitor->workArea;
 		}
 		else previewOptions.uiBaseScale = Inkeys::Display::ResolveUiScaleBase(
-			startupDpi, 0, 0, 0, scaleBaseMode);
+			startupDpi, 0, 0, 0, scaleBaseMode, startupSizeMetrics.barHeight, startupSizeMetrics.taskbarBasicQuantity);
 		previewOptions.monitorBounds = monitorInfo.rcMonitor;
 		previewOptions.workArea = monitorInfo.rcWork;
 		previewOptions.contentBounds = Inkeys::UI::StartupPreview::ResolveStartupPreviewBounds(
 			previewOptions.monitorBounds, previewOptions.workArea,
 			previewOptions.cachedWidthDip,
-			Inkeys::UI::StartupPreview::DefaultStartupBarHeightDip,
+			startupSizeMetrics.barHeight,
 			previewOptions.dpi, previewOptions.barZoom, startupPlacement, previewOptions.uiBaseScale,
-			previewOptions.desktopDockLine);
+			previewOptions.desktopDockLine, startupSizeMetrics.mainButtonSide);
 		previewOptions.progress = &startupProgress;
 		previewOptions.requestBarAlpha = [](std::uint8_t alpha)
 			{ Inkeys::UI::Bar::RequestPresentationAlpha(alpha); };
@@ -2640,140 +2009,49 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	}
 	// 日志服务初始化
 	{
-		wstring Timestamp = getTimestamp();
+		// 唯一写线程与 Inkeys\Logs 会话文件；旧 log\ 目录不再读取、创建或清理。
+		Inkeys::Log::SessionInfo logSession;
+		logSession.rootPath = globalPath;
+		logSession.editionDate = editionDate;
+		logSession.editionVersion = editionVersion;
+		logSession.buildTime = buildTime;
+		// 项目 Debug 配置不定义 _DEBUG，构建类型以项目自己的 IDT_RELEASE 宏为准。
+#ifdef IDT_RELEASE
+		logSession.buildConfiguration = L"Release";
+#else
+		logSession.buildConfiguration = L"Dev";
+#endif
+		logSession.architecture = programArchitecture;
+		logSession.targetArchitecture = targetArchitecture;
+		logSession.osVersion = windowsEdition;
+		logSession.userId = userId;
+		logSession.launch = L"restart=" + to_wstring(LaunchState::restart) + L" warnTry=" + to_wstring(LaunchState::warnTry)
+			+ L" crashTry=" + to_wstring(LaunchState::crashTry) + L" whiteboard=" + to_wstring(LaunchState::openWhiteboard)
+			+ L" superTop=" + to_wstring(LaunchState::superTop);
+		// 读取配置前暂用信息档；正式等级、通道与启动清理在配置读取后由 ApplyConfig 一次设置。
+		logSession.threshold = Inkeys::Log::Threshold::Info;
+		(void)Inkeys::Log::Start(logSession);
+		if (performanceLaunch.Enabled()) performanceLaunch.SetLogFile(Inkeys::Log::CurrentFile());
+		if (configuredPerformanceFailure) Inkeys::Log::Warn(Inkeys::Log::Module::Launch, "性能采集启动失败 reason={}", configuredPerformanceFailure);
 
-		error_code ec;
-		if (_waccess((globalPath + L"log").c_str(), 0) == -1) filesystem::create_directory(globalPath + L"log", ec);
-		else
-		{
-			// 历史日志清理
-
-			auto getCurrentTimeStamp = []()
-				{
-					auto now = chrono::system_clock::now();
-					auto duration = now.time_since_epoch();
-					return chrono::duration_cast<chrono::milliseconds>(duration).count();
-				};
-
-			auto isLogFile = [](const string& filename)
-				{
-					regex pattern("idt\\d+\\.log");
-					return regex_match(filename, pattern);
-				};
-
-			auto getTimeStampFromFilename = [](const string& filename)
-				{
-					regex pattern("idt(\\d+)\\.log");
-
-					smatch match;
-					if (regex_search(filename, match, pattern))
-					{
-						string timestampStr = match[1];
-						return stoll(timestampStr);
-					}
-					return -1LL;
-				};
-
-			auto isOldLogFile = [&getCurrentTimeStamp, &getTimeStampFromFilename](const filesystem::path& filepath)
-				{
-					time_t currentTimeStamp = getCurrentTimeStamp();
-					time_t fileTimeStamp = getTimeStampFromFilename(filepath.filename().string());
-
-					if (fileTimeStamp == -1) return false;
-					return (currentTimeStamp - fileTimeStamp) >= (7LL * 24LL * 60LL * 60LL * 1000LL) || (currentTimeStamp - fileTimeStamp) < 0; // 7天的毫秒数
-				};
-
-			auto calculateDirectorySize = [](const filesystem::path& directoryPath)
-				{
-					uintmax_t totalSize = 0;
-					for (const auto& entry : filesystem::directory_iterator(directoryPath))
-					{
-						if (entry.is_regular_file()) {
-							totalSize += entry.file_size();
-						}
-					}
-					return totalSize;
-				};
-
-			auto deleteOldLogFiles = [&isLogFile, &isOldLogFile, &calculateDirectorySize](const filesystem::path& directory)
-				{
-					uintmax_t totalSize = calculateDirectorySize(directory);
-
-					for (const auto& entry : filesystem::directory_iterator(directory))
-					{
-						if (entry.is_regular_file())
-						{
-							if (isLogFile(entry.path().filename().string()) && (totalSize > 10485760LL || isOldLogFile(entry.path())))
-							{
-								uintmax_t entrySize = entry.file_size();
-
-								error_code ec;
-								filesystem::remove(entry.path(), ec);
-
-								if (!ec) totalSize -= entrySize;
-							}
-						}
-					}
-				};
-
-			wstring directoryPath = globalPath + L"log";
-			filesystem::path directory(directoryPath);
-			if (filesystem::exists(directory) && filesystem::is_directory(directory))
-			{
-				deleteOldLogFiles(directory);
-			}
-		}
-
-		if (_waccess((globalPath + L"log\\idt" + Timestamp + L".log").c_str(), 0) == 0) filesystem::remove(globalPath + L"log\\idt" + Timestamp + L".log", ec);
-
-		auto IDTLoggerFileSink = std::make_shared<spdlog::sinks::basic_file_sink<std::mutex>>(globalPath + L"log\\idt" + Timestamp + L".log", true);
-		if (performanceLaunch.Enabled()) performanceLaunch.SetLogFile(globalPath + L"log\\idt" + Timestamp + L".log");
-
-		spdlog::init_thread_pool(8192, 64);
-		IDTLogger = std::make_shared<spdlog::async_logger>("IDTLogger", IDTLoggerFileSink, spdlog::thread_pool(), spdlog::async_overflow_policy::block);
-
-		IDTLogger->set_level(spdlog::level::info);
-		IDTLogger->set_pattern("[%l][%H:%M:%S.%e]%v");
-
-		IDTLogger->flush_on(spdlog::level::info);
-
-		// 共用现有文件和线程池，诊断满队列时保留聚合，不能反过来阻塞渲染线程。
-		const auto diagnosticsPool = spdlog::thread_pool();
-		auto diagnosticsLogger = std::make_shared<spdlog::async_logger>(
-			"UI3Diagnostics", IDTLoggerFileSink, diagnosticsPool, spdlog::async_overflow_policy::discard_new);
-		diagnosticsLogger->set_level(spdlog::level::warn);
-		diagnosticsLogger->flush_on(spdlog::level::warn);
+		// 诊断满缓冲时保留聚合，不能反过来阻塞渲染线程；被等级过滤属于有意不写，不视为丢弃。
 		(void)Inkeys::UI::RenderPipeline::SetDiagnosticsSink(
-			[diagnosticsLogger, diagnosticsPool](std::string_view message)
+			[](std::string_view message)
 			{
-				const auto discarded = diagnosticsPool->discard_counter();
-				diagnosticsLogger->warn("{}", message);
-				return diagnosticsPool->discard_counter() == discarded;
+				if (!Inkeys::Log::Enabled(Inkeys::Log::Level::Warn)) return true;
+				return Inkeys::Log::TryWrite(Inkeys::Log::Level::Warn, Inkeys::Log::Module::UI3, std::nullopt, message);
 			});
-		IDTLogger->info("[主线程][IdtMain] 日志开始记录 " + utf16ToUtf8(editionDate) + " " + utf16ToUtf8(userId));
-		if (configuredPerformanceFailure) IDTLogger->warn(
-			"[主线程][Draw3Performance] 实验性能输出无法启用，本次按普通模式启动，reason={}",
-			configuredPerformanceFailure);
+		Inkeys::Log::Info(Inkeys::Log::Module::Main, "日志开始记录 {} {}", utf16ToUtf8(editionDate), utf16ToUtf8(userId));
 
-		if (LaunchState::crashTry) IDTLogger->warn("[主线程][IdtMain] 发现程序先前发生过崩溃错误");
+		if (LaunchState::crashTry) Inkeys::Log::Warn(Inkeys::Log::Module::Main, "发现程序先前发生过崩溃错误");
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::LoggingReady);
-
-		//logger->info("");
-		//logger->warn("");
-		//logger->error("");
-		//logger->critical("");
 	}
 	// DPI初始化
 	{
-		// 进程 awareness 已在 T0 后、任何 HWND/Display 前确定；此处只保留旧 surface resize。
-		{
-			(void)alpha_drawpad.resize(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-			(void)tester.resize(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-			(void)pptdrawpad.resize(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-		}
+		// 进程 awareness 已在 T0 后、任何 HWND/Display 前确定；此处保留原启动进度槽。
 
-		IDTLogger->info("[主线程][IdtMain] DPI初始化完成");
+		Inkeys::Log::Info(Inkeys::Log::Module::Main, "DPI初始化完成");
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::LegacySurfaceReady);
 	}
@@ -2802,182 +2080,70 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	{
 		if (!(displayInitializedBeforeMini ? earlyDisplayInitializeSucceeded
 			: Inkeys::Display::Initialize()))
-			IDTLogger->warn("[主线程][IdtMain] 显示器枚举失败，使用兼容回退信息");
+			Inkeys::Log::Warn(Inkeys::Log::Module::Main, "显示器枚举失败，使用兼容回退信息");
 		const auto displaySnapshot = Inkeys::Display::GetSnapshot();
 		if (displaySnapshot && displaySnapshot->monitors.size() > 1)
-			IDTLogger->warn("[主线程][IdtMain] 拥有多个显示器");
-		IDTLogger->info("[主线程][IdtMain] 显示器信息初始化完成");
+			Inkeys::Log::Info(Inkeys::Log::Module::Main, "拥有多个显示器");
+		Inkeys::Log::Info(Inkeys::Log::Module::Main, "显示器信息初始化完成");
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::DisplayReady);
 	}
 
 	// 配置信息初始化
 	{
-		// 读取配置文件前初始化操作
-		{
-			// 软件版本
-			{
-				unique_lock<shared_mutex> lock(setlistUpdateMutex);
-				setlist.enableAutoUpdate = true;
-				setlist.UpdateChannel = "LTS";
-				{
-					setlist.updateArchitecture = utf16ToUtf8(programArchitecture);
-					if (setlist.updateArchitecture == "arm64ec") setlist.updateArchitecture = "arm64";
-				}
-			}
-			// 常规
-			{
-				setlist.startUp = false;
-
-				setlist.SetSkinMode = 0;
-				setlist.SkinMode = 1;
-
-				setlist.topSleepTime = 3;
-				setlist.RightClickClose = false;
-
-				setlist.BrushRecover = true;
-				setlist.RubberRecover = false;
-				setlist.regularSetting.moveRecover = false;
-				setlist.regularSetting.clickRecover = false;
-
-				setlist.regularSetting.teachingSafetyMode = 0;
-			}
-			// 绘制
-			{
-				setlist.disableRTS = false;
-
-				setlist.liftStraighten = false, setlist.waitStraighten = true;
-				setlist.pointAdsorption = true;
-
-				setlist.smoothWriting = true;
-
-				{
-					// Draw3 不再支持压感橡皮；旧默认值归一化为速度橡皮。
-					setlist.eraserSetting.eraserMode = 1;
-
-					float drawingScale = GetDrawingScale();
-					setlist.eraserSetting.eraserSize = static_cast<int>(60 * drawingScale);
-				}
-
-				setlist.hideTouchPointer = false;
-			}
-			// 保存
-			{
-				setlist.saveSetting.enable = true;
-				setlist.saveSetting.saveDays = 2;
-			}
-			// 性能
-			{
-				setlist.performanceSetting.preparationQuantity = 2;
-				setlist.performanceSetting.drawpadFps = 72;
-				setlist.performanceSetting.superDraw = false;
-			}
-			// 预设
-			{
-				setlist.presetSetting.memoryWidth = true;
-				setlist.presetSetting.memoryColor = false;
-
-				setlist.presetSetting.autoDefaultWidth = true;
-				setlist.presetSetting.defaultBrush1Width = static_cast<float>(
-					Inkeys::Business::PenWidth::Resolve({},
-						Inkeys::Business::PenWidth::Family::Brush, {}).resolvedWidthDip);
-				setlist.presetSetting.defaultHighlighter1Width = static_cast<float>(
-					Inkeys::Business::PenWidth::Resolve({},
-						Inkeys::Business::PenWidth::Family::Highlighter, {}).resolvedWidthDip);
-			}
-
-			// 插件
-			{
-				{
-					setlist.shortcutAssistant.correctLnk = true;
-					setlist.shortcutAssistant.createLnk = false;
-				}
-				{
-					setlist.plugInSetting.superTop.enable = false;
-					setlist.plugInSetting.superTop.indicator = true;
-				}
-			}
-			// 组件
-			{
-				{
-					{
-						{
-							setlist.component.shortcutButton.appliance.explorer = false;
-							setlist.component.shortcutButton.appliance.taskmgr = false;
-							setlist.component.shortcutButton.appliance.control = false;
-						}
-						{
-							setlist.component.shortcutButton.system.desktop = false;
-							setlist.component.shortcutButton.system.lockWorkStation = false;
-						}
-						{
-							setlist.component.shortcutButton.keyboard.keyboardesc = false;
-							setlist.component.shortcutButton.keyboard.keyboardAltF4 = false;
-						}
-						{
-							setlist.component.shortcutButton.rollCall.IslandCaller1 = false;
-							setlist.component.shortcutButton.rollCall.IslandCaller2 = false;
-							setlist.component.shortcutButton.rollCall.SecRandom1 = false;
-							setlist.component.shortcutButton.rollCall.SecRandom2 = false;
-							setlist.component.shortcutButton.rollCall.SecRandom2Compat = false;
-							setlist.component.shortcutButton.rollCall.NamePicker = false;
-						}
-						{
-							setlist.component.shortcutButton.linkage.classislandSettings = false;
-							setlist.component.shortcutButton.linkage.classislandProfile = false;
-							setlist.component.shortcutButton.linkage.classislandClassswap = false;
-						}
-					}
-				}
-			}
-
-			{
-				// 获取系统默认语言标识符
-				LANGID langId = GetUserDefaultUILanguage();
-				// 获取主语言标识符
-				WORD primaryLangId = PRIMARYLANGID(langId);
-				// 获取子语言标识符
-				WORD subLangId = SUBLANGID(langId);
-
-				// 检查是否为中文
-				if (primaryLangId == LANG_CHINESE)
-				{
-					switch (subLangId) {
-					case SUBLANG_CHINESE_SIMPLIFIED:
-					case SUBLANG_CHINESE_SINGAPORE:
-					{
-						setlist.selectLanguage = 1;
-						break;
-					}
-
-					case SUBLANG_CHINESE_TRADITIONAL:
-					case SUBLANG_CHINESE_HONGKONG:
-					case SUBLANG_CHINESE_MACAU:
-					{
-						setlist.selectLanguage = 2;
-						break;
-					}
-					}
-				}
-				else setlist.selectLanguage = 0;
-			}
-			{
-				// 用户保存的 PaintDevice 稍后仍可覆盖；缩放开关只使用启动时冻结的设备缺省。
-				setlist.paintDevice = defaultLargeScreenDevice ? 0 : 1;
-				if (defaultLargeScreenDevice) setlist.liftStraighten = true;
-			}
-		}
-
 		// 读取配置
 		{
 		#pragma region 新配置 Test
 
 			config.ReadAll(); // 是否失败不重要（失败的情况可能是首次启动软件，导致配置文件尚未创建）
+			// 语言与更新架构的缺省依赖运行环境，仅在配置尚未确定时补齐。
+			if (config.Application.Language == -1)
+				config.Application.Language = Inkeys::Localization::IndexForSystemLanguage(GetUserDefaultUILanguage());
+			{
+				const auto updateTarget = config.GetUpdateTarget();
+				if (updateTarget.architecture.empty())
+				{
+					std::string architecture = utf16ToUtf8(programArchitecture);
+					if (architecture == "arm64ec") architecture = "arm64";
+					config.SetUpdateArchitecture(std::move(architecture));
+				}
+				else if (updateTarget.architecture != "win32" && updateTarget.architecture != "win64"
+					&& updateTarget.architecture != "arm64")
+					config.SetUpdateArchitecture("win32");
+			}
+			Inkeys::UI::RenderPipeline::SetFrameRate(config.UI.FrameRate);
+			// 偏好在 Host 创建绘制线程前发布；后续每笔锁存，启动预览不改变画布参数。
+			Inkeys::Drawing::Draw3::ProductHost().SetGeneralDrawingOptions(
+				config.Drawing.MultiTouchEnabled, config.Drawing.InkPredictionMode.load());
+			const auto& multiTouchTools = config.Drawing.MultiTouchTools;
+			Inkeys::Drawing::Draw3::ProductHost().SetMultiTouchToolOptions(multiTouchTools.Pen.load(),
+				multiTouchTools.Highlighter.load(), multiTouchTools.Eraser.load(), multiTouchTools.Shape.load());
+			const auto& liveTaper = config.Drawing.LiveTaper;
+			Inkeys::Drawing::Draw3::ProductHost().SetLiveTaperOptions(
+				liveTaper.Enabled.load(), liveTaper.Mouse.load(), liveTaper.Touch.load(), liveTaper.Pen.load());
+			const auto& panInertia = config.Drawing.Whiteboard.PanInertia;
+			Inkeys::Drawing::Draw3::ProductHost().SetCanvasPanInertiaOptions({
+				panInertia.Enabled.load(), panInertia.Mouse.load(), panInertia.Touchpad.load(),
+				panInertia.Touch.load(), panInertia.Pen.load(), panInertia.PenTail.load() });
+			const auto& laser = config.Drawing.Laser;
+			const auto& particles = config.Drawing.Particles;
+			Inkeys::Drawing::Draw3::ProductHost().SetLaserOptions(laser.MultiTouchEnabled.load(), {
+				particles.Enabled.load(), particles.Direction.load() == 1, particles.LaserTrail.load(),
+				particles.LaserDissolve.load(), particles.ClearDissolve.load(), laser.ClickWaveEnabled.load(),
+				static_cast<uint32_t>(particles.Limit.load()) });
+			Inkeys::Drawing::Draw3::ProductHost().SetDevicePerformanceRecording(
+				config.Drawing.DevicePerformanceRecording);
 			InitializeEraserInputPreferences();
+			Inkeys::Drawing::Draw3::ProductHost().SetPalmEraserOptions(PalmEraserPreferencesSnapshot());
+			// 画布调试开关来自配置；可视化位启动时恒为未选中。
+			PublishCanvasDebugOptions();
 			Inkeys::Drawing::Draw3::ProductHost().SetHapticPreferences(
 				config.Drawing.Haptics.Drawing, config.Drawing.Haptics.Buttons);
 			Inkeys::Drawing::Draw3::ProductHost().SetInterruptedStrokeReconnectEnabled(
 				config.Experimental.Inkeys3.Draw3.InterruptedStrokeReconnect);
+			Inkeys::Drawing::Draw3::ProductHost().SetInterruptedStrokeReconnectDevices(
+				config.Experimental.Inkeys3.Draw3.InterruptedStrokeReconnectTouch,
+				config.Experimental.Inkeys3.Draw3.InterruptedStrokeReconnectPenTail);
 			{
 				// 面积辅助是持久化实验选项，正式构建也恢复；控制台诊断仍独立控制。
 				auto& host = Inkeys::Drawing::Draw3::ProductHost();
@@ -3005,21 +2171,47 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				config.Experimental.Inkeys3.ConsoleOutput.TouchArea;
 			cursorConsoleOutputEnabled =
 				config.Experimental.Inkeys3.ConsoleOutput.Cursor || win7DiagnosticsEnabled;
+			canvasPanConsoleOutputEnabled = config.Experimental.Inkeys3.ConsoleOutput.CanvasPan;
+			shapeRecognitionLogEnabled =
+				config.Experimental.Inkeys3.ConsoleOutput.ShapeRecognition;
 			Inkeys::Drawing::Draw3::HapticDiagnostics::SetEnabled(
 				config.Experimental.Inkeys3.ConsoleOutput.Haptics);
-			if (draw3ConsoleOutputEnabled || touchAreaConsoleOutputEnabled ||
-				cursorConsoleOutputEnabled || Inkeys::Drawing::Draw3::HapticDiagnostics::Enabled())
 			{
-				// 设备初始化前绑定共用控制台，避免遗漏显示/EDID 与 TouchAreaDevice 启动信息。
-				InitializeDebugConsole();
+				// 9 个调试开关都不分配控制台，改为日志调试通道；须在设备初始化前设置，避免遗漏显示/EDID 与 TouchAreaDevice 启动信息。
+				using Inkeys::Log::Channel;
+				std::uint32_t channelMask = 0;
+				const auto addChannel = [&channelMask](bool enabled, Channel channel)
+					{
+						if (enabled) channelMask |= 1u << static_cast<std::uint32_t>(channel);
+					};
+				addChannel(touchAreaConsoleOutputEnabled, Channel::TouchArea);
+				addChannel(pptComConsoleOutputEnabled, Channel::PptCOM);
+				addChannel(draw3ConsoleOutputEnabled, Channel::Draw3);
+				addChannel(Inkeys::Drawing::Draw3::HapticDiagnostics::Enabled(), Channel::Haptics);
+				addChannel(cursorConsoleOutputEnabled, Channel::Cursor);
+				addChannel(canvasPanConsoleOutputEnabled, Channel::CanvasPan);
+				addChannel(config.Experimental.Inkeys3.ConsoleOutput.ContactArea, Channel::ContactArea);
+				addChannel(config.Experimental.Inkeys3.ConsoleOutput.InputTrace, Channel::InputTrace);
+				addChannel(shapeRecognitionLogEnabled, Channel::ShapeRecognition);
+			#ifndef IDT_RELEASE
+				// --rts-trace 的 RTS 数据路径写入 InputTrace 通道，命令行开启时一并启用。
+				addChannel(rtsTraceCommandLineEnabled, Channel::InputTrace);
+			#endif
+				// 等级与清理参数来自配置（读取失败时为 schema 默认：信息 / 7 天 / 无限制）；启动清理在此之后才执行。
+				const auto& logging = config.Application.Logging;
+				Inkeys::Log::ApplyConfig(static_cast<Inkeys::Log::Threshold>((std::clamp)(logging.Threshold.load(), 0, 4)),
+					logging.RetentionDays.load(), logging.MaxSizeMB.load(), channelMask);
 			}
-			(void)draw3DiagnosticOutput.Start();
+			(void)draw3DiagnosticOutput.Start(Inkeys::Drawing::Draw3::DiagnosticOutput::Mode::Log);
+			// 识别数据集写入日志的 ShapeRecognition 通道；通道掩码已在上面生效，这里再开启采集并写启动标识。
+			Inkeys::Drawing::Draw3::SetShapeRecognitionDiagnosticsEnabled(
+				shapeRecognitionLogEnabled);
 			if (win7DiagnosticsEnabled)
-				Inkeys::Drawing::Draw3::DiagnosticOutput::Printf(
-					Inkeys::Drawing::Draw3::DiagnosticOutput::Stream::Error,
-					"[Draw3Win7Diagnostics] enabled=1 draw3=1 cursor=1\n");
+				Inkeys::Log::Trace(Inkeys::Log::Channel::Draw3, Inkeys::Log::Module::Draw3, Inkeys::Log::Level::Info,
+					"[Draw3Win7Diagnostics] enabled=1 draw3=1 cursor=1");
 			Inkeys::Drawing::Draw3::SetCursorDiagnosticsEnabled(
 				cursorConsoleOutputEnabled);
+			Inkeys::Drawing::Draw3::SetCanvasPanDiagnosticsEnabled(canvasPanConsoleOutputEnabled);
 			if (touchAreaConsoleOutputEnabled)
 			{
 				auto& host = Inkeys::Drawing::Draw3::ProductHost();
@@ -3032,8 +2224,26 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			animationSpeedRate = isfinite(animationSpeedRate)
 				? clamp(animationSpeedRate, 0.1, 5.0) : 1.0;
 			config.Experimental.Inkeys3.UI3.Animation.SpeedRate = animationSpeedRate;
-			if (!config.Write() && IDTLogger)
-				IDTLogger->warn("[主线程][IdtMain] main.json 写回失败，保留现存配置文件");
+			const int themeMode = Inkeys::NormalizeThemeMode(
+				config.Experimental.Inkeys3.UI3.ThemeMode);
+			// 非法或旧配置统一收敛到可持久化的深色模式 1。
+			config.Experimental.Inkeys3.UI3.ThemeMode = themeMode;
+			// 常驻透明度：背景 0 跟随主题默认，其余与内容一起收敛到 30~100。
+			const int backgroundOpacity = Inkeys::NormalizeResidentBackgroundOpacity(
+				config.Experimental.Inkeys3.UI3.BackgroundOpacity);
+			const int contentOpacity = Inkeys::NormalizeResidentContentOpacity(
+				config.Experimental.Inkeys3.UI3.ContentOpacity);
+			config.Experimental.Inkeys3.UI3.BackgroundOpacity = backgroundOpacity;
+			config.Experimental.Inkeys3.UI3.ContentOpacity = contentOpacity;
+			// 界面尺寸只保留 0/1；必须在 Bar 与翻页控件初始化前发布，首帧即按所选尺寸构建。
+			const int sizeMode = static_cast<int>(NormalizeBarSizeMode(
+				config.Experimental.Inkeys3.UI3.SizeMode));
+			config.Experimental.Inkeys3.UI3.SizeMode = sizeMode;
+			if (!config.Write())
+				Inkeys::Log::Warn(Inkeys::Log::Module::Config, "main.json 写回失败，保留现存配置文件");
+			Inkeys::UI::Bar::SetThemeMode(themeMode);
+			Inkeys::UI::Bar::SetSizeMode(sizeMode);
+			Inkeys::UI::Bar::SetResidentOpacity(backgroundOpacity, contentOpacity);
 			Inkeys::UI::Bar::SetAnimationOptions(
 				static_cast<bool>(config.Experimental.Inkeys3.UI3.Animation.Enable),
 				animationSpeedRate);
@@ -3051,17 +2261,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 
 		#pragma endregion
 
-			if (_waccess((globalPath + L"opt\\deploy.json").c_str(), 4) == -1)
-			{
-				IDTLogger->warn("[主线程][IdtMain] 配置信息不存在");
-
-				// 联控测试：start 界面
-				// StartForInkeys();
-			}
-			else ReadSetting();
 			// 显示快照已就绪；恢复偏好和迁移必须先于配置清理及首笔准入。
 			Inkeys::Business::PenWidth::Context penWidthStartupContext;
-			penWidthStartupContext.paintDevice = setlist.paintDevice;
+			penWidthStartupContext.paintDevice = config.Drawing.PaintDevice;
 			if (const auto display = Inkeys::Display::GetSnapshot())
 			{
 				penWidthStartupContext.revision = display->generation;
@@ -3073,8 +2275,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				}
 			}
 			InitializePenWidthPreferences(penWidthStartupContext);
-			if (!WriteSetting() && IDTLogger)
-				IDTLogger->warn("[主线程][IdtMain] deploy.json 写回失败，保留现存配置文件");
+			{
+				auto& status = config.Experimental.Inkeys3.UI3.StatusIndicator;
+				Inkeys::UI::Bar::SetStatusIndicatorOptions(status.Enable, status.PptSlideshow,
+					status.SuperTop, status.NewVersion);
+			}
 		}
 
 		// 初次读取配置后的操作
@@ -3084,38 +2289,40 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				if (!isolatedStartupFailure)
 				{
 					bool isStartUp = QueryStartupState(GetCurrentExePath(), L"$Inkeys");
-					if (isStartUp != setlist.startUp) SetStartupState(setlist.startUp, GetCurrentExePath(), L"$Inkeys");
+					const bool startUp = config.Application.StartUp;
+					if (isStartUp != startUp) SetStartupState(startUp, GetCurrentExePath(), L"$Inkeys");
 				}
-			}
-			// 皮肤设定
-			{
-				if (setlist.SetSkinMode == 0) setlist.SkinMode = 1;
-				else setlist.SkinMode = setlist.SetSkinMode;
 			}
 			// 崩溃选项设定
 			if (!isolatedStartupFailure)
-				CrashHandler::SetFlag(setlist.regularSetting.teachingSafetyMode);
+				CrashHandler::SetFlag(config.Application.TeachingSafetyMode);
 		}
 		// 配置修正
 		{
 			if (SuperTopFailSignal)
 			{
-				setlist.plugInSetting.superTop.enable = false;
-				WriteSetting();
+				config.PlugIn.SuperTop.Enable = false;
+				(void)config.Write();
 			}
 		}
 
-		// 非法语言值仅在本次运行中回退英语，避免覆盖用户磁盘配置。
-		if (setlist.selectLanguage < 0 || setlist.selectLanguage > 2)
-			setlist.selectLanguage = 0;
+		// 非法语言值回退英语。
+		if (!Inkeys::Localization::IsValidIndex(config.Application.Language))
+			config.Application.Language = 0;
 
-		IDTLogger->info("[主线程][IdtMain] 配置信息初始化完成");
+		// 更新通道在完整配置读取后才确定，因此不进入会话头而记在此处。
+		Inkeys::Log::Info(Inkeys::Log::Module::Config, "配置信息初始化完成 channel={}", config.GetUpdateTarget().channel);
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::FullConfigReady);
 	}
-	// 显示快照发布后只桥接旧绘图尺度，UI 自身通过各自客户端处理布局。
+	// GPU 调度档位与电源节流：早于 Draw3 首帧应用，避免画布先以后台优先级运行；失败只记日志，不影响启动。
+	(void)Inkeys::Helper::ApplyProcessScheduling(
+		Inkeys::Helper::NormalizeGpuSchedulingTier(config.Experimental.Inkeys3.Draw3.GpuSchedulingPriority.load()),
+		config.Experimental.Inkeys3.Draw3.DisablePowerThrottling.load());
+	// 显示快照同时更新旧绘图尺度和形状编辑层的显示器工作区。
 	displaySubscription = Inkeys::Display::Subscribe([](Inkeys::Display::SnapshotPtr snapshot)
 		{
+			Inkeys::Drawing::Draw3::RequestShapeEditorRefresh();
 			const auto* monitor = snapshot ? snapshot->Primary() : nullptr;
 			if (!monitor)
 			{
@@ -3125,7 +2332,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			}
 			drawingScale = min(static_cast<float>(monitor->pixelWidth) / 1920.0F,
 				static_cast<float>(monitor->pixelHeight) / 1080.0F);
-			if (setlist.paintDevice == 1 || !monitor->physicalSize.available)
+			if (Inkeys::config.Drawing.PaintDevice == 1 || !monitor->physicalSize.available)
 				stopTimingError = 5;
 			else
 				stopTimingError = min(0.3F * static_cast<float>(monitor->pixelWidth) /
@@ -3136,20 +2343,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	// I18N初始化
 	{
 		// 默认以 zh-CN 作为完整兜底语言，再叠加配置指定的语言
-		if (setlist.selectLanguage == 1) I18n::load(1, L"JSON", L"zh-CN");
-		else if (setlist.selectLanguage == 2) I18n::load(1, L"JSON", L"zh-TW");
-		else I18n::load(1, L"JSON", L"en-US");
+		I18n::load(1, L"JSON", Inkeys::Localization::LocaleForIndex(config.Application.Language).code);
 
-		IDTLogger->info("[主线程][IdtMain] I18N初始化完成");
+		Inkeys::Log::Info(Inkeys::Log::Module::Main, "I18N初始化完成");
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::I18nReady);
 	}
 	// 插件初始化
 	{
+		if (hasSuperTop) Inkeys::UI::Bar::PublishSuperTopStatusIndicator();
 		// 桌面快捷方式初始化
 		if (!isolatedStartupFailure) shortcutAssistant.SetShortcut();
 		// 启动 DesktopDrawpadBlocker
 		if (!isolatedStartupFailure) StartDesktopDrawpadBlocker();
+		// 第三方插件：先处理上次会话留下的故障记录；总开关打开时才扫描并加载（默认关闭，关闭时不做任何扫描）。
+		Inkeys::Plugin::Host::Initialize(LaunchState::crashTry, isolatedStartupFailure);
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::PluginsReady);
 	}
@@ -3175,7 +2383,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			{
 				// 资源助手不承诺保留LastError；用通用失败码，避免记录陈旧的系统错误。
 				RecordPptComFailure(ERROR_GEN_FAILURE);
-				IDTLogger->error("[主线程][IdtMain] PptCOM.dll 验证或原子发布失败，拒绝加载");
+				Inkeys::Log::Error(Inkeys::Log::Module::PptCOM, "PptCOM.dll 验证或原子发布失败，拒绝加载");
 			}
 
 			ACTCTX actCtx = { 0 };
@@ -3218,7 +2426,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 					Inkeys::Shutdown::StartupFailureSite::PptCom, 0xD005u, actualPptComResult);
 				Inkeys::Shutdown::HoldAuthorizedStartupBoundary(0xD005u, 2);
 			}
-			IDTLogger->critical("[主线程][IdtMain] PptCOM activation 初始化失败, error={}",
+			Inkeys::Log::Critical(Inkeys::Log::Module::PptCOM, "PptCOM activation 初始化失败, error={}",
 				static_cast<unsigned long>(originalError));
 			PublishFatalStartupFailure(0xD005u,
 				L"PptCOM 组件初始化失败，程序无法继续启动。");
@@ -3230,11 +2438,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			return performanceLaunchScope.ReturnCode(1);
 		}
 
-		IDTLogger->info("[主线程][IdtMain] COM初始化完成");
+		Inkeys::Log::Info(Inkeys::Log::Module::Main, "COM初始化完成");
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::PptComReady);
 	}
-#if defined(INKEYS_ENABLE_UI3_PRESENTATION_HARNESS) && INKEYS_ENABLE_UI3_PRESENTATION_HARNESS
+#if INKEYS_TESTING
 	if (!RunStartupPreviewRetryFailureForManualTest())
 	{
 		// 此处 PptCOM 已激活；与真实初始化失败保持同样的资源清理边界。
@@ -3259,9 +2467,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		if (FAILED(hr))
 		{
 			SetOffSignal(1);
-			if (IDTLogger) IDTLogger->error("[主线程][IdtMain] 界面绘图库初始化失败, hr=0x{:08X}", static_cast<unsigned int>(hr));
-			PublishFatalStartupFailure(0xD002u,
-				L"共享渲染管线初始化失败，程序无法继续启动。");
+			Inkeys::Log::Critical(Inkeys::Log::Module::Main, "界面绘图库初始化失败, hr=0x{:08X}", static_cast<unsigned int>(hr));
+			PublishFatalStartupFailure(0xD002u, RenderPipelineStartupFailureMessage);
 			return performanceLaunchScope.ReturnCode(0);
 		}
 		if (hr == S_OK)
@@ -3274,7 +2481,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				Inkeys::Startup::Milestone::RenderSchedulerReady);
 		}
 
-		IDTLogger->info("[主线程][IdtMain] 界面绘图库初始化完成");
+		Inkeys::Log::Info(Inkeys::Log::Module::Main, "界面绘图库初始化完成");
 	}
 	// 字体初始化
 	{
@@ -3284,6 +2491,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			fontResourceIDs.emplace_back(IDR_TTF7); // HarmonyOS Sans SC Bold
 			fontResourceIDs.emplace_back(IDR_TTF3); // HarmonyOS Sans TC
 			fontResourceIDs.emplace_back(IDR_TTF8); // HarmonyOS Sans TC Bold
+			fontResourceIDs.emplace_back(IDR_NOTO_JP_REGULAR);
+			fontResourceIDs.emplace_back(IDR_NOTO_JP_BOLD);
+			fontResourceIDs.emplace_back(IDR_NOTO_KR_REGULAR);
+			fontResourceIDs.emplace_back(IDR_NOTO_KR_BOLD);
 
 			IdtFontFileLoader::IsLoaderInitialized();
 			IdtFontCollectionLoader::IsLoaderInitialized();
@@ -3302,8 +2513,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 						Inkeys::Shutdown::StartupFailureSite::Font, 0xD003u, fontHr);
 					Inkeys::Shutdown::HoldAuthorizedStartupBoundary(0xD003u, 2);
 				}
-				if (IDTLogger) IDTLogger->error(
-					"[主线程][IdtMain] UI 字体集合初始化失败, hr=0x{:08X}",
+				Inkeys::Log::Critical(Inkeys::Log::Module::Main,
+					"UI 字体集合初始化失败, hr=0x{:08X}",
 					static_cast<unsigned int>(fontHr));
 				PublishFatalStartupFailure(0xD003u,
 					L"UI 字体资源初始化失败，程序无法继续启动。");
@@ -3366,7 +2577,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			}*/
 		}
 
-		IDTLogger->info("[主线程][IdtMain] 字体初始化完成");
+		Inkeys::Log::Info(Inkeys::Log::Module::Main, "字体初始化完成");
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::FontsReady);
 	}
@@ -3382,10 +2593,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			{
 				Inkeys::Gesture::DisableEdgeGestures(hWnd, true);
 			};
-		auto touchRegisterFuc = [&](HWND hWnd) -> void
+		auto touchRegisterFuc = [disableGestureFuc](const char* role)
 			{
-				RegisterTouchWindow(hWnd, 0);
-				disableGestureFuc(hWnd);
+				return [disableGestureFuc,role](HWND hWnd)
+				{
+					// 保留原有单次注册与 flags；GLE 必须在任何诊断查询之前取得。
+					const BOOL registered=RegisterTouchWindow(hWnd,0);
+					const DWORD registrationError=registered?ERROR_SUCCESS:GetLastError();
+					Inkeys::Input::UiPointer::Diagnostics::TouchRegistration(role,hWnd,0,registered,registrationError);
+					disableGestureFuc(hWnd);
+				};
 			};
 
 		SettingWindowBegin();
@@ -3399,8 +2616,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		HICON applicationIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_ICON1));
 		std::vector<Inkeys::Window::WindowSpec> windowSpecs;
 		auto createdDrawpadHwnd = std::make_shared<std::atomic<HWND>>(nullptr);
+		const auto& draw3Config = configOnce.Experimental.Inkeys3.Draw3;
+		using PresentationPreference = Inkeys::Draw3PresentationPreference;
+		using HostMode = Inkeys::Drawing::Draw3::HostPresentationMode;
+		const auto presentationPreference = static_cast<PresentationPreference>(draw3Config.PresentationMode.load());
+		HostMode preferredMode = HostMode::Automatic;
+		switch (presentationPreference)
+		{
+		case PresentationPreference::DirectComposition: preferredMode = HostMode::DirectCompositionVisualTree; break;
+		case PresentationPreference::Win7Dwm: preferredMode = HostMode::DwmBlurBehind; break;
+		case PresentationPreference::Ulw: preferredMode = HostMode::UlwDirtyRect; break;
+		default: break;
+		}
+		// 仅 DComp 路径在创建 HWND 前申请 NOREDIRECTIONBITMAP，Win7Dwm 需要普通重定向窗口。
 		const bool preferDraw3DirectComposition =
-			config.Experimental.Inkeys3.Draw3.EnableDirectComposition &&
+			(preferredMode == HostMode::Automatic || preferredMode == HostMode::DirectCompositionVisualTree) &&
 			Inkeys::Drawing::Draw3::ShouldPreconfigureNoRedirectionBitmap();
 
 		// 放大窗口固定保留 1 像素，不再读取已废弃的 AvoidFullScreen 配置。
@@ -3453,28 +2683,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				}
 				else if (role == Inkeys::Window::WindowRole::Drawpad)
 				{
+					spec.pptPresentationActive = &Inkeys::UI::Bar::PptPresentationActive;
 					// DComp 的不可变样式只在能力探测通过时预置；否则创建可用于 ULW 的 HWND。
 					spec.exStyle &= ~(WS_EX_LAYERED | WS_EX_TRANSPARENT);
 					if (preferDraw3DirectComposition)
 						spec.exStyle |= WS_EX_NOREDIRECTIONBITMAP;
 				}
-				if (role == Inkeys::Window::WindowRole::Freeze)
-				{
-					spec.largeIcon = applicationIcon;
-					spec.smallIcon = applicationIcon;
-					spec.whiteboardMinimizeAllowed = [] { return !Inkeys::UI::Bar::PptPresentationActive(); };
-					spec.whiteboardCloseRequested = [] { NotifyWhiteboardWindowCloseRequested(); };
-					spec.whiteboardViewRequested = [](bool minimized) { NotifyWhiteboardWindowViewRequested(minimized); };
-					spec.whiteboardMinimizedChanged = []
-					{
-						NotifyWhiteboardWindowMinimizedChanged();
-						Inkeys::UI::PageControl::NotifyLayoutChanged();
-						Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
-						Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::WhiteboardFreeze);
-					};
-				}
+
 				spec.windowProc = proc;
-				spec.created = created;
+				spec.created = [created,role](HWND hwnd)
+				{
+					if(created)created(hwnd);
+					// Window Service 已登记 HWND，且原回调已注册 WM_TOUCH 后再接入五窗路由。
+					if(role==Inkeys::Window::WindowRole::Bar)Inkeys::UI::Bar::RegisterNativeTouchInput(hwnd);
+					else if(role>=Inkeys::Window::WindowRole::PptBottomLeft&&role<=Inkeys::Window::WindowRole::PptMiddleRight)
+						Inkeys::UI::PageControl::RegisterNativeTouchInput(static_cast<std::size_t>(role)-static_cast<std::size_t>(Inkeys::Window::WindowRole::PptBottomLeft),hwnd);
+				};
 				if (role >= Inkeys::Window::WindowRole::PptBottomLeft &&
 					role <= Inkeys::Window::WindowRole::PptMiddleRight)
 				{
@@ -3497,13 +2721,46 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				}
 				windowSpecs.push_back(std::move(spec));
 			};
-		AddOverlayWindow(Inkeys::Window::WindowRole::Freeze, L"Inkeys1;", IW(I18nKey.UI.Bar.MainButtons.WhiteboardWindowTitle).c_str(),
-			nullptr, WS_EX_TRANSPARENT, {});
+		// 这里只登记模板，首次 Ensure 才由 overlay owner 创建独立白板。
+		Inkeys::Window::WindowSpec whiteboardSpec;
+		whiteboardSpec.role = Inkeys::Window::WindowRole::Whiteboard;
+		whiteboardSpec.className = L"Inkeys.Whiteboard;" + ClassName;
+		whiteboardSpec.title = IW(I18nKey.UI.Bar.MainButtons.WhiteboardWindowTitle);
+		whiteboardSpec.largeIcon = whiteboardSpec.smallIcon = applicationIcon;
+		whiteboardSpec.windowProc = Inkeys::Drawing::Draw3::EnvironmentTargetMsgCallback;
+		whiteboardSpec.whiteboardIntent = [](Inkeys::Window::WhiteboardIntentEvent event)
+		{
+			using Inkeys::Window::WhiteboardIntent;
+			if (event.intent == WhiteboardIntent::Close) NotifyWhiteboardWindowCloseRequested();
+			else NotifyWhiteboardWindowViewRequested(event.intent == WhiteboardIntent::Minimize);
+		};
+		whiteboardSpec.whiteboardCursor = [](Inkeys::Window::WhiteboardPointer, bool dragging)
+		{
+			using Inkeys::Drawing::Draw3::CursorPresentation;
+			using Inkeys::Window::WhiteboardCursor;
+			// 输入来源由 Draw3 发布，窗口线程补充当前鼠标捕获状态。
+			switch (Inkeys::Drawing::Draw3::QueryProductCursorPresentation(dragging))
+			{
+			case CursorPresentation::Canvas: return WhiteboardCursor::CanvasCursor;
+			case CursorPresentation::SystemHandOpen: return WhiteboardCursor::SystemHandOpen;
+			case CursorPresentation::SystemHandGrab: return WhiteboardCursor::SystemHandGrab;
+			case CursorPresentation::SystemDefault: return WhiteboardCursor::SystemDefault;
+			default: return WhiteboardCursor::None;
+			}
+		};
+		windowSpecs.push_back(std::move(whiteboardSpec));
 		AddOverlayWindow(Inkeys::Window::WindowRole::DrawpadPresentation,
 			L"Inkeys2.Presentation;", L"Inkeys DrawpadPresentationWindow",
 			DefWindowProcW, 0, {});
 		AddOverlayWindow(Inkeys::Window::WindowRole::Drawpad, L"Inkeys2;", L"Inkeys DrawpadWindow",
-			DrawpadMsgCallback, 0, [createdDrawpadHwnd, disableGestureFuc](HWND hwnd)
+			[](HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) -> LRESULT
+			{
+				// S4a 的活动目标仍是 Drawpad。将既有工具变化唤醒也投递给按需创建的白板。
+				const auto result = DrawpadMsgCallback(hwnd, message, wParam, lParam);
+				if (message == Inkeys::Window::Draw3SystemCursorRefreshMessage)
+					Inkeys::Window::GetService().RequestWhiteboardCursorRefresh();
+				return result;
+			}, 0, [createdDrawpadHwnd, disableGestureFuc](HWND hwnd)
 			{
 				// created 回调只发布 HWND；Draw3 在 Window Service 完成创建后再同步启动。
 				disableGestureFuc(hwnd);
@@ -3511,18 +2768,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			});
 		AddOverlayWindow(Inkeys::Window::WindowRole::PptBottomLeft,
 			L"Inkeys4.BottomLeft;", L"Inkeys Ppt Bottom Left",
-			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc);
+			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc("bottom-left"));
 		AddOverlayWindow(Inkeys::Window::WindowRole::PptBottomRight,
 			L"Inkeys4.BottomRight;", L"Inkeys Ppt Bottom Right",
-			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc);
+			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc("bottom-right"));
 		AddOverlayWindow(Inkeys::Window::WindowRole::PptMiddleLeft,
 			L"Inkeys4.MiddleLeft;", L"Inkeys Ppt Middle Left",
-			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc);
+			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc("middle-left"));
 		AddOverlayWindow(Inkeys::Window::WindowRole::PptMiddleRight,
 			L"Inkeys4.MiddleRight;", L"Inkeys Ppt Middle Right",
-			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc);
+			Inkeys::UI::Ppt::WindowProc(), 0, touchRegisterFuc("middle-right"));
 		AddOverlayWindow(Inkeys::Window::WindowRole::Bar, L"Inkeys5;", L"Inkeys BarWindow",
-			Inkeys::UI::Bar::WindowProc(), 0, touchRegisterFuc);
+			Inkeys::UI::Bar::WindowProc(), 0, touchRegisterFuc("bar"));
+
 
 		Inkeys::Window::WindowSpec settingSpec;
 		settingSpec.role = Inkeys::Window::WindowRole::Setting;
@@ -3538,7 +2796,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		settingSpec.largeIcon = applicationIcon;
 		settingSpec.smallIcon = applicationIcon;
 		settingSpec.cursor = LoadCursorW(nullptr, IDC_ARROW);
-		settingSpec.bindMessages = false;
+		// 与主栏一样经 HiMsg 子类过滤：触摸/笔派生的兼容鼠标不进入 ImGui（笔悬停除外）。
+		// 设置没有队列消费者，Filter::None 不入队，其余消息 Discard 继续原窗口过程。
+		settingSpec.bindMessages = true;
+		settingSpec.messageOptions.filter = Inkeys::Message::Filter::None;
+		settingSpec.messageCallback = [](HWND, UINT message, WPARAM wParam, LPARAM)
+			{
+				return Inkeys::UI::Setting::PointerInput::FilterChannelMouse(message, wParam)
+					? Inkeys::Message::Reply{ Inkeys::Message::Action::Handled, 0 }
+					: Inkeys::Message::Reply{ Inkeys::Message::Action::Discard, 0 };
+			};
 		windowSpecs.push_back(std::move(settingSpec));
 
 		Inkeys::Window::WindowSpec displayObserver;
@@ -3562,11 +2829,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		}
 
 		auto& windowService = Inkeys::Window::GetService();
+		// 窗口创建时的首次画布策略即按该偏好应用。
+		windowService.SetDrawpadNonFullscreen(configOnce.UI.DesktopCanvasNonFullscreen.load());
 		auto RefreshWindowHandles = [&]()
 			{
 				magnifierWindow = windowService.Handle(Inkeys::Window::WindowRole::MagnifierHost);
 				magnifierChild = windowService.Handle(Inkeys::Window::WindowRole::MagnifierChild);
-				freeze_window = windowService.Handle(Inkeys::Window::WindowRole::Freeze);
 				drawpad_window = createdDrawpadHwnd->load(std::memory_order_acquire);
 				floating_window = windowService.Handle(Inkeys::Window::WindowRole::Bar);
 				setting_window = windowService.Handle(Inkeys::Window::WindowRole::Setting);
@@ -3587,7 +2855,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		{
 			// 启动失败也必须先建立退场监督，错误提示或窗口 join 不能阻塞 15 秒保护。
 			SetOffSignal(1);
-			IDTLogger->critical("[主线程][IdtMain] Win32 窗口服务启动失败");
+			Inkeys::Log::Critical(Inkeys::Log::Module::Main, "Win32 窗口服务启动失败");
 			PublishFatalStartupFailure(0xD101u,
 				L"窗口服务初始化失败，程序无法继续启动。");
 			windowService.StopAndJoin();
@@ -3603,26 +2871,74 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		// Draw3 只附着 Window Service 已创建的 HWND；样式变更仍回到 owner thread。
 		Inkeys::Drawing::Draw3::HostStyleCallbacks draw3StyleCallbacks{
 			&windowService,
-			[](void* context, DWORD setMask, DWORD clearMask) -> bool
+			[](void* context, HWND primary, DWORD setMask, DWORD clearMask) -> bool
 			{
 				auto* service = static_cast<Inkeys::Window::Service*>(context);
-				return service && service->SetExtendedStyleFlags(
-					Inkeys::Window::WindowRole::Drawpad, setMask, clearMask);
+				return service && primary == service->Handle(Inkeys::Window::WindowRole::Drawpad) &&
+					service->SetExtendedStyleFlags(Inkeys::Window::WindowRole::Drawpad, setMask, clearMask);
 			}
 		};
 		Inkeys::Drawing::Draw3::HostStartOptions draw3StartOptions{};
+		if (performanceLaunch.Enabled()) draw3StartOptions.performanceOutputDirectory = performanceLaunch.OutputDirectory();
+		draw3StartOptions.frameRate = configOnce.Drawing.FrameRate;
+		draw3StartOptions.inputPreference = static_cast<Inkeys::Drawing::Draw3::InputPreference>(draw3Config.InputMode.load());
+		draw3StartOptions.largeScreenTouchMode = config.Drawing.PaintDevice == 0;
 		// 启动时捕获设备偏好；呈现回退和设备恢复沿用本代快照。
-		draw3StartOptions.enableHardwareAcceleration =
-			configOnce.Experimental.Inkeys3.Draw3.EnableHardwareAcceleration;
+		{
+			using AccelerationPreference = Inkeys::Draw3RenderAccelerationPreference;
+			const auto acceleration = static_cast<AccelerationPreference>(
+				configOnce.Experimental.Inkeys3.Draw3.RenderAcceleration.load());
+			// 自动 / 硬件加速 / 兼容一：硬件优先、失败回退 WARP（2026-12-14 起硬件加速也回退）；软件加速：直接 WARP。
+			draw3StartOptions.enableHardwareAcceleration = acceleration != AccelerationPreference::Software;
+			draw3StartOptions.allowWarpFallback = true;
+			// 兼容一：实际为硬件设备时不看厂商，强制使用兆芯那套兼容上传。
+			draw3StartOptions.forceCompatibleUpload = acceleration == AccelerationPreference::HardwareCompatibility;
+			// 适配器偏好只影响硬件尝试顺序；软件加速档直接 WARP，不读取它。
+			draw3StartOptions.adapterPreference = static_cast<std::uint8_t>(
+				configOnce.Experimental.Inkeys3.Draw3.AdapterPreference.load());
+		}
 		draw3StartOptions.enableZhaoxinCompatibility =
 			configOnce.Experimental.Inkeys3.Draw3.EnableZhaoxinCompatibility;
-		if (performanceLaunch.Enabled()) draw3StartOptions.performanceOutputDirectory = performanceLaunch.OutputDirectory();
+		draw3StartOptions.enableWaitableWait =
+			configOnce.Experimental.Inkeys3.Draw3.EnableWaitableWait;
+		draw3StartOptions.enableUlwAsyncReadback =
+			configOnce.Experimental.Inkeys3.Draw3.EnableUlwAsyncReadback;
+		draw3StartOptions.enableUlwMultiStepCommit =
+			configOnce.Experimental.Inkeys3.Draw3.EnableUlwMultiStepCommit;
+		draw3StartOptions.enableUlwCompositionAlign =
+			configOnce.Experimental.Inkeys3.Draw3.UlwCompositionAlign;
+		draw3StartOptions.enableDcompCompositionAlign =
+			configOnce.Experimental.Inkeys3.Draw3.DcompCompositionAlign;
+		draw3StartOptions.enableWin7DwmCompositionAlign =
+			configOnce.Experimental.Inkeys3.Draw3.Win7DwmCompositionAlign;
 		const auto whiteboardDefault = config.Drawing.Whiteboard.DefaultTheme.load();
 		draw3StartOptions.whiteboardDefaultTheme = { whiteboardDefault.backgroundRgb,
 			static_cast<Inkeys::Drawing::Draw3::WhiteboardPattern>(whiteboardDefault.pattern) };
 		draw3StartOptions.allowDirectComposition = preferDraw3DirectComposition;
-		draw3StartOptions.autoSaveRoot =
-			GetCurrentExeDirectory() + L"\\Inkeys\\AutoSave";
+	#ifndef IDT_RELEASE
+		draw3StartOptions.enableRtsTrace = rtsTraceCommandLineEnabled;
+	#endif
+		draw3StartOptions.preferredPresentationMode = preferredMode;
+		draw3StartOptions.whiteboardPresentationMode = static_cast<Inkeys::Drawing::Draw3::HostWhiteboardPresentationMode>(
+			draw3Config.WhiteboardPresentationMode.load());
+		{
+			// 程序目录取不到时只在内存记录，避免拼出盘符根路径。
+			const std::wstring exeDirectory = GetCurrentExeDirectory();
+			// 墨迹存储根为 Inkeys\Save\Ink；旧 Inkeys\AutoSave 不再访问也不清理。空根关闭持久化。
+			if (!exeDirectory.empty())
+			{
+				draw3StartOptions.autoSaveRoot = exeDirectory + L"\\Inkeys\\Save\\Ink";
+				// C1.6b：开关开启时建立崩溃恢复会话记录，三场景逐笔追加写入。
+				draw3StartOptions.crashRecoverInk = Inkeys::config.Application.CrashRecoverInk;
+				draw3StartOptions.recoveryPrompt = &PromptInkRecovery;
+				draw3StartOptions.recoveryEnterWhiteboard = &RequestRecoveryEnterWhiteboard;
+				draw3StartOptions.recoveryEnterDrawing = &RequestRecoveryEnterDrawing;
+				// 静默重启档的崩溃拉起不弹窗；非正常结束后手动启动一律按规则弹窗。
+				draw3StartOptions.recoverySkipPrompt = LaunchState::crashTry &&
+					Inkeys::config.Application.TeachingSafetyMode.load() == 1;
+				draw3StartOptions.devicePerformancePath = exeDirectory + L"\\Inkeys\\Memory\\device-performance.json";
+			}
+		}
 		draw3StartOptions.startupMilestone = [](void*,
 			Inkeys::Drawing::Draw3::HostStartupStage stage) noexcept
 			{
@@ -3656,28 +2972,57 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			{
 				// Host 同步发布实际绘制目标，Bar 与下一笔消费同代粗细。
 				auto targetContext = context;
-				targetContext.paintDevice = setlist.paintDevice;
+				targetContext.paintDevice = Inkeys::config.Drawing.PaintDevice;
 				// Host.Reset 后即使目标未变，也重新发布已恢复的启动偏好。
 				if (!ApplyPenWidthContext(targetContext)) SyncDraw3State();
 			},
 			[](void*, const Inkeys::Drawing::Draw3::Bridge::AcceptedStrokeBegin& accepted) noexcept
 			{
 				Inkeys::UI::Bar::NotifyCanvasStrokeAccepted(accepted);
+				if (accepted.workspace != Inkeys::Drawing::Draw3::Bridge::Workspace::Presentation || !accepted.clientDown) return;
+				// 翻页栏可见时会吃掉自己的点击；笔迹从它里面开始，说明它被画布盖住或命中异常。
+				static std::atomic<ULONGLONG> lastReport = 0;
+				auto& windows = Inkeys::Window::GetService();
+				const auto canvas = windows.SurfaceSnapshot(Inkeys::Window::WindowRole::Drawpad);
+				if (!canvas || !canvas->known) return;
+				const POINT point{ canvas->bounds.left + static_cast<LONG>((*accepted.clientDown)[0]),
+					canvas->bounds.top + static_cast<LONG>((*accepted.clientDown)[1]) };
+				for (const auto role : { Inkeys::Window::WindowRole::PptBottomLeft, Inkeys::Window::WindowRole::PptBottomRight,
+					Inkeys::Window::WindowRole::PptMiddleLeft, Inkeys::Window::WindowRole::PptMiddleRight })
+				{
+					const auto surface = windows.SurfaceSnapshot(role);
+					if (!surface || !surface->known || !surface->visible) continue;
+					// 四周是会穿透的阴影边距，只看中间一半。
+					RECT inner = surface->bounds;
+					InflateRect(&inner, -(inner.right - inner.left) / 4, -(inner.bottom - inner.top) / 4);
+					if (!PtInRect(&inner, point)) continue;
+					const auto now = GetTickCount64();
+					auto last = lastReport.load();
+					if ((last && now - last < 10000) || !lastReport.compare_exchange_strong(last, now)) return;
+					Inkeys::Log::TryFormat(Inkeys::Log::Level::Warn, Inkeys::Log::Module::PageControl,
+						"[PagerInput] result=stroke-over-pager role={} point=({},{}) bounds=({},{},{},{})", static_cast<int>(role),
+						point.x, point.y, surface->bounds.left, surface->bounds.top, surface->bounds.right, surface->bounds.bottom);
+					return;
+				}
 			},
 			[](void*, Inkeys::Drawing::Draw3::WhiteboardTheme theme) noexcept
 			{
 				if (config.SetWhiteboardThemeDefault(theme.backgroundRgb, static_cast<std::uint32_t>(theme.pattern)))
 					Inkeys::UI::Setting::RequestConfigWrite(); // 仅冻结载荷入已有 FIFO，不在绘制线程执行文件 I/O。
-			}
+			},
 		};
+		// 自动在 Win7 上会尝试 Win7Dwm，Host 内 Win7Dwm → ULW 都失败时与手选 Win7Dwm 一样重建窗口链再以 ULW 重试。
+		const IdtSysVersionStruct draw3WindowsVersion = GetWindowsVersion();
+		const bool automaticTriesWin7Dwm = preferredMode == HostMode::Automatic &&
+			(draw3WindowsVersion.majorVersion < 6 || (draw3WindowsVersion.majorVersion == 6 && draw3WindowsVersion.minorVersion < 2));
 		bool draw3Started = StartDraw3ProductWithFallback(windowService, windowSpecs,
 			drawpad_window, draw3StyleCallbacks, draw3StartOptions, draw3RuntimeCallbacks,
-			preferDraw3DirectComposition, StartWindowService);
+			preferDraw3DirectComposition || preferredMode == HostMode::DwmBlurBehind || automaticTriesWin7Dwm, StartWindowService);
 		if (!draw3Started)
 		{
 			// Host 初始化失败后的提示和窗口清理可能依赖已停止的绘制线程，先建立监督。
 			SetOffSignal(1);
-			IDTLogger->critical("[主线程][IdtMain] Draw3 Host 初始化失败");
+			Inkeys::Log::Critical(Inkeys::Log::Module::Main, "Draw3 Host 初始化失败");
 			PublishFatalStartupFailure(0xD201u,
 				L"Draw3 绘图服务初始化失败，程序无法继续启动。");
 			windowService.StopAndJoin();
@@ -3687,7 +3032,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		if (!setting_window || !Inkeys::UI::Setting::Initialize())
 		{
 			SetOffSignal(1);
-			IDTLogger->critical("[主线程][IdtMain] Setting 渲染客户端初始化失败");
+			Inkeys::Log::Critical(Inkeys::Log::Module::Main, "Setting 渲染客户端初始化失败");
 			PublishFatalStartupFailure(0xD301u,
 				L"设置界面初始化失败，程序无法继续启动。");
 			Inkeys::Drawing::Draw3::StopProduct();
@@ -3697,24 +3042,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		}
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::SettingReady);
-		if (whiteboardFeatureEnabled && !Inkeys::UI::Whiteboard::Initialize({
-			[] { RequestWhiteboardPreviousPage(); },
-			[] { RequestWhiteboardNextPage(); },
-			[] { RequestWhiteboardActive(false); },
-			[](std::uint32_t rgb, int pattern, std::uint64_t generation, int page) { RequestWhiteboardTheme(rgb, pattern, generation, page); },
-			}))
-		{
-			SetOffSignal(1);
-			IDTLogger->critical("[主线程][IdtMain] Whiteboard 渲染客户端初始化失败");
-			PublishFatalStartupFailure(0xD401u,
-				L"白板界面初始化失败，程序无法继续启动。");
-			Inkeys::UI::Setting::Shutdown();
-			Inkeys::Drawing::Draw3::StopProduct();
-			windowService.StopAndJoin();
-			Inkeys::UI::RenderPipeline::Shutdown();
-			return performanceLaunchScope.ReturnCode(1);
-		}
-		// 发布前临时跳过白板 UI 初始化，但仍完成既有启动进度契约。
 		ReportStartupMilestoneForManualTest(
 			Inkeys::Startup::Milestone::WhiteboardReady);
 		// Host 启动会清空桥接队列；首帧前重新发布当前 UI 状态。
@@ -3723,10 +3050,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		if (!Inkeys::Drawing::Draw3::ProductFirstFrameReady())
 		{
 			SetOffSignal(1);
-			IDTLogger->critical("[主线程][IdtMain] Draw3 首帧准备失败");
+			Inkeys::Log::Critical(Inkeys::Log::Module::Main, "Draw3 首帧准备失败");
 			PublishFatalStartupFailure(0xD202u,
 				L"Draw3 首帧提交失败，程序无法继续启动。");
-			if (whiteboardFeatureEnabled) Inkeys::UI::Whiteboard::Shutdown();
 			Inkeys::Drawing::Draw3::StopProduct();
 			windowService.StopAndJoin();
 			Inkeys::UI::RenderPipeline::Shutdown();
@@ -3735,31 +3061,30 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		ReconcileDraw3Presentation();
 		magnificationCreateReady = magnificationCreateReady &&
 			magnifierWindow && magnifierChild;
+		// 主栏在其后初始化，首帧即按此决定定格按钮是否保持禁用（WinPE/Wine 缺少放大 API 时为假）。
+		Inkeys::UI::Freeze::SetSupported(magnificationCreateReady);
 
 		// 只提升 owner 链根，由 Win32 维护其余覆盖层的相对 Z 序。
 		windowService.SetTopmostRefreshObserver([]
 			{
 				// observer 不同步反调 Window Service，只向 Preview owner 异步 post。
 				Inkeys::UI::StartupPreview::RevalidateTopmost();
+				// 首帧后的同步刷新失败时，由之后首次成功的周期或异步刷新补报一次里程碑。
+				if (initialTopmostMilestonePending.exchange(false, std::memory_order_acq_rel))
+					(void)Inkeys::Startup::Report(Inkeys::Startup::Milestone::InitialTopmostRefresh);
 			});
-		if (windowService.RequestTopmostRefresh())
+		if (windowService.RequestTopmostRefresh(Inkeys::Window::RootRaiseTrigger::FirstFrame))
 			ReportStartupMilestoneForManualTest(
 				Inkeys::Startup::Milestone::InitialTopmostRefresh);
 		else
 		{
-			SetOffSignal(1);
-			windowService.SetTopmostRefreshObserver({});
-			PublishFatalStartupFailure(0xD102u,
-				L"窗口层级初始化失败，程序无法继续启动。");
-			if (whiteboardFeatureEnabled) Inkeys::UI::Whiteboard::Shutdown();
-			Inkeys::UI::Setting::Shutdown();
-			Inkeys::Drawing::Draw3::StopProduct();
-			windowService.StopAndJoin();
-			Inkeys::UI::RenderPipeline::Shutdown();
-			return performanceLaunchScope.ReturnCode(1);
+			// 根置顶失败不阻止启动：原因已由窗口线程记入 [WindowTopmost]，交给周期刷新重试。
+			initialTopmostMilestonePending.store(true, std::memory_order_release);
+			Inkeys::Log::Warn(Inkeys::Log::Module::Window, "首帧后的窗口根置顶刷新未完成，继续启动");
 		}
 
-		IDTLogger->info("[主线程][IdtMain] 窗口初始化完成");
+		Inkeys::Drawing::Draw3::SetShapeUiRefreshCallback(ShapeSnapshotPublished, nullptr);
+		Inkeys::Log::Info(Inkeys::Log::Module::Main, "窗口初始化完成");
 	}
 	// Draw3 Host 已初始化唯一 RTS producer；不再启动 Draw2 RTS/速度线程。
 	rtsWait = false;
@@ -3767,14 +3092,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 
 	jthread topWindowThread;
 	jthread ui3InitializationThread;
-	jthread freezeFrameThread;
 	jthread stateMonitoringThread;
 	if (!isolatedStartupFailure)
 	{
 		topWindowThread = jthread(TopWindow);
 		ui3InitializationThread = jthread([startupPlacement]()
 			{ Inkeys::UI::Bar::Initialization(startupPlacement); });
-		freezeFrameThread = jthread(FreezeFrameWindow);
 		stateMonitoringThread = jthread(StateMonitoring);
 	}
 	else if (Inkeys::Shutdown::IsAuthorizedStartupFailure(
@@ -3793,33 +3116,39 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	if (!isolatedStartupFailure) magnifierThread = jthread(MagnifierThread);
 
 	// 启动 PPT 联动插件
-	if (pptComConsoleOutputEnabled && !draw3ConsoleOutputEnabled &&
-		!touchAreaConsoleOutputEnabled && !cursorConsoleOutputEnabled)
-	{
-		// 仅开启 PptCOM 时延后分配，避免带出 Draw3 的启动诊断。
-		InitializeDebugConsole();
-		// 若此前没有输出端，延后控制台建立后保留普通 Draw3 错误输出。
-		(void)draw3DiagnosticOutput.Start();
-	}
 	jthread pptLinkageThread;
 	if (!isolatedStartupFailure) pptLinkageThread = jthread(PPTLinkageMain);
 
-	IDTLogger->info("[主线程][IdtMain] 线程初始化完成");
+	Inkeys::Log::Info(Inkeys::Log::Module::Main, "线程初始化完成");
 
 #pragma endregion
 
-	IDTLogger->info("[主线程][IdtMain] 开始等待关闭程序信号发出");
+	Inkeys::Log::Info(Inkeys::Log::Module::Main, "开始等待关闭程序信号发出");
 
 	int developerModeExitCode = 0;
+	bool watchdogStarted = false;
 	while (!offSignal)
 	{
-		this_thread::sleep_for(chrono::milliseconds(100));
+		Inkeys::Drawing::Draw3::ServiceInputOwnerRequests(chrono::milliseconds(100), [] { return offSignal.load() != 0; });
+		SubmitShapeToolRestore();
 		// Bar 可能异步发布 B001/B002；先接受退场意图，再进入配置写回等业务工作。
-		if (Inkeys::Startup::ActiveSnapshot().failed) SetOffSignal(1);
+		const bool startupFailed = Inkeys::Startup::ActiveSnapshot().failed;
+		if (offSignal || startupFailed) Inkeys::Drawing::Draw3::CancelInkRecoveryPrompts();
+		if (startupFailed) SetOffSignal(1);
 		if (!offSignal && !Inkeys::Drawing::Draw3::ProductRunning())
 		{
 			if (performanceLaunchState) performanceLaunchState->NoteFailure("draw3_runtime_stopped");
+			if (Inkeys::Fatal::RuntimeArmed())
+			{
+				// 运行期失去绘图消费者（设备恢复失败、Run 异常、内存不足等最终都汇到这里）：
+				// 按教学安全模式交给崩溃处理核心重启或退出。不能先 SetOffSignal(1)，否则 Close 意图先占槽、无法重启。
+				// 跳过下方的受控清理是有意的：进程随即结束，窗口、捕获与 RTS 由系统回收；墨迹靠逐笔持久化恢复。
+				Inkeys::Log::TryFormat(Inkeys::Log::Level::Critical, Inkeys::Log::Module::Main,
+					"Draw3 Host 运行期意外停止，交给教学安全模式处理");
+				Inkeys::Fatal::RaiseNow(Inkeys::Fatal::Reason::Draw3Stopped);
+			}
 			// 意外失去绘图消费者时先阻断旧可见性请求，再由窗口 owner 成对撤下画布。
+			Inkeys::Drawing::Draw3::CancelInkRecoveryPrompts();
 			SetOffSignal(1);
 			auto& service = Inkeys::Window::GetService();
 			const bool pairedHidden = service.SetDrawpadSurfaceVisibility(
@@ -3838,25 +3167,58 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 			const bool captureReleased = pairedHidden ||
 				(ownerThread && GetGUIThreadInfo(ownerThread, &ownerInfo) &&
 					ownerInfo.hwndCapture != primary);
-			if (IDTLogger) IDTLogger->critical(
-				"[主线程][IdtMain] Draw3 Host 意外停止，受控退出；成对切换={}，全窗口命令={}，双画布读回={}，捕获释放={}",
+			Inkeys::Log::Critical(Inkeys::Log::Module::Main,
+				"Draw3 Host 意外停止，受控退出；成对切换={}，全窗口命令={}，双画布读回={}，捕获释放={}",
 				pairedHidden, allHidden, surfacesHidden, captureReleased);
 			developerModeExitCode = 6;
 			break;
 		}
+		const auto whiteboardStartup = Inkeys::Startup::ActiveSnapshot();
+		if (!watchdogStarted && !offSignal && !whiteboardStartup.failed && whiteboardStartup.totalUnits
+			&& whiteboardStartup.completedUnits == whiteboardStartup.totalUnits)
+		{
+			// 启动门禁完成后才监督卡死与持续失败；启动期故障仍走启动失败提示。
+			watchdogStarted = true;
+			// 启动完成：通知已加载的插件进入就绪阶段（只投递，不等待）。
+			Inkeys::Plugin::Host::NotifyReady();
+			if (Inkeys::Fatal::StartWatchdog())
+				Inkeys::Log::Info(Inkeys::Log::Module::Main, "教学安全模式看门狗已启动");
+			else
+				Inkeys::Log::Warn(Inkeys::Log::Module::Main, "教学安全模式看门狗启动失败，错误码={}", GetLastError());
+		}
+		if (!offSignal && !whiteboardStartup.failed && whiteboardStartup.totalUnits
+			&& whiteboardStartup.completedUnits == whiteboardStartup.totalUnits
+			&& Inkeys::Launch::CommandPipe::server.TakeReadyPending())
+		{
+			LaunchState::openWhiteboard = false;
+			RequestWhiteboardFromShortcut();
+		}
+		if (!offSignal && !whiteboardStartup.failed && whiteboardStartup.totalUnits
+			&& whiteboardStartup.completedUnits == whiteboardStartup.totalUnits
+			&& g_recoveryEnterWhiteboard.exchange(false, std::memory_order_acq_rel))
+			RequestWhiteboardFromShortcut(); // 恢复的白板停在记录的页（装入时已设当前页）
+		// 只从“选择 / 穿透”切到画笔；已在画笔、橡皮、图形等绘制状态时保持不变。
+		if (!offSignal && g_recoveryEnterDrawing.exchange(false, std::memory_order_acq_rel))
+			(void)ChangeStateModeToPenIfIdle();
 		// Bar 渲染线程只发布有限 DIP；主线程沿既有配置路径去重落盘。
 		double committedStartupWidthDip = 0.0;
+		// 首帧宽度写回首帧所在档位的缓存字段（档位与宽度同批发布），两种尺寸互不覆盖。
+		bool committedStartupCompact = false;
 		if (Inkeys::UI::StartupPreview::TakeCommittedStartupBarWidthDip(
-			committedStartupWidthDip)
+			committedStartupWidthDip, &committedStartupCompact)
 			&& Inkeys::UI::StartupPreview::ShouldWriteCachedStartupBarWidthDip(
-				config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip,
+				committedStartupCompact
+					? config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDipCompact.load()
+					: config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip.load(),
 				committedStartupWidthDip))
 		{
-			config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip =
-				committedStartupWidthDip;
-			if (!config.Write() && IDTLogger)
-				IDTLogger->warn(
-					"[主线程][IdtMain] 启动占位总宽度写回失败，本次启动继续运行");
+			if (committedStartupCompact)
+				config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDipCompact = committedStartupWidthDip;
+			else
+				config.Experimental.Inkeys3.UI3.StartupPreview.CachedStartupBarWidthDip = committedStartupWidthDip;
+			if (!config.Write())
+				Inkeys::Log::Warn(Inkeys::Log::Module::Config,
+					"启动占位总宽度写回失败，本次启动继续运行");
 		}
 		if (startupPreviewSmokeRequested)
 		{
@@ -3875,9 +3237,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				if (timedOut && !completed)
 				{
 					developerModeExitCode = 5;
-					if (IDTLogger) IDTLogger->error(
-						"[主线程][IdtMain] StartupPreview smoke 超时");
+					Inkeys::Log::Error(Inkeys::Log::Module::Main,
+						"StartupPreview smoke 超时");
 				}
+				Inkeys::Drawing::Draw3::CancelInkRecoveryPrompts();
 				(void)WriteStartupPreviewSmokeReport(
 					startupPreviewSmokePath, completed, preview, alpha);
 				SetOffSignal(1);
@@ -3887,6 +3250,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		const auto startupSnapshot = Inkeys::Startup::ActiveSnapshot();
 		if (!startupSnapshot.failed) continue;
 		if (performanceLaunchState) performanceLaunchState->NoteFailure("startup_failed", startupSnapshot.failureCode);
+		Inkeys::Drawing::Draw3::CancelInkRecoveryPrompts();
 		SetOffSignal(1);
 		Inkeys::UI::StartupPreview::RequestFailureFrame();
 		(void)Inkeys::UI::StartupPreview::WaitForFailureFrame(
@@ -3901,61 +3265,76 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		Inkeys::UI::StartupPreview::Stop();
 		break;
 	}
+	// 主循环接收退出后先关恢复询问，避免在后续收口期间继续占用弹窗准入。
+	Inkeys::Drawing::Draw3::CancelInkRecoveryPrompts();
+	// 退出已受理（意图槽非 0）时看门狗本就暂停；这里显式停止，退出卡住由 15 秒监督兜底。
+	Inkeys::Fatal::StopWatchdog();
+	ShutdownTrace::Scope shutdownTrace("main-shutdown");
+	// 先限时通知插件退出：此时界面线程与窗口都还在，插件收回自己的东西不会落空。
+	{ ShutdownTrace::Scope trace("main-plugins"); Inkeys::Plugin::Host::Shutdown(); }
+	{ ShutdownTrace::Scope trace("main-command-pipe"); Inkeys::Launch::CommandPipe::server.Stop(); }
 	// Preview 先停止接收 render callback，再注销并销毁 owner HWND。
-	Inkeys::Window::GetService().SetTopmostRefreshObserver({});
-	Inkeys::UI::StartupPreview::Stop();
-	if (whiteboardFeatureEnabled) Inkeys::UI::Whiteboard::Shutdown();
-	if (ui3InitializationThread.joinable()) ui3InitializationThread.join();
-	if (freezeFrameThread.joinable()) freezeFrameThread.join();
-	if (stateMonitoringThread.joinable()) stateMonitoringThread.join();
-	if (magnifierThread.joinable()) magnifierThread.join();
-	if (pptLinkageThread.joinable()) pptLinkageThread.join();
-	if (topWindowThread.joinable()) topWindowThread.join();
+	{ ShutdownTrace::Scope trace("main-topmost-observer"); Inkeys::Window::GetService().SetTopmostRefreshObserver({}); }
+	{ ShutdownTrace::Scope trace("main-startup-preview"); Inkeys::UI::StartupPreview::Stop(); }
+	Inkeys::Drawing::Draw3::SetShapeUiRefreshCallback(nullptr, nullptr);
+	if (ui3InitializationThread.joinable()) { ShutdownTrace::Scope trace("main-join-ui3-initialization"); ui3InitializationThread.join(); }
+	if (stateMonitoringThread.joinable()) { ShutdownTrace::Scope trace("main-join-state"); stateMonitoringThread.join(); }
+	if (magnifierThread.joinable()) { ShutdownTrace::Scope trace("main-join-magnifier"); magnifierThread.join(); }
+	if (pptLinkageThread.joinable()) { ShutdownTrace::Scope trace("main-join-ppt"); pptLinkageThread.join(); }
+	if (topWindowThread.joinable()) { ShutdownTrace::Scope trace("main-join-top-window"); topWindowThread.join(); }
 	// 先停止 Draw3 设备/RTS，再由 Window Service 销毁其拥有的 Drawpad HWND。
-	Inkeys::Drawing::Draw3::StopProduct();
+	{ ShutdownTrace::Scope trace("main-stop-draw3"); Inkeys::Drawing::Draw3::StopProduct(); }
 	// 先停止主题变更生产者，再排空最后的配置 FIFO；窗口服务/渲染管线仍在，供 Setting 完成释放。
-	Inkeys::UI::Setting::Shutdown();
-	Inkeys::Window::GetService().StopAndJoin();
-	Inkeys::UI::RenderPipeline::Shutdown();
-	displaySubscription.Reset();
-	Inkeys::Display::Shutdown();
-	(void)draw3DiagnosticOutput.Stop();
+	{ ShutdownTrace::Scope trace("main-setting"); Inkeys::UI::Setting::Shutdown(); }
+	{ ShutdownTrace::Scope trace("main-window"); Inkeys::Window::GetService().StopAndJoin(); }
+	{ ShutdownTrace::Scope trace("main-render-pipeline"); Inkeys::UI::RenderPipeline::Shutdown(); }
+	// 上述UI3初始化/input、state、PPT已join，配置/窗口/渲染已排空；此前只保存数值。
+	Inkeys::Business::PptWaitTrace::FlushAfterProducersJoined();
+	{ ShutdownTrace::Scope trace("main-display-subscription"); displaySubscription.Reset(); }
+	{ ShutdownTrace::Scope trace("main-display"); Inkeys::Display::Shutdown(); }
+	Inkeys::Drawing::Draw3::SetCanvasPanDiagnosticsEnabled(false);
+	{ ShutdownTrace::Scope trace("main-diagnostic-output"); (void)draw3DiagnosticOutput.Stop(); }
 
-	IDTLogger->info("[主线程][IdtMain] 等待各函数线程结束");
+	{ ShutdownTrace::Scope trace("main-status-log"); Inkeys::Log::Info(Inkeys::Log::Module::Main, "等待各函数线程结束"); }
 
 	{
+		ShutdownTrace::Scope trace("main-thread-status-wait");
 		using namespace Inkeys::Thread;
 
 		int WaitingCount = 0;
 		for (; WaitingCount < 20; WaitingCount++)
 		{
-			if (!GetStatus("FreezeFrameWindow") && !GetStatus("NetUpdate") && !GetStatus("PPTLinkageMain")) break;
+			if (!GetStatus("NetUpdate") && !GetStatus("PPTLinkageMain")) break;
 			this_thread::sleep_for(chrono::milliseconds(500));
 		}
-		if (WaitingCount >= 20) IDTLogger->warn("[主线程][IdtMain] 结束函数线程超时并强制结束线程");
+		if (WaitingCount >= 20) Inkeys::Log::Warn(Inkeys::Log::Module::Main, "结束函数线程超时并强制结束线程");
 	}
 
 	// 反初始化 COM 环境
 	{
-		if (pptComModule) FreeLibrary(pptComModule);
-		if (actCtxActivated) DeactivateActCtx(0, ulCookie);
-		if (hActCtx != INVALID_HANDLE_VALUE) ReleaseActCtx(hActCtx);
-		if (SUCCEEDED(comInitializeResult)) CoUninitialize();
+		ShutdownTrace::Scope trace("main-com-cleanup");
+		if (pptComModule) { ShutdownTrace::Scope step("main-free-ppt-module"); FreeLibrary(pptComModule); }
+		if (actCtxActivated) { ShutdownTrace::Scope step("main-deactivate-context"); DeactivateActCtx(0, ulCookie); }
+		if (hActCtx != INVALID_HANDLE_VALUE) { ShutdownTrace::Scope step("main-release-context"); ReleaseActCtx(hActCtx); }
+		if (SUCCEEDED(comInitializeResult)) { ShutdownTrace::Scope step("main-com-uninitialize"); CoUninitialize(); }
 
-		IDTLogger->info("[主线程][IdtMain] 反初始化 COM 环境完成");
+		{ ShutdownTrace::Scope step("main-com-log"); Inkeys::Log::Info(Inkeys::Log::Module::Main, "反初始化 COM 环境完成"); }
 	}
 	// 释放互斥体
 	if (launchMutex)
 	{
 		// ReleaseMutex(hMutex); // 调用 CloseHandle 通常就够了，因为我们是创建者且未等待它
+		ShutdownTrace::Scope trace("main-launch-mutex");
 		CloseHandle(launchMutex);
 		launchMutex = NULL;
 	}
 
-	IDTLogger->info("[主线程][IdtMain] 已结束智绘教所有线程并关闭程序");
+	{ ShutdownTrace::Scope trace("main-finished-log"); Inkeys::Log::Info(Inkeys::Log::Module::Main, "已结束智绘教所有线程并关闭程序"); }
+	// 所有业务线程已 join、窗口/渲染/COM 已排空；仍可能残留的 detached 线程此后写入会被丢弃。
+	{ ShutdownTrace::Scope trace("main-log-flush"); Inkeys::Log::FlushAndStop(); }
+
 	performanceLaunchScope.exitCode = developerModeExitCode;
 	performanceLaunchScope.normalShutdown = true;
-
 	return developerModeExitCode;
 }
 

@@ -1,0 +1,4 @@
+{"file":".trellis/spec/native-desktop/ui3-layers.md","reason":"UI3 列表、动画、表面帧与已呈现几何合同"}
+{"file":".trellis/spec/native-desktop/settings-component-editor.md","reason":"组件预览相机、拖放、呈现和离屏验证合同"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"构建与无窗口验证"}
+{"file":".trellis/tasks/12-17-ui3-bar-more-motion/research/source-trace.md","reason":"已确认的源码路径、历史和跳变公式"}

@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inkeys 测试</title>
+<style>
+:root{color-scheme:light;--page:#f5f5f4;--surface:#fff;--line:#e4e4e2;--text:#191919;--muted:#666;--accent:#257de0;--accent-soft:#e8f1fc;
+--good:#0aac23;--good-text:#006c10;--bad:#dc3c3d;--bad-text:#b32525;--warn:#fbb315;--warn-text:#8a5a00;--idle:#c9c9c6;--code:#f3f3f1;--bar:#257de0;--mark:#e6009a}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#111;--surface:#191919;--line:#303030;--text:#efefef;--muted:#9c9c9c;--accent:#338ced;--accent-soft:#14283f;
+--good-text:#4fd163;--bad-text:#ff8a8a;--warn-text:#ffc95c;--idle:#4a4a4a;--code:#222;--bar:#338ced;--mark:#ff4fc3}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
+main{max-width:1120px;margin:0 auto;padding:0 20px 60px}
+main.wide{max-width:1720px}
+header{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:baseline;padding:22px 0 12px}
+h1{font-size:20px;font-weight:600;margin:0}
+h1 a{color:inherit;text-decoration:none}
+nav.tabs{display:flex;gap:2px}
+nav.tabs a{color:var(--muted);text-decoration:none;padding:4px 12px;border-radius:6px}
+nav.tabs a:hover{color:var(--text);background:var(--line)}
+nav.tabs a[aria-current=page]{color:var(--text);background:var(--surface);box-shadow:0 0 0 1px var(--line);font-weight:600}
+nav.tabs .count{display:inline-block;min-width:20px;padding:0 6px;margin-left:4px;border-radius:10px;background:var(--line);color:var(--text);font-weight:400;font-size:12px;text-align:center;font-variant-numeric:tabular-nums}
+nav.tabs .count.ask{background:var(--warn);color:#191919}
+nav.tabs .count.unread{background:var(--bad);color:#fff}
+h2{font-size:15px;font-weight:600;margin:24px 0 10px}
+.environment{color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 16px;margin-left:auto}
+.environment b{font-weight:400;color:var(--text)}
+.offline{color:var(--bad-text)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:8px}
+.run{padding:14px 16px;margin-bottom:10px}
+.run .top{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline}
+.name{font-weight:600}
+.muted{color:var(--muted)}
+.grow{margin-left:auto}
+.track{display:flex;gap:2px;height:8px;margin:12px 0 8px;border-radius:4px;overflow:hidden;background:var(--line)}
+.track i{display:block;min-width:0}
+.figures{display:flex;flex-wrap:wrap;gap:4px 18px;font-variant-numeric:tabular-nums}
+.state{white-space:nowrap}
+.state::before{display:inline-block;width:1.3em;font-weight:700}
+.s-passed::before{content:"✓";color:var(--good-text)}
+.s-failed::before,.s-crashed::before,.s-timeout::before,.s-error::before{content:"✗";color:var(--bad-text)}
+.s-flaky::before{content:"~";color:var(--warn-text)}
+.s-environment::before,.s-waiting::before,.s-skipped::before,.s-incomplete::before{content:"○";color:var(--warn-text)}
+.s-running::before,.s-building::before,.s-preparing::before{content:"▸";color:var(--accent)}
+.s-queued::before,.s-cancelled::before,.s-interrupted::before{content:"–";color:var(--muted)}
+.lines{margin:8px 0 0;padding:0;list-style:none}
+.lines li{display:flex;gap:4px 12px;flex-wrap:wrap;padding:3px 0;overflow-wrap:anywhere}
+.lines .grow{font-variant-numeric:tabular-nums}
+button{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px 12px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th{font-weight:400;color:var(--muted);text-align:left;white-space:nowrap}
+th,td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child>td{border-bottom:0}
+td.number,th.number{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tbody tr.link{cursor:pointer}
+tbody tr.link:hover{background:var(--accent-soft)}
+.empty{padding:16px;color:var(--muted)}
+.notice{display:flex;flex-wrap:wrap;gap:4px 14px;padding:10px 16px;border-left:3px solid var(--warn)}
+.more{display:block;width:100%;border:0;border-top:1px solid var(--line);border-radius:0 0 8px 8px;padding:9px;color:var(--accent)}
+.review{display:grid;grid-template-columns:270px minmax(0,1fr);gap:16px;align-items:start}
+.shots{max-height:calc(100vh - 150px);overflow:auto;position:sticky;top:12px}
+.shots h3{position:sticky;top:0;z-index:1;display:flex;gap:8px;margin:0;padding:8px 12px;font-size:12px;font-weight:600;background:var(--surface);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.shots h3 button{margin-left:auto;padding:0 8px;font-size:12px;font-weight:400;white-space:nowrap}
+.shots .shot{display:block;width:100%;text-align:left;border:0;border-left:3px solid transparent;border-radius:0;padding:6px 12px;background:none;overflow-wrap:anywhere}
+.shots .shot:hover{background:var(--accent-soft)}
+.shots .shot[aria-current=true]{background:var(--accent-soft);border-left-color:var(--accent)}
+.shots .shot small{display:block;color:var(--muted);font-size:12px}
+.viewer .bar{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+.viewer .bar .title{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.viewer button[aria-pressed=true]{border-color:var(--mark);background:color-mix(in srgb,var(--mark) 14%,var(--surface))}
+.viewer .zoom{display:inline-flex}
+.viewer .zoom button{border-radius:0;margin-left:-1px}
+.viewer .zoom button:first-child{border-radius:6px 0 0 6px;margin-left:0}.viewer .zoom button:last-child{border-radius:0 6px 6px 0}
+.viewer .zoom button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft);z-index:1}
+.panes{display:grid;grid-template-columns:repeat(var(--panes,2),minmax(0,1fr));gap:1px;background:var(--line)}
+.pane{background:var(--surface);min-width:0}
+.pane figcaption{padding:6px 14px;font-weight:600;color:var(--text)}
+.pane .port{overflow:auto;max-height:calc(100vh - 250px);min-height:120px;padding:0 14px 14px}
+.pane .sheet{position:relative;width:max-content;max-width:none}
+.pane .sheet.fit{width:auto;max-width:max-content}
+.pane .sheet img{display:block;border:0;border-radius:0;max-width:none}
+.pane .sheet.fit img{max-width:100%}
+.pane .sheet canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.hint{padding:8px 14px;color:var(--muted);border-top:1px solid var(--line)}
+@media(max-width:900px){.review{grid-template-columns:minmax(0,1fr)}.shots{position:static;max-height:240px}}
+.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:0 20px}
+.slow{padding:12px 16px}
+.slow div{display:grid;grid-template-columns:minmax(0,1fr) 64px;gap:0 12px;padding:5px 0}
+.slow .label{overflow-wrap:anywhere}
+.slow .bar{grid-column:1/-1;height:6px;border-radius:0 4px 4px 0;background:var(--bar);margin-top:3px;min-width:2px}
+.request{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.request:last-child{border-bottom:0}
+.request .actions{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+.images{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;margin-top:10px;flex-basis:100%}
+figure{margin:0}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:4px;background:repeating-conic-gradient(#8883 0 25%,transparent 0 50%) 0/16px 16px}
+figcaption{color:var(--muted)}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.filters button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-soft)}
+.filters input{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px 10px;min-width:200px;flex:1}
+.detail{padding:4px 12px 14px 30px;overflow-wrap:anywhere}
+.detail h3{font-size:13px;font-weight:600;margin:14px 0 4px}
+.detail p{margin:4px 0}
+.check{border-left:3px solid var(--bad);padding:2px 0 2px 12px;margin:8px 0}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 14px;margin:4px 0}
+dt{color:var(--muted)}dd{margin:0}
+code,pre{font:12.5px/1.5 Consolas,"Cascadia Mono",monospace}
+pre{background:var(--code);border-radius:6px;padding:10px 12px;margin:4px 0;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.history{display:flex;gap:2px;flex-wrap:wrap}
+.history i{width:10px;height:18px;border-radius:2px;background:var(--idle)}
+.history .h-passed{background:var(--good)}.history .h-failed,.history .h-crashed,.history .h-timeout{background:var(--bad);height:12px;align-self:flex-end}
+.history .h-flaky,.history .h-environment{background:var(--warn);height:15px;align-self:flex-end}
+a{color:var(--accent)}
+@media(prefers-reduced-motion:no-preference){.track i{transition:flex-grow .3s}}
+</style>
+</head>
+<body>
+<main>
+<header><h1><a href="#">Inkeys 测试</a></h1><nav class="tabs" id="tabs" aria-label="页面"></nav><div class="environment" id="environment">正在连接…</div></header>
+<div id="view"></div>
+</main>
+<script>
+"use strict";
+const TOKEN="__TOKEN__";
+const LABEL={passed:"通过",failed:"失败",crashed:"崩溃",timeout:"超时",flaky:"不稳定",environment:"环境不满足",waiting:"待审批",skipped:"已跳过",running:"运行中",queued:"排队",
+cancelled:"已取消",interrupted:"异常中断",error:"未能运行",incomplete:"未完整运行",building:"正在构建",preparing:"准备中"};
+const BAD=["failed","crashed","timeout","flaky"];
+const view=document.getElementById("view");
+let state=null,skew=0,detail=null,open=new Set(),filter="",words="",allRuns=false;
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const now=()=>Date.now()/1000+skew;
+const span=s=>s==null?"":s<60?s.toFixed(s<10?1:0)+" 秒":Math.floor(s/60)+" 分 "+String(Math.floor(s%60)).padStart(2,"0")+" 秒";
+const when=t=>{const d=new Date(t*1000),same=new Date().toDateString()===d.toDateString();return (same?"":(d.getMonth()+1)+"月"+d.getDate()+"日 ")+d.toTimeString().slice(0,5)};
+const badge=s=>`<span class="state s-${esc(s)}">${esc(LABEL[s]||s)}</span>`;
+const link=r=>`#run=${encodeURIComponent(r.tree)}&id=${encodeURIComponent(r.id)}`;
+const file=(tree,path)=>`/file?tree=${encodeURIComponent(tree)}&path=${encodeURIComponent(path)}`;
+async function act(name,body){
+  const reply=await fetch("/api/"+name,{method:"POST",headers:{"Content-Type":"application/json","X-Inkeys-Token":TOKEN},body:JSON.stringify(body)});
+  if(!reply.ok)alert("没有成功："+((await reply.json().catch(()=>({}))).error||reply.status));
+}
+function environment(){
+  const e=state.environment,box=document.getElementById("environment");
+  box.innerHTML=[e.locked==null?"":e.locked?"<b>已锁屏</b>":"已解锁",e.display===false?"<b>显示器已关闭</b>":"",`处理器 ${e.cpu}%`,`可用内存 ${(e.memory[0]/1024).toFixed(1)} GB`,`${state.trees.length} 个工作树`].filter(Boolean).map(t=>`<span>${t}</span>`).join("");
+}
+function figures(c){
+  return Object.keys(LABEL).filter(k=>c[k]).map(k=>`<span>${badge(k)} ${c[k]}</span>`).join("");
+}
+function runCard(r){
+  const c=r.counts,total=r.total||0,bad=BAD.reduce((n,k)=>n+(c[k]||0),0),skip=(c.environment||0)+(c.waiting||0)+(c.skipped||0),done=(c.passed||0)+bad+skip;
+  const used=now()-r.started,part=(n,color)=>n?`<i style="flex:${n} 0 0;background:${color}"></i>`:"";
+  const finished=total?done/total:0;
+  const left=r.estimate&&finished<1?Math.max(r.estimate*(1-finished),0):null;
+  return `<section class="panel run"><div class="top"><span class="name"><a href="${link(r)}">${esc(r.name)}</a></span><span>${esc(r.branch)} <span class="muted">${esc(r.revision)}${r.dirty?"，有改动":""}</span></span>
+  <span class="muted">${esc(r.initiator)} 发起：${esc(r.selection)}</span><span class="grow"><button data-act="cancel" data-tree="${esc(r.tree)}" data-run="${esc(r.id)}">取消</button></span></div>
+  ${total?`<div class="track" role="img" aria-label="已完成 ${done}，共 ${total}">${part(c.passed,"var(--good)")}${part(bad,"var(--bad)")}${part(skip,"var(--warn)")}${part(c.running,"var(--accent)")}${part(Math.max(total-done-(c.running||0),0),"var(--idle)")}</div>`:""}
+  <div class="figures">${total?`<span>${done}/${total}</span>${figures(c)}`:badge(r.state)}<span class="grow muted">已用 <span data-since="${r.started}">${span(used)}</span>${left!=null?`，预计还需 ${span(left)}`:""}</span></div>
+  ${r.bad.length?`<ul class="lines">${r.bad.map(b=>`<li>${badge(b.state)}<span>${esc(b.case_id)}</span><span class="muted">${esc(b.reason)}</span></li>`).join("")}</ul>`:""}
+  ${r.running.length?`<ul class="lines">${r.running.map(b=>`<li><span>${esc(b.title||b.case_id)}</span><span class="muted">${esc(b.case_id)}</span><span class="grow muted" data-since="${b.started}">${span(now()-b.started)}</span></li>`).join("")}</ul>`:""}</section>`;
+}
+const isShot=q=>q.kind==="baseline",pendingOf=()=>state.requests.filter(q=>q.state==="pending");
+// 需要用户处理的只有两类：抢前台的测试申请，以及 agent 拿不准、主动请用户看的画面。其余画面由 agent 自己核对，不打扰用户。
+const needsUser=q=>!isShot(q)||!!(q.payload||{}).asked;
+const seen={read(){try{return new Set(JSON.parse(localStorage.getItem("seen")||"[]"))}catch{return new Set()}},write(keys){try{localStorage.setItem("seen",JSON.stringify(keys))}catch{}}};
+const query=()=>new URLSearchParams(location.hash.slice(1));
+function tabs(){
+  const page=location.hash.slice(1).split("&")[0],keys=pendingOf().filter(needsUser).map(shotKey);
+  if(page==="approvals")seen.write(keys);  // 打开过就算已读；数字保留到处理完
+  const known=seen.read(),unread=keys.some(k=>!known.has(k));
+  document.title=(unread?`(${keys.length}) `:"")+"Inkeys 测试";
+  const items=[["","主页",""],["approvals","审批",keys.length?`<span class="count ${unread?"unread":"ask"}" aria-label="${keys.length} 项需要你处理${unread?"，有未读":""}">${keys.length}</span>`:""],["stats","统计",""]];
+  document.getElementById("tabs").innerHTML=items.map(([k,name,n])=>`<a href="#${k}"${page===k?' aria-current="page"':""}>${name}${n}</a>`).join("");
+}
+function requestRow(q){
+  const data=`data-act="decide" data-tree="${esc(q.tree)}" data-id="${q.id}"`;
+  return `<div class="request"><div><div class="name">${esc(q.case_id)}</div><div class="muted">会抢占前台。${esc(q.name)}，${esc(q.requester)}：${esc(q.reason||"没有写理由")}</div></div>
+  <div class="actions"><button class="primary" ${data} data-approve="1">批准一次</button><button ${data} data-approve="1" data-hours="8">8 小时内都批准</button><button ${data}>拒绝</button></div></div>`;
+}
+function home(){
+  const wait=pendingOf().filter(needsUser),shots=wait.filter(isShot).length,ask=wait.length-shots,rows=allRuns?state.history:state.history.slice(0,10);
+  const notes=[ask?`<a href="#approvals">${ask} 项测试需要抢占前台，等你同意</a>`:"",shots?`<a href="#approvals">${shots} 个画面 agent 拿不准，请你看一下</a>`:""].filter(Boolean);
+  view.innerHTML=`${notes.length?`<div class="panel notice">${notes.join("")}</div>`:""}<h2>正在运行</h2>${state.active.map(runCard).join("")||`<div class="panel empty">现在没有测试在运行。</div>`}
+  <h2>最近运行</h2><div class="panel scroll">${rows.length?`<table><thead><tr><th>结果</th><th>时间</th><th>工作树</th><th>内容</th><th>各状态数量</th><th class="number">用时</th></tr></thead><tbody>${rows.map(r=>
+  `<tr class="link" data-href="${link(r)}"><td><a href="${link(r)}" style="color:inherit;text-decoration:none">${badge(r.state)}</a></td><td>${when(r.started)}</td><td>${esc(r.name)}<div class="muted">${esc(r.branch)}</div></td><td>${esc((r.selection||"").slice(0,90))}<div class="muted">${esc(r.initiator)}</div></td><td><div class="figures">${figures(r.counts)}</div></td><td class="number">${span(r.ended-r.started)}</td></tr>`).join("")}</tbody></table>${state.history.length>10?`<button class="more" data-more>${allRuns?"只看最近 10 次":`显示全部 ${state.history.length} 次`}</button>`:""}`:`<div class="empty">还没有历史。</div>`}</div>`;
+}
+function stats(){
+  const peak=Math.max(...state.slow.map(s=>s.seconds),1);
+  view.innerHTML=`<div class="columns"><div><h2>最慢的用例</h2><div class="panel slow">${state.slow.map(s=>`<div title="${esc(s.case_id)}，近 14 天通过 ${s.runs} 次的中位数"><span class="label">${esc(s.title)} <span class="muted">${esc(s.case_id)}</span></span><span style="text-align:right">${span(s.seconds)}</span><span class="bar" style="width:${100*s.seconds/peak}%"></span></div>`).join("")||`<span class="muted">还没有数据。</span>`}</div></div>
+  <div><h2>近 14 天不稳定的用例</h2><div class="panel">${state.flaky.length?`<table><thead><tr><th>用例</th><th class="number">次数</th></tr></thead><tbody>${state.flaky.map(f=>`<tr><td>${esc(f.case_id)}<div class="muted">${esc(f.reason)}</div></td><td class="number">${f.count}</td></tr>`).join("")}</tbody></table>`:`<div class="empty">没有。</div>`}</div></div></div>`;
+}
+// ---- 批准页：左侧列表，右侧并排比较 ----
+const DECIDED={approved:"已采用",denied:"不采用",reverted:"已撤销"};
+const review={id:null,zoom:"fit",mark:true,region:-1,regions:[],shown:"",list:"",log:"",sure:"",order:[],all:false};
+const shotKey=q=>q.tree+"|"+q.id;
+// 画面请求按用例分组，组内按画面名排序；上一张、下一张与列表顺序一致。
+function shotOrder(){return pendingOf().filter(isShot).sort((a,b)=>needsUser(b)-needsUser(a)||a.case_id.localeCompare(b.case_id)||a.payload.name.localeCompare(b.payload.name,"zh",{numeric:true}))}
+function approvals(){
+  if(!document.getElementById("viewer")){
+    view.innerHTML=`<div id="ask"></div><div id="changes"><h2>画面变化</h2><div class="review"><div class="panel shots" id="shots"></div><div class="panel viewer" id="viewer"></div></div></div><div id="log"></div>`;
+    Object.assign(review,{shown:"",list:"",log:""});
+  }
+  const ask=pendingOf().filter(q=>!isShot(q)),shots=shotOrder(),log=state.requests.filter(q=>isShot(q)&&q.state!=="pending").sort((a,b)=>b.decided-a.decided);
+  document.getElementById("ask").innerHTML=ask.length?`<h2>等你同意</h2><div class="panel">${ask.map(requestRow).join("")}</div>`:"";
+  const all=[...shots,...log];
+  // 处理完一张自动跳到下一张；直接从记录里点开的不动。
+  const keys=shots.map(shotKey),was=review.order.indexOf(review.id);
+  if(was>=0&&!keys.includes(review.id)&&keys.length)review.id=keys[Math.min(was,keys.length-1)];
+  review.order=keys;
+  if(!all.some(q=>shotKey(q)===review.id))review.id=keys.length?keys[0]:null;
+  const list=shots.map(q=>shotKey(q)+needsUser(q)).join()+review.id+review.sure;
+  if(list!==review.list){
+    review.list=list;
+    const box=document.getElementById("shots"),top=box.scrollTop,groups=new Map();
+    shots.forEach(q=>{const g=needsUser(q)?"请你看一下":q.case_id;groups.set(g,[...(groups.get(g)||[]),q])});
+    box.innerHTML=[...groups].map(([name,items])=>`<h3>${esc(name)}<button data-group="${esc(name)}">${review.sure===name?`确认采用 ${items.length} 张`:"全部采用"}</button></h3>${items.map(q=>`<button class="shot" data-shot="${esc(shotKey(q))}" aria-current="${shotKey(q)===review.id}">${esc(q.payload.name.split("/").pop())}<small>${esc(q.reason)}${q.payload.importance==="major"?"，重要画面":""}</small></button>`).join("")}`).join("")||`<div class="empty">没有等待核对的画面。</div>`;
+    box.scrollTop=top;
+  }
+  const entries=log.map(q=>shotKey(q)+q.state).join()+review.id+review.all,rows=review.all?log:log.slice(0,15);
+  if(entries!==review.log){
+    review.log=entries;
+    document.getElementById("log").innerHTML=log.length?`<h2>近 7 天的处理记录</h2><div class="panel scroll"><table><thead><tr><th>时间</th><th>画面</th><th>结果</th><th>谁处理</th><th>理由</th></tr></thead><tbody>${rows.map(q=>`<tr class="link" data-shot="${esc(shotKey(q))}"><td style="white-space:nowrap">${when(q.decided)}</td><td>${esc(q.payload.name)}<div class="muted">${esc(q.case_id)}</div></td><td style="white-space:nowrap">${DECIDED[q.state]||esc(q.state)}</td><td style="white-space:nowrap">${esc(q.decider)}</td><td>${esc(q.note||"")}</td></tr>`).join("")}</tbody></table>${log.length>15?`<button class="more" data-all>${review.all?"只看最近 15 条":`显示全部 ${log.length} 条`}</button>`:""}</div>`:"";
+  }
+  const q=all.find(x=>shotKey(x)===review.id),shown=q?shotKey(q)+q.state:"none";
+  if(shown!==review.shown){review.shown=shown;viewer(q)}
+}
+function viewer(q){
+  const box=document.getElementById("viewer");
+  if(!q){box.innerHTML=`<div class="empty">现在没有需要处理的画面。有变化时会在这里并排显示，正常情况下由 agent 核对并采用；需要你看时，上面的“审批”会有红色未读标识。点下面的记录可以重新查看。</div>`;return}
+  const p=q.payload,data=`data-tree="${esc(q.tree)}" data-id="${q.id}"`,two=!!p.expected,pending=q.state==="pending";
+  review.region=-1;review.regions=[];
+  box.innerHTML=`<div class="bar"><div class="title"><span class="name">${esc(p.name)}</span> <span class="muted">${p.importance==="major"?"重要画面":"次要画面"}，${esc(q.name)}，${esc(q.reason)}</span>${p.asked&&pending?`<div>agent 想请你确认：${esc(p.asked)}</div>`:""}</div>
+  ${two?`<button data-mark aria-pressed="${review.mark}" title="快捷键 H">高亮差异</button><button data-next title="快捷键 N" hidden></button>`:""}
+  <span class="zoom" role="group" aria-label="缩放">${[["fit","适应"],["1","100%"],["2","200%"],["4","400%"]].map(([k,n])=>`<button data-zoom="${k}" aria-pressed="${review.zoom===k}">${n}</button>`).join("")}</span>
+  ${pending?`<button class="primary" data-act="decide" ${data} data-approve="1">采用新画面</button><button data-act="decide" ${data}>不采用</button>`:q.state==="approved"?`<button data-act="revert" ${data}>撤销采用</button>`:""}</div>
+  <div class="panes" style="--panes:${two?2:1}">${(two?[["基准（原来）",p.expected],["实际（现在）",p.actual]]:[[pending?"实际（现在），还没有基准图":"处理的画面，当时还没有基准图",p.actual]]).map(([t,f])=>`<figure class="pane"><figcaption>${t}</figcaption><div class="port"><div class="sheet"><img src="${file(q.tree,f)}" alt="${t}">${two?"<canvas></canvas>":""}</div></div></figure>`).join("")}</div>
+  <div class="hint" id="hint">${two?"正在比较…":"← → 切换画面"}</div>`;
+  zoom();
+  const ports=[...box.querySelectorAll(".port")];
+  // 两边一起滚动，始终看同一个位置。
+  ports.forEach(a=>a.addEventListener("scroll",()=>ports.forEach(b=>{if(b!==a&&(Math.abs(b.scrollLeft-a.scrollLeft)>1||Math.abs(b.scrollTop-a.scrollTop)>1)){b.scrollLeft=a.scrollLeft;b.scrollTop=a.scrollTop}})));
+  if(two)compare(box,review.shown);
+}
+function zoom(){
+  document.querySelectorAll("#viewer .sheet").forEach(s=>{const img=s.querySelector("img"),set=()=>{s.classList.toggle("fit",review.zoom==="fit");img.style.width=review.zoom==="fit"?"":img.naturalWidth*review.zoom/devicePixelRatio+"px";img.style.imageRendering=review.zoom>1?"pixelated":""};img.complete&&img.naturalWidth?set():img.addEventListener("load",set)});
+  document.querySelectorAll("#viewer [data-zoom]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.zoom===review.zoom));
+}
+const TOLERANCE=2;  // 与 Tests/support/Visual.h 的默认容差一致
+async function compare(box,token){
+  const images=[...box.querySelectorAll(".sheet img")];
+  try{await Promise.all(images.map(i=>i.decode()))}catch{document.getElementById("hint").textContent="图片读取失败，可能已被清理。";return}
+  if(token!==review.shown)return;
+  const width=Math.max(...images.map(i=>i.naturalWidth)),height=Math.max(...images.map(i=>i.naturalHeight));
+  const pixels=images.map(i=>{const c=new OffscreenCanvas(width,height),g=c.getContext("2d",{willReadFrequently:true});g.drawImage(i,0,0);return g.getImageData(0,0,width,height).data});
+  const [a,b]=pixels,hit=new Uint8Array(width*height),CELL=12,columns=Math.ceil(width/CELL),lines=Math.ceil(height/CELL),cells=new Map();
+  let count=0;
+  for(let y=0,i=0;y<height;++y)for(let x=0;x<width;++x,++i){
+    const k=i*4;
+    if(Math.abs(a[k]-b[k])>TOLERANCE||Math.abs(a[k+1]-b[k+1])>TOLERANCE||Math.abs(a[k+2]-b[k+2])>TOLERANCE||Math.abs(a[k+3]-b[k+3])>TOLERANCE){
+      hit[i]=1;++count;
+      const c=((y/CELL)|0)*columns+((x/CELL)|0),r=cells.get(c);
+      if(r){if(x<r[0])r[0]=x;if(x>r[2])r[2]=x;if(y>r[3])r[3]=y}else cells.set(c,[x,y,x,y]);
+    }
+  }
+  // 相邻的格子并成一处，得到「差异大概在哪几块」。
+  const regions=[];
+  for(const start of [...cells.keys()]){
+    if(!cells.has(start))continue;
+    const area=[...cells.get(start)],stack=[start];cells.delete(start);
+    while(stack.length){
+      const c=stack.pop(),cx=c%columns,cy=(c/columns)|0;
+      for(let dy=-2;dy<=2;++dy)for(let dx=-2;dx<=2;++dx){
+        const nx=cx+dx,ny=cy+dy,n=ny*columns+nx;
+        if(nx<0||ny<0||nx>=columns||ny>=lines||!cells.has(n))continue;
+        const r=cells.get(n);cells.delete(n);stack.push(n);
+        area[0]=Math.min(area[0],r[0]);area[1]=Math.min(area[1],r[1]);area[2]=Math.max(area[2],r[2]);area[3]=Math.max(area[3],r[3]);
+      }
+    }
+    regions.push(area);
+  }
+  regions.sort((p,q)=>p[1]-q[1]||p[0]-q[0]);
+  review.regions=regions;
+  const color=getComputedStyle(document.documentElement).getPropertyValue("--mark").trim(),rgb=[1,3,5].map(n=>parseInt(color.slice(n,n+2),16));
+  box.querySelectorAll(".sheet canvas").forEach((canvas,index)=>{
+    const img=images[index];canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
+    const g=canvas.getContext("2d"),layer=g.createImageData(canvas.width,canvas.height),d=layer.data;
+    // 没变的地方压暗，变了的像素涂成醒目颜色，再给每一处画框。
+    for(let y=0;y<canvas.height;++y)for(let x=0;x<canvas.width;++x){const k=(y*canvas.width+x)*4;if(hit[y*width+x]){d[k]=rgb[0];d[k+1]=rgb[1];d[k+2]=rgb[2];d[k+3]=190}else d[k+3]=95}
+    g.putImageData(layer,0,0);
+    const thick=Math.max(2,canvas.width/600),pad=thick*2.5;g.strokeStyle=color;g.lineWidth=thick;
+    regions.slice(0,200).forEach(r=>g.strokeRect(r[0]-pad,r[1]-pad,r[2]-r[0]+1+2*pad,r[3]-r[1]+1+2*pad));
+  });
+  const size=images[0].naturalWidth!==images[1].naturalWidth||images[0].naturalHeight!==images[1].naturalHeight?`尺寸由 ${images[0].naturalWidth}×${images[0].naturalHeight} 变为 ${images[1].naturalWidth}×${images[1].naturalHeight}。`:"";
+  document.getElementById("hint").textContent=`${size}${count?`${count} 个像素不同，集中在 ${regions.length} 处。`:"两张图在容差内一致。"}H 开关高亮，N 看下一处，← → 切换画面。`;
+  const next=box.querySelector("[data-next]");next.hidden=!regions.length;next.textContent=`看差异 1/${regions.length}`;
+  mark();
+}
+function mark(){
+  document.querySelectorAll("#viewer .sheet canvas").forEach(c=>c.style.visibility=review.mark?"visible":"hidden");
+  const b=document.querySelector("#viewer [data-mark]");if(b)b.setAttribute("aria-pressed",review.mark);
+}
+function nextRegion(){
+  const n=review.regions.length;if(!n)return;
+  review.region=(review.region+1)%n;
+  if(review.zoom==="fit"){review.zoom="1";zoom()}
+  const r=review.regions[review.region],port=document.querySelector("#viewer .port"),scale=review.zoom/devicePixelRatio;
+  port.scrollTo((r[0]+r[2])/2*scale-port.clientWidth/2,(r[1]+r[3])/2*scale-port.clientHeight/2);
+  const b=document.querySelector("#viewer [data-next]");b.textContent=`看差异 ${(review.region+1)%n+1}/${n}`;
+}
+function step(by){
+  const shots=shotOrder(),at=shots.findIndex(q=>shotKey(q)===review.id);if(!shots.length)return;
+  review.id=shotKey(shots[(Math.max(at,0)+by+shots.length)%shots.length]);review.sure="";approvals();
+  document.querySelector("#shots [aria-current=true]")?.scrollIntoView({block:"nearest"});
+}
+function failure(r){
+  const d=r.detail||{};
+  const checks=(d.failures||[]).map(f=>`<div class="check"><div>${esc(f.message||f.expression)}</div><dl>${[["表达式",f.message&&f.expression],["实际",f.actual],["说明",(f.info||[]).join("\n")],["步骤",(f.steps||[]).join(" › ")],["位置",f.place]].filter(x=>x[1]).map(([k,v])=>`<dt>${k}</dt><dd><code>${esc(v)}</code></dd>`).join("")}</dl></div>`).join("");
+  const e=d.environment||r.environment||{};
+  const env=[e.locked?"锁屏":e.locked===false?"已解锁":"",e.display===false?"显示器已关闭":"",(e.monitors||[]).join("、"),(e.graphics||[]).join("、"),e.power,e.cpu&&"处理器 "+e.cpu,e.memory,e.foreground&&"前台 "+e.foreground,e.parallel&&e.parallel.length?"同时运行 "+e.parallel.length+" 项":""].filter(Boolean).join("；");
+  const out=d.output?d.output.replaceAll("/","\\").split("\\Build\\Tests\\").slice(1).map(x=>"Build\\Tests\\"+x)[0]:"";
+  return `<div class="detail">${r.reason?`<p>${esc(r.reason)}</p>`:""}${checks}
+  ${r.step&&!checks?`<h3>最后步骤</h3><p>${esc(r.step)}</p>`:""}
+  ${(d.artifacts||[]).map(a=>`<h3>用例自己的明细（${a.count} 行失败记录）</h3><pre>${esc(a.lines.join("\n"))}</pre>`).join("")}
+  ${(d.threads||[]).slice(0,8).map(t=>`<h3>${t.crashed?"崩溃线程":t.main?"主线程":"线程"} ${t.tid}</h3><pre>${esc(t.frames.join("\n"))}</pre>`).join("")}
+  ${d.tail?`<h3>最后输出</h3><pre>${esc(d.tail.join("\n"))}</pre>`:""}
+  ${[d.note,d.retry,d.covered&&"遮挡窗口："+d.covered.join("、")].filter(Boolean).map(t=>`<p>${esc(t)}</p>`).join("")}
+  ${r.images.length?`<h3>图像</h3><div class="images">${r.images.map(p=>`<figure><a href="${file(detail.tree,p)}" target="_blank"><img loading="lazy" src="${file(detail.tree,p)}" alt=""></a><figcaption>${esc(p.split("\\").pop())}</figcaption></figure>`).join("")}</div>`:""}
+  ${env?`<h3>当时环境</h3><p class="muted">${esc(env)}</p>`:""}
+  ${d.rounds?`<h3>本次共 ${d.rounds.length} 轮</h3><div class="history">${d.rounds.map(x=>`<i class="h-${esc(x.state)}" title="第 ${x.round} 轮　${esc(LABEL[x.state]||x.state)}　${span(x.seconds)}"></i>`).join("")}</div>`:""}
+  <h3>历次结果</h3><div class="history" data-history="${esc(r.case_id)}"></div>
+  <p>${out?`<a href="${file(detail.tree,out)}" target="_blank">完整输出</a>　`:""}<button data-act="rerun" data-tree="${esc(detail.tree)}" data-run="${esc(detail.id)}" data-case="${esc(r.case_id)}">重跑这一项</button></p></div>`;
+}
+const ORDER=["crashed","failed","timeout","flaky","environment","waiting","skipped","running","queued","cancelled","passed"];
+function runPage(){
+  const r=detail,hit=x=>(!filter||x.state===filter)&&words.toLowerCase().split(/\s+/).every(w=>(x.case_id+" "+(x.title||"")).toLowerCase().includes(w));
+  const rows=r.results.filter(hit).sort((a,b)=>ORDER.indexOf(a.state)-ORDER.indexOf(b.state)||(b.seconds||0)-(a.seconds||0));
+  const bad=BAD.some(k=>r.counts[k]);
+  const focus=document.activeElement&&document.activeElement.id==="words";
+  view.innerHTML=`<p><a href="#">返回全部运行</a></p><section class="panel run"><div class="top"><span class="name">${esc(r.name)}</span><span>${esc(r.branch)} <span class="muted">${esc(r.revision)}${r.dirty?"，有改动":""}</span></span><span class="muted">${esc(r.initiator)} 发起：${esc(r.selection)}</span></div>
+  <div class="figures" style="margin-top:8px">${badge(r.state)}<span class="muted">${when(r.started)} 开始，${r.ended?"用时 "+span(r.ended-r.started):"已用 "+span(now()-r.started)}</span><span class="muted">编号 ${esc(r.id)}</span>${bad&&r.ended?`<span class="grow"><button data-act="rerun" data-tree="${esc(r.tree)}" data-run="${esc(r.id)}">重跑未通过的</button></span>`:""}</div></section>
+  <div class="filters"><button data-filter="" aria-pressed="${!filter}">全部 ${r.results.length}</button>${ORDER.filter(k=>r.counts[k]).map(k=>`<button data-filter="${k}" aria-pressed="${filter===k}">${LABEL[k]} ${r.counts[k]}</button>`).join("")}<input id="words" placeholder="按名字筛选" value="${esc(words)}" aria-label="按名字筛选"></div>
+  <div class="panel scroll"><table><thead><tr><th>结果</th><th>用例</th><th class="number">检查数</th><th class="number">用时</th></tr></thead><tbody>${rows.map(x=>{
+    const shown=open.has(x.case_id);
+    return `<tr class="link" data-open="${esc(x.case_id)}"><td>${badge(x.state)}</td><td><button style="all:unset;cursor:pointer" aria-expanded="${shown}">${esc(x.title||x.case_id)}</button><div class="muted">${esc(x.case_id)}</div></td><td class="number">${x.checks??""}</td><td class="number">${span(x.seconds)}</td></tr>${shown?`<tr><td colspan="4" style="padding:0">${failure(x)}</td></tr>`:""}`}).join("")||`<tr><td colspan="4" class="muted">没有匹配的用例。</td></tr>`}</tbody></table></div>`;
+  if(focus){const box=document.getElementById("words");box.focus();box.setSelectionRange(words.length,words.length)}
+  view.querySelectorAll("[data-history]").forEach(async box=>{
+    const list=await (await fetch("/api/case?id="+encodeURIComponent(box.dataset.history))).json();
+    box.innerHTML=list.reverse().map(h=>`<i class="h-${esc(h.state)}" title="${when(h.started)}　${esc(h.name)}　${esc(LABEL[h.state]||h.state)}　${span(h.seconds)}"></i>`).join("");
+  });
+}
+let loaded="";
+async function route(force){
+  const at=query(),page=at.has("approvals")?approvals:at.has("stats")?stats:home;
+  document.querySelector("main").classList.toggle("wide",page===approvals&&!at.get("run"));
+  if(state)tabs();
+  if(!at.get("run")){detail=null;loaded="";if(state)page();return}
+  const key=location.hash,live=state&&state.active.some(r=>r.id===at.get("id"));
+  if(key!==loaded||force||live||(detail&&!detail.ended)){
+    const reply=await fetch(`/api/run?tree=${encodeURIComponent(at.get("run"))}&id=${encodeURIComponent(at.get("id"))}`);
+    if(!reply.ok){view.innerHTML=`<p><a href="#">返回全部运行</a></p><div class="panel empty">找不到这次运行，可能已被清理。</div>`;return}
+    detail=await reply.json();
+    if(key!==loaded){open=new Set(detail.results.filter(r=>BAD.includes(r.state)).slice(0,3).map(r=>r.case_id));filter="";words="";loaded=key;scrollTo(0,0)}
+    runPage();
+  }
+}
+document.addEventListener("click",e=>{
+  const button=e.target.closest("[data-act]");
+  if(button){e.stopPropagation();const d=button.dataset;button.disabled=true;act(d.act,{tree:d.tree,run:d.run,id:d.id,case:d.case,approve:!!d.approve,hours:d.hours}).finally(()=>button.disabled=false);return}
+  if(e.target.closest("[data-more]")){allRuns=!allRuns;home();return}
+  const shot=e.target.closest("[data-shot]");if(shot){review.id=shot.dataset.shot;review.sure="";approvals();if(shot.tagName==="TR")document.getElementById("changes").scrollIntoView({block:"start"});return}
+  const group=e.target.closest("[data-group]");if(group){const name=group.dataset.group;if(review.sure!==name){review.sure=name;approvals();return}review.sure="";group.disabled=true;(async()=>{for(const q of shotOrder().filter(q=>(needsUser(q)?"请你看一下":q.case_id)===name))await act("decide",{tree:q.tree,id:q.id,approve:true})})();return}
+  if(e.target.closest("[data-all]")){review.all=!review.all;approvals();return}
+  if(e.target.closest("[data-mark]")){review.mark=!review.mark;mark();return}
+  if(e.target.closest("[data-next]")){nextRegion();return}
+  const z=e.target.closest("[data-zoom]");if(z){review.zoom=z.dataset.zoom;zoom();return}
+  const f=e.target.closest("[data-filter]");if(f){filter=f.dataset.filter;runPage();return}
+  if(e.target.closest("a"))return;
+  const row=e.target.closest("[data-open]");if(row){const id=row.dataset.open;open.has(id)?open.delete(id):open.add(id);runPage();return}
+  const go=e.target.closest("[data-href]");if(go)location.hash=go.dataset.href;
+});
+document.addEventListener("input",e=>{if(e.target.id==="words"){words=e.target.value;runPage()}});
+document.addEventListener("keydown",e=>{
+  if(!document.getElementById("viewer")||e.ctrlKey||e.altKey||e.metaKey||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))return;
+  const key=e.key.toLowerCase();
+  if(key==="h"){review.mark=!review.mark;mark()}else if(key==="n")nextRegion();else if(key==="arrowright")step(1);else if(key==="arrowleft")step(-1);else return;
+  e.preventDefault();
+});
+addEventListener("hashchange",()=>{scrollTo(0,0);route()});
+setInterval(()=>document.querySelectorAll("[data-since]").forEach(n=>n.textContent=span(now()-n.dataset.since)),1000);
+function connect(){
+  const source=new EventSource("/events");
+  source.onmessage=m=>{state=JSON.parse(m.data);skew=state.now-Date.now()/1000;environment();route()};
+  source.onerror=()=>{source.close();document.getElementById("environment").innerHTML=`<span class="offline">与看板服务断开，正在重连；空闲 30 分钟会自动退出，下次运行测试时再启动。</span>`;setTimeout(connect,2000)};
+}
+connect();
+</script>
+</body>
+</html>

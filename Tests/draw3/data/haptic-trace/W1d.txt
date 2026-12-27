@@ -1,0 +1,22 @@
+; W1d haptic trace baseline (E2a W1: new scenario)
+#setup
+s- B1 SetEnabled 1
+#1 click c1
+s1 click take c1
+s1 B16 Detach
+s1 B17 Attach p201 -> 1
+s1 B18 Play Click 0.50 -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#2 enter
+s1 mb Take p1 cursor=7 rev=1 hint=0
+  sections=1 b6=1 leave0=1 click0=1
+#3 advance 260
+  sections=0 b6=0 leave0=0 click0=0
+#4 wake
+s1 B8 Detach
+s1 B22 Attach p1 -> 1
+s1 B23 Tick Ink -> 1
+  sections=1 b6=1 leave0=1 click0=1
+#exit
+s1 B21 Stop
+  sections=1 b6=1 leave0=1 click0=1

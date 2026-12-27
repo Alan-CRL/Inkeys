@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inkeys · 智能绘图设计稿</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.5 "Segoe UI Variable Text","Microsoft YaHei UI","PingFang SC",sans-serif;color:var(--foreground,#222);color-scheme:light dark}
+body,h1,h2,p,figure{margin:0}
+[hidden]{display:none!important}
+button,select{font:inherit;color:inherit;cursor:pointer}
+button{border:0;background:none;padding:0}
+:focus-visible{outline:2px solid var(--blue,var(--ring,#0574b8));outline-offset:2px}
+main{max-width:940px;margin:auto}
+aside{display:flex;align-items:center;gap:10px;margin:4px 0 14px;font-size:12px;flex-wrap:wrap}
+aside span{margin-right:auto;font-weight:600}
+aside button,aside select{padding:4px 8px;border:1px solid var(--border,#8885);border-radius:5px;background:var(--card,Canvas)}
+article{--paper:#f4f5f7;--panel:#fdfdfd;--line:#00000016;--ink:#1d1e21;--sub:#5c6066;--blue:#0067c0;--knob:white;--well:#f1f6fb;--dot:#3273a022;--fade:#748493;--guide:#8497a8;color-scheme:light;color:var(--ink);background:var(--paper);padding:20px 22px 24px;border-radius:var(--radius,9px);container-type:inline-size;margin:auto}
+article.dark{--paper:#202124;--panel:#2c2d30;--line:#ffffff17;--ink:#fafafa;--sub:#c9ccd1;--blue:#65cbff;--knob:#14202b;--well:#252d36;--dot:#8bb8db29;--fade:#b7c6d2;--guide:#98a9b7;color-scheme:dark}
+article.narrow{max-width:420px}
+svg{display:block;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6;flex-shrink:0}
+header{display:flex;align-items:center;gap:9px;margin-bottom:19px}
+p,figcaption,small{text-wrap:pretty}
+h1{font:600 26px/1.35 "Segoe UI Variable Display","Microsoft YaHei UI",sans-serif}
+h2{font-size:14px;margin:20px 0 9px;font-weight:600}
+#back{width:34px;height:34px;display:grid;place-items:center;border-radius:5px;margin-left:-5px}
+#back:hover,.nav:hover{background:var(--line)}
+.card{display:block;width:100%;border-radius:7px;border:1px solid var(--line);background:var(--panel);overflow:hidden}
+.card+.card{margin-top:6px}
+.row{display:flex;align-items:center;gap:16px;min-height:70px;padding:13px 17px;text-align:left}
+.name{flex:1;min-width:0;font-size:14px;line-height:21px}
+.name small{display:block;font-size:12px;color:var(--sub);line-height:18px;margin-top:2px}
+.switch{display:flex;align-items:center;gap:10px;font-size:13px;min-height:32px}
+.switch i{position:relative;width:40px;height:20px;border-radius:12px;border:1px solid var(--sub)}
+.switch i:after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;top:3px;left:3px;background:var(--sub);transition:transform .14s}
+.switch[aria-checked=true] i{border-color:var(--blue);background:var(--blue)}
+.switch[aria-checked=true] i:after{transform:translateX(20px);background:var(--knob)}
+.switch:hover i{filter:brightness(.94)}
+.row select{font-size:13px;border:1px solid var(--line);border-bottom-color:var(--guide);padding:5px 12px;background:var(--panel);border-radius:5px;min-width:126px}
+.more{border-top:1px solid var(--line);padding:14px 18px 16px;font-size:13px;line-height:1.65}
+.more p{margin:0 0 12px}
+b{font-weight:600}
+.strip,.grid{display:grid;align-items:stretch;gap:0;grid-template-columns:repeat(3,minmax(0,1fr))}
+.strip{background-color:var(--well);background-image:radial-gradient(var(--dot) .85px,transparent .95px);background-size:12px 12px;border-radius:6px;padding:12px 0}
+figure{text-align:center;position:relative;padding:0 6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+figure svg{color:var(--blue);stroke-width:2.5;width:100%;height:43px}
+.raw{color:var(--ink);stroke:currentColor;stroke-width:2.25}
+.guide{stroke:var(--guide);stroke-width:1.55}
+figure small,.grid figcaption{display:block;font-size:12px;color:var(--sub);line-height:18px}
+.compare figure+figure{border-left:1px solid var(--line)}
+.grid{grid-template-columns:repeat(6,minmax(0,1fr));row-gap:13px;margin-top:16px}
+.grid svg{height:32px;stroke-width:2.1}
+.steps figure+figure:before{content:"";position:absolute;top:18px;left:-4px;width:8px;height:8px;border-top:1.5px solid var(--guide);border-right:1.5px solid var(--guide);transform:rotate(45deg)}
+.steps figure{font-size:12px}
+@container(max-width:570px){
+.grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.compare{grid-template-columns:1fr;padding:0 12px}
+.compare figure{flex-direction:row;gap:12px;padding:9px 0;justify-content:space-around}
+.compare figure+figure{border-left:none;border-top:1px solid var(--line)}
+.compare svg{width:47%;height:auto}
+.compare figcaption{width:48%;text-align:left}
+.row{padding:13px 12px;gap:10px}.more{padding:12px}
+.row select{min-width:0;padding:5px}
+}
+@container(max-width:400px){
+.grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid figure{padding:0 2px}
+.row>svg{width:18px}
+.switch span{display:none}
+.steps figure{padding:0 4px;justify-content:start}
+.steps svg{height:35px}.steps figure+figure:before{top:14px}
+.priority{display:grid;grid-template-columns:18px 1fr}.priority select{grid-column:2;justify-self:start}
+}
+@media(max-width:500px){article{padding:16px}h1{font-size:23px}}
+#examples{--new:#007b72;}
+.dark #examples{--new:#52ddc3;}
+.scenes{display:grid}
+.scene{grid-area:1/1;display:grid;grid-template-rows:auto 1fr auto;transition:opacity .24s}
+.scene[aria-hidden=true]{visibility:hidden;opacity:0;pointer-events:none}
+h3{font-weight:600;font-size:15px;line-height:22px;margin:0 0 4px}
+.gallery{border-top:1px solid var(--line);padding-top:12px;font-size:14px}
+#shapes .grid{margin-top:12px}
+.scene p{color:var(--sub)}
+.scene .steps{grid-template-columns:repeat(var(--count),minmax(0,1fr));padding:14px 3px 10px}
+.scene figure{gap:7px;justify-content:start;padding:0 3px}
+.scene figure svg{height:64px;max-width:90%;stroke-width:3.2}
+.scene figure .raw{stroke-width:3}
+.scene .steps figure+figure:before{top:28px}
+.scene .add{stroke:var(--new);stroke-width:3.8}
+.pager{display:flex;align-items:center;justify-content:center;gap:7px;margin:12px 0 14px}
+.pager span{width:6px;height:6px;border-radius:50%;background:var(--guide);opacity:.48}
+.pager .active{background:var(--blue);opacity:1}
+@container(max-width:460px){
+.scene figure svg{height:45px;max-width:88%}
+.scene .steps figure+figure:before{top:19px;width:6px;height:6px}
+.scene figcaption{font-size:12px;line-height:17px;text-wrap:balance}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<aside aria-label="设计稿预览工具"><span>设计稿预览</span><select id="size" aria-label="预览宽度"><option>自适应宽度</option><option>窄窗口</option></select><select id="theme" aria-label="外观"><option>浅色</option><option>深色</option></select><button id="reset">重置预览</button></aside>
+<article id="app">
+<section id="overview" hidden>
+<header><h1>交互与手势</h1></header>
+<h2>形状识别</h2>
+<button class="card row nav" id="go"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M3 20l2-6L15 4l5 5-10 10-7 1zM5 14l5 5M13 6l5 5M18 15v6m-3-3h6"/></svg><span class="name">智能绘图<small>设置线形纠正、形状纠正、停留纠正和后台识别优先级。</small></span><svg width="16" height="16" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5"/></svg></button>
+</section>
+<section id="detail">
+<header><button id="back" aria-label="返回交互与手势" title="返回交互与手势"><svg width="21" height="21" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button><h1>智能绘图</h1></header>
+<div class="card">
+<div class="row"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 19L20 5M11 5h9v9"/></svg><div class="name">线形纠正<small>抬笔后，自动拉直线条，规整虚线和箭头。</small></div><button class="switch" role="switch" aria-label="线形纠正" aria-checked="true" aria-controls="lines"><span>开</span><i></i></button></div>
+<div class="more" id="lines">
+<p>画直线时，尽量沿同一方向运笔。快到终点时<b>放慢速度，稍停一下再抬笔</b>，更容易识别为直线。</p>
+<div class="strip compare">
+<figure><svg viewBox="0 0 172 44"><path class="raw" d="M8 30C19 23 22 26 32 22S51 19 64 13"/><path class="guide" d="M80 22h12m-5-5 5 5-5 5"/><path d="M108 30L164 13"/></svg><figcaption>直线<small>沿同一方向画线</small></figcaption></figure>
+<figure><svg viewBox="0 0 172 44"><path class="raw" d="M8 30Q15 27 22 26M29 23Q36 22 43 19M50 17Q58 16 64 13"/><path class="guide" d="M80 22h12m-5-5 5 5-5 5"/><path d="M108 30l14-4.25M129 23.625l14-4.25M150 17.25l14-4.25"/></svg><figcaption>虚线<small>至少画三段，间隔均匀</small></figcaption></figure>
+<figure><svg viewBox="0 0 172 44"><path class="raw" d="M8 30Q21 24 33 24T62 13M48 10Q53 10 64 13L54 24"/><path class="guide" d="M80 22h12m-5-5 5 5-5 5"/><path d="M108 30L164 13m-15-4 15 4-10 12"/></svg><figcaption>箭头<small>在线段一端补画两翼</small></figcaption></figure>
+</div></div></div>
+<div class="card">
+<div class="row"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M10 14H3V3h11v7"/><circle cx="15.5" cy="15.5" r="6"/></svg><div class="name">形状纠正<small>抬笔后，将一笔或多笔画成的闭合轮廓规整为几何图形。</small></div><button class="switch" role="switch" aria-label="形状纠正" aria-checked="true" aria-controls="shapes"><span>开</span><i></i></button></div>
+<div class="more" id="shapes">
+<section id="examples" aria-label="形状纠正示例" aria-roledescription="轮播">
+<div class="scenes">
+<section class="scene" aria-hidden="false" aria-label="第 1 页，共 3 页">
+<h3>补上一笔，重新识别</h3>
+<p>即使前三条边已经分别拉直，补上最后一边后，四笔仍能一起识别为矩形。</p>
+<div class="strip steps" style="--count:3">
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><path class="raw" d="M12 64V10H100V64"/></svg><figcaption>先画三条边</figcaption></figure>
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><path class="raw" d="M12 64V10H100V64"/><path class="add" d="M12 64Q33 61 53 64T100 64"/></svg><figcaption>补上第四边</figcaption></figure>
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><rect x="12" y="10" width="88" height="54"/></svg><figcaption>识别为矩形</figcaption></figure>
+</div>
+</section>
+<section class="scene" aria-hidden="true" aria-label="第 2 页，共 3 页">
+<h3>先画哪条边都可以</h3>
+<p>先画半条上边，再到右下角一笔画出直角。接着补齐其余部分，就能拼成矩形。</p>
+<div class="strip steps" style="--count:4">
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><path class="raw" d="M12 10Q34 8 56 11"/></svg><figcaption>画半条边</figcaption></figure>
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><path class="raw" d="M12 10Q34 8 56 11"/><path class="add" d="M99 37Q102 59 99 64T57 63"/></svg><figcaption>另画直角</figcaption></figure>
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><path class="raw" d="M12 10Q34 8 56 11"/><path class="raw" d="M99 37Q102 59 99 64T57 63"/><path class="add" d="M56 11Q76 12 99 9L99 37M12 10Q10 33 13 63Q32 65 57 63"/></svg><figcaption>补齐轮廓</figcaption></figure>
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><rect x="12" y="10" width="88" height="54"/></svg><figcaption>识别为矩形</figcaption></figure>
+</div>
+</section>
+<section class="scene" aria-hidden="true" aria-label="第 3 页，共 3 页">
+<h3>多笔之间可以自由重叠</h3>
+<p>分几笔画圆时，沿着轮廓想重描多少都可以。哪怕整段圆弧重复画了几遍，也能识别成一个圆。</p>
+<div class="strip steps" style="--count:4">
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><path class="raw" d="M29 52C16 29 34 6 56 7C78 7 93 28 83 49"/></svg><figcaption>先画一段弧</figcaption></figure>
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><path class="raw" d="M29 52C16 29 34 6 56 7C78 7 93 28 83 49"/><path class="add" d="M26 43C22 26 39 9 57 10C80 10 91 34 79 53Q73 63 58 66"/></svg><figcaption>沿弧重描</figcaption></figure>
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><path class="raw" d="M29 52C16 29 34 6 56 7C78 7 93 28 83 49"/><path class="raw" d="M26 43C22 26 39 9 57 10C80 10 91 34 79 53Q73 63 58 66"/><path class="add" d="M84 25C93 45 75 68 56 64C34 64 20 47 31 25Q36 16 46 13"/></svg><figcaption>补全轮廓</figcaption></figure>
+<figure><svg viewBox="0 0 112 74" aria-hidden="true"><circle cx="56" cy="37" r="29"/></svg><figcaption>识别为圆</figcaption></figure>
+</div>
+</section>
+</div>
+<div class="pager" aria-hidden="true"><span class="active"></span><span></span><span></span></div>
+</section>
+<h3 class="gallery">支持识别的形状</h3>
+<div class="grid" aria-label="支持识别的形状">
+<figure><svg viewBox="0 0 56 36"><circle cx="28" cy="18" r="14"/></svg><figcaption>圆</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><ellipse cx="28" cy="18" rx="21" ry="13"/></svg><figcaption>椭圆</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M9 31 28 5 47 31Z"/></svg><figcaption>三角形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M10 5V31H46Z"/></svg><figcaption>直角三角形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M14 4H42V32H14Z"/></svg><figcaption>正方形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M7 6H49V30H7Z"/></svg><figcaption>矩形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M6 18 28 4 50 18 28 32Z"/></svg><figcaption>菱形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M17 6H50L39 30H6Z"/></svg><figcaption>平行四边形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M17 6H39L50 30H6Z"/></svg><figcaption>梯形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M8 29 16 4 48 12 41 32Z"/></svg><figcaption>一般凸四边形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M28 2 43.22 13.06 37.4 30.94 18.6 30.94 12.78 13.06Z"/></svg><figcaption>正五边形</figcaption></figure>
+<figure><svg viewBox="0 0 56 36"><path d="M12 18 20 4.14 36 4.14 44 18 36 31.86 20 31.86Z"/></svg><figcaption>正六边形</figcaption></figure>
+</div>
+</div></div>
+<div class="card">
+<div class="row"><svg width="22" height="22" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg><div class="name">停留纠正<small>画完先不抬笔，原地停留约 1 秒，即可拉直线条或纠正形状。</small></div><button class="switch" role="switch" aria-label="停留纠正" aria-checked="true" aria-controls="hold"><span>开</span><i></i></button></div>
+<div class="more" id="hold">
+<p>停留纠正可单独使用。拉直后可拖动终点。画形状时，停在控制点附近也能拖动调整。</p>
+<div class="strip steps">
+<figure><svg viewBox="0 0 128 48"><path class="raw" d="M19 36Q30 32 44 31T71 23 94 18"/><circle cx="94" cy="18" r="3" fill="currentColor"/></svg><figcaption>到终点先不抬笔</figcaption></figure>
+<figure><svg viewBox="0 0 128 48"><path d="M19 36 94 18"/><circle cx="94" cy="18" r="3" fill="currentColor"/><circle cx="94" cy="18" r="12" opacity=".26" stroke-width="5"/><path d="M94 6a12 12 0 1 1-11 7" stroke-width="3"/></svg><figcaption>停留约 1 秒</figcaption></figure>
+<figure><svg viewBox="0 0 128 48"><path class="guide" stroke-dasharray="4 4" d="M19 36 94 18"/><path d="M19 36 110 34"/><circle cx="110" cy="34" r="3" fill="currentColor"/><path class="guide" d="M99 13Q110 13 111 25m-5-4 5 4 4-6"/></svg><figcaption>拖动调整终点</figcaption></figure>
+</div></div></div>
+<label class="card row priority"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M3 6h9M3 12h7M3 18h6M17 20V5m-4 4 4-4 4 4"/></svg><span class="name">后台识别优先级<small>适用于线形纠正和形状纠正。</small></span><select id="priority"><option>低（推荐）</option><option>标准</option></select></label>
+</section>
+</article>
+</main>
+<script>
+const byId=id=>document.getElementById(id);
+const scenes=[...document.querySelectorAll('.scene')],dots=[...document.querySelectorAll('.pager span')];
+let slot=0,shown=false,cycle;
+function schedule(){
+  clearTimeout(cycle);
+  if(shown && !document.hidden && !byId('shapes').hidden && !byId('detail').hidden)
+    cycle=setTimeout(()=>selectScene((slot+1)%scenes.length),8000);
+}
+function selectScene(index){
+  slot=index;
+  scenes.forEach((s,i)=>{
+    s.setAttribute('aria-hidden',String(slot!==i));
+    dots[i].classList.toggle('active',slot===i);
+  });
+  schedule();
+}
+document.addEventListener('visibilitychange',schedule);
+new IntersectionObserver(([entry])=>{
+  shown=entry.isIntersecting && entry.intersectionRatio>=.45;
+  schedule();
+},{threshold:[0,.45]}).observe(byId('examples'));
+function showDetail(visible){
+  byId('detail').hidden=!visible;
+  byId('overview').hidden=visible;
+  schedule();
+  byId(visible?'back':'go').focus({preventScroll:true});
+}
+byId('back').onclick=()=>showDetail(false);
+byId('go').onclick=()=>showDetail(true);
+function toggle(btn,value){
+  btn.setAttribute('aria-checked',String(value));
+  btn.querySelector('span').textContent=value?'开':'关';
+  byId(btn.getAttribute('aria-controls')).hidden=!value;
+  if(btn.getAttribute('aria-controls')==='shapes')schedule();
+}
+const buttons=document.querySelectorAll('.switch');
+buttons.forEach(btn=>btn.onclick=()=>toggle(btn,btn.getAttribute('aria-checked')!=='true'));
+const theme=byId('theme'),size=byId('size');
+function apply(){
+  byId('app').classList.toggle('dark',theme.selectedIndex===1);
+  byId('app').classList.toggle('narrow',size.selectedIndex===1);
+}
+theme.onchange=size.onchange=apply;
+function reset(){
+  selectScene(0);
+  theme.selectedIndex=matchMedia('(prefers-color-scheme: dark)').matches?1:0;
+  size.selectedIndex=byId('priority').selectedIndex=0;
+  buttons.forEach(btn=>toggle(btn,true));
+  apply();
+}
+byId('reset').onclick=()=>{reset();showDetail(true)};
+reset();
+</script>
+</body>
+</html>

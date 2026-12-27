@@ -1,0 +1,4 @@
+{"file": ".trellis/tasks/12-14-bar-instance-independence/research/current-state.md", "reason": "三处主栏实例与白板按钮现状调查"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板窗口、控件层与进入/退出合同"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 命名、模块与注释约定"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 宿主与实例边界"}

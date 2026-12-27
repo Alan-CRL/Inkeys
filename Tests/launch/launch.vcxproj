@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|ARM64">
+      <Configuration>Debug</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Test|ARM64">
+      <Configuration>Test</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Test|x64">
+      <Configuration>Test</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{5B1D7C20-9E34-4F6A-8C07-1E2A3B4C5D17}</ProjectGuid>
+  </PropertyGroup>
+  <Import Project="..\Tests.props" />
+  <PropertyGroup>
+    <!-- 退出监督自检：链接应用层但不带资源。它会把自身复制几十次来启动真实的父子进程，程序必须小。 -->
+    <InkeysTestScenario>true</InkeysTestScenario>
+  </PropertyGroup>
+  <ItemGroup>
+    <ClCompile Include="..\app\entry_stubs.cpp" />
+  </ItemGroup>
+  <Import Project="..\Tests.targets" />
+</Project>

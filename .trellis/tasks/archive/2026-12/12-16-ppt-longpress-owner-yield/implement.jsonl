@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/ppt-interop/com-contract.md", "reason": "owner/rootGate/直连翻页合同、temporary 释放、dynamic 裁定与 12-16 并发停顿实测"}
+{"file": ".trellis/spec/ppt-interop/native-session-ui3.md", "reason": "PageControl 长按身份、业务队列与页码/墨迹门禁"}
+{"file": ".trellis/spec/ppt-interop/index.md", "reason": "PptCOM 与原生边界、端到端数据流"}
+{"file": ".trellis/tasks/12-16-ppt-longpress-owner-yield/research/slowdown-experiment.md", "reason": "根因证据与方案 D 实测"}

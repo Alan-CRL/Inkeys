@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/native-desktop/index.md", "reason": "按任务所列路径查阅完整的 Draw3、设置和输入规范"}
+{"file": ".trellis/spec/native-desktop/build-and-compatibility.md", "reason": "使用主解决方案和正确的无窗口验证入口。按 implement.md 的规范查阅说明读取大型文档相关小节"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "从输入、状态到合成检查自动合并遗漏"}
