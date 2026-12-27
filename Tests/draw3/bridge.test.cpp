@@ -190,12 +190,13 @@ namespace
 	{
 		// 断言表直接表达产品规则；调用 Host 使用的生产 helper，不在测试中复制分支。
 		struct ToolCase { Tool tool; bool followsSelection; bool markerPreview; };
-		// 只有软/硬笔跟随所选样式；荧光笔固定走应用预览，其余工具回到系统光标。
+		// 软/硬笔和几何工具跟随所选样式；荧光笔固定走应用预览，其余工具回到系统光标。
 		constexpr ToolCase cases[] = {
 			{ Tool::Pen, true, false }, { Tool::HardPen, true, false }, { Tool::Highlighter, false, true },
 			{ Tool::FixedEraser, false, false }, { Tool::SpeedEraser, false, false }, { Tool::Laser, false, false },
-			{ Tool::SolidLine, false, false }, { Tool::DashedLine, false, false },
-			{ Tool::OutlineRectangle, false, false }, { Tool::FilledRectangle, false, false },
+			{ Tool::SolidLine, true, false }, { Tool::DashedLine, true, false },
+			{ Tool::OutlineRectangle, true, false }, { Tool::FilledRectangle, true, false },
+			{ Tool::Shape, true, false },
 			{ Tool::ConfiguredEraser, false, false }
 		};
 		for (const auto& test : cases)
@@ -204,16 +205,17 @@ namespace
 				const auto projected = ResolveMouseCursorStyleForTool(test.tool, selected);
 				const bool expected = test.followsSelection ? projected == selected
 					: test.markerPreview ? projected != CursorStyle::Arrow : projected == CursorStyle::Arrow;
-				if (!Expect(expected, "production tool projection keeps highlighter independent and excludes every shape")) ++failures;
+				if (!Expect(expected, "production tool projection keeps highlighter independent and includes geometry")) ++failures;
 			}
 		Inkeys::Drawing::Draw3::CursorSettings raw;
-		raw.touch = CursorStyle::Dot; raw.screenPen = CursorStyle::Pen; raw.tablet = CursorStyle::HighlightPen;
+		raw.mouse = CursorStyle::HighlightPen; raw.touch = CursorStyle::Dot;
+		raw.screenPen = CursorStyle::Pen; raw.tablet = CursorStyle::HighlightPen;
 		raw.dotHideOnContact = Inkeys::Drawing::Draw3::DotCursorHideMode::Both;
 		const auto marker = ResolveCursorSettingsForTool(Tool::Highlighter, raw);
 		const auto shape = ResolveCursorSettingsForTool(Tool::SolidLine, raw);
 		const auto brush = ResolveCursorSettingsForTool(Tool::Pen, raw);
-		if (!Expect(marker.mouse != CursorStyle::Arrow && shape.mouse == CursorStyle::Arrow &&
-			brush.mouse == raw.mouse && raw.mouse == CursorStyle::Arrow &&
+		if (!Expect(marker.mouse != CursorStyle::Arrow && shape.mouse == raw.mouse &&
+			brush.mouse == raw.mouse &&
 			marker.screenPen == raw.screenPen && shape.tablet == raw.tablet && brush.touch == raw.touch &&
 			marker.dotHideOnContact == raw.dotHideOnContact && shape.dotHideOnContact == raw.dotHideOnContact &&
 			brush.dotHideOnContact == raw.dotHideOnContact,

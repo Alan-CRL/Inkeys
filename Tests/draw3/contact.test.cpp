@@ -1343,13 +1343,16 @@ namespace
 				else if (row == 1) setTablet();
 				else if (row == 2) pen.source = {};
 				else pen.source = { SpeedEraser::SourceKind::IntegratedPen, SpeedEraser::SourceRecognition::Conflict };
-				for (const auto tool : { Bridge::Tool::Pen, Bridge::Tool::HardPen })
+				for (const auto tool : { Bridge::Tool::Pen, Bridge::Tool::HardPen,
+					Bridge::Tool::SolidLine, Bridge::Tool::DashedLine,
+					Bridge::Tool::OutlineRectangle, Bridge::Tool::FilledRectangle,
+					Bridge::Tool::Shape })
 				{
 					const auto visual = resolve(penOwner, penAppearance, tool);
 					if (!Expect(visual.visible && visual.appearance.shape == c.shape &&
 						(c.style == CursorStyle::Arrow ? visual.appearance.systemArrow != nullptr :
 							Near(visual.appearance.width, c.width) && highlighted(visual) == c.highlight),
-						"each style renders its own shape and edge on screen pen, tablet, unknown and conflict rows")) ++failures;
+						"each style renders its own shape and edge on screen pen, tablet, unknown, conflict and geometry tools")) ++failures;
 				}
 			}
 		}
@@ -1452,7 +1455,7 @@ namespace
 				"mouse row draws every style except the real system arrow")) ++failures;
 		}
 
-		// 荧光笔与图形：不受任何设备样式影响；荧光笔矩形/填充/原高亮规则保持。
+		// 荧光笔保持专用外观，几何复用软/硬笔的设备样式。
 		for (const auto& c : styles)
 		{
 			settings = {};
@@ -1462,17 +1465,19 @@ namespace
 			setTablet();
 			const auto tabletMarker = resolve(penOwner, highlighter, Bridge::Tool::Highlighter, false);
 			const auto mouseMarker = resolve(mouseOwner, highlighter, Bridge::Tool::Highlighter, false);
-			const auto shapeCircle = resolve(penOwner, penAppearance, Bridge::Tool::SolidLine, false);
-			const auto mouseShape = resolve(mouseOwner, penAppearance, Bridge::Tool::SolidLine, false);
+			const auto tabletShape = resolve(penOwner, penAppearance, Bridge::Tool::SolidLine, true);
+			const auto mouseShape = resolve(mouseOwner, penAppearance, Bridge::Tool::SolidLine, true);
 			if (!Expect(screenMarker.appearance.shape == DrawingCursorShape::Rectangle &&
 				Near(screenMarker.appearance.width, 3.75f) && Near(screenMarker.appearance.height, 30.0f) &&
 				Near(screenMarker.appearance.opacity * screenMarker.appearance.fillAlpha, 0.35f) && plain(screenMarker) &&
 				tabletMarker.appearance.shape == DrawingCursorShape::Rectangle && highlighted(tabletMarker) &&
 				mouseMarker.visible && mouseMarker.appearance.shape == DrawingCursorShape::Rectangle &&
 				highlighted(mouseMarker) &&
-				shapeCircle.appearance.shape == DrawingCursorShape::Circle && Near(shapeCircle.appearance.width, 9.0f) &&
-				!mouseShape.visible,
-				"highlighter and shape cursors ignore every device style")) ++failures;
+				 tabletShape.visible && tabletShape.appearance.shape == c.shape &&
+				 (c.style == CursorStyle::Arrow || Near(tabletShape.appearance.width, c.width)) &&
+				 mouseShape.visible == (c.style != CursorStyle::Arrow) &&
+				 (!mouseShape.visible || mouseShape.appearance.shape == c.shape),
+				"highlighter keeps its dedicated cursor while geometry follows every device style")) ++failures;
 		}
 
 		// 橡皮、倒转笔尾、触摸主光标与激光不受设备样式影响。
@@ -1495,7 +1500,7 @@ namespace
 			Near(hoverAlpha, 0.5f) && Near(contactAlpha, 1.0f) && !touchPrimary && laserHover && !laserContact,
 			"eraser, inverted pen, touch primary and laser keep their dedicated behavior")) ++failures;
 
-		// 四态 × 五种样式 × 来源行：仅两种小圆点按设备隐藏，不再受旧统一 Contact 开关限制。
+		// 四态 × 五种样式 × 来源行：几何复用软/硬笔的设备样式，小圆点按设备设置隐藏。
 		for (int mode = 0; mode <= 3; ++mode)
 			for (const auto& c : styles)
 				for (int row = 0; row < 6; ++row)
@@ -1522,11 +1527,12 @@ namespace
 							"contact hiding applies only to both dot variants on the selected pen device rows")) ++failures;
 					}
 					const auto marker = resolve(owner, highlighter, Bridge::Tool::Highlighter, false, 1.0f, false, false);
-					const auto shape = resolve(owner, penAppearance, Bridge::Tool::SolidLine, false, 1.0f, false, false);
+					const auto shape = resolve(owner, penAppearance, Bridge::Tool::SolidLine, true, 1.0f, false, false);
 					if (!Expect(marker.visible && marker.appearance.shape == DrawingCursorShape::Rectangle &&
 						Near(marker.appearance.height, 30.0f) && Near(marker.appearance.opacity * marker.appearance.fillAlpha, 0.35f) &&
-						shape.visible == (row < 5) && (!shape.visible || shape.appearance.shape == DrawingCursorShape::Circle),
-						"dedicated marker and shape cursors remain visible during pen contact in every hide mode")) ++failures;
+						shape.visible == (row < 5 ? !(dot && hidden) : !systemMouse) &&
+						(!shape.visible || (shape.appearance.shape == c.shape && highlighted(shape) == c.highlight)),
+						"marker keeps its dedicated cursor while geometry follows the selected device style during contact")) ++failures;
 					if (row < 4)
 					{
 						pen.inverted = true;

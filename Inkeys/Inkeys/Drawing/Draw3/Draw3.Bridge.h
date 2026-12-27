@@ -43,14 +43,19 @@ namespace Inkeys::Drawing::Draw3::Bridge
 		Shape // 通用参数图形；既有工具编号不变。
 	};
 
-	// 鼠标类型只作用于软/硬笔；荧光笔预览独立开启，其余工具保留专用或系统策略。
+	// 鼠标类型作用于软/硬笔和几何工具；荧光笔预览独立开启，其余工具保留专用或系统策略。
 	constexpr CursorStyle ResolveMouseCursorStyleForTool(
 		Tool tool, CursorStyle selected) noexcept
 	{
 		switch (tool)
 		{
 		case Tool::Pen:
-		case Tool::HardPen: return selected;
+		case Tool::HardPen:
+		case Tool::SolidLine:
+		case Tool::DashedLine:
+		case Tool::OutlineRectangle:
+		case Tool::FilledRectangle:
+		case Tool::Shape: return selected;
 		case Tool::Highlighter: return CursorStyle::Pen; // 任一非 Arrow 值：荧光笔预览独立开启，形状仍为矩形。
 		default: return CursorStyle::Arrow;
 		}

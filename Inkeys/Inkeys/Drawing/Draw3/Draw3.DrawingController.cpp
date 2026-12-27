@@ -29747,7 +29747,8 @@ namespace Inkeys::Drawing::Draw3
 					translucentInkCursorEnabled_.load(std::memory_order_acquire),
 					mouseUsesSystemCursor,
 					cursorSettingsValid ? &cursorSettings : nullptr,
-					cursorTool == DrawingTool::Pen || cursorTool == DrawingTool::HardPen,
+					cursorTool == DrawingTool::Pen || cursorTool == DrawingTool::HardPen ||
+						IsShapeDrawingTool(cursorTool),
 					ProductTargetScale(currentProductVisualStyle));
 				if (primary.visible && primaryTip) { primary.x = primaryTip->x; primary.y = primaryTip->y; }
 				if (primary.visible &&

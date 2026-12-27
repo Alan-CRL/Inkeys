@@ -559,7 +559,7 @@ namespace Inkeys::Drawing::Draw3
 				? std::clamp(dpiScale, 0.25f, 8.0f) : 1.0f;
 			if (penIconAllowed)
 			{
-				// 设备样式只作用于软/硬笔；荧光笔矩形、图形圆形和其它工具保持原几何与原高亮规则。
+				// 设备样式由调用方限定到软/硬笔和几何工具；荧光笔矩形保持原几何与原高亮规则。
 				ApplyCursorStyle(visual.appearance, style, scale,
 					CursorOpacityPercent(*productSettings, style));
 			}
