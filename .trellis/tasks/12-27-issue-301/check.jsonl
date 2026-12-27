@@ -1,0 +1,3 @@
+{"file":".trellis/spec/native-desktop/mouse-hook-and-autocollapse.md","reason":"验证点击、拖动脱离和自动收起的回归边界"}
+{"file":".trellis/tasks/12-27-issue-301/design.md","reason":"按推荐方案检查实现是否移除视觉弹性对点击意图的错误影响"}
+{"file":".trellis/spec/native-desktop/testing.md","reason":"按项目测试入口和退出码规则验证修复"}

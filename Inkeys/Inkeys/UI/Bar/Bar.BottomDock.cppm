@@ -525,16 +525,12 @@ export namespace Inkeys::UI::Bar
 
 	[[nodiscard]] inline bool ShouldAllowBarBottomDockClick(
 		bool directMoveFailed, bool gestureCancelled, bool modeChanged,
-		double rawPathLengthScreen, double maximumElasticTravelScreen,
-		double maximumInteractionZoom) noexcept
+		double rawPathLengthScreen) noexcept
 	{
-		const double elasticClickSlopScreen = (std::max)(
-			2.0, 3.0 * NormalizeBarBottomDockZoom(maximumInteractionZoom));
+		// 点击意图只看原始输入和真实模式变化，不能被果冻动画的视觉位移否决。
 		return !directMoveFailed && !gestureCancelled && !modeChanged
 			&& std::isfinite(rawPathLengthScreen)
-			&& rawPathLengthScreen <= 20.0
-			&& std::isfinite(maximumElasticTravelScreen)
-			&& maximumElasticTravelScreen <= elasticClickSlopScreen;
+			&& rawPathLengthScreen <= 20.0;
 	}
 
 	[[nodiscard]] inline double ClampBarBottomDockMainCenterScreenX(

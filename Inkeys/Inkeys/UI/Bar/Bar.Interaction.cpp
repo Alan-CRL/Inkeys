@@ -10488,7 +10488,6 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 		BottomDockPresentedSnapshot();
 	const double presentedZoom = initialPresentedSnapshot.zoom;
 	double interactionZoom = presentedZoom;
-	double maximumInteractionZoom = interactionZoom;
 	const double initialTargetZoom =
 		ResolveInteractionZoom(initialDisplaySnapshot);
 	const bool initialDisplayTransitionPending =
@@ -10675,7 +10674,6 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 	const auto grabTransitionSerial = FinishBottomDockTransition(true);
 	UpdateRendering(false);
 
-	double maximumElasticTravelScreen = 0.0;
 	double lastPublishedElasticDip = initialPresentedElasticDip;
 	double lastPublishedCenterElasticDip = initialPresentedCenterElasticDip;
 	bool downwardDetachSeen = false;
@@ -10749,12 +10747,6 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 			// 偶数 serial 发布在两轴模式、阶段、形变量和位移之后。
 			publication.transitionSerial = FinishBottomDockTransition(
 				update.modeChanged || centerUpdate.modeChanged || foldedDuringDrag);
-			maximumElasticTravelScreen = max(maximumElasticTravelScreen,
-				abs(update.elasticOffsetDip - initialPresentedElasticDip)
-					* interactionZoom);
-			maximumElasticTravelScreen = max(maximumElasticTravelScreen,
-				abs(centerUpdate.elasticOffsetDip
-					- initialPresentedCenterElasticDip) * interactionZoom);
 			lastPublishedElasticDip = update.elasticOffsetDip;
 			lastPublishedCenterElasticDip = centerUpdate.elasticOffsetDip;
 			return publication;
@@ -10882,9 +10874,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 					interactionZoom = presented.zoom;
 					grabOffsetScreenY = (grabAnchor.normalizedY - 0.5)
 						* (bodyHeightDip + strokeWidthDip) * interactionZoom;
-					maximumInteractionZoom = max(
-						maximumInteractionZoom, interactionZoom);
-						environment = BarBottomDockEnvironment{
+					environment = BarBottomDockEnvironment{
 							presented.monitorBounds,
 							presented.workArea,
 							interactionZoom,
@@ -10944,8 +10934,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 			const BarBottomDockDragUpdate dockUpdate = policy.dockable
 				? dockTracker.Update(pointer.y, floatingVisibleBottomScreenY, environment) : BarBottomDockDragUpdate{};
 			const bool realDrag = !ShouldAllowBarBottomDockClick(false, false,
-				result.modeChanged || dockUpdate.modeChanged, result.rawPathLength,
-				maximumElasticTravelScreen, maximumInteractionZoom);
+				result.modeChanged || dockUpdate.modeChanged, result.rawPathLength);
 			const bool foldedDuringDrag = !barState.fold && dragCollapseGate.Take(
 				Inkeys::config.UI.Bar.AutoCollapse.Dragging, dockUpdate.mode, realDrag)
 				&& FoldBarAutomatically(*this, true);
@@ -11119,7 +11108,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 		}
 		(void)ApplyAbsolutePointer(BarPointerScreenPoint(*this, pointerMessage));
 		if (!ShouldAllowBarBottomDockClick(false, false, result.modeChanged,
-			result.rawPathLength, maximumElasticTravelScreen, maximumInteractionZoom))
+			result.rawPathLength))
 			BeginBarMouseDrag(*this); // 沿用原点击阈值；阈值内 Raw Up 不能触发折叠。
 		if (pointerMessage.message == WM_LBUTTONUP) break;
 	}
@@ -11206,8 +11195,7 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 	if (!offSignal) UpdateRendering(false);
 	result.allowClick = ShouldAllowBarBottomDockClick(
 		directMoveFailed, gestureCancelled, result.modeChanged,
-		result.rawPathLength, maximumElasticTravelScreen,
-		maximumInteractionZoom);
+		result.rawPathLength);
 	result.released = !gestureCancelled && !directMoveFailed
 		&& pointerMessage.message == WM_LBUTTONUP;
 	POINT releasePoint = BarPointerScreenPoint(*this, pointerMessage);

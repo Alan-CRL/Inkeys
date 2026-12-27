@@ -1033,12 +1033,16 @@ int RunBarBottomDockTests()
 			std::numeric_limits<double>::quiet_NaN(), 1.5), 0.0),
 		"non-finite physical grip inputs use finite fallbacks");
 	Check(ShouldAllowBarBottomDockClick(
-		false, false, false, 4.0, 2.5, 1.0)
+		false, false, false, 20.0)
+		&& ShouldAllowBarBottomDockClick(
+			false, false, false, 4.0)
 		&& !ShouldAllowBarBottomDockClick(
-			false, true, false, 0.0, 0.0, 1.0)
+			false, true, false, 0.0)
 		&& !ShouldAllowBarBottomDockClick(
-			false, false, true, 0.0, 0.0, 1.0),
-		"cancelled and mode-changing elastic gestures never trigger clicks");
+			false, false, true, 0.0)
+		&& !ShouldAllowBarBottomDockClick(
+			true, false, false, 0.0),
+		"elastic travel does not reject a short click, cancellation, failure and mode changes do");
 
 	const double centeredMainX = ResolveBarBottomDockInitialMainCenterScreenX(
 		RECT{ 0, 0, 1000, 600 }, -40.5, 359.5, 40.5, 1.0);
