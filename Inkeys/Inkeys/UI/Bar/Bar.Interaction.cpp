@@ -1,5 +1,7 @@
 ﻿module;
 
+#include "../../../Launch/IdtPerformanceTimeline.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -1208,9 +1210,15 @@ namespace Inkeys::UI::Bar
 namespace
 {
 
-	bool FoldBarAutomatically(BarUISetClass& barOwner, bool preserveCurrentDrag = false)
+	bool FoldBarAutomatically(BarUISetClass& barOwner, bool preserveCurrentDrag = false,
+		const AcceptedStrokeBegin* notice = nullptr)
 	{
 		if (barOwner.barState.fold) return false;
+		// 仅在真正接受收起时记录。唤醒渲染前取时，重复请求不计为新动画。
+		if (notice && notice->diagnosticEvent)
+			Inkeys::Launch::Timeline::Record(notice->kind == Inkeys::Drawing::Draw3::Bridge::CompletedStrokeKind::Eraser
+				? "fold_erase" : "fold_draw", notice->diagnosticEvent,
+				static_cast<unsigned>(notice->kind), static_cast<unsigned>(notice->workspace));
 		barOwner.barState.fold = true;
 		if (preserveCurrentDrag)
 			barOwner.interaction->barPointerFoldAtDown = true; // 仅本手势发起的收起可以更新其基线。
@@ -1247,10 +1255,14 @@ namespace
 		using namespace Inkeys::UI::Bar;
 		const auto shapeUi = Inkeys::Drawing::Draw3::ProductShapeUiSnapshot();
 		const bool erasing = notice.kind == Inkeys::Drawing::Draw3::Bridge::CompletedStrokeKind::Eraser;
-		if (ShouldPauseDrawingAutoCollapse(notice.shapeConstruction || (shapeUi && shapeUi->construction.active),erasing)) return;
-		const int policy = erasing ? static_cast<int>(Inkeys::config.UI.Bar.AutoCollapse.Erasing)
-			: static_cast<int>(Inkeys::config.UI.Bar.AutoCollapse.Drawing);
-		if (ShouldAutoCollapse(policy,dockMode)) FoldBarAutomatically(barOwner);
+		if (!ShouldPauseDrawingAutoCollapse(notice.shapeConstruction || (shapeUi && shapeUi->construction.active),erasing))
+		{
+			const int policy = erasing ? static_cast<int>(Inkeys::config.UI.Bar.AutoCollapse.Erasing)
+				: static_cast<int>(Inkeys::config.UI.Bar.AutoCollapse.Drawing);
+			if (ShouldAutoCollapse(policy,dockMode) && FoldBarAutomatically(barOwner, false, &notice)) return;
+		}
+		if (notice.diagnosticEvent) Inkeys::Launch::Timeline::Record("fold_skip", notice.diagnosticEvent,
+			static_cast<unsigned>(notice.kind), static_cast<unsigned>(notice.workspace));
 	}
 
 }
@@ -11328,8 +11340,11 @@ namespace Inkeys::UI::Bar
 				inputState.barAcceptedStrokeRead = (inputState.barAcceptedStrokeRead + 1) % inputState.barAcceptedStrokes.size();
 				--inputState.barAcceptedStrokeCount;
 			}
-			inputState.barAcceptedStrokes[(inputState.barAcceptedStrokeRead + inputState.barAcceptedStrokeCount)
-				% inputState.barAcceptedStrokes.size()] = notice;
+			auto& queued = inputState.barAcceptedStrokes[(inputState.barAcceptedStrokeRead + inputState.barAcceptedStrokeCount)
+				% inputState.barAcceptedStrokes.size()];
+			queued = notice;
+			queued.diagnosticEvent = Inkeys::Launch::Timeline::Record("stroke", 0,
+				static_cast<unsigned>(notice.kind), static_cast<unsigned>(notice.workspace));
 			++inputState.barAcceptedStrokeCount;
 		}
 		WakeInteractionWorker();

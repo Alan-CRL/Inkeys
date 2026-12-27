@@ -62,6 +62,59 @@ function Capture([string]$Name,$Frames=$baseFrames,$Inputs=$baseInputs,$Gpu=$bas
     Write-PerfJson (Join-Path $root 'completion.json') $finish
     return $root
 }
+function Test-OrdinaryLogs($CollectorAst) {
+    # 只运行采集器原函数。目录混入其他实例、同 PID 旧文件及正文里的 PID，均不得补收。
+    $copyFunction=$CollectorAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Copy-CurrentLogs'},$true)
+    . ([scriptblock]::Create($copyFunction.Extent.Text))
+    $dir=Join-Path $testRoot '统一日志 test'
+    $logs=Join-Path $dir 'Inkeys\Logs'
+    [void][IO.Directory]::CreateDirectory($logs)
+    $name='2026-12-27T09-00-00_1.log'
+    $owner=Join-Path $logs $name
+    $foreign=Join-Path $logs '2026-12-27T09-00-00.log'
+    $old=Join-Path $logs '2026-12-27T08-00-00.log'
+    $empty=Join-Path $logs '2026-12-27T09-00-01.log'
+    $large=Join-Path $logs '2026-12-27T09-00-02.log'
+    $header=@('==== Inkeys session start ====','time=2026-12-27T09:00:00 timezone=UTC','edition=test','arch=x64 targetArch=x64 os=test pid=123 userId=test','本轮') -join [Environment]::NewLine
+    [IO.File]::WriteAllText($owner,$header)
+    [IO.File]::WriteAllText($foreign,($header.Replace('pid=123 ','pid=1234 ')+[Environment]::NewLine+'正文 pid=123 userId=test'))
+    [IO.File]::WriteAllText($old,$header)
+    [IO.File]::SetCreationTimeUtc($old,[DateTime]::UtcNow.AddDays(-1))
+    [IO.File]::WriteAllText($empty,'')
+    $stream=[IO.File]::OpenWrite($large)
+    try { $stream.SetLength(16777217) } finally { $stream.Dispose() }
+    foreach ($case in @('owner','missing_completion','missing_field','blank','missing_file','empty','budget','foreign','old','outside','copy_failed')) {
+        $root=Join-Path $dir $case
+        [void][IO.Directory]::CreateDirectory($root)
+        $completion=@{log_file=$owner;final_pid=123L;process_start_filetime_utc=[DateTime]::UtcNow.AddMinutes(-1).ToFileTimeUtc().ToString()}
+        $destination=Join-Path $root 'ordinary-logs'
+        $target=Join-Path $destination ('00-'+$name)
+        $reason=''
+        switch ($case) {
+            'missing_completion' { $completion=$null; $reason='completion.json' }
+            'missing_field' { $completion.Remove('log_file'); $reason='缺少 completion.log_file' }
+            'blank' { $completion.log_file=' '; $reason='completion.log_file 为空' }
+            'missing_file' { $completion.log_file=Join-Path $logs '2026-12-27T09-00-03.log'; $reason='文件缺失' }
+            'empty' { $completion.log_file=$empty; $reason='0 字节' }
+            'budget' { $completion.log_file=$large; $reason='16 MiB' }
+            'foreign' { $completion.log_file=$foreign; $reason='PID' }
+            'old' { $completion.log_file=$old; $reason='早于最终进程' }
+            'outside' { $completion.log_file=Join-Path $dir $name; [IO.File]::WriteAllText($completion.log_file,$header); $reason='目录' }
+            'copy_failed' { [void][IO.Directory]::CreateDirectory($target) }
+        }
+        $output=@(Copy-CurrentLogs $root (Join-Path $dir 'Inkeys.exe') $completion 6>&1)
+        $index=Read-PerfJson (Join-Path $root 'ordinary-log-index.json')
+        $entry=$index['files'][0]
+        $files=@(Get-ChildItem -LiteralPath $destination -File -ErrorAction SilentlyContinue)
+        Assert ($index['files'].Count -eq 1 -and $index['byte_budget'] -eq 16777216) ('single log decision '+$case)
+        if ($case -eq 'owner') {
+            Assert ($output[-1] -eq $true -and $entry['status'] -ceq 'copied_final_owner' -and $entry['name'] -ceq $name -and $entry['bytes'] -is [long] -and $entry['bytes'] -eq $files[0].Length) 'owner index name and byte count'
+            Assert ($files.Count -eq 1 -and $files[0].FullName -eq $target -and (Get-PerfSha256 $target) -eq (Get-PerfSha256 $owner)) 'only identical 00-owner copy'
+        } else {
+            Assert ($output[-1] -eq $false -and $files.Count -eq 0 -and $entry['status'] -ceq 'owner_log_unavailable' -and $entry['reason'] -and $entry['reason'].Contains($reason) -and ([string]$output[0]).Contains($entry['reason'])) ('owner log console and index failure '+$case)
+        }
+    }
+}
 function Analyze([string]$Root) {
     & (Join-Path $scriptDirectory 'Analyze-Draw3-Performance.ps1') -CaptureRoot $Root
     $result=Read-PerfJson (Join-Path $Root 'summary.json')
@@ -168,6 +221,8 @@ try {
     . (Join-Path $scriptDirectory 'Tests/Test-V2-Fixtures.ps1')
     . (Join-Path $scriptDirectory 'Tests/Test-V3-Fixtures.ps1')
     . (Join-Path $scriptDirectory 'Tests/Test-V4-Fixtures.ps1')
+    . (Join-Path $scriptDirectory 'Tests/Test-V5-Fixtures.ps1')
+    Test-V5Draw3Input
     # 整个 mock 仅创建无窗口控制台 fixture，模拟 SuperTop 的初始退出和最终身份。
     $windowsPs=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     foreach ($behavior in @('complete','missing_completion','wrong_identity','wrong_exe','wrong_completion','double_stream','late')) {
@@ -202,6 +257,13 @@ try {
     $hardware=Read-PerfJson (Join-Path $root 'hardware-nonexistent.json'); Assert ($hardware['status'] -eq 'unavailable' -and $hardware['errors'].Count -eq 1) 'hardware item failure explicit'
     $collectorTokens=$null; $collectorErrors=$null
     $collectorAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scriptDirectory 'Run-Draw3-Performance.ps1'),[ref]$collectorTokens,[ref]$collectorErrors)
+    # 只取实际参数声明和矩阵开关表达式，验证默认启动不调试、不自动输入，也不触发后测。
+    $matrixGate=$collectorAst.Find({param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$runMatrix'},$true)
+    $options=[scriptblock]::Create($collectorAst.ParamBlock.Extent.Text+[Environment]::NewLine+$matrixGate.Extent.Text+[Environment]::NewLine+'@{matrix=$runMatrix;probe=[bool]$ZhaoxinProbe}')
+    $defaults=& $options; $optedIn=& $options -ResourceProbes -ZhaoxinProbe; $skipped=& $options -ResourceProbes -SkipResourceProbes
+    Assert (-not $defaults.matrix -and -not $defaults.probe -and $optedIn.matrix -and $optedIn.probe -and -not $skipped.matrix) 'opt-in post tests and explicit skip override'
+    Assert ($collectorAst.Extent.Text -notmatch 'LatencyDiag[.]exe|StressLoad[.]exe') 'manual collector does not start automatic input or stress tools'
+    Test-OrdinaryLogs $collectorAst
     $hardwareFunction=$collectorAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Collect-Hardware'},$true)
     . ([scriptblock]::Create($hardwareFunction.Extent.Text))
     $collectorScriptPath=Join-Path $scriptDirectory 'Tests\Fake-Hardware.ps1'
@@ -215,23 +277,113 @@ try {
     $cmdInfo.UseShellExecute=$false; $cmdInfo.CreateNoWindow=$true; $cmdInfo.RedirectStandardInput=$true
     $cmdProcess=New-Object Diagnostics.Process; $cmdProcess.StartInfo=$cmdInfo; [void]$cmdProcess.Start(); $cmdProcess.StandardInput.WriteLine(''); $cmdProcess.StandardInput.Close()
     Assert ($cmdProcess.WaitForExit(10000) -and $cmdProcess.ExitCode -eq 1) 'CMD preserves PowerShell failure exit through pause'; $cmdProcess.Dispose()
-    $fakeExe=Join-Path $testRoot 'package-fixture.exe'; $pe=New-Object byte[] 512
-    $pe[0]=0x4d; $pe[1]=0x5a; $pe[0x3c]=0x80; $pe[0x80]=0x50; $pe[0x81]=0x45; $pe[0x84]=0x64; $pe[0x85]=0xaa
-    $literal=[Text.Encoding]::Unicode.GetBytes('--draw3-performance'); [Array]::Copy($literal,0,$pe,256,$literal.Length); [IO.File]::WriteAllBytes($fakeExe,$pe); $rejected=$false; try {Test-PerfV4Capability $fakeExe} catch {$rejected=$true}; Assert $rejected 'old performance literal-only PE refused without launch'; $oldMarker=[Text.Encoding]::ASCII.GetBytes('INKEYS_DRAW3_DIAGNOSTICS_V3'); [Array]::Copy($oldMarker,0,$pe,384,$oldMarker.Length); [IO.File]::WriteAllBytes($fakeExe,$pe); $rejected=$false; try {Test-PerfV4Capability $fakeExe} catch {$rejected=$true}; Assert $rejected 'v3 sentinel refused for v4 package without launch'; $marker=[Text.Encoding]::ASCII.GetBytes('INKEYS_DRAW3_DIAGNOSTICS_V4'); [Array]::Copy($marker,0,$pe,384,$marker.Length); [IO.File]::WriteAllBytes($fakeExe,$pe)
-    $packageOutput=Join-Path $testRoot 'packaged'
-    & (Join-Path $scriptDirectory 'Build-Package.ps1') -ExePath $fakeExe -OutputDirectory $packageOutput
-    $packageFolders=@(Get-ChildItem -LiteralPath $packageOutput | Where-Object {$_.PSIsContainer}); Assert ($packageFolders.Length -eq 1) 'single unique package directory'
-    $pack=Read-PerfJson (Join-Path $packageFolders[0].FullName 'diagnostic-manifest.json')
-    Assert ($pack['capture_schema'] -eq 2 -and $pack['package_revision'] -eq 4 -and $pack['capability_marker'] -ceq 'INKEYS_DRAW3_DIAGNOSTICS_V4') 'package v4 identity exact marker and revision'
-    Assert ($pack['exe_architecture'] -eq 'arm64' -and $pack['exe_sha256'] -eq (Get-PerfSha256 $fakeExe)) 'package PE machine and EXE SHA identity'
-    foreach ($name in $pack['script_sha256'].Keys) { Assert ($pack['script_sha256'][$name] -eq (Get-PerfSha256 (Join-Path $packageFolders[0].FullName $name))) ('package script SHA '+$name) }
+    # 自造 PE 只提供静态能力，不执行。两套夹具都不依赖开发机当前 Build 目录中的工具版本。
+    function Write-FixturePe([string]$Path,[string]$Architecture,$Literals,[string]$Marker='') {
+        $pe=New-Object byte[] 1024
+        $pe[0]=0x4d; $pe[1]=0x5a; $pe[0x3c]=0x80; $pe[0x80]=0x50; $pe[0x81]=0x45; $pe[0x84]=0x64
+        if ($Architecture -eq 'arm64') { $pe[0x85]=0xaa } else { $pe[0x85]=0x86 }
+        $text=[Text.Encoding]::Unicode.GetBytes(($Literals -join [char]0))
+        [Array]::Copy($text,0,$pe,256,$text.Length)
+        if ($Marker) {
+            $text=[Text.Encoding]::ASCII.GetBytes('INKEYS_DRAW3_DIAGNOSTICS_V3'+[char]0+$Marker)
+            [Array]::Copy($text,0,$pe,768,$text.Length)
+        }
+        [IO.File]::WriteAllBytes($Path,$pe)
+    }
+    $fakeExe=Join-Path $testRoot 'package-fixture.exe'
+    $commands=@('--draw3-performance','--draw3-resource-probe','--draw3-resource-probe-list')
+    $v5='INKEYS_DRAW3_DIAGNOSTICS_V5'
+    foreach ($oldMarker in @('','INKEYS_DRAW3_DIAGNOSTICS_V4','INKEYS_DRAW3_DIAGNOSTICS_V50')) {
+        Write-FixturePe $fakeExe 'arm64' $commands $oldMarker
+        $rejected=$false; try { Test-PerfV5Capability $fakeExe } catch { $rejected=$true }
+        Assert $rejected ('missing or non-v5 sentinel refused without launch '+$oldMarker)
+    }
+    Write-FixturePe $fakeExe 'arm64' @('--draw3-performance') $v5
+    $rejected=$false; try { Test-PerfV5Capability $fakeExe } catch { $rejected=$true }
+    Assert $rejected 'missing CLI refused without launch'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive=[IO.Compression.ZipFile]::OpenRead($packageFolders[0].FullName+'.zip')
-    try { $leafNames=@($archive.Entries | ForEach-Object {[IO.Path]::GetFileName($_.FullName)} | Sort-Object); Assert ($archive.Entries.Count -eq 7 -and $leafNames -contains 'Inkeys.exe' -and $leafNames -contains 'diagnostic-manifest.json' -and $leafNames -notcontains 'Build-Package.ps1') 'ZIP exact seven user files' }
-    finally {$archive.Dispose()}
-    $archive=[IO.Compression.ZipFile]::OpenRead($packageFolders[0].FullName+'.zip')
-    try {foreach ($entry in $archive.Entries) {$name=[IO.Path]::GetFileName($entry.FullName);$stream=$entry.Open();$hash=[Security.Cryptography.SHA256]::Create();try {$actual=[BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','').ToLowerInvariant()} finally {$stream.Dispose();$hash.Dispose()};Assert ($actual -ceq (Get-PerfSha256 (Join-Path $packageFolders[0].FullName $name))) ('ZIP stream SHA '+$name)}}
-    finally {$archive.Dispose()}
+    foreach ($arch in @('arm64','x64')) {
+        $toolDir=Join-Path $testRoot ('tool-'+$arch); [void][IO.Directory]::CreateDirectory($toolDir)
+        $compiler=Join-Path $toolDir 'd3dcompiler_47.dll'
+        Write-FixturePe $fakeExe $arch $commands $v5
+        Write-FixturePe (Join-Path $toolDir 'LatencyDiag.exe') $arch @('--gpu-level','--rings','--no-stress','--no-user-load','--no-wpr','StressLoad.exe')
+        Write-FixturePe (Join-Path $toolDir 'StressLoad.exe') $arch @('--cpu','--gpu','--status-file','--frame-log')
+        Write-FixturePe $compiler $arch @('D3DCompile')
+        [IO.File]::WriteAllText((Join-Path $toolDir 'old.log'),'not part of package')
+        $packageOutput=Join-Path $testRoot ('packaged-'+$arch)
+        & (Join-Path $scriptDirectory 'Build-Package.ps1') -ExePath $fakeExe -OutputDirectory $packageOutput -ToolDirectory $toolDir -CompilerPath $compiler
+        $folders=@(Get-ChildItem -LiteralPath $packageOutput | Where-Object {$_.PSIsContainer})
+        Assert ($folders.Length -eq 1 -and $folders[0].Name -like ('Draw3Performance-v5-'+$arch+'-*')) ('unique v5 directory '+$arch)
+        $folder=$folders[0].FullName; $pack=Read-PerfJson (Join-Path $folder 'diagnostic-manifest.json')
+        Test-PerfPackageManifest $pack (Join-Path $folder 'Inkeys.exe') $folder
+        Assert ($pack['capture_schema'] -eq 2 -and $pack['package_revision'] -eq 5 -and $pack['capability_marker'] -ceq $v5 -and $pack['probe_revision'] -eq 3) ('v5 package and v3 resource protocol '+$arch)
+        Assert ($pack['exe_architecture'] -eq $arch -and $pack['exe_sha256'] -eq (Get-PerfSha256 $fakeExe)) ('package PE and EXE SHA '+$arch)
+        foreach ($name in @('diagnostic-session.json','ui3-frames.csv','ui3-batches.csv','diagnostic-events.csv')) {
+            Assert ($pack['raw_schemas'][$name] -eq 1) ('v5 raw schema '+$name)
+        }
+        $scripts=@('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')
+        foreach ($name in $scripts) { Assert ($pack['script_sha256'][$name] -ceq (Get-PerfSha256 (Join-Path $scriptDirectory $name))) ('package script source SHA '+$name) }
+        $tools=@('LatencyDiag.exe','StressLoad.exe','d3dcompiler_47.dll')
+        if ($arch -eq 'x64') { $tools+='zhaoxin-probe.exe' }
+        foreach ($name in $tools) {
+            $source=Join-Path $toolDir $name
+            if ($name -eq 'zhaoxin-probe.exe') { $source=Join-Path $scriptDirectory '../../.trellis/tasks/12-21-draw3-zhaoxin-shape-correction-tiles/research/zhaoxin-probe/zhaoxin-probe.exe' }
+            Assert ($pack['tool_sha256'][$name] -ceq (Get-PerfSha256 $source) -and (Get-PerfExeArchitecture (Join-Path $folder $name)) -ceq $arch) ('tool source SHA/architecture '+$name)
+        }
+        $expected=@('Inkeys.exe','diagnostic-manifest.json')+$scripts+$tools
+        $archive=[IO.Compression.ZipFile]::OpenRead($folder+'.zip')
+        try {
+            $names=@($archive.Entries | ForEach-Object { $_.FullName.Replace('\','/') })
+            $paths=@($expected | ForEach-Object { $folders[0].Name+'/'+$_ })
+            Assert ($names.Count -eq $paths.Count -and -not (Compare-Object -ReferenceObject $paths -DifferenceObject $names -CaseSensitive)) ('exact ZIP files '+$arch)
+            foreach ($entry in $archive.Entries) {
+                $name=[IO.Path]::GetFileName($entry.FullName); $stream=$entry.Open(); $hash=[Security.Cryptography.SHA256]::Create()
+                try { $actual=[BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+                finally { $stream.Dispose(); $hash.Dispose() }
+                Assert ($actual -ceq (Get-PerfSha256 (Join-Path $folder $name))) ('ZIP stream SHA '+$name)
+            }
+        } finally { $archive.Dispose() }
+        $wrongHash=Copy-Map $pack; $wrongHash['tool_sha256']=Copy-Map $pack['tool_sha256']; $wrongHash['tool_sha256']['StressLoad.exe']='wrong'
+        $rejected=$false; try { Test-PerfPackageManifest $wrongHash $fakeExe $folder } catch { $rejected=$_.Exception.Message -like '*SHA256*StressLoad*' }
+        Assert $rejected ('tool hash mismatch rejected '+$arch)
+        $wrongArch='x64'; if ($arch -eq 'x64') { $wrongArch='arm64' }
+        $rejected=$false; try { Test-PerfPackageTool $compiler $wrongArch (Get-PerfSha256 $compiler) } catch { $rejected=$_.Exception.Message -like '*架构*' }
+        Assert $rejected ('tool architecture mismatch rejected '+$arch)
+        $wrongTool=Join-Path $toolDir 'StressLoad.exe'; Write-FixturePe $wrongTool $arch @('--cpu','--gpu','--status-file')
+        $rejected=$false; try { Test-PerfPackageTool $wrongTool $arch (Get-PerfSha256 $wrongTool) } catch { $rejected=$_.Exception.Message -like '*--frame-log*' }
+        Assert $rejected 'outdated stress CLI rejected'
+    }
+    # 仅模拟旁写报告，不启动真实探针。即使 stdout 看似成功，也必须取得本次带 BOM 的原始报告。
+    & {
+        function Invoke-PerfOwnedWorker($Executable,$Arguments,$Directory,$TimeoutMilliseconds,$BudgetDirectory,$ByteBudget) {
+            Assert ($Arguments.Count -eq 1 -and $Arguments[0] -ceq '--no-pause' -and $TimeoutMilliseconds -eq 60000) 'probe argument and deadline'
+            [IO.File]::WriteAllText((Join-Path $Directory 'stdout.txt'),'stdout must not become report')
+            $report=Join-Path (Split-Path -Parent $Executable) 'zhaoxin-probe-report-20261227-123456.txt'
+            if ($mode -ne 'missing' -and $mode -ne 'timeout') { [IO.File]::WriteAllBytes($report,$reportBytes) }
+            $code=0; $state='exited'
+            if ($mode -eq 'mismatch') { $code=1 }
+            if ($mode -eq 'aborted') { $code=2 }
+            if ($mode -eq 'timeout') { $code=-1; $state='timeout' }
+            return @{status=$state;exit_code=$code;drains_complete=$true;stopped_confirmed=$true}
+        }
+        $tool=Join-Path $folder 'zhaoxin-probe.exe'; $hash=Get-PerfSha256 $tool
+        $cases=@{normal='completed';mismatch='failed';aborted='aborted';timeout='timeout';missing='incomplete';no_bom='incomplete';warp_only='incomplete';running='skipped';abnormal='skipped'}
+        foreach ($mode in $cases.Keys) {
+            $probeRoot=Join-Path $testRoot ('probe-'+$mode); [void][IO.Directory]::CreateDirectory($probeRoot)
+            $body='驱动类型=WARP 总体结果：全部通过'
+            if ($mode -ne 'warp_only') { $body='驱动类型=HARDWARE '+$body }
+            if ($mode -eq 'mismatch') { $body='总体结果：存在失败项' }
+            if ($mode -eq 'aborted') { $body='总体结果：存在中止项' }
+            $reportBytes=[Text.Encoding]::UTF8.GetBytes($body)
+            if ($mode -ne 'no_bom') { $reportBytes=[byte[]]([Text.Encoding]::UTF8.GetPreamble()+$reportBytes) }
+            $result=Invoke-PerfZhaoxinProbe $probeRoot $tool $hash ($mode -ne 'running') ($mode -ne 'abnormal')
+            $status=Read-PerfJson (Join-Path $probeRoot 'zhaoxin-status.json')
+            Assert ($status['status'] -ceq $cases[$mode] -and $status.ContainsKey('exit_code') -and $status['exit_code'] -eq $result.exit_code) ('probe status '+$mode)
+            $path=Join-Path $probeRoot 'zhaoxin-probe.txt'
+            if ($mode -in @('running','abnormal','missing','timeout')) { Assert (-not [IO.File]::Exists($path)) ('no invented probe report '+$mode) }
+            else { Assert ([BitConverter]::ToString([IO.File]::ReadAllBytes($path)) -ceq [BitConverter]::ToString($reportBytes)) ('original report preserved '+$mode) }
+        }
+    }
     # 测试版脚本允许现代 AST；用户脚本禁止依赖 PS3+/NET4 新接口。
     foreach ($file in @(Get-ChildItem -LiteralPath $scriptDirectory -Filter '*.ps1')) {
         $tokens=$null; $parseErrors=$null; [void][Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$parseErrors)

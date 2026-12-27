@@ -819,6 +819,9 @@
     <ClInclude Include="Launch\IdtPerformanceLaunch.h">
       <Filter>头文件\Launch</Filter>
     </ClInclude>
+    <ClInclude Include="Launch\IdtPerformanceTimeline.h">
+      <Filter>头文件\Launch</Filter>
+    </ClInclude>
     <ClInclude Include="Launch\IdtSingleInstance.h">
       <Filter>头文件\Launch</Filter>
     </ClInclude>

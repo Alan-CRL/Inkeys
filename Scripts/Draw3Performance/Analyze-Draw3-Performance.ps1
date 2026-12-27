@@ -13,7 +13,7 @@ $toolNames=@('Pen','HardPen','Highlighter','Eraser','Laser','SolidLine','DashedL
 $totals.gpu_non_render_candidates=0L; $totals.gpu_unmatched=0L
 $captureSchema=1; $renderGroups=@{}; $graphicsTop=New-Object Collections.ArrayList
 $graphics=@{coverage='not_collected_by_v1';calls_seen=0L;calls_retained=0L;calls_dropped=0L;slow_calls_seen=0L;slow_calls_retained=0L;slow_calls_dropped=0L;resources_seen=0L;resources_retained=0L;resources_dropped=0L;unique_detail_calls=0L;invalid_detail_calls=0L;group_calls_dropped=0L;site_collisions=0L;groups=(New-Object Collections.ArrayList);hosts=@{}}
-$inputLifecycle=@{coverage='not_collected';hosts=@{};dequeued=0L;published_down_with_lifecycle=0L;published_down_without_lifecycle_evidence=0L;not_dequeued_with_complete_lifecycle=0L;dispositions=@{};reasons=@{};gate_sources=@{};invalidation_reasons=@{};lifecycle_seen=0L;lifecycle_retained=0L;lifecycle_dropped=0L;admission_seen=0L;admission_retained=0L;admission_dropped=0L}
+$inputLifecycle=@{coverage='not_collected';hosts=@{};dequeued=0L;dequeued_by_backend=@{};published_down_with_lifecycle=0L;published_down_without_lifecycle_evidence=0L;not_dequeued_with_complete_lifecycle=0L;dispositions=@{};reasons=@{};gate_sources=@{};invalidation_reasons=@{};lifecycle_seen=0L;lifecycle_retained=0L;lifecycle_dropped=0L;admission_seen=0L;admission_retained=0L;admission_dropped=0L}
 $gpuCoverage=@{draw_frames=0L;ready_draw_samples=0L;ready_draw_frames=0L;empty_work_samples=0L;missing_marker_samples=0L;clipped_marker_samples=0L;unmatched_samples=0L;longest_covered_frame_work_ms=$null;primary_draw_frames=0L;selection_draw_frames=0L;ink_draw_frames=0L;legacy_inferred_samples=0L;geometry_samples=0L;composite_samples=0L;readback_samples=0L;stage_without_work=0L;prior_samples=0L;ready_prior_draw_segments=0L}
 $graphicsRoles=@('unknown','ink_data','global_constants','highlighter_data','laser_data','composite_vertices','layer_texture','back_buffer','staging_readback','snapshot_texture','other');$graphicsPasses=@('unknown','initialization','geometry','snapshot','composite','present','recovery');$graphicsAttributions=@('frame','prior','split_prior_frame','cross_frame','unassigned')
 $coveredGpuFrames=@{}; $graphicsOperations=@('map','write_copy','write_constant','unmap','bind','copy','clear','draw','present','other')
@@ -70,12 +70,12 @@ function Csv-Rows([string]$Path,[string[]]$Required,[scriptblock]$Action,[int]$B
     return $rows
 }
 function Lifecycle-Key($Row,[string]$AdmissionField) {
-    return ([string]$Row.record_id+':'+$Row.generation+':'+$Row.sequence+':'+$Row.source_qpc+':'+$Row[$AdmissionField])
+    return ([string][long]$Row.record_id+':'+[long]$Row.generation+':'+[long]$Row.sequence+':'+[long]$Row.source_qpc+':'+[long]$Row[$AdmissionField])
 }
-function Analyze-InputLifecycle([string]$Directory,[string]$HostName,$Session) {
-    $lc=@{collected=$false;complete=$false;rows=0L;invalid=0L;gates=0L;gate_invalid=0L;by_key=@{};dispositions=@{};reasons=@{};gate_sources=@{};published_matches=0L;published_missing=0L}
+function Analyze-InputLifecycle([string]$Directory,[string]$HostName,$Session,$Initialization,[bool]$V5) {
+    $lc=@{collected=$false;complete=$false;rows=0L;invalid=0L;gates=0L;gate_invalid=0L;by_key=@{};dequeued_by_backend=@{};dispositions=@{};reasons=@{};gate_sources=@{};published_matches=0L;published_missing=0L}
     $inputLifecycle.hosts[$HostName]=$lc
-    $declared=@($Session['capabilities']) -contains 'input_lifecycle'
+    $declared=($V5 -and $Session['schema_version'] -eq 2) -or @($Session['capabilities']) -contains 'input_lifecycle'
     if ($Session['raw_schemas'] -is [Collections.IDictionary]) {$declared=$declared -or $Session['raw_schemas'].ContainsKey('input-lifecycle.csv') -or $Session['raw_schemas']['input-events.csv'] -eq 2}
     if (-not $declared) { return $lc }
     $lc.collected=$true;$lc.complete=$true;if ($inputLifecycle.coverage -ne 'partial') {$inputLifecycle.coverage='collected'}
@@ -88,6 +88,31 @@ function Analyze-InputLifecycle([string]$Directory,[string]$HostName,$Session) {
         }
         [void](Get-PerfJsonInteger $Session['raw_schemas'] 'input-lifecycle.csv' 1 1);[void](Get-PerfJsonInteger $Session['raw_schemas'] 'admission-events.csv' 1 1);[void](Get-PerfJsonInteger $Session['raw_schemas'] 'input-events.csv' 2 2)
     } catch {$lc.complete=$false;Add-Issue ($HostName+' input lifecycle: '+$_.Exception.Message)}
+    # Host 换窗前会停掉旧生产者。RTS 自己也发布鼠标 Down，只认每次实际选中的后端。
+    $inputRuns=@()
+    if ($V5 -and $Initialization) {
+        try {
+            $events=$Initialization['events']
+            if ((Get-PerfJsonInteger $Initialization 'events_dropped') -ne 0 -or
+                (Get-PerfJsonInteger $Initialization 'events_seen' 0 128) -ne $events.Count) { throw '输入初始化记录不完整' }
+            $previousEnd=0L
+            foreach ($event in $events) {
+                $stage=[string]$event['stage']
+                if ($stage -cnotlike 'input_ready_*' -and $stage -cne 'input_unavailable') { continue }
+                $start=Get-PerfJsonInteger $event 'start_qpc' 1
+                $end=Get-PerfJsonInteger $event 'end_qpc' $start
+                if ($start -lt $previousEnd) { throw '输入初始化重叠或逆序' }
+                $previousEnd=$end
+                $backend='unknown'
+                if ($stage -cne 'input_unavailable') {
+                    if (@('input_ready_rts_extended','input_ready_rts_basic_xy','input_ready_pointer','input_ready_win32_mouse') -cnotcontains $stage -or
+                        $event['succeeded'] -isnot [bool] -or -not $event['succeeded'] -or (Get-PerfJsonInteger $event 'hresult') -ne 0) { throw '输入后端就绪记录无效' }
+                    $backend=$stage.Substring('input_ready_'.Length)
+                }
+                $inputRuns+=@{start=$start;backend=$backend}
+            }
+        } catch { $inputRuns=@(); $lc.complete=$false; Add-Issue ($HostName+' '+$_.Exception.Message) }
+    }
     $lifecycleNumericColumns=@('record_id','generation','sequence','tablet_context_id','contact_id','source_qpc','down_admission_revision','current_admission_revision','dequeue_qpc','decision_qpc','gate_flags','workspace','disposition','reason','related_record_id','related_generation')
     $action={param($row)
         if ($null -eq $row) {$lc.invalid++;return}
@@ -98,6 +123,13 @@ function Analyze-InputLifecycle([string]$Directory,[string]$HostName,$Session) {
         if (@('accepted','rejected','suppressed','reconnected','unknown') -cnotcontains [string]$row.disposition) {throw 'Down disposition非法'}
         if (@('accepted','admission_blocked','admission_changed','selection','loading','stale_generation','init_pool_failed','model_reset_failed','model_down_failed','gesture_suppressed','gesture_pan','laser_additional','reconnected','unresolved') -cnotcontains [string]$row.reason) {throw 'Down reason非法'}
         $key=Lifecycle-Key $row 'down_admission_revision';if ($lc.by_key.ContainsKey($key)) {throw '重复Down生命周期身份'}
+        # 开启触点发布早于初始化结束。按 Down 源时刻选本次启动，不能按稍后的出队时刻倒推。
+        $backend='unknown'
+        for ($i=$inputRuns.Count-1; $i -ge 0; $i--) {
+            if ($source -ge $inputRuns[$i].start) { $backend=$inputRuns[$i].backend; break }
+        }
+        $row.requires_rts=($backend -ne 'pointer' -and $backend -ne 'win32_mouse')
+        if ($V5) { Count-Key $lc.dequeued_by_backend $backend; Count-Key $inputLifecycle.dequeued_by_backend $backend }
         $lc.by_key[$key]=$row;$inputLifecycle.dequeued++
         Count-Key $lc.dispositions ([string]$row.disposition);Count-Key $inputLifecycle.dispositions ([string]$row.disposition);Count-Key $lc.reasons ([string]$row.reason);Count-Key $inputLifecycle.reasons ([string]$row.reason)
         if ($row.disposition -eq 'unknown') {Add-Issue ($HostName+' Down处理结果未完成: '+$key);$lc.complete=$false}
@@ -462,15 +494,565 @@ function Append-ResourceMatrixReport($Builder,$Matrix) {
     foreach ($issue in $Matrix.issues) {[void]$Builder.AppendLine('- 矩阵原始协议校验：'+$issue)}
 }
 
+# 包 5 的四个文件由最终进程导出，每轮一份；Host 换代不会重置 UI3 或事件序号。
+$uiClients=@('Bar','StartupPreview','PptBottomLeft','PptBottomRight','PptMiddleLeft','PptMiddleRight','Settings')
+$uiStages=@('wake_ms','display_ms','layout_ms','animation_ms','lighting_ms','dirty_ms','resources_ms','present_lock_ms','draw_ms','get_dc_ms','ulw_ms','release_dc_ms','end_draw_ms')
+$uiStageLabels=@('唤醒与快照','显示切换','目标与布局','动画推进与派生布局','光影与需求','脏区与准备','资源准备','呈现锁','绘制','GetDC','ULW','ReleaseDC','EndDraw')
+$uiMeasures=@('work_ms','active_interval_ms','commit_interval_ms','raw_dt_ms','used_dt_ms')+$uiStages
+
+function New-UiMeasures($Names) {
+    $lists=@{}
+    foreach ($name in $Names) { $lists[$name]=New-Object 'Collections.Generic.List[double]' }
+    return $lists
+}
+function Measure-UiLists($Lists) {
+    $result=@{}
+    foreach ($name in $Lists.Keys) { $result[$name]=Distribution $Lists[$name] }
+    return $result
+}
+function Read-JointSession($Joint) {
+    $record=Read-PerfJson (Join-Path $CaptureRoot 'diagnostic-session.json')
+    [void](Get-PerfJsonInteger $record 'schema_version' 1 1)
+    if (-not $captureIdentityVerified -or (Get-PerfJsonString $record 'session_id') -cne $launch['session_id'] -or
+        (Get-PerfJsonInteger $record 'pid' 1 2147483647) -ne $launch['final_pid']) { throw '诊断会话与最终进程身份不符或不可验证' }
+    $frequency=Get-PerfJsonInteger $record 'qpc_frequency' 1
+    $window=Get-PerfJsonInteger $record 'clock_uncertainty_qpc'
+    foreach ($item in $hosts) {
+        if (-not $item.session -or $item.session['qpc_frequency'] -ne $frequency) { throw ('诊断时钟与 '+$item.host+' 的 QPC 频率不符') }
+    }
+    $fps=Get-PerfJsonInteger $record 'ui_fps' 1
+    if ($record.ContainsKey('unverified_commits') -and (Get-PerfJsonInteger $record 'unverified_commits') -gt 0) { Add-Issue '存在未证实的主栏提交' }
+    if ($record['ui_available'] -isnot [bool]) { throw 'ui_available 必须为布尔值' }
+    if (-not $record['ui_available']) { Add-Issue 'UI3 原始采样不可用' }
+    foreach ($kind in @('callbacks','batches','events')) {
+        $capacity=32768; if ($kind -eq 'events') { $capacity=16384 }
+        $seen=Get-PerfJsonInteger $record ($kind+'_seen')
+        $kept=Get-PerfJsonInteger $record ($kind+'_retained') 0 $capacity
+        $lost=Get-PerfJsonInteger $record ($kind+'_dropped')
+        if ($seen-$kept -ne $lost) { Add-Issue ($kind+' 计数不符，seen ≠ retained + dropped') }
+        if ($lost -gt 0) { Add-Issue ($kind+' 掉样 '+$lost+'，只分析保留前缀') }
+        if ($kept -eq 0 -and $kind -ne 'events') { Add-Issue ($kind+' 未保留有效 UI3 证据') }
+        if ($kept -and $kind -ne 'events' -and -not $record['ui_available']) { throw 'UI3 不可用但声明了保留样本' }
+    }
+    foreach ($field in @('invalid_callbacks','invalid_batches','invalid_commits')) {
+        $invalid=Get-PerfJsonInteger $record $field
+        if ($invalid -gt 0) { Add-Issue ($field+'='+$invalid+'，存在非法 UI3 时间或提交') }
+    }
+    $Joint.session=$record; $Joint.clock_uncertainty_ms=1000.0*$window/$frequency; $Joint.budget_ms=1000.0/$fps
+    $Joint.batches_at_30_fps=0; $Joint.batches_at_60_fps=0
+}
+
+function Read-JointEvents($Joint,$Requests) {
+    $columns='id,qpc,event,related,tool,workspace,tile_x,tile_y,items' -split ','
+    $kinds=@('stroke','fold_draw','fold_erase','fold_skip','correction_begin','correction_applied','correction_failed','correction_deferred','tile_pool','tile_replay','tile_single','tile_fallback')
+    $events=@{last_id=0L;valid=0L;counts=@{};tools=@{};workspaces=@{}}
+    foreach ($kind in $kinds) { $events.counts[$kind]=0L }
+    $Joint.events=$events
+    $begins=@{}; $strokes=@{}; $scale=1000.0/$Joint.session['qpc_frequency']
+    $correction=@{multi_tiles=0;linked_multi_tiles=0;unlinked_tiles=0;max_contributors=0;max_slice=0;applied_with_multi_tiles=0;applied_with_pool=0;applied_with_replay=0;missing_result=0;examples=(New-Object Collections.ArrayList)}
+    $Joint.correction=$correction
+    $elapsed=New-Object 'Collections.Generic.List[double]'
+    $action={param($row)
+        if ($null -eq $row) { return }
+        foreach ($field in @('id','qpc','related','tool','workspace','items')) { $row[$field]=Number $row $field }
+        $x=Signed $row 'tile_x'; $y=Signed $row 'tile_y'; $kind=$row.event
+        if ($row.id -le $events.last_id -or $row.qpc -eq 0 -or $kinds -cnotcontains $kind) { throw '事件序号、时刻或类型非法' }
+        $events.last_id=$row.id
+        $tile=$kind.StartsWith('tile_')
+        if (($kind -ne 'stroke' -and -not $kind.StartsWith('fold_') -and ($row.tool -or $row.workspace)) -or (-not $tile -and ($x -or $y)) -or
+            (-not $tile -and $kind -ne 'correction_begin' -and $row.items)) { throw '事件含不适用的非零字段' }
+        if ($kind -eq 'stroke') {
+            if ($row.related -or $row.tool -gt 3 -or $row.workspace -gt 2) { throw '起笔来源、工具或工作区非法' }
+            $strokes[$row.id]=$row; Count-Key $events.tools $row.tool; Count-Key $events.workspaces $row.workspace
+        } elseif ($kind.StartsWith('fold_')) {
+            $stroke=$strokes[$row.related]
+            if (-not $stroke -or $row.qpc -lt $stroke.qpc) { throw '收起决策缺少对应起笔、重复或时间逆序' }
+            if (($row.tool -or $row.workspace) -and ($stroke.tool -ne $row.tool -or $stroke.workspace -ne $row.workspace)) { throw '收起决策与起笔类别或工作区不符' }
+            $strokes.Remove($row.related)
+            if ($kind -ne 'fold_skip') {
+                [void]$Requests.Add(@{id=$row.id;stroke_id=$row.related;stroke_qpc=$stroke.qpc;tool=$stroke.tool;workspace=$stroke.workspace;qpc=$row.qpc;event=$kind})
+            }
+        } elseif ($kind -eq 'correction_begin') {
+            if ($row.related) { throw '纠正起点不能引用其他事件' }
+            $begins[$row.id]=@{id=$row.id;qpc=$row.qpc;sources=$row.items;result=$null;multi_tiles=0;pool_tiles=0;tile=$null;max_slice=0}
+        } else {
+            $begin=$begins[$row.related]
+            if ((-not $tile -or $row.related) -and (-not $begin -or $row.qpc -lt $begin.qpc)) { throw '纠正结果或瓦片引用无效、时间逆序' }
+            if ($begin -and $begin.result) { throw '纠正结束后出现重复结果或关联瓦片' }
+            if (-not $tile) {
+                $begin.result=$kind
+                if ($kind -eq 'correction_applied') { $elapsed.Add(($row.qpc-$begin.qpc)*$scale) }
+            } elseif ($kind -eq 'tile_replay') {
+                # replay 的 items 是从 1 起的切片序数，不能用作瓦片贡献数或累计到瓦片数。
+                if ($row.items -lt 1 -or $row.items -gt 32) { throw '整组回放的切片序数应为 1 至 32' }
+                if ($row.items -gt $correction.max_slice) { $correction.max_slice=$row.items }
+                if ($begin -and $row.items -gt $begin.max_slice) { $begin.max_slice=$row.items }
+            } else {
+                if (($kind -eq 'tile_single' -and $row.items -ne 1) -or ($kind -ne 'tile_single' -and $row.items -lt 2)) { throw '瓦片路径与贡献数不符' }
+                if (-not $begin) { $correction.unlinked_tiles++ }
+                if ($row.items -gt $correction.max_contributors) { $correction.max_contributors=$row.items }
+                if ($row.items -gt 1) {
+                    $correction.multi_tiles++
+                    if ($begin) {
+                        $correction.linked_multi_tiles++; $begin.multi_tiles++
+                        if ($kind -eq 'tile_pool') { $begin.pool_tiles++ }
+                        if (-not $begin.tile -or $row.items -gt $begin.tile.items) { $begin.tile=@{x=$x;y=$y;path=$kind;items=$row.items} }
+                    }
+                }
+            }
+        }
+        $events.counts[$kind]++; $events.valid++
+    }
+    $events.rows=Csv-Rows (Join-Path $CaptureRoot 'diagnostic-events.csv') $columns $action 16384
+    if ($events.rows -ne $Joint.session['events_retained']) { Add-Issue 'diagnostic-events.csv 行数与 retained 不符' }
+    $events.missing_decision=$strokes.Count
+    if ($strokes.Count) { Add-Issue ('起笔缺少收起决策 '+$strokes.Count+' 次，不能按策略跳过统计') }
+    foreach ($begin in $begins.Values) {
+        if (-not $begin.result) { $correction.missing_result++ }
+        if ($begin.result -eq 'correction_applied') {
+            if ($begin.multi_tiles) { $correction.applied_with_multi_tiles++ }
+            if ($begin.pool_tiles) { $correction.applied_with_pool++ }
+            if ($begin.max_slice) { $correction.applied_with_replay++ }
+        }
+        Keep-Slowest $correction.examples $begin 'multi_tiles' 8
+    }
+    if ($correction.missing_result) { Add-Issue ('纠正结果缺失 '+$correction.missing_result+' 次') }
+    if ($events.counts.correction_failed) { Add-Issue ('纠正明确失败 '+$events.counts.correction_failed+' 次') }
+    $correction.applied_elapsed=Distribution $elapsed
+}
+
+function Read-UiBatches($Joint,$Batches) {
+    $ui=@{clients=@{};valid_batches=0;valid_callbacks=0;device_lost=0;recovery=0;unverified=0;invalid=0;failed=0;last_batch=0L;last_serial=0L;last_end=0L}
+    $Joint.ui3=$ui; $times=New-Object 'Collections.Generic.List[double]'
+    $scale=1000.0/$Joint.session['qpc_frequency']
+    $batchFields='batch,start_qpc,end_qpc,valid,work,executed,device_lost,recovery,target_fps' -split ','
+    $action={param($row)
+        if ($null -eq $row) { return }
+        $integer=0L
+        foreach ($field in $batchFields) {
+            if (-not [long]::TryParse($row[$field],[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture,[ref]$integer)) { throw ('非负整数非法 '+$field) }
+            $row[$field]=$integer
+        }
+        if ($row.valid -ne 1 -or $row.device_lost -gt 1 -or $row.recovery -gt 1 -or $row.batch -le $ui.last_batch -or $row.start_qpc -eq 0 -or $row.start_qpc -lt $ui.last_end -or $row.end_qpc -lt $row.start_qpc) { throw '批次序号、时序或有效性非法' }
+        if ($row.work -gt 127 -or ($row.work -band $row.executed) -ne $row.executed) { throw '批次客户端掩码非法' }
+        if ($row.target_fps -eq 30) { $Joint.batches_at_30_fps++ }
+        elseif ($row.target_fps -eq 60) { $Joint.batches_at_60_fps++ }
+        else { throw '批次帧率非法' }
+        if ($row.executed) { $Batches[$row.batch]=@{start=$row.start_qpc;end=$row.end_qpc;remaining=$row.executed;fps=$row.target_fps} }
+        $ui.device_lost+=$row.device_lost; $ui.recovery+=$row.recovery
+        $ui.last_batch=$row.batch; $ui.last_end=$row.end_qpc; $ui.valid_batches++; $times.Add(($row.end_qpc-$row.start_qpc)*$scale)
+    }
+    $ui.batch_rows=Csv-Rows (Join-Path $CaptureRoot 'ui3-batches.csv') $batchFields $action 32768
+    if ($ui.batch_rows -ne $Joint.session['batches_retained']) { Add-Issue 'ui3-batches.csv 行数与 retained 不符' }
+    # 不用退出瞬间的设置反推整轮节拍，各帧按所属调度批次的实际目标解释。
+    if ($Joint.batches_at_30_fps -and $Joint.batches_at_60_fps) { $Joint.budget_ms=$null }
+    elseif ($Joint.batches_at_30_fps) { $Joint.budget_ms=1000.0/30 }
+    elseif ($Joint.batches_at_60_fps) { $Joint.budget_ms=1000.0/60 }
+    $ui.batch_work=Distribution $times; $ui.last_end=0L
+}
+
+# 每个 Host 的 Draw3 工作帧及 Bar 回调均按时序前进。相邻窗口最多共享一个回调，
+# 不对每个 UI 样本重新遍历整轮 Draw3，更不把帧末 deadline/idle 等待当作同时绘制。
+function Measure-FoldOverlap($Sample,$From,$To,$Window,[string]$Cursor) {
+    $peak=$null; $overlaps=0; $draws=0; $edge=0
+    foreach ($sequence in $drawSequences.Values) {
+        $frames=$sequence.frames
+        while ($sequence[$Cursor] -lt $frames.Count -and $frames[$sequence[$Cursor]].end -le $From) { $sequence[$Cursor]++ }
+        for ($j=$sequence[$Cursor]; $j -lt $frames.Count -and $To -gt $From; $j++) {
+            $candidate=$frames[$j]
+            if ($candidate.start -ge $To) { break }
+            if ($candidate.end -le $candidate.start) { continue }
+            if ($candidate.end-$From -le $Window -or $To-$candidate.start -le $Window) { $edge++; continue }
+            $overlaps++
+            if ($candidate.draw_calls -gt 0) { $draws++ }
+            if (-not $peak -or $candidate.work_ms -gt $peak.work_ms) { $peak=$candidate }
+        }
+    }
+    $Sample.overlap_frames=$overlaps; $Sample.draw_frames=$draws; $Sample.uncertain_edges=$edge
+    if ($peak) {
+        $Sample.draw3=@{host=$peak.host;serial=$peak.serial;work_ms=$peak.work_ms;draw_calls=$peak.draw_calls;owner_cpu_ms=$peak.thread_cpu_ms;
+            geometry_ms=$peak.entry.geometry_ms;upload_map_ms=$peak.entry.upload_map_ms;draw_submit_ms=$peak.entry.draw_submit_ms;
+            present_ms=$peak.entry.present_ms;ulw_map_ms=$peak.entry.ulw_map_ms;present_succeeded=$peak.success}
+    }
+}
+
+function Add-FoldCallback($Row,$Previous,$Linked,$SameCommit) {
+    # 只有真实 Bar 成功戳能结束等待。新请求取代旧请求；跨段、目标反转或坏戳后不借后来的提交补证。
+    $cutoff=$Row.end_qpc; if ($Row.commit_status -eq 2) { $cutoff=$Row.commit_qpc }
+    while ($pending.next -lt $orderedRequests.Length -and $orderedRequests[$pending.next].qpc -le $cutoff) {
+        $pending.current=$orderedRequests[$pending.next]; $pending.next++; $pending.segment=$null
+    }
+    $request=$pending.current
+    if ($request) {
+        if ($pending.segment -and (-not $Linked -or -not $Row.folded)) { $pending.current=$null }
+        elseif ($Row.folded) {
+            $pending.segment=$Row.segment
+            if ($Row.commit_status -ne 0) {
+                if ($Row.commit_status -eq 2) {
+                    if ($Row.commit_qpc-$request.qpc -le $window -or $Row.start_qpc -lt $request.qpc) { $fold.ambiguous++ }
+                    else {
+                        $request.first_commit_qpc=$Row.commit_qpc; $request.serial=$Row.serial
+                        $request.request_to_commit_ms=($Row.commit_qpc-$request.qpc)*$scale
+                        $request.stroke_to_commit_ms=($Row.commit_qpc-$request.stroke_qpc)*$scale
+                        $foldTimes.request_to_commit_ms.Add($request.request_to_commit_ms)
+                        $foldTimes.stroke_to_commit_ms.Add($request.stroke_to_commit_ms)
+                        Measure-FoldOverlap $request $request.qpc $Row.commit_qpc $window 'request'
+                        if ($request.draw_frames) { $fold.requests_with_draw++ }
+                        Keep-Slowest $fold.first_commits $request 'stroke_to_commit_ms' 8
+                        $fold.matched++
+                    }
+                }
+                $pending.current=$null
+            }
+        } elseif ($Row.start_qpc -ge $request.qpc -and $Row.result -eq 0) { $pending.current=$null }
+    }
+    # 手动收起、外部点击也能触发相同动画。只沿同段连续活跃帧延续已观察的起笔请求。
+    if (-not $Linked -or -not $Row.folded -or -not $Row.fold_active) { $pending.trigger=$null }
+    if (-not $Row.folded -or -not $Row.fold_active) { return }
+    if ($request -and $Row.start_qpc-$request.qpc -gt $window) { $pending.trigger=$request }
+    if ($pending.trigger) { $fold.trigger_frames++ }
+    $fold.active_frames++; $foldTimes.work_ms.Add($Row.work_ms)
+    if ($Row.attempted) { $fold.attempted++ }; if ($Row.failed) { $fold.failed++ }; if ($Row.deferred) { $fold.deferred++ }
+    $from=$Row.start_qpc; $interval=$null; $commitGap=$null; $outside=$null
+    if ($Linked -and $Previous.folded -and $Previous.fold_active) {
+        $from=$Previous.start_qpc; $interval=($Row.start_qpc-$from)*$scale
+        $outside=($Row.start_qpc-$Previous.end_qpc)*$scale
+        $foldTimes.active_interval_ms.Add($interval); $foldTimes.between_callbacks_ms.Add($outside)
+        if ($Row.raw_dt_ms -gt 0) { $foldTimes.raw_dt_ms.Add($Row.raw_dt_ms) }
+        if ($interval -gt (1000.0/$Row.target_fps)) { $fold.over_budget++ }
+        if ($interval -ge 50) { $fold.long_intervals++ }
+    }
+    if ($Row.animated) { $foldTimes.used_dt_ms.Add($Row.used_dt_ms) }
+    if ($Row.commit_status -eq 2) {
+        $fold.commits++
+        if ($SameCommit -and $Previous.fold_commit) {
+            $commitGap=($Row.commit_qpc-$Row.previous_commit_qpc)*$scale; $foldTimes.commit_interval_ms.Add($commitGap)
+        }
+    }
+    $sample=@{request_id=$pending.trigger.id;trigger=$pending.trigger.event;target_fps=$Row.target_fps;batch=$Row.batch;serial=$Row.serial;segment=$Row.segment;start_qpc=$Row.start_qpc;end_qpc=$Row.end_qpc;commit_status=$Row.commit_status;
+        width=$Row.bar_width;opacity=$Row.bar_opacity;interval_ms=$interval;between_callbacks_ms=$outside;commit_interval_ms=$commitGap;work_ms=$Row.work_ms;
+        peak_ms=[Math]::Max($Row.work_ms,[Math]::Max([double]$interval,[double]$commitGap));stage=$null;stage_ms=$null}
+    foreach ($name in $uiStages) {
+        if ($Row[$name] -gt 0) {
+            $foldTimes[$name].Add($Row[$name])
+            if ($Row[$name] -gt $sample.stage_ms) { $sample.stage=$name; $sample.stage_ms=$Row[$name] }
+        }
+    }
+    Measure-FoldOverlap $sample $from $Row.end_qpc $window 'animation'
+    if ($sample.overlap_frames) { $fold.overlap_frames++ }
+    if ($sample.draw_frames) { $fold.with_draw++ }
+    if ($sample.uncertain_edges) { $fold.uncertain_frames++ }
+    if ($sample.peak_ms -ge 50) {
+        $fold.slow_frames++
+        if ($pending.trigger) { $fold.trigger_slow++ }
+        if ($sample.draw_frames) { $fold.slow_with_draw++ }
+        if ($sample.draw3 -and $sample.draw3.work_ms -ge 50) { $fold.slow_with_long_work++ }
+    }
+    Keep-Slowest $fold.slowest $sample 'peak_ms' 8
+}
+
+function Read-UiFrames($Joint,$Batches,$Requests) {
+    $ui=$Joint.ui3; $scale=1000.0/$Joint.session['qpc_frequency']; $window=$Joint.session['clock_uncertainty_qpc']
+    $byClient=@{}; $previous=@{}
+    $fold=@{requests=$Requests.Count;matched=0;ambiguous=0;requests_with_draw=0;trigger_frames=0;trigger_slow=0;active_frames=0;attempted=0;failed=0;deferred=0;commits=0;over_budget=0;long_intervals=0;
+        overlap_frames=0;with_draw=0;uncertain_frames=0;slow_frames=0;slow_with_draw=0;slow_with_long_work=0;
+        first_commits=(New-Object Collections.ArrayList);slowest=(New-Object Collections.ArrayList)}
+    $Joint.fold=$fold
+    $foldTimes=New-UiMeasures ($uiMeasures+@('stroke_to_request_ms','request_to_commit_ms','stroke_to_commit_ms','between_callbacks_ms'))
+    foreach ($r in $Requests) { $foldTimes.stroke_to_request_ms.Add(($r.qpc-$r.stroke_qpc)*$scale) }
+    $orderedRequests=@($Requests | Sort-Object -Property @{Expression={$_.qpc}},@{Expression={$_.id}})
+    $pending=@{next=0;current=$null;segment=$null;trigger=$null}
+    $integers='batch,serial,epoch,segment,result,start_qpc,end_qpc,previous_qpc,commit_status,commit_qpc,previous_commit_qpc,light_slices,light_misses,light_creates,light_failures' -split ','
+    $flags='valid,attempted,committed,failed,deferred,animated,folded,fold_active' -split ','
+    $reals=@('bar_width','bar_opacity','raw_dt_ms','used_dt_ms')+$uiStages
+    $action={param($row)
+        if ($null -eq $row) { $previous.Clear(); $pending.current=$null; return }
+        # 大批量数值在行内解析，避免对每个单元格创建一次 PowerShell 函数调用。
+        $integer=0L; $real=0.0
+        foreach ($field in $integers) {
+            if (-not [long]::TryParse($row[$field],[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture,[ref]$integer)) { throw ('非负整数非法 '+$field) }
+            $row[$field]=$integer
+        }
+        foreach ($field in $flags) {
+            if ($row[$field] -ne '0' -and $row[$field] -ne '1') { throw ('布尔非法 '+$field) }
+            $row[$field]=($row[$field] -eq '1')
+        }
+        foreach ($field in $reals) {
+            if (-not [double]::TryParse($row[$field],[Globalization.NumberStyles]::Float,[Globalization.CultureInfo]::InvariantCulture,[ref]$real) -or
+                [double]::IsNaN($real) -or $real -lt 0 -or $real -gt 1e22) { throw ('阶段耗时或动画数值非法 '+$field) }
+            $row[$field]=$real
+        }
+        $name=$row.client; $clientIndex=[Array]::IndexOf($uiClients,$name); $bar=$name -ceq 'Bar'
+        if ($clientIndex -lt 0 -or @('hardware','warp') -cnotcontains $row.backend -or $row.result -gt 4 -or $row.commit_status -gt 3) { throw '客户端、后端或结果非法' }
+        if (-not $row.valid -or $row.serial -le $ui.last_serial -or -not $row.segment -or -not $row.epoch -or -not $row.start_qpc -or
+            $row.start_qpc -lt $ui.last_end -or $row.end_qpc -lt $row.start_qpc) { throw '回调身份、时序或有效性非法' }
+        $batch=$Batches[$row.batch]; $bit=[long][Math]::Pow(2,$clientIndex)
+        if (-not $batch -or -not ($batch.remaining -band $bit) -or $row.start_qpc -lt $batch.start -or $row.end_qpc -gt $batch.end) { throw '回调缺少对应批次、重复执行或超出批次时间' }
+        $row.target_fps=$batch.fps
+        $batch.remaining-=$bit
+        if (-not $batch.remaining) { $Batches.Remove($row.batch) }
+        if (-not $bar -and ($row.commit_status -or $row.previous_commit_qpc -or $row.fold_active -or $row.folded)) { throw '非主栏回调携带主栏证据' }
+        if ($row.commit_status -eq 2) {
+            if (-not $row.attempted -or -not $row.committed -or $row.failed -or $row.deferred -or $row.result -eq 3 -or
+                $row.commit_qpc -lt $row.start_qpc -or $row.commit_qpc -gt $row.end_qpc) { throw '主栏成功提交缺少有效事务或真实时间戳' }
+        } elseif ($row.commit_status -eq 3) { $ui.invalid++ }
+        elseif ($row.commit_status -eq 1) { $ui.unverified++ }
+        elseif ($row.commit_qpc -or ($bar -and $row.committed)) { throw '无主栏提交却存在成功标志或时间戳' }
+        $prev=$previous[$name]
+        $linked=$prev -and $prev.segment -eq $row.segment -and $prev.epoch -eq $row.epoch -and ($prev.result -eq 1 -or $prev.result -eq 2)
+        $expected=0L; $trueStamp=0L
+        if ($linked) { $expected=$prev.start_qpc; $trueStamp=$prev.true_stamp }
+        if ($row.previous_qpc -ne $expected -or $row.previous_commit_qpc -ne $trueStamp) { throw '活动回调或真实提交前戳与客户端、活动段、设备代次不符' }
+        $sameCommit=$trueStamp -gt 0 -and $row.commit_status -eq 2
+        if (-not $ui.clients.ContainsKey($name)) {
+            $ui.clients[$name]=@{callbacks=0;idle=0;continued=0;retry=0;device_lost=0;stop=0;attempted=0;committed=0;failed=0;deferred=0;animated=0;
+                light_slices=0L;light_misses=0L;light_creates=0L;light_failures=0L;hardware=0;warp=0;slow=0;long_intervals=0;true_commits=0;first_qpc=$row.start_qpc}
+            $byClient[$name]=New-UiMeasures $uiMeasures
+        }
+        $client=$ui.clients[$name]; $times=$byClient[$name]; $client.callbacks++; $client.last_qpc=$row.end_qpc
+        $client[$row.backend]++; $client[@('idle','continued','retry','device_lost','stop')[$row.result]]++
+        foreach ($field in @('attempted','committed','failed','deferred','animated')) { if ($row[$field]) { $client[$field]++ } }
+        foreach ($field in @('light_slices','light_misses','light_creates','light_failures')) { $client[$field]+=$row[$field] }
+        $row.work_ms=($row.end_qpc-$row.start_qpc)*$scale; $times.work_ms.Add($row.work_ms)
+        if ($row.work_ms -ge 50) { $client.slow++ }
+        if ($linked) {
+            $gap=($row.start_qpc-$expected)*$scale; $times.active_interval_ms.Add($gap)
+            if ($gap -ge 50) { $client.long_intervals++ }
+            if ($row.raw_dt_ms -gt 0) { $times.raw_dt_ms.Add($row.raw_dt_ms) }
+        }
+        if ($row.animated) { $times.used_dt_ms.Add($row.used_dt_ms) }
+        # 无阶段观测掩码，零值可能是未进入该阶段，不能作为有证据的零耗时。
+        foreach ($stage in $uiStages) { if ($row[$stage] -gt 0) { $times[$stage].Add($row[$stage]) } }
+        if ($sameCommit) { $times.commit_interval_ms.Add(($row.commit_qpc-$trueStamp)*$scale) }
+        if ($row.commit_status -eq 2) { $client.true_commits++; $trueStamp=$row.commit_qpc }
+        elseif ($row.commit_status) { $trueStamp=0L }
+        $row.true_stamp=$trueStamp
+        $row.fold_commit=$row.folded -and $row.fold_active -and ($row.commit_status -eq 2 -or ($linked -and $prev.fold_commit -and $trueStamp))
+        if ($bar) { Add-FoldCallback $row $prev $linked $sameCommit }
+        $previous[$name]=$row; $ui.last_serial=$row.serial; $ui.last_end=$row.end_qpc; $ui.valid_callbacks++
+        if ($row.failed -or $row.result -eq 3) { $ui.failed++ }
+    }
+    $ui.callback_rows=Csv-Rows (Join-Path $CaptureRoot 'ui3-frames.csv') ($integers+$flags+$reals+@('client','backend')) $action 32768
+    if ($ui.callback_rows -ne $Joint.session['callbacks_retained']) { Add-Issue 'ui3-frames.csv 行数与 retained 不符' }
+    if ($Batches.Count) { Add-Issue '批次执行掩码存在未保留的客户端回调' }
+    if ($ui.unverified -or $ui.invalid) { Add-Issue '存在未证实或非法主栏提交，不能用回调结束时刻代替' }
+    if ($ui.failed -or $ui.device_lost) { Add-Issue 'UI3 记录到回调失败或设备丢失' }
+    if (-not $ui.clients.ContainsKey('Bar')) { Add-Issue '无有效主栏回调，无法验证收起' }
+    foreach ($name in $ui.clients.Keys) { $ui.clients[$name].times=Measure-UiLists $byClient[$name] }
+    $fold.missing=$fold.requests-$fold.matched
+    if ($fold.missing) { Add-Issue ('收起请求缺少可关联的首次真实提交 '+$fold.missing+' 次') }
+    $fold.times=Measure-UiLists $foldTimes
+}
+
+function Read-ZhaoxinEvidence($Joint) {
+    $path=Join-Path $CaptureRoot 'zhaoxin-status.json'; $reportFile=New-Object IO.FileInfo((Join-Path $CaptureRoot 'zhaoxin-probe.txt'))
+    $probe=@{status='not_collected';exit_code=$null;devices=(New-Object Collections.ArrayList);reason=$null;verified=$false}
+    $Joint.zhaoxin=$probe
+    $requested=$identityRecord -and $identityRecord['zhaoxin_probe'] -eq $true
+    if (-not [IO.File]::Exists($path) -and -not $reportFile.Exists -and -not $requested) { return }
+    try {
+        $probe.status='unknown'; $run=Read-PerfJson $path
+        $probe.status=Get-PerfJsonString $run 'status'; $probe.reason=$run['reason']
+        if ($null -ne $run['exit_code']) { $probe.exit_code=Get-PerfJsonInteger $run 'exit_code' -2147483648 2147483647 }
+        if ($probe.status -cne 'completed' -or $null -eq $probe.exit_code -or $probe.exit_code -ne 0) { Add-Issue ('独立兆芯探针未成功完成，状态 '+$probe.status+'，退出码 '+$probe.exit_code) }
+        if (-not $reportFile.Exists -or $reportFile.Length -le 3 -or $reportFile.Length -gt 1048576) { throw '报告缺失、为空或超过 1 MiB' }
+        $lines=[IO.File]::ReadAllLines($reportFile.FullName,(New-Object Text.UTF8Encoding($false,$true)))
+        $device=$null; $hasHw=$false; $hasWarp=$false; $overall=$null; $failed=0
+        foreach ($line in $lines) {
+            if ($line.Contains('--simulate-broken-clear')) { throw '模拟故障自检，不能作为硬件测量' }
+            if ($line -cmatch '^==== (硬件适配器 #[0-9]+|WARP（软件对照）) ====$') {
+                if ($probe.devices.Count -ge 32) { throw '设备数超过 32' }
+                $device=@{label=$Matches[1];backend=$null;adapter=$null;ids=$null;cases=@{}}
+                [void]$probe.devices.Add($device)
+            } elseif ($line -cmatch '^总体结果：(全部通过|存在失败项|存在中止项)$') {
+                if ($overall) { throw '重复总体结果' }; $overall=$Matches[1]
+            } elseif ($device) {
+                if ($line -cmatch '^\s*适配器：(.+)$') { $device.adapter=$Matches[1] }
+                elseif ($line -cmatch '^\s*(VendorId=0x[0-9A-Fa-f]+ DeviceId=0x[0-9A-Fa-f]+)') { $device.ids=$Matches[1] }
+                elseif ($line -cmatch '^\s*驱动类型=(HARDWARE|WARP)\b') {
+                    if ($device.backend -or (($Matches[1] -eq 'WARP') -ne $device.label.StartsWith('WARP'))) { throw '设备与后端不符' }
+                    $device.backend=$Matches[1]
+                    if ($device.backend -eq 'WARP') { $hasWarp=$true } else { $hasHw=$true }
+                } elseif ($line -cmatch '^\s*\[(通过|失败|中止)\] (A1|A2|B0|B1|B2|C1|D1|D2)\b') {
+                    if ($device.cases.ContainsKey($Matches[2])) { throw '同一设备出现重复用例' }
+                    $device.cases[$Matches[2]]=$Matches[1]; if ($Matches[1] -ne '通过') { $failed++ }
+                }
+            }
+        }
+        if (-not $hasHw -or -not $hasWarp) { throw '硬件或 WARP 对照缺失' }
+        foreach ($device in $probe.devices) {
+            if (-not $device.adapter -or -not $device.ids) { throw '设备名称或厂商、设备标识缺失' }
+            if (-not $device.backend -or $device.cases.Count -ne 8) { throw '存在设备未测全 A1 至 D2' }
+        }
+        if (-not $overall -or ($probe.status -eq 'completed' -and ($failed -or $overall -ne '全部通过'))) { throw '总体判定、逐项结果与完成状态不符' }
+        $probe.verified=$true
+    } catch { $probe.validation_error=$_.Exception.Message; Add-Issue ('兆芯探针证据不足，'+$probe.validation_error) }
+}
+
+function Analyze-JointDiagnostics {
+    $joint=@{coverage='unavailable'}
+    try {
+        Read-JointSession $joint
+        $requests=New-Object Collections.ArrayList; $batches=@{}
+        Read-JointEvents $joint $requests
+        Read-UiBatches $joint $batches
+        Read-UiFrames $joint $batches $requests
+        $joint.coverage='complete'
+    } catch { Add-Issue ('联合诊断证据不可用，'+$_.Exception.Message) }
+    Read-ZhaoxinEvidence $joint
+    if ($joint.coverage -eq 'complete' -and $totals.validation_issues) { $joint.coverage='partial' }
+    return $joint
+}
+
+function Append-JointReport($Builder,$Joint) {
+    [void]$Builder.AppendLine('')
+    [void]$Builder.AppendLine('## 同轮书写与主栏收起')
+    if ($Joint.coverage -eq 'unavailable') {
+        [void]$Builder.AppendLine('联合诊断文件缺失或无法核验。本轮收起延迟、动画间隔与纠正情况未知，详见末尾的完整性记录。')
+    } else {
+        $s=$Joint.session; $ui=$Joint.ui3; $fold=$Joint.fold; $events=$Joint.events; $counts=$events.counts
+        if ($Joint.coverage -eq 'partial') { [void]$Builder.AppendLine('**证据不完整。下列数字仅来自可核对的保留样本，缺口或失败见报告末尾。**') }
+        [void]$Builder.AppendLine('最终进程 PID '+$s['pid']+'，QPC 频率 '+$s['qpc_frequency']+' Hz。UI3 稳态时钟换算为 QPC，校准窗口宽 '+$s['clock_uncertainty_qpc']+' tick（'+(Display-Number $Joint.clock_uncertainty_ms)+' ms）。')
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('| 证据 | 观测 | 保留 | 掉样 | CSV 行 | 校验有效 |')
+        [void]$Builder.AppendLine('|---|---:|---:|---:|---:|---:|')
+        [void]$Builder.AppendLine('| UI3 回调 | '+$s['callbacks_seen']+' | '+$s['callbacks_retained']+' | '+$s['callbacks_dropped']+' | '+$ui.callback_rows+' | '+$ui.valid_callbacks+' |')
+        [void]$Builder.AppendLine('| 调度批次 | '+$s['batches_seen']+' | '+$s['batches_retained']+' | '+$s['batches_dropped']+' | '+$ui.batch_rows+' | '+$ui.valid_batches+' |')
+        [void]$Builder.AppendLine('| 业务事件 | '+$s['events_seen']+' | '+$s['events_retained']+' | '+$s['events_dropped']+' | '+$events.rows+' | '+$events.valid+' |')
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('已接受起笔 '+$counts.stroke+' 次，绘制触发 '+$counts.fold_draw+' 次，擦除触发 '+$counts.fold_erase+' 次，跳过 '+$counts.fold_skip+' 次，缺少决策 '+$events.missing_decision+' 次。')
+        if (-not $fold.requests) { [void]$Builder.AppendLine('未观察到绘制或擦除触发的自动收起。若只记录到跳过，不能据此判断收起性能。') }
+        else {
+            [void]$Builder.AppendLine('收起请求 '+$fold.requests+' 次，可关联首次真实提交 '+$fold.matched+' 次，缺证 '+$fold.missing+' 次（含校准边界或请求落在回调内 '+$fold.ambiguous+' 次）。仅将目标收起且 commit_status=2 的主栏软件事务与此前请求按时间配对，不代表屏幕已显示。')
+            if ($fold.matched) { [void]$Builder.AppendLine('从请求到首次真实提交期间，有 '+$fold.requests_with_draw+' 次与包含 Draw 调用的 Draw3 工作帧重叠。时间重叠本身不能证明因果关系。') }
+        }
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('| 时段 | 有效样本 | P50 ms | P95 ms | P99 ms | 最大 ms |')
+        [void]$Builder.AppendLine('|---|---:|---:|---:|---:|---:|')
+        $labels=@('起笔 → 收起请求','请求 → 首次真实收起提交','起笔 → 首次真实收起提交','收起动画回调耗时','动画内活动回调间隔','上次回调结束 → 本次回调开始','动画内真实提交间隔','动画内原始 dt','动画实际使用 dt','调度整批耗时')
+        $measures=@('stroke_to_request_ms','request_to_commit_ms','stroke_to_commit_ms','work_ms','active_interval_ms','between_callbacks_ms','commit_interval_ms','raw_dt_ms','used_dt_ms','batch')
+        for ($i=0;$i -lt $measures.Length;$i++) {
+            if ($measures[$i] -eq 'batch') { $d=$ui.batch_work } else { $d=$fold.times[$measures[$i]] }
+            [void]$Builder.AppendLine('| '+$labels[$i]+' | '+$d.count+' | '+(Display-Number $d.p50_ms)+' | '+(Display-Number $d.p95_ms)+' | '+(Display-Number $d.p99_ms)+' | '+(Display-Number $d.max_ms)+' |')
+        }
+        [void]$Builder.AppendLine('')
+        foreach ($match in @($fold.first_commits | Sort-Object -Property @{Expression={$_.stroke_to_commit_ms};Descending=$true} | Select-Object -First 3)) {
+            [void]$Builder.AppendLine('- 起笔 #'+$match.stroke_id+' → '+$match.event+' #'+$match.id+' → 主栏回调 #'+$match.serial+'（提交 QPC '+$match.first_commit_qpc+'），分别耗时 '+(Display-Number (($match.qpc-$match.stroke_qpc)*1000.0/$s['qpc_frequency']))+' 和 '+(Display-Number $match.request_to_commit_ms)+' ms。')
+        }
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('收起目标且主栏时间线活跃的回调 '+$fold.active_frames+' 次，尝试提交 '+$fold.attempted+' 次，真实成功 '+$fold.commits+' 次，失败 '+$fold.failed+' 次，延后 '+$fold.deferred+' 次。包括可能由其他操作触发的收起，不能全部归给书写。')
+        [void]$Builder.AppendLine('按调度器实际目标记录了 30 帧/秒 '+$Joint.batches_at_30_fps+' 批、60 帧/秒 '+$Joint.batches_at_60_fps+' 批。收起活动回调间隔超过所在批次预算的有 '+$fold.over_budget+' 次，达到 50 ms 的有 '+$fold.long_intervals+' 次。只连接同一客户端、设备代次和活动段的有效前戳。空闲唤醒与动画外间隔已排除，只有实际推进才统计使用的 dt。')
+        if (-not $fold.times.active_interval_ms.count) { [void]$Builder.AppendLine('没有连续的收起动画帧，不能评价动画是否流畅。') }
+        if ($fold.active_frames) {
+            [void]$Builder.AppendLine('')
+            [void]$Builder.AppendLine('### 主栏慢帧与 Draw3 重叠')
+            [void]$Builder.AppendLine('其中可关联绘制或擦除请求的连续动画帧 '+$fold.trigger_frames+' 个，慢帧候选 '+$fold.trigger_slow+' 个。未关联的动画保留在总量中，不能归为起笔引发。')
+            [void]$Builder.AppendLine('活动回调间隔从上次回调起点算起。两次回调之间的时间可能包含正常帧率等待、同线程其他客户端回调或线程调度，不能都归为主栏绘制耗时。')
+            [void]$Builder.AppendLine('有 Draw3 工作重叠的收起回调窗口 '+$fold.overlap_frames+' 个，其中有 Draw 调用 '+$fold.with_draw+' 个。回调耗时、活动间隔或真实提交间隔达到 50 ms 的候选 '+$fold.slow_frames+' 个，其中与 Draw 调用帧重叠 '+$fold.slow_with_draw+' 个，与 Draw3 工作时长达到 50 ms 的帧重叠 '+$fold.slow_with_long_work+' 个。')
+            [void]$Builder.AppendLine('窗口从上一动画回调起点到本次回调结束，首帧从自身起点开始。按窗口计数，同一 Draw3 帧可跨窗口。重叠可能受校准误差影响的窗口有 '+$fold.uncertain_frames+' 个，相关边界样本未计入确认重叠。只看帧工作区间，时间重叠不能证明资源争用或因果关系。')
+            [void]$Builder.AppendLine('')
+            [void]$Builder.AppendLine('| 主栏序号 / 请求 / 目标帧率 | 宽度 / 不透明度 | 活动 / 提交间隔 ms | 回调之间 / 本次回调 ms | 最长正耗时阶段 ms | 重叠工作帧 / 有 Draw | 重叠中最慢 Draw3 帧及整帧耗时 ms | 几何 / Map / 提交绘制 / Present ms |')
+            [void]$Builder.AppendLine('|---|---|---|---:|---|---|---|---|')
+            foreach ($sample in @($fold.slowest | Sort-Object -Property @{Expression={$_.peak_ms};Descending=$true})) {
+                $draw=$sample.draw3; $peak='未确认'; $details='不可用'
+                if ($draw) {
+                    $peak=$draw.host+' #'+$draw.serial+' '+(Display-Number $draw.work_ms)
+                    $details=(Display-Number $draw.geometry_ms)+' / '+(Display-Number $draw.upload_map_ms)+' / '+(Display-Number $draw.draw_submit_ms)+' / '+(Display-Number $draw.present_ms)
+                }
+                [void]$Builder.AppendLine('| '+$sample.serial+' / '+$sample.trigger+' #'+$sample.request_id+' / '+$sample.target_fps+' | '+(Display-Number $sample.width)+' / '+(Display-Number $sample.opacity)+' | '+(Display-Number $sample.interval_ms)+' / '+(Display-Number $sample.commit_interval_ms)+' | '+(Display-Number $sample.between_callbacks_ms)+' / '+(Display-Number $sample.work_ms)+' | '+$sample.stage+' '+(Display-Number $sample.stage_ms)+' | '+$sample.overlap_frames+' / '+$sample.draw_frames+' | '+$peak+' | '+$details+' |')
+            }
+        }
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('### UI3 客户端与慢阶段')
+        [void]$Builder.AppendLine('批次设备丢失 '+$ui.device_lost+' 次，尝试恢复 '+$ui.recovery+' 次。回调中主栏提交戳未证实 '+$ui.unverified+' 次，非法 '+$ui.invalid+' 次。Retry 单独计数，不视作失败。')
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('| 客户端 | 回调数（硬件 / WARP） | Idle / Continue / Retry / DeviceLost / Stop | 尝试 / 声明提交 / 失败 / 延后 | 回调 P95 / 最大 ms | 活动间隔 P95 / 最大 ms | 回调 / 间隔 ≥50 ms | 光影切片 / 未命中 / 创建 / 失败 |')
+        [void]$Builder.AppendLine('|---|---|---|---|---|---|---|---|')
+        $clientNames=@(); $peakClient=$null; $peakStage=$null
+        foreach ($name in $uiClients) {
+            $c=$ui.clients[$name]; if (-not $c) { continue }; $clientNames+=$name
+            $work=$c.times.work_ms; $gap=$c.times.active_interval_ms
+            if (-not $peakClient -or $work.p95_ms -gt $ui.clients[$peakClient].times.work_ms.p95_ms) { $peakClient=$name }
+            [void]$Builder.AppendLine('| '+$name+' | '+$c.callbacks+'（'+$c.hardware+' / '+$c.warp+'） | '+$c.idle+' / '+$c.continued+' / '+$c.retry+' / '+$c.device_lost+' / '+$c.stop+' | '+$c.attempted+' / '+$c.committed+' / '+$c.failed+' / '+$c.deferred+' | '+(Display-Number $work.p95_ms)+' / '+(Display-Number $work.max_ms)+' | '+(Display-Number $gap.p95_ms)+' / '+(Display-Number $gap.max_ms)+' | '+$c.slow+' / '+$c.long_intervals+' | '+$c.light_slices+' / '+$c.light_misses+' / '+$c.light_creates+' / '+$c.light_failures+' |')
+        }
+        [void]$Builder.AppendLine('')
+        if ($peakClient) {
+            $work=$ui.clients[$peakClient].times.work_ms
+            [void]$Builder.AppendLine('回调 P95 最高的客户端是 '+$peakClient+'，耗时 '+(Display-Number $work.p95_ms)+' ms（'+$work.count+' 次）。')
+        } else { [void]$Builder.AppendLine('没有有效客户端回调，无法比较各阶段。') }
+        [void]$Builder.AppendLine('下表每格为正耗时样本数、P95 和最大值（ms）。无阶段掩码，零值可能表示未进入阶段，统一排除。资源、绘制等阶段可能相互包含，不能相加或当作 GPU 耗时。未列客户端没有保留有效回调。')
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('| 阶段 | '+((@('收起动画')+$clientNames) -join ' | ')+' |')
+        [void]$Builder.AppendLine('|---|---|'+('---|'*$clientNames.Length))
+        for ($i=0;$i -lt $uiStages.Length;$i++) {
+            $line='| '+$uiStageLabels[$i]+' | '
+            foreach ($name in @('fold')+$clientNames) {
+                if ($name -eq 'fold') {
+                    $d=$fold.times[$uiStages[$i]]
+                    if ($d.count -and (-not $peakStage -or $d.p95_ms -gt $peakStage.p95_ms)) { $peakStage=$d; $peakLabel=$uiStageLabels[$i] }
+                } else { $d=$ui.clients[$name].times[$uiStages[$i]] }
+                if ($d.count) { $line+=[string]$d.count+' / '+(Display-Number $d.p95_ms)+' / '+(Display-Number $d.max_ms)+' | ' } else { $line+='— | ' }
+            }
+            [void]$Builder.AppendLine($line.TrimEnd())
+        }
+        [void]$Builder.AppendLine('')
+        if ($peakStage) { [void]$Builder.AppendLine('收起期间正耗时样本 P95 最高的阶段是 '+$peakLabel+'，耗时 '+(Display-Number $peakStage.p95_ms)+' ms（'+$peakStage.count+' 次）。各阶段样本数可能不同，需对照同一回调的明细。') }
+        [void]$Builder.AppendLine('### 形状纠正与瓦片合成')
+        $corr=$Joint.correction
+        [void]$Builder.AppendLine('开始 '+$counts.correction_begin+' 次，成功应用 '+$counts.correction_applied+' 次，失败 '+$counts.correction_failed+' 次，延后 '+$counts.correction_deferred+' 次，缺结果 '+$corr.missing_result+' 次。成功应用耗时 P95 '+(Display-Number $corr.applied_elapsed.p95_ms)+' ms。')
+        [void]$Builder.AppendLine('暂存池整组清除 '+$counts.tile_pool+' 次，单项 '+$counts.tile_single+' 次，回退 '+$counts.tile_fallback+' 次。多贡献瓦片记录 '+$corr.multi_tiles+' 条，其中按纠正 ID 关联 '+$corr.linked_multi_tiles+' 条。独立回放记录 '+$counts.tile_replay+' 条，切片序数从 1 起，不能当作贡献数。')
+        if (-not $corr.applied_with_multi_tiles) { [void]$Builder.AppendLine('没有同时包含纠正成功与多贡献瓦片的直接记录，无法确认本轮走到该组合。') }
+        else { [void]$Builder.AppendLine('成功纠正中有 '+$corr.applied_with_multi_tiles+' 次出现多贡献瓦片，其中 '+$corr.applied_with_pool+' 次进入暂存池整组清除。合成路径记录不能证明屏幕是否出现重复纹理。') }
+        if ($counts.tile_replay) { [void]$Builder.AppendLine('已观察到的最大回放切片序数为 '+$corr.max_slice+'。有 '+$corr.applied_with_replay+' 次成功纠正关联了回放。') }
+        foreach ($example in @($corr.examples | Sort-Object -Property @{Expression={$_.id}})) {
+            if ($example.tile) { [void]$Builder.AppendLine('- 纠正 #'+$example.id+'，来源 '+$example.sources+' 项，结果 '+$example.result+'，多贡献瓦片 '+$example.multi_tiles+' 条，示例 ('+$example.tile.x+', '+$example.tile.y+')，'+$example.tile.path+'，贡献 '+$example.tile.items+' 项。') }
+        }
+    }
+    [void]$Builder.AppendLine('')
+    [void]$Builder.AppendLine('### 兆芯独立离屏探针')
+    foreach ($item in $hosts) {
+        $deviceInfo=$item.initialization
+        if ($deviceInfo -and $deviceInfo['adapter_available'] -eq $true -and $deviceInfo['vendor_id'] -is [long] -and $deviceInfo['device_id'] -is [long]) {
+            $ids='VendorId=0x{0:X4} DeviceId=0x{1:X4}' -f $deviceInfo['vendor_id'],$deviceInfo['device_id']
+            [void]$Builder.AppendLine('- 产品 '+$item.host+' 使用 '+$deviceInfo['adapter_description']+'，'+$ids+'，driver_type='+$deviceInfo['actual_driver_type']+'。')
+        }
+    }
+    $probe=$Joint.zhaoxin
+    if ($probe.status -eq 'not_collected') { [void]$Builder.AppendLine('未选择或未采集独立探针，本轮没有硬件与 WARP 清除对照结论。') }
+    else {
+        [void]$Builder.AppendLine('状态 '+$probe.status+'，退出码 '+(Display-Number $probe.exit_code)+'。'+$probe.reason+' '+$probe.validation_error)
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('| 设备 | 后端 | A1 / A2 单片对照 | B0 / B1 / B2 整组清除 | C1 逐片清除 | D1 整组合成 | D2 逐片合成 |')
+        [void]$Builder.AppendLine('|---|---|---|---|---|---|---|')
+        foreach ($device in $probe.devices) {
+            $case=$device.cases
+            [void]$Builder.AppendLine('| '+$device.label+' '+$device.adapter+' '+$device.ids+' | '+$device.backend+' | '+$case.A1+' / '+$case.A2+' | '+$case.B0+' / '+$case.B1+' / '+$case.B2+' | '+$case.C1+' | '+$case.D1+' | '+$case.D2+' |')
+        }
+        [void]$Builder.AppendLine('')
+        [void]$Builder.AppendLine('空项表示无证据。请对照 zhaoxin-probe.txt 和下方 Host 实际设备。离屏读回只能说明对应设备和测试场景中的结果，不能据此判定产品现场的驱动根因。')
+    }
+    [void]$Builder.AppendLine('')
+    [void]$Builder.AppendLine('## Draw3 帧、输入与实际设备')
+}
+
 $launch=$null; $completion=$null; $collector=$null; $captureIdentityVerified=$false
+$identityRecord=$null; $drawSequences=@{}; $revisions=@{}
+$hasV5=[IO.File]::Exists((Join-Path $CaptureRoot 'diagnostic-session.json'))
 try {
+    # 先看包声明。即使中途退出而缺少 completion 或诊断文件，仍应明确报告缺证。
+    if ([IO.File]::Exists((Join-Path $CaptureRoot 'collector-session.json'))) {
+        $identityRecord=Read-PerfJson (Join-Path $CaptureRoot 'collector-session.json')
+        if ($identityRecord.ContainsKey('package_revision')) {
+            $revisions.collector=Get-PerfJsonInteger $identityRecord 'package_revision' 1 5
+            if ($revisions.collector -eq 5) { $hasV5=$true }
+        }
+    }
     # 离线结果允许移动/改名；按记录中的原始目录及同会话身份核对，不拿分析机路径替换现场身份。
     $launch=Read-PerfJson (Join-Path $CaptureRoot 'launch.json'); Test-PerfIdentity $launch $null $CaptureRoot $true
     if ($launch['status'] -ne 'started') { throw 'launch status 不符' }
     $completion=Read-PerfJson (Join-Path $CaptureRoot 'completion.json'); Test-PerfIdentity $completion $launch $CaptureRoot $true
     [void](Get-PerfJsonInteger $completion 'exit_code' -2147483648 2147483647)
-    if ([IO.File]::Exists((Join-Path $CaptureRoot 'collector-session.json'))) {
-        $identityRecord=Read-PerfJson (Join-Path $CaptureRoot 'collector-session.json')
+    if ($identityRecord) {
         if ((Get-PerfJsonString $identityRecord 'session_id') -cne $launch['session_id'] -or (Get-PerfJsonString $identityRecord 'exe_path') -cne $launch['exe_path']) { throw 'collector / 最终会话身份不符' }
     }
     $captureIdentityVerified=$true
@@ -488,6 +1070,11 @@ foreach ($directory in $hostDirectories) {
     try {
         $session=Read-PerfJson (Join-Path $directory.FullName 'session.json')
         $hostSummary.session=$session; $hostAvailable=$true
+        if ($session.ContainsKey('package_revision')) {
+            $revisions[$hostName]=Get-PerfJsonInteger $session 'package_revision' 1 5
+            if ($revisions[$hostName] -eq 5) { $hasV5=$true }
+        }
+        $drawSequences[$hostName]=@{frames=(New-Object Collections.ArrayList);request=0;animation=0;last=0L}
         if ($session.ContainsKey('unavailable') -and $session['unavailable'] -isnot [bool]) { throw 'session unavailable 类型非法' }
         if ($session['unavailable'] -eq $true -or $session['status'] -eq 'unavailable') { $hostAvailable=$false; Add-Issue ($hostName + ': Host 性能采集明确 unavailable，不是有效空数据') }
         $hostSchema=Get-PerfJsonInteger $session 'schema_version' 1 2; if ($hostSchema -gt $captureSchema) {$captureSchema=$hostSchema}; [void](Get-PerfJsonInteger $session 'qpc_frequency' 1)
@@ -517,6 +1104,13 @@ foreach ($directory in $hostDirectories) {
             foreach ($name in $raw.Keys) { if ($name -eq 'input-events.csv') {[void](Get-PerfJsonInteger $session['raw_schemas'] $name 1 2)} else {[void](Get-PerfJsonInteger $session['raw_schemas'] $name $raw[$name] $raw[$name])} }
         } catch { Add-Issue ($hostName+' raw_schemas: '+$_.Exception.Message) }
     }
+    # 按 Host 协议解释 DrawingTool 和 TransparentPresentMode，旧包不接受新版枚举。
+    $draw3V5=$revisions[$hostName] -eq 5 -or ($hasV5 -and -not $revisions.ContainsKey($hostName))
+    $hostTools=$toolNames; $inkToolMask=487; $maxPresentMode=1
+    if ($draw3V5) {
+        $hostTools=$toolNames+@('Shape'); $inkToolMask=999 # 位 0..9，排除 Eraser 和 Laser。
+        $maxPresentMode=4 # 追加 DwmBlurBehind、OpaqueHwndFlip 和 OpaqueWin7Sequential。
+    }
     $state=@{previous=$null;previous_present=$null;first=$null;last=$null}
     $frameAction={param($row)
         if ($null -eq $row) { $totals.frames_invalid++; $hostSummary.frames_invalid++; $state.previous=$null; $state.previous_present=$null; return }
@@ -531,7 +1125,8 @@ foreach ($directory in $hostDirectories) {
         if ($frameIndex.Count -ge $frameBudget) { $totals.analysis_truncated++; return }
         $api=Flag $row 'present_api_attempted'; $attempt=Flag $row 'present_attempted'; $success=Flag $row 'present_succeeded'; $hr=Signed $row 'present_hresult'; $present=Number $row 'present_return_qpc'
         $idle=Flag $row 'idle_boundary'; $target=Number $row 'output_target'; $revision=Number $row 'output_revision'; $epoch=Number $row 'device_epoch'
-        if ($target -gt 1 -or (Number $row 'present_mode') -gt 1) { throw 'present mode/target 不支持' }
+        if ($target -gt 1 -or (Number $row 'present_mode') -gt $maxPresentMode) { throw 'present mode/target 不支持' }
+        if ($draw3V5 -and ((Number $row 'tool_mask') -gt 1023 -or ($row.ContainsKey('prior_tool_mask') -and (Number $row 'prior_tool_mask') -gt 1023))) { throw 'DrawingTool 掩码含未知位' }
         if ($success -and (-not $api -or -not $attempt -or $hr -ne 0 -or $present -lt $start -or $present -gt $end)) { throw '成功 Present 缺少有效 API/S_OK/时间证据' }
         $observed=Number $row 'stage_observed_mask'; $invalid=Number $row 'stage_invalid_mask'
         $stages=@{}; for ($bit=0; $bit -lt $stageNames.Length; $bit++) {
@@ -580,7 +1175,7 @@ foreach ($directory in $hostDirectories) {
         if ($drawCalls -gt 0) {
             $gpuCoverage.draw_frames++; Add-Metric 'render_frame_work' $work
             if ($target -eq 0) {$gpuCoverage.primary_draw_frames++;Add-Metric 'primary_render_frame_work' $work;if ($null -ne $threadCpu) {Add-Metric 'primary_render_owner_thread_cpu' $threadCpu};foreach ($stageName in $stageNames) {if ($null -ne $stages[$stageName]) {Add-Metric ('primary_render_cpu_'+$stageName) $stages[$stageName]}}} else {$gpuCoverage.selection_draw_frames++;Add-Metric 'selection_render_frame_work' $work}
-            if (($facts.tool_mask -band 487) -ne 0) {$gpuCoverage.ink_draw_frames++;Add-Metric 'ink_render_frame_work' $work}
+            if (($facts.tool_mask -band $inkToolMask) -ne 0) {$gpuCoverage.ink_draw_frames++;Add-Metric 'ink_render_frame_work' $work}
             if ($null -ne $threadCpu) { Add-Metric 'render_owner_thread_cpu' $threadCpu }
             if ($null -ne $interval) { Add-Metric 'render_active_interval' $interval }
             if ($null -ne $presentInterval) { Add-Metric 'render_successful_present_interval' $presentInterval }
@@ -610,6 +1205,9 @@ foreach ($directory in $hostDirectories) {
         $totals.frames_valid++; $hostSummary.frames_valid++
         $entry=@{host=$hostName;frame_serial=$serial;work_ms=$work;active_interval_ms=$interval;successful_present_interval_ms=$presentInterval;geometry_ms=$stages.geometry;present_ms=$stages.present;control_ms=$stages.control;model_update_ms=$stages.model_update;model_predict_ms=$stages.model_predict;ulw_map_ms=$stages.ulw_map;ulw_rows_ms=$stages.ulw_rows;ulw_update_ms=$stages.ulw_update;present_succeeded=$success;present_hresult=$hr;present_mode=$row.present_mode;output_target=$target;reason_flags=$row.reason_flags;tool_mask=$row.tool_mask;physical_before=$row.physical_before;physical_after=$row.physical_after;consumed_count=$row.consumed_count;command_count=$row.command_count;width=$row.width;height=$row.height;upload_bytes=$row.upload_bytes;draw_calls=$drawCalls;map_calls=$mapCalls;upload_map_ms=$stages.upload_map;upload_copy_ms=$stages.upload_copy;draw_submit_ms=$stages.draw_submit;map_failures=$row.map_failures;device_epoch=$epoch}
         $facts.entry=$entry
+        $sequence=$drawSequences[$hostName]
+        if ($sequence.last -le $start) { [void]$sequence.frames.Add($facts); $sequence.last=$end }
+        elseif ($hasV5) { Add-Issue ($hostName+' Draw3 同一 owner 工作区间相交，跳过该帧关联') }
         # 保留低工作成本但活动/呈现间隔异常的帧；峰值只是排序依据，不能当作可相加的总耗时。
         $entry.diagnostic_peak_ms=$work; $entry.prior_peak_ms=$null
         foreach ($name in $priorNames) { $entry['prior_'+$name+'_ms']=$priorStages[$name]; if ($null -ne $priorStages[$name]) { $entry.diagnostic_peak_ms=[Math]::Max($entry.diagnostic_peak_ms,$priorStages[$name]); if ($null -eq $entry.prior_peak_ms -or $priorStages[$name] -gt $entry.prior_peak_ms) {$entry.prior_peak_ms=$priorStages[$name]} } }
@@ -626,7 +1224,7 @@ foreach ($directory in $hostDirectories) {
     $totals.frames_csv_rows+=$frameRows
     if ($frameRows -ne [long]$session['frames_retained']) { Add-Issue ($hostName + ': frames CSV 行数与 retained 不符') }
     if ($null -ne $state.first) { $hostSummary.coverage_ms=[double]($state.last-$state.first)*1000.0/$frequency; $hostSummary.first_frame_qpc=$state.first; $hostSummary.last_frame_qpc=$state.last }
-    $lifecycleHost=Analyze-InputLifecycle $directory.FullName $hostName $session
+    $lifecycleHost=Analyze-InputLifecycle $directory.FullName $hostName $session $hostSummary.initialization $draw3V5
     $seenTokens=@{}; $publishedKeys=@{}; $inputState=@{last=$null}
     $inputAction={param($row)
         if ($null -eq $row) { $totals.input_invalid++; $hostSummary.inputs_invalid++; return }
@@ -635,7 +1233,7 @@ foreach ($directory in $hostDirectories) {
         if (@('published','publish_rejected','state_busy','decoder_missing','decode_failed','touchpad_filtered','no_binding','cancelled','invalid_argument','unknown') -notcontains [string]$row.callback_outcome -or -not [string]$row.outcome) { throw 'callback/outcome 枚举缺失或非法' }
         $seenTokens[[string]$token]=$true
         $phaseName=@('Down','Move','Up','Cancelled')[[int]$phaseNumber]
-        $tool='unknown'; if ($row.ContainsKey('effective_tool')) { $toolCode=Number $row 'effective_tool'; if ($toolCode -lt $toolNames.Length) { $tool=$toolNames[[int]$toolCode] } elseif ($toolCode -ne 4294967295) { throw 'effective_tool 非法枚举' } }
+        $tool='unknown'; if ($row.ContainsKey('effective_tool')) { $toolCode=Number $row 'effective_tool'; if ($toolCode -lt $hostTools.Length) { $tool=$hostTools[[int]$toolCode] } elseif ($toolCode -ne 4294967295) { throw 'effective_tool 非法枚举' } }
         $toolKey=$tool+':'+$phaseName
         if (-not $toolPhases.ContainsKey($toolKey)) { $toolPhases[$toolKey]=@{tool=$tool;phase=$phaseName;callbacks=0L;consumed=0L;confirmed=0L;unsupported=0L;unconfirmed=0L} }
         $toolPhase=$toolPhases[$toolKey]; $toolPhase.callbacks++
@@ -648,18 +1246,26 @@ foreach ($directory in $hostDirectories) {
         $consume=Number $row 'consume_qpc'; $raster=Number $row 'raster_qpc'; $present=Number $row 'present_return_qpc'; $frameSerial=Number $row 'frame_serial'
         $record=Number $row 'record_id'; $generation=Number $row 'generation'; $sequence=Number $row 'sequence'; $source=Number $row 'source_qpc'; [void](Number $row 'admission_revision')
         if ($row.ContainsKey('invalidation_reason')) {Count-Key $inputLifecycle.invalidation_reasons ([string](Number $row 'invalidation_reason'))}
-        if ($phaseNumber -eq 0 -and $published -and $lifecycleHost.collected) {
-            $downKey=Lifecycle-Key $row 'admission_revision'
-            if ($lifecycleHost.by_key.ContainsKey($downKey)) {$lifecycleHost.published_matches++;$inputLifecycle.published_down_with_lifecycle++}
-            else {$lifecycleHost.published_missing++;$inputLifecycle.published_down_without_lifecycle_evidence++;if ($lifecycleHost.complete -and $captureIdentityVerified -and $completion['capture_complete'] -eq $true) {$inputLifecycle.not_dequeued_with_complete_lifecycle++}}
-        }
         $timeValid=$true
         try {
             [void](Add-Delta $row 'callback_entry_qpc' 'callback_end_qpc' ($prefix+'callback_total') $frequency)
             if ($published) {
                 if ($record -eq 0 -or $generation -eq 0 -or $sequence -eq 0 -or ($sequence % 2) -ne 0 -or $source -eq 0 -or (Number $row 'published_qpc') -eq 0) { throw '发布输入身份不完整/奇数 sequence' }
-                $publicationKey=[string]$record+':'+$generation+':'+$sequence+':'+$source+':'+$row.admission_revision
-                if ($publishedKeys.ContainsKey($publicationKey)) { throw '重复 publication 身份' }; $publishedKeys[$publicationKey]=$true
+                $publicationKey=Lifecycle-Key $row 'admission_revision'
+                if ($publishedKeys.ContainsKey($publicationKey)) { throw '重复 publication 身份' }
+                $publishedKeys[$publicationKey]=($phaseNumber -eq 0)
+                if ($phaseNumber -eq 0 -and $lifecycleHost.collected) {
+                    $down=$lifecycleHost.by_key[$publicationKey]
+                    if ($down) {
+                        if (-not $down.requires_rts -or $down.tablet_context_id -ne $row.tablet_context_id -or $down.contact_id -ne $row.contact_id) {
+                            $lifecycleHost.complete=$false; throw 'RTS Down 与生命周期的后端或接触身份不符'
+                        }
+                        $lifecycleHost.published_matches++; $inputLifecycle.published_down_with_lifecycle++
+                    } else {
+                        $lifecycleHost.published_missing++; $inputLifecycle.published_down_without_lifecycle_evidence++
+                        if ($lifecycleHost.complete -and $captureIdentityVerified -and $completion['capture_complete'] -eq $true) { $inputLifecycle.not_dequeued_with_complete_lifecycle++ }
+                    }
+                }
                 [void](Add-Delta $row 'callback_entry_qpc' 'published_qpc' ($prefix+'callback_publish') $frequency); $phase.published++
                 [void](Add-Delta $row 'source_qpc' 'published_qpc' ($prefix+'source_publish') $frequency)
                 if ($consume -gt 0) {
@@ -713,7 +1319,14 @@ foreach ($directory in $hostDirectories) {
     $inputRows=Csv-Rows (Join-Path $directory.FullName 'input-events.csv') $inputRequired $inputAction ([Math]::Max(0,$rowBudget-[int]$totals.input_csv_rows))
     $totals.input_csv_rows+=$inputRows
     if ($inputRows -ne [long]$session['inputs_retained']) { Add-Issue ($hostName + ': input CSV 行数与 retained 不符') }
-    if ($lifecycleHost.collected -and $session['inputs_dropped'] -eq 0) {foreach ($key in $lifecycleHost.by_key.Keys) {if (-not $publishedKeys.ContainsKey($key)) {Add-Issue ($hostName+' 生命周期没有对应已发布Down: '+$key);$lifecycleHost.complete=$false;$inputLifecycle.coverage='partial'}}}
+    if ($lifecycleHost.collected -and $session['inputs_dropped'] -eq 0) {
+        foreach ($key in $lifecycleHost.by_key.Keys) {
+            # RTS（包括 RTS 鼠标）及未知来源仍须匹配真实 Down，Move/Up 不能代替。
+            if ($lifecycleHost.by_key[$key].requires_rts -and -not $publishedKeys[$key]) {
+                Add-Issue ($hostName+' 生命周期没有对应已发布Down: '+$key); $lifecycleHost.complete=$false; $inputLifecycle.coverage='partial'
+            }
+        }
+    }
     [void]$lifecycleHost.Remove('by_key')
     $gpuAction={param($row)
         if ($null -eq $row) { $totals.gpu_invalid++; return }
@@ -782,7 +1395,7 @@ foreach ($directory in $hostDirectories) {
 
 if ($hosts.Count -eq 0) { Add-Issue '没有 Host 原始数据' }
 foreach ($field in @('frames_dropped','inputs_dropped','receipts_dropped','proof_overflow','invalid_intervals','analysis_truncated','frames_invalid','input_invalid','gpu_invalid')) { if ($totals[$field] -gt 0) { Add-Issue ($field + '=' + $totals[$field] + '，结果为部分证据') } }
-if ($completion -and $completion['export_status']) {
+if ($completion -and $completion['export_status'] -is [Collections.IDictionary]) {
     foreach ($field in @('frames_seen','frames_retained','frames_dropped','inputs_seen','inputs_retained','inputs_dropped','receipts_seen','receipts_retained','receipts_dropped','proof_overflow')) {
         try { if ((Get-PerfJsonInteger $completion['export_status'] $field) -ne $totals[$field]) { Add-Issue ('completion 汇总不符: ' + $field) } } catch { Add-Issue $_.Exception.Message }
     }
@@ -803,13 +1416,48 @@ foreach ($name in $stageNames) { $distributions['cpu_'+$name]=Distribution $metr
 foreach ($name in $priorNames) { $distributions['cpu_prior_'+$name]=Distribution $metrics['cpu_prior_'+$name] }
 foreach ($group in $toolPhases.Values) { $prefix='tool_'+$group.tool+'_'+$group.phase+'_'; $group.callback_consume=Distribution $metrics[$prefix+'callback_consume']; $group.callback_present=Distribution $metrics[$prefix+'callback_present'] }
 foreach ($name in @('geometry','composite','readback')) { $distributions['gpu_'+$name+'_command_interval']=Distribution $metrics['gpu_'+$name+'_command_interval'];$distributions['gpu_prior_'+$name+'_command_interval']=Distribution $metrics['gpu_prior_'+$name+'_command_interval'] }
+$nonRtsDown=[long]$inputLifecycle.dequeued_by_backend.pointer+[long]$inputLifecycle.dequeued_by_backend.win32_mouse
+$nonRtsOnly=$nonRtsDown -gt 0 -and $nonRtsDown -eq $inputLifecycle.dequeued -and $totals.inputs_seen -eq 0 -and $totals.validation_issues -eq 0
 foreach ($phaseName in @('Down','Move','Up','Cancelled')) {
     if (-not $phases.ContainsKey($phaseName)) { $phases[$phaseName]=@{callbacks=0L;packets=0L;published=0L;consumed=0L;confirmed=0L;unconfirmed=0L;unsupported=0L;invalid_time=0L;outcomes=@{}} }
     foreach ($part in @('callback_total','callback_publish','publish_consume','callback_consume','source_publish','source_consume','source_present','consume_process_inclusive','consume_adopt_inclusive','consume_raster','raster_present','consume_store','store_present','callback_present')) { $key='input_'+$phaseName+'_'+$part; $distributions[$key]=Distribution $metrics[$key] }
     $phases[$phaseName].consumed_of_published=$null; if ($phases[$phaseName].published -gt 0) {$phases[$phaseName].consumed_of_published=[double]$phases[$phaseName].consumed/$phases[$phaseName].published}
     $phases[$phaseName].published_not_consumed=$phases[$phaseName].published-$phases[$phaseName].consumed
     $phases[$phaseName].software_latency_reason=$null
-    if ($phases[$phaseName].confirmed -eq 0) { $phases[$phaseName].software_latency_reason='没有可证明的真实内容成功 Present；查看 outcomes/unsupported/invalid_time；不能用 0 ms 替代' }
+    if ($nonRtsOnly) { $phases[$phaseName].software_latency_reason='不适用，本轮出队的 Down 均来自 Pointer 或 Win32 鼠标后端，无 RTS 回调延迟。' }
+    elseif ($hasV5 -and $phases[$phaseName].callbacks -eq 0) { $phases[$phaseName].software_latency_reason='该阶段无 RTS 回调样本，延迟不可用。' }
+    elseif ($phases[$phaseName].confirmed -eq 0) { $phases[$phaseName].software_latency_reason='没有可证明的真实内容成功 Present；查看 outcomes/unsupported/invalid_time；不能用 0 ms 替代' }
+}
+$joint=@{coverage='not_collected'}
+if ($hasV5) {
+    foreach ($source in $revisions.Keys) { if ($revisions[$source] -ne 5) { Add-Issue ($source+' 包版本与联合诊断声明不一致') } }
+    if ($completion) {
+        if ($completion['exit_code'] -ne 0 -or $completion['export_status'] -isnot [Collections.IDictionary]) { Add-Issue '包 5 最终进程退出码异常或缺少导出汇总' }
+        foreach ($field in @('normal_shutdown','timeline_exported','timeline_dropped','samples_dropped')) {
+            if ($completion[$field] -isnot [bool] -or $completion[$field] -ne (-not $field.EndsWith('_dropped'))) { Add-Issue ('完成记录异常 '+$field) }
+        }
+    }
+    foreach ($item in $hosts) {
+        try {
+            $init=$item.initialization
+            $initSeen=Get-PerfJsonInteger $init 'events_seen'; $initLost=Get-PerfJsonInteger $init 'events_dropped'
+            if ($init['events'] -isnot [Collections.IList] -or $initLost -or $initSeen -ne $init['events'].Count) { throw '初始化事件有掉样或数量不一致' }
+        } catch { Add-Issue ($item.host+' 初始化证据不完整 '+$_.Exception.Message) }
+    }
+    if ($identityRecord) {
+        # 只从本地结果目录核对最终进程的日志副本，绝不访问回传包里记录的原始绝对路径。
+        try {
+            $name=[IO.Path]::GetFileName((Get-PerfJsonString $completion 'log_file'))
+            if ($name -notmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}(_[0-9]+)?[.]log$') { throw '最终进程未返回统一日志文件名' }
+            $index=Read-PerfJson (Join-Path $CaptureRoot 'ordinary-log-index.json')
+            $owners=@($index['files'] | Where-Object { $_['status'] -ceq 'copied_final_owner' })
+            if ($owners.Count -ne 1 -or $owners[0]['name'] -cne $name) { throw '日志索引缺少最终进程记录或名称不符' }
+            $bytes=Get-PerfJsonInteger $owners[0] 'bytes' 1 16777216
+            $log=New-Object IO.FileInfo((Join-Path (Join-Path $CaptureRoot 'ordinary-logs') ('00-'+$name)))
+            if (-not $log.Exists -or $log.Length -ne $bytes) { throw '本轮普通日志副本缺失或长度不符' }
+        } catch { Add-Issue ('普通日志证据不完整 '+$_.Exception.Message) }
+    }
+    $joint=Analyze-JointDiagnostics
 }
 $status='complete'
 if ($issues.Count -gt 0) { $status='incomplete' }
@@ -824,13 +1472,16 @@ $graphicsSummary=@{};foreach ($key in $graphics.Keys) {$graphicsSummary[$key]=$g
 $batchDistribution=Distribution $metrics['frame_consumed_batches'];$inputBatchCounts=@{unit='consumed_callback_batches_per_retained_owner_frame';frames=$batchDistribution.count;mean_batches=$batchDistribution.mean_ms;p50_batches=$batchDistribution.p50_ms;p95_batches=$batchDistribution.p95_ms;p99_batches=$batchDistribution.p99_ms;max_batches=$batchDistribution.max_ms;p99_reason=$batchDistribution.p99_reason}
 # 只有整轮证据完整时才将缺少生命周期称为未出队，其他缺口保持未知。
 if ($totals.validation_issues -gt 0) {$inputLifecycle.not_dequeued_with_complete_lifecycle=0;if ($inputLifecycle.coverage -eq 'collected') {$inputLifecycle.coverage='partial'}}
-$summary=@{schema_version=2;capture_schema=$captureSchema;analyzer_revision=4;input_lifecycle=$inputLifecycle;input_batch_counts=$inputBatchCounts;graphics=$graphicsSummary;gpu_coverage=$gpuCoverage;render_groups=$renderDistributions;resource_matrix=$matrixSummary;status=$status;session_id=$recordedSession;capture_identity_verified=$captureIdentityVerified;generated_utc=[DateTime]::UtcNow.ToString('o');totals=$totals;distributions=$distributions;input_phases=$phases;input_tool_phases=$toolPhases;gpu_statuses=$gpuStatuses;hardware=$hardware;hosts=$hosts;issues=$issues;analysis_limits=@{hosts=$hostBudget;frames=$frameBudget;input_rows=$rowBudget;gpu_rows=$rowBudget;values_per_distribution=$metricBudget;tool_phase_groups=40;csv_bytes=67108864;csv_line_chars=16384;issue_details=256;top_frames=100};percentile_method='nearest_rank_ceiling_n_times_p';p99_minimum_samples=1000;latency_boundary='RTS_callback_to_real_content_software_Present_return';stage_relationship='inclusive_nested_do_not_sum';normal_mode_evidence='disabled_path_contract 为静态声明；本报告不是正常模式性能实测'}
+$summary=@{schema_version=2;capture_schema=$captureSchema;analyzer_revision=5;input_lifecycle=$inputLifecycle;input_batch_counts=$inputBatchCounts;graphics=$graphicsSummary;gpu_coverage=$gpuCoverage;render_groups=$renderDistributions;resource_matrix=$matrixSummary;status=$status;session_id=$recordedSession;capture_identity_verified=$captureIdentityVerified;generated_utc=[DateTime]::UtcNow.ToString('o');totals=$totals;distributions=$distributions;input_phases=$phases;input_tool_phases=$toolPhases;gpu_statuses=$gpuStatuses;hardware=$hardware;hosts=$hosts;issues=$issues;analysis_limits=@{hosts=$hostBudget;frames=$frameBudget;input_rows=$rowBudget;gpu_rows=$rowBudget;values_per_distribution=$metricBudget;tool_phase_groups=$(if ($hasV5) {44} else {40});csv_bytes=67108864;csv_line_chars=16384;issue_details=256;top_frames=100};percentile_method='nearest_rank_ceiling_n_times_p';p99_minimum_samples=1000;latency_boundary='RTS_callback_to_real_content_software_Present_return';stage_relationship='inclusive_nested_do_not_sum';normal_mode_evidence='disabled_path_contract 为静态声明；本报告不是正常模式性能实测'}
+$summary.joint_diagnostics=$joint
 Write-PerfJson (Join-Path $CaptureRoot 'summary.json') $summary
 
 $report=New-Object Text.StringBuilder
-[void]$report.AppendLine('# Draw3 性能诊断包 4 分析报告（兼容旧版）')
+[void]$report.AppendLine('# Draw3 与 UI3 联合性能诊断包 5 分析报告（兼容旧版）')
 [void]$report.AppendLine('')
 [void]$report.AppendLine('采集完整性：**' + $status + '**。这是数据完整性状态，不是性能 PASS。')
+if ($hasV5) { Append-JointReport $report $joint }
+else { [void]$report.AppendLine('旧包未采集 UI3 与纠正时间线，不提供对应延迟或重叠结论。') }
 [void]$report.AppendLine('帧分母 seen/retained/dropped：' + $totals.frames_seen + '/' + $totals.frames_retained + '/' + $totals.frames_dropped + '；CSV 有效/非法：' + $totals.frames_valid + '/' + $totals.frames_invalid + '。')
 [void]$report.AppendLine('RTS callback 批次 seen/retained/dropped：' + $totals.inputs_seen + '/' + $totals.inputs_retained + '/' + $totals.inputs_dropped + '；receipt：' + $totals.receipts_seen + '/' + $totals.receipts_retained + '/' + $totals.receipts_dropped + '。一个 callback 可含多个原始包，生产既有策略只使用其最后包；包数在下表单列。')
 [void]$report.AppendLine('软件 Present 尝试/API 尝试/S_OK：'+$totals.present_attempted+'/'+$totals.present_api_attempted+'/'+$totals.present_success+'；API 未成功 S_OK：'+$totals.present_failure+'（含非失败 HRESULT 的非 S_OK 状态 '+$totals.present_non_s_ok_status+'）；API 前准备失败：'+$totals.present_preparation_failure+'；无 API 且非失败的 noop：'+$totals.present_noop+'。')
@@ -843,6 +1494,10 @@ foreach ($name in @('frame_work','render_frame_work','primary_render_frame_work'
 [void]$report.AppendLine('分位数采用最近秩 ceil(N×p)，P99 只在至少 1000 个有效样本时显示。覆盖时长包括会话内部空闲，不用于把 idle 当作低 FPS；无输入或无成功呈现时没有相应延迟结论。')
 [void]$report.AppendLine('cpu_prior_* 是 frame.start 之前的初始化/首笔前置工作，独立于 frame_work 与 owner_thread_cpu，不能加入帧总耗时。down_count/consumed_count 已含携入 prior 计数，不能再次求和。top-long-frames.csv 按 max(frame_work, 各有效 prior 阶段, 活动间隔, 成功呈现间隔)选最慢 100 个诊断样本，diagnostic_peak_ms 只是排序值，不是总耗时。')
 [void]$report.AppendLine('')
+if ($nonRtsDown -gt 0) {
+    [void]$report.AppendLine('按实际启动的后端统计出队 Down，Pointer（含配套鼠标）'+[long]$inputLifecycle.dequeued_by_backend.pointer+'，Win32 鼠标兼容 '+[long]$inputLifecycle.dequeued_by_backend.win32_mouse+'。这些输入不适用 RTS 回调延迟，仍保留生命周期、消费计数和绘制帧证据。')
+    [void]$report.AppendLine('')
+}
 [void]$report.AppendLine('| RTS 阶段 | callback 批次 | 原始包 | 发布 | 消费 | 确认内容呈现 | 未确认 | 不支持 proof | 非法时间/proof |')
 [void]$report.AppendLine('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
 foreach ($phaseName in @('Down','Move','Up','Cancelled')) { $p=$phases[$phaseName]; [void]$report.AppendLine('| '+$phaseName+' | '+$p.callbacks+' | '+$p.packets+' | '+$p.published+' | '+$p.consumed+' | '+$p.confirmed+' | '+$p.unconfirmed+' | '+$p.unsupported+' | '+$p.invalid_time+' |') }

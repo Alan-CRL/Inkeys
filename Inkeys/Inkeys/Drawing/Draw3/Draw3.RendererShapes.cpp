@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "../../../resource.h"
+#include "Draw3.Performance.h"
 #include "../../../../inkStrokeModelerTest/draw3/shape_core.h"
 #include <algorithm>
 #include <array>
@@ -43,13 +44,24 @@ namespace Inkeys::Drawing::Draw3
 		static_assert(offsetof(::draw3::shapes::GpuPrimitive, halfWidth) == 40 &&
 			offsetof(::draw3::shapes::GpuPrimitive, flags) == 52);
 
-		bool UploadConstants(ID3D11DeviceContext* context, ID3D11Buffer* buffer,
-			const ShapeConstants& constants)
+		bool UploadConstants(InkRenderer& renderer, ID3D11Buffer* buffer,
+			const ShapeConstants& constants, PerformanceGraphicsPass pass)
 		{
+			auto* performance = renderer.PerformanceSessionForOwner();
+			auto* context = renderer.context.Get();
 			D3D11_MAPPED_SUBRESOURCE mapped = {};
-			if (FAILED(context->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
-			std::memcpy(mapped.pData, &constants, sizeof(constants));
-			context->Unmap(buffer, 0);
+			if (FAILED(PerformanceMap(performance, context, buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped,
+				0, PerformanceGraphicsRole::GlobalConstants, "shape_map_constants", pass))) return false;
+			// Map 只计调用，字节数在实际复制后登记一次。
+			PerformanceScope performanceCopy(performance, PerformanceStage::UploadCopy);
+			PerformanceGraphicsVoid(performance, PerformanceGraphicsOperation::WriteConstant, PerformanceGraphicsRole::GlobalConstants,
+				"shape_memcpy_constants", [&] { return renderer.PerformanceArgumentsForOwner(buffer, sizeof(constants), 0, nullptr, constants.pass); },
+				[&] { std::memcpy(mapped.pData, &constants, sizeof(constants)); });
+			performanceCopy.Finish();
+			if (performance) performance->CopiedBytes(sizeof(constants));
+			PerformanceGraphicsVoid(performance, PerformanceGraphicsOperation::Unmap, PerformanceGraphicsRole::GlobalConstants,
+				"shape_unmap_constants", [&] { return renderer.PerformanceArgumentsForOwner(buffer); },
+				[&] { context->Unmap(buffer, 0); });
 			return true;
 		}
 
@@ -111,7 +123,8 @@ namespace Inkeys::Drawing::Draw3
 			FAILED(device->CreatePixelShader(bytes, size, nullptr, pixel.GetAddressOf()))) return false;
 		const D3D11_BUFFER_DESC description = { sizeof(ShapeConstants), D3D11_USAGE_DYNAMIC,
 			D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
-		if (FAILED(device->CreateBuffer(&description, nullptr, constants.GetAddressOf()))) return false;
+		if (FAILED(TraceCreateResource(constants, PerformanceGraphicsRole::GlobalConstants, "shape_create_constants",
+			[&] { return device->CreateBuffer(&description, nullptr, constants.GetAddressOf()); }))) return false;
 		D3D11_BLEND_DESC blend = {};
 		blend.IndependentBlendEnable = TRUE;
 		blend.RenderTarget[0].BlendEnable = TRUE;
@@ -125,7 +138,11 @@ namespace Inkeys::Drawing::Draw3
 		blend.RenderTarget[1].DestBlendAlpha = D3D11_BLEND_SRC_ALPHA;
 		blend.RenderTarget[1].BlendOp = blend.RenderTarget[1].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 		blend.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
-		if (FAILED(device->CreateBlendState(&blend, ordered.GetAddressOf()))) return false;
+		if (FAILED(device->CreateBlendState(&blend, ordered.GetAddressOf())))
+		{
+			if (performance_) performance_->RetireResource(constants.Get());
+			return false;
+		}
 		shapeVertexShader_ = vertex; shapePixelShader_ = pixel;
 		shapeCB_ = constants; shapeOrderedBlend_ = ordered;
 		return true;
@@ -139,7 +156,7 @@ namespace Inkeys::Drawing::Draw3
 		constants.bufferOffset = offset;
 		constants.color = color;
 		constants.pass = 2;
-		if (!UploadConstants(context.Get(), shapeCB_.Get(), constants)) return false;
+		if (!UploadConstants(*this, shapeCB_.Get(), constants, performancePass_)) return false;
 		context->VSSetShader(shapeVertexShader_.Get(), nullptr, 0);
 		context->PSSetShader(shapePixelShader_.Get(), nullptr, 0);
 		ID3D11Buffer* buffer = shapeCB_.Get();
@@ -324,7 +341,7 @@ namespace Inkeys::Drawing::Draw3
 			if (FAILED(UploadStructuredBuffer(inkDataBuffer.Get(), batch.primitives.data() + start,
 				static_cast<UINT>(count * sizeof(GpuPrimitive)), bufferOffset * sizeof(InkPoint), mode))) return false;
 			constants.bufferOffset = bufferOffset;
-			if (!UploadConstants(context.Get(), shapeCB_.Get(), constants)) return false;
+			if (!UploadConstants(*this, shapeCB_.Get(), constants, performancePass_)) return false;
 			SetOperatorTarget(shapeMaterialLayer_);
 			context->IASetInputLayout(nullptr);
 			context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -354,7 +371,12 @@ namespace Inkeys::Drawing::Draw3
 				// 没有带剪裁的光栅状态时图元可能写到矩形外：按未知内容处理，下一次清除走整屏。
 				shapeMaterialContent_.unknown = true;
 			}
-			context->Draw(static_cast<UINT>(count * 6), 0);
+			PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] {
+				PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::InkData,
+					"shape_batch_draw", [&] { return TraceArguments(inkDataBuffer.Get(), 0, 0, shapeCB_.Get(), static_cast<UINT>(count * 6), 1); },
+					[&] { context->Draw(static_cast<UINT>(count * 6), 0); });
+			});
+			if (performance_) performance_->Draw();
 			source = nullptr;
 			context->VSSetShaderResources(0, 1, &source);
 			start += count;
@@ -371,7 +393,7 @@ namespace Inkeys::Drawing::Draw3
 		constants.rect = { static_cast<float>(rect.left), static_cast<float>(rect.top),
 			static_cast<float>(rect.right), static_cast<float>(rect.bottom) };
 		// 在切换目标前完成最后一个可同步失败的步骤，保证调用方内容原子性。
-		if (!UploadConstants(context.Get(), shapeCB_.Get(), constants)) return false;
+		if (!UploadConstants(*this, shapeCB_.Get(), constants, performancePass_)) return false;
 		context->OMSetRenderTargets(2, targets, nullptr);
 		context->IASetInputLayout(nullptr);
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -384,7 +406,12 @@ namespace Inkeys::Drawing::Draw3
 		context->PSSetShaderResources(1, 2, resources);
 		context->OMSetBlendState(shapeOrderedBlend_.Get(), nullptr, 0xFFFFFFFF);
 		context->RSSetState(rasterState.Get());
-		context->Draw(6, 0);
+		PerformanceCall(performance_, PerformanceStage::DrawSubmit, [&] {
+			PerformanceGraphicsVoid(performance_, PerformanceGraphicsOperation::Draw, PerformanceGraphicsRole::LayerTexture,
+				"shape_resolve_draw", [&] { return TraceArguments(source.addTexture.Get(), 0, 0, source.retainTexture.Get(), 6, 1); },
+				[&] { context->Draw(6, 0); });
+		});
+		if (performance_) performance_->Draw();
 		ID3D11ShaderResourceView* nulls[] = { nullptr, nullptr };
 		context->PSSetShaderResources(1, 2, nulls);
 		return true;

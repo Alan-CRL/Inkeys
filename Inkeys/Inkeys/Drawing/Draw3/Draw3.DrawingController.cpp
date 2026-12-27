@@ -1,4 +1,6 @@
 ﻿module;
+
+#include "../../../Launch/IdtPerformanceTimeline.h"
 #include "Draw3.DiagnosticOutput.h"
 #include "../../../../Tests/support/Record.h"
 #include "Draw3.CompositionClock.h"
@@ -35415,7 +35417,9 @@ namespace Inkeys::Drawing::Draw3
 			if (proposal.HasGroups() || !followers.empty())
 			{
 				const int64_t applyStart = recognitionQpc();
+				Inkeys::Launch::Timeline::Correction correctionTrace(proposal.expectedVisibleItems.size());
 				const int status = applyRecognitionTransaction(proposal, followers, landingInteraction, frameDirty);
+				correctionTrace.Finish(status == 1, status == 2);
 				// 复查没过：准备期间来了新输入、命令等，并不说明结果无效。保留提案，下一帧按最新状态重新走正式校验
 				// （该暂缓就暂缓、该延后就延后、失效就作废）；不设次数上限，否则连续书写时结果会被丢掉。
 				if (status == 2) return;
@@ -35494,6 +35498,7 @@ namespace Inkeys::Drawing::Draw3
 			if (!recognitionCommitStillValid(proposal, landingInteraction)) return;
 			const int64_t applyStart = recognitionQpc();
 			bool commitBlocked = false;
+			Inkeys::Launch::Timeline::Correction correctionTrace(sourceCount);
 			const bool applied = applyShapeCorrection(std::move(*plan), frameDirty, ShapeRecognitionDiagnosticsEnabled(),
 				[&]
 				{
@@ -35501,6 +35506,7 @@ namespace Inkeys::Drawing::Draw3
 					commitBlocked = commitBlocked || !valid;
 					return valid;
 				});
+			correctionTrace.Finish(applied, commitBlocked);
 			// 落地内部的复查没过（准备期间来了新输入、命令等）：替换图形是复制进计划的，保留提案下一帧重新走正式校验，
 			// 届时若新笔已经落下就按延后落地处理。其它原因的失败（如栅格写入失败）照常作废。
 			if (!applied && commitBlocked) return;

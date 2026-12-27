@@ -1,9 +1,18 @@
 import Inkeys.Text.Split;
+import Inkeys.UI.RenderPipeline;
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include "IdtPerformanceLaunch.h"
+#include "IdtPerformanceTimeline.h"
+#include "../Inkeys/Log/Log.h"
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <locale>
+#include <optional>
 #include "IdtSingleInstance.h"
 #include "../Inkeys/Drawing/Draw3/Draw3.Performance.h"
 #include <json/json.h>
@@ -20,6 +29,69 @@ import Inkeys.Text.Split;
 #include <vector>
 
 #pragma comment(lib, "Shell32.lib")
+
+namespace Inkeys::Launch::Timeline
+{
+	namespace
+	{
+		struct Event
+		{
+			std::int64_t qpc;
+			const char* name;
+			std::uint64_t related;
+			unsigned tool, workspace;
+			std::int64_t tileX, tileY;
+			std::uint64_t items;
+		};
+		constexpr std::size_t Capacity = 16384;
+		std::unique_ptr<Event[]> events;
+		std::atomic<bool> enabled{ false };
+		std::atomic<std::uint64_t> seen{ 0 };
+		thread_local std::uint64_t correctionId = 0;
+		std::int64_t frequency = 0, steadyAnchor = 0, qpcAnchor = 0, calibrationSpan = 0;
+		bool configured = false;
+
+		std::int64_t Qpc() noexcept
+		{
+			LARGE_INTEGER value{};
+			return QueryPerformanceCounter(&value) ? value.QuadPart : 0;
+		}
+
+		// 保留校准区间宽度。用相对差换算，避免把 steady_clock 的纳秒戳直接当成 QPC。
+		std::int64_t ToQpc(std::int64_t ticks) noexcept
+		{
+			using Period = std::chrono::steady_clock::period;
+			return ticks ? qpcAnchor + std::llround(double(ticks - steadyAnchor) * Period::num * frequency / Period::den) : 0;
+		}
+	}
+
+	std::uint64_t Record(const char* event, std::uint64_t related, unsigned tool, unsigned workspace,
+		std::int64_t tileX, std::int64_t tileY, std::uint64_t items) noexcept
+	{
+		if (!enabled.load(std::memory_order_acquire)) return 0;
+		const auto index = seen.fetch_add(1, std::memory_order_relaxed);
+		if (index >= Capacity) return 0;
+		events[index] = { Qpc(), event, related, tool, workspace, tileX, tileY, items };
+		return index + 1;
+	}
+
+	Correction::Correction(std::uint64_t items) noexcept
+		: id_(Record("correction_begin", 0, 0, 0, 0, 0, items)), previous_(correctionId)
+	{
+		correctionId = id_;
+	}
+	void Correction::Finish(bool applied, bool deferred) noexcept
+	{
+		correctionId = previous_;
+		if (id_) Record(applied ? "correction_applied" : deferred ? "correction_deferred" : "correction_failed", id_);
+		id_ = 0;
+	}
+	Correction::~Correction() { if (id_) Finish(false, false); }
+	void Tile(const char* path, std::int64_t x, std::int64_t y, std::uint64_t items) noexcept
+	{
+		if (enabled.load(std::memory_order_relaxed)) Record(path, correctionId, 0, 0, x, y, items);
+	}
+}
 
 namespace Inkeys::Launch
 {
@@ -73,7 +145,8 @@ namespace Inkeys::Launch
 		{
 			const DWORD attributes = GetFileAttributesW(path.c_str());
 			if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
-			for (const wchar_t* name : { kOwnerFile, L"\\launch.json", L"\\completion.json" })
+			for (const wchar_t* name : { kOwnerFile, L"\\launch.json", L"\\completion.json",
+				L"\\diagnostic-session.json", L"\\diagnostic-events.csv", L"\\ui3-frames.csv", L"\\ui3-batches.csv" })
 				if (GetFileAttributesW((path + name).c_str()) != INVALID_FILE_ATTRIBUTES) return false;
 			for (const wchar_t* pattern : { L"\\host-*", L"\\launch-failure-*.json" })
 			{
@@ -124,6 +197,132 @@ namespace Inkeys::Launch
 		}
 	}
 
+	void PerformanceLaunch::StartTimeline() noexcept
+	{
+		using namespace Timeline;
+		if (!finalOwner_) return;
+		timelineRequested_ = true;
+		try
+		{
+			LARGE_INTEGER hz{};
+			if (!QueryPerformanceFrequency(&hz) || hz.QuadPart <= 0) return;
+			frequency = hz.QuadPart;
+			const auto before = Qpc();
+			steadyAnchor = std::chrono::steady_clock::now().time_since_epoch().count();
+			calibrationSpan = Qpc() - before;
+			if (before <= 0 || calibrationSpan < 0) return;
+			qpcAnchor = before + calibrationSpan / 2;
+			events = std::make_unique<Event[]>(Capacity);
+			enabled.store(true, std::memory_order_release);
+			configured = UI::RenderPipeline::ConfigureRawCapture();
+		}
+		catch (...) { configured = false; }
+	}
+
+	static bool WriteTimeline(const std::filesystem::path& root, DWORD pid, int frameRate,
+		const std::optional<UI::RenderPipeline::RawCaptureReport>& raw, bool& dropped) noexcept
+	{
+		using namespace Timeline;
+		namespace Pipeline = UI::RenderPipeline;
+		try
+		{
+			const bool available = raw && raw->sealed;
+			const auto count = seen.load(std::memory_order_relaxed);
+			const auto retained = (std::min<std::uint64_t>)(count, Capacity);
+			// 业务事件与调度器各自有界，任何一方耗尽都不能把另一方丢掉。
+			const auto open = [&](const wchar_t* name, const char* header)
+			{
+				std::ofstream stream;
+				stream.exceptions(std::ios::badbit | std::ios::failbit);
+				stream.imbue(std::locale::classic());
+				// 此工程使用 MSVC C++20，独占创建以保留已存在的现场证据。
+				stream.open(root / name, std::ios::binary | std::ios::_Noreplace);
+				stream << header << "\r\n";
+				return stream;
+			};
+			auto actions = open(L"diagnostic-events.csv", "id,qpc,event,related,tool,workspace,tile_x,tile_y,items");
+			for (std::uint64_t i = 0; i < retained; ++i)
+			{
+				const auto& e = events[i];
+				actions << i + 1 << ',' << e.qpc << ',' << e.name << ',' << e.related << ',' << e.tool << ','
+					<< e.workspace << ',' << e.tileX << ',' << e.tileY << ',' << e.items << "\r\n";
+			}
+			actions.close();
+			auto batches = open(L"ui3-batches.csv", "batch,start_qpc,end_qpc,valid,work,executed,device_lost,recovery,target_fps");
+			if (available) for (const auto& b : raw->batches)
+				batches << b.batchSerial << ',' << ToQpc(b.beginTicks) << ',' << ToQpc(b.endTicks) << ',' << b.validTime
+					<< ',' << b.work << ',' << b.executed << ',' << b.deviceLost << ',' << b.recoveryAttempted << ',' << b.targetFps << "\r\n";
+			batches.close();
+			auto frames = open(L"ui3-frames.csv", "batch,serial,client,epoch,segment,backend,result,valid,start_qpc,end_qpc,previous_qpc,commit_status,commit_qpc,previous_commit_qpc,attempted,committed,failed,deferred,animated,folded,fold_active,bar_width,bar_opacity,raw_dt_ms,used_dt_ms,present_lock_ms,draw_ms,get_dc_ms,ulw_ms,release_dc_ms,end_draw_ms,wake_ms,display_ms,layout_ms,animation_ms,lighting_ms,dirty_ms,resources_ms,light_slices,light_misses,light_creates,light_failures");
+			constexpr const char* clients[] = { "Bar", "StartupPreview", "PptBottomLeft", "PptBottomRight", "PptMiddleLeft", "PptMiddleRight", "Settings" };
+			static_assert(std::size(clients) == static_cast<size_t>(Pipeline::Client::Count));
+			static_assert(static_cast<size_t>(Pipeline::FrameStage::Count) == 13);
+			if (available) for (const auto& c : raw->callbacks)
+			{
+				const auto& f = c.frame;
+				const auto& light = f.light;
+				const bool failed = f.presentFailed || f.callbackException || c.result == Pipeline::FrameResult::DeviceLost
+					|| FAILED(f.resourceResult) || FAILED(f.getDcResult) || FAILED(f.releaseDcResult) || FAILED(f.endDrawResult)
+					|| (f.ulwAttempted && f.ulwError);
+				frames << c.batchSerial << ',' << c.callbackSerial << ',' << clients[static_cast<size_t>(c.client)]
+					<< ',' << c.contextEpoch << ',' << c.activitySegment << ',' << (c.backend == Pipeline::Backend::Warp ? "warp" : "hardware")
+					<< ',' << static_cast<int>(c.result) << ',' << c.validTime << ',' << ToQpc(c.startTicks) << ',' << ToQpc(c.endTicks)
+					<< ',' << ToQpc(c.previousActiveCallbackTicks) << ',' << static_cast<int>(c.barCommitStatus)
+					<< ',' << ToQpc(f.barCommitTicks) << ',' << ToQpc(c.previousTrueBarCommitTicks) << ',' << f.presentAttempted
+					<< ',' << f.presentCommitted << ',' << failed << ',' << (f.presentDeferred || f.backoffSkipped)
+					<< ',' << f.animationAdvanced << ',' << f.folded << ',' << f.foldActive << ',' << f.barWidth << ',' << f.barOpacity
+					<< ',' << f.rawDtSeconds * 1000 << ',' << f.animationDtSeconds * 1000;
+				for (double ms : f.stageMs) frames << ',' << ms;
+				frames << ',' << light.slices << ',' << light.roundedParentMiss + light.geometryParentMiss
+					<< ',' << light.roundedParentCreate + light.geometryParentCreate
+					<< ',' << light.roundedParentFailure + light.geometryParentFailure << "\r\n";
+			}
+			frames.close();
+			Json::Value info;
+			info["schema_version"] = 1;
+			info["session_id"] = Utf8(root.filename().wstring());
+			info["pid"] = Json::UInt(pid);
+			info["qpc_frequency"] = Json::Int64(frequency);
+			info["clock_uncertainty_qpc"] = Json::Int64(calibrationSpan);
+			info["ui_available"] = available;
+			info["ui_fps"] = frameRate == 30 ? 30 : 60;
+			info["events_seen"] = Json::UInt64(count);
+			info["events_retained"] = Json::UInt64(retained);
+			info["events_dropped"] = Json::UInt64(count - retained);
+			info["callbacks_seen"] = Json::UInt64(available ? raw->callbackSeen : 0);
+			info["callbacks_retained"] = Json::UInt64(available ? raw->callbackRetained : 0);
+			info["callbacks_dropped"] = Json::UInt64(available ? raw->callbackDropped : 0);
+			info["batches_seen"] = Json::UInt64(available ? raw->batchSeen : 0);
+			info["batches_retained"] = Json::UInt64(available ? raw->batchRetained : 0);
+			info["batches_dropped"] = Json::UInt64(available ? raw->batchDropped : 0);
+			info["invalid_callbacks"] = Json::UInt64(available ? raw->invalidCallbacks : 0);
+			info["invalid_batches"] = Json::UInt64(available ? raw->invalidBatches : 0);
+			info["invalid_commits"] = Json::UInt64(available ? raw->invalidBarCommitStamps : 0);
+			info["unverified_commits"] = Json::UInt64(available ? raw->unverifiedBarCommits : 0);
+			dropped = count != retained || (available && (raw->callbackDropped || raw->batchDropped));
+			const bool exported = WriteNewJson((root / L"diagnostic-session.json").wstring(), info) && available;
+			Log::Info(Log::Module::UI3, "performance.timeline callbacks={} events={} dropped={} exported={}",
+				available ? raw->callbackSeen : 0, count, dropped, exported);
+			return exported;
+		}
+		catch (...) { Log::Warn(Log::Module::UI3, "performance.timeline export failed"); return false; }
+	}
+
+	void PerformanceLaunch::ExportTimeline(int frameRate) noexcept
+	{
+		using namespace Timeline;
+		namespace Pipeline = UI::RenderPipeline;
+		if (!timelineRequested_) return;
+		// 主线程已停止输入、绘制及 UI 调度线程，所有写入槽均已发布。
+		enabled.store(false, std::memory_order_release);
+		try
+		{
+			const auto raw = configured ? Pipeline::TakeRawCapture() : std::nullopt;
+			timelineExported_ = WriteTimeline(outputDirectory_, processId_, frameRate, raw, timelineDropped_);
+		}
+		catch (...) { timelineExported_ = false; }
+	}
+
 	PerformanceLaunch::~PerformanceLaunch()
 	{
 		if (ownerLock_ != INVALID_HANDLE_VALUE) CloseHandle(ownerLock_);
@@ -166,7 +365,7 @@ namespace Inkeys::Launch
 				const std::wstring_view argument(arguments[index]);
 				// SuperTop 最终进程带启动交接参数，实际身份仍交由 Adopt 完整校验。
 				if (argument.starts_with(HandoffPrefix) && argument.size() > ARRAYSIZE(HandoffPrefix) - 1) continue;
-				if (argument != L"-SuperTopComplete" && argument != L"-WarnTry"
+				if (argument != L"-SuperTopComplete" && argument != L"-Whiteboard" && argument != L"-WarnTry"
 					&& argument != L"-CrashTry" && argument != L"-Restart")
 				{
 					errorReason_ = "unexpected_performance_argument";
@@ -340,10 +539,10 @@ namespace Inkeys::Launch
 		completed_ = true;
 		try
 		{
-			const bool exported = capture.enabled && capture.hostRuns > 0
+			const bool exported = (!timelineRequested_ || timelineExported_) && capture.enabled && capture.hostRuns > 0
 				&& capture.exportedHostRuns == capture.hostRuns && capture.failedHostRuns == 0
 				&& capture.unavailableHostRuns == 0;
-			const bool dropped = capture.framesDropped > 0 || capture.inputsDropped > 0
+			const bool dropped = timelineDropped_ || capture.framesDropped > 0 || capture.inputsDropped > 0
 				|| capture.receiptsDropped > 0 || capture.proofOverflow > 0
 				|| capture.lifecycleDropped > 0 || capture.admissionDropped > 0;
 			const bool failed = failureReason_ || !normalShutdown || exitCode != 0 || capture.runFailedHostRuns > 0;
@@ -357,6 +556,8 @@ namespace Inkeys::Launch
 			value["reason"] = reason;
 			value["startup_failure_code"] = static_cast<Json::UInt>(failureCode_);
 			value["normal_shutdown"] = normalShutdown;
+			value["timeline_exported"] = timelineExported_;
+			value["timeline_dropped"] = timelineDropped_;
 			value["export_succeeded"] = exported;
 			value["capture_complete"] = exported && !dropped;
 			value["samples_dropped"] = dropped;
@@ -425,7 +626,8 @@ namespace Inkeys::Launch
 					// 只删除本测试创建的确切文件/空目录，不递归移动或删除未知路径。
 					for (const auto& directory : directories)
 					{
-						for (const wchar_t* name : { kOwnerFile, L"\\launch.json", L"\\completion.json" })
+						for (const wchar_t* name : { kOwnerFile, L"\\launch.json", L"\\completion.json",
+							L"\\diagnostic-session.json", L"\\diagnostic-events.csv", L"\\ui3-frames.csv", L"\\ui3-batches.csv" })
 							DeleteFileW((directory + name).c_str());
 						DeleteFileW((directory + L"\\launch-failure-" + std::to_wstring(GetCurrentProcessId()) + L".json").c_str());
 						RemoveDirectoryW(directory.c_str());
@@ -473,7 +675,7 @@ namespace Inkeys::Launch
 				PerformanceLaunch invalid;
 				if (parse(invalid, command) != PerformanceArgumentResult::Invalid || invalid.Enabled()) return 1;
 			}
-			for (unsigned test = 0; test < 16; ++test)
+			for (unsigned test = 0; test < 17; ++test)
 			{
 				const std::wstring directory = root + L"\\诊断 空格-" + std::to_wstring(test);
 				if (!CreateDirectoryW(directory.c_str(), nullptr)) return 1;
@@ -497,8 +699,16 @@ namespace Inkeys::Launch
 				const size_t first = helper[0].find(L'?'), last = helper[0].rfind(L'?');
 				PerformanceLaunch finalArguments;
 				if (parse(finalArguments, L"Inkeys.exe -SuperTopComplete " + helper[0].substr(first + 1, last - first - 1)
-					+ L" " + HandoffPrefix + L"Local\\Inkeys.Handoff.{00000000-0000-0000-0000-000000000001}")
+					+ L" -Whiteboard " + HandoffPrefix + L"Local\\Inkeys.Handoff.{00000000-0000-0000-0000-000000000001}")
 					!= PerformanceArgumentResult::Capture || finalArguments.OutputDirectory() != directory) return 1;
+				if (test == 0)
+				{
+					const auto existing = std::filesystem::path(directory) / L"ui3-frames.csv";
+					std::ofstream(existing) << "reserved";
+					PerformanceLaunch collision;
+					if (parse(collision, command) != PerformanceArgumentResult::Invalid || std::filesystem::file_size(existing) != 8) return 1;
+					if (!DeleteFileW(existing.c_str())) return 1;
+				}
 				if (test == 3)
 				{
 					launch.NoteFailure("already_running", ERROR_ALREADY_EXISTS);
@@ -518,6 +728,56 @@ namespace Inkeys::Launch
 				if (finalArguments.BeginFinalProcess(L"", L"probe", L"probe", L"probe")) return 1;
 				PerformanceLaunch reused;
 				if (parse(reused, command) != PerformanceArgumentResult::Invalid) return 1;
+				if (test == 16)
+				{
+					// 独立调度器只执行内存回调，不启动产品窗口、设备或真实鼠标输入。
+					namespace Pipeline = UI::RenderPipeline;
+					if (Timeline::Record("stroke") != 0) return 1;
+					launch.StartTimeline();
+					if (!Timeline::configured || !Pipeline::ConfigureRawCapture(0)) return 1;
+					const auto stroke = Timeline::Record("stroke", 0, 1);
+					if (stroke != 1 || Timeline::Record("fold_draw", stroke) != 2) return 1;
+					Timeline::Correction correction(1);
+					Timeline::Tile("tile_pool", -2, 3, 2);
+					correction.Finish(true, false);
+					Timeline::Tile("tile_single", 1, 0, 1);
+					Pipeline::Scheduler scheduler;
+					std::atomic_int calls{ 0 };
+					if (!scheduler.ConfigureRawCapture(2) || !scheduler.Register(Pipeline::Client::Bar,
+						[&](const Pipeline::FrameContext& context)
+						{
+							if (auto* f = Pipeline::CurrentFrameDiagnostics())
+							{
+								f->barSampled = f->animationAdvanced = f->presentAttempted = f->presentCommitted = true;
+								f->ulwAttempted = f->ulwSucceeded = f->folded = f->foldActive = true;
+								f->epoch = context.epoch.generation;
+								f->presentAttemptFrameSerial = calls.load() + 1;
+								Pipeline::StampBarCommit(f, true, f->presentAttemptFrameSerial, f->epoch);
+							}
+							return ++calls < 3 ? Pipeline::FrameResult::Continue : Pipeline::FrameResult::Idle;
+						}) || !scheduler.Start([](auto time)
+						{
+							Pipeline::FrameContext context;
+							context.frameTime = time;
+							context.epoch.generation = 1;
+							return context;
+						})) return 1;
+					scheduler.Request(Pipeline::Client::Bar);
+					for (int wait = 0; wait < 500 && calls.load() < 3; ++wait) Sleep(10);
+					scheduler.Stop();
+					Timeline::enabled.store(false);
+					const auto raw = scheduler.TakeRawCapture();
+					launch.timelineExported_ = WriteTimeline(directory, GetCurrentProcessId(), 60, raw, launch.timelineDropped_);
+					if (!raw || raw->trueBarCommits < 3 || !launch.timelineExported_ || !launch.timelineDropped_
+						|| Timeline::Record("stroke") != 0) return 1;
+					const auto info = read(directory + L"\\diagnostic-session.json");
+					if (info["events_retained"].asUInt() != 6 || info["callbacks_retained"].asUInt() != 2
+						|| !info["callbacks_dropped"].asUInt() || info["invalid_commits"].asUInt()) return 1;
+					std::ifstream eventFile(std::filesystem::path(directory) / L"diagnostic-events.csv");
+					const std::string csv{ std::istreambuf_iterator<char>(eventFile), std::istreambuf_iterator<char>() };
+					if (csv.find(",tile_pool,3,0,0,-2,3,2") == std::string::npos
+						|| csv.find(",tile_single,0,") == std::string::npos) return 1;
+				}
 				Drawing::Draw3::PerformanceExportStatus capture{};
 				capture.enabled = true;
 				capture.hostRuns = capture.exportedHostRuns = 2;
@@ -545,6 +805,7 @@ namespace Inkeys::Launch
 				const auto completion = read(directory + L"\\completion.json");
 				const char* expected = test == 0 || (test >= 9 && test < 14) ? "completed" : (test == 6 || test == 7 ? "failed" : "incomplete");
 				if (completion["status"].asString() != expected
+					|| completion["timeline_dropped"].asBool() != (test == 16)
 					|| completion["process_start_filetime_utc"] != identity["process_start_filetime_utc"]
 					|| completion["exe_path"] != identity["exe_path"]
 					|| completion["capture_complete"].asBool() != (test == 0 || test == 6 || test == 7 || (test >= 9 && test < 14))
@@ -556,7 +817,7 @@ namespace Inkeys::Launch
 					|| completion["export_status"]["graphics_site_collisions"].asUInt64() != capture.graphicsSiteCollisions
 					|| completion["exit_code"].asInt() != 0) return 1;
 			}
-			std::fputs("[Draw3PerformanceLaunch] PASS: exact argv, SuperTop forwarding, exclusive identity and truthful completion\n", stderr);
+			std::fputs("[Draw3PerformanceLaunch] PASS: exact argv, SuperTop forwarding, exclusive identity, UI3 timeline, correction tiles and truthful completion\n", stderr);
 			return 0;
 		}
 		catch (...) { std::fputs("[Draw3PerformanceLaunch] FAIL: exception\n", stderr); return 1; }

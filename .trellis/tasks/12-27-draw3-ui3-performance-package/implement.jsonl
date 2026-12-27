@@ -1,0 +1,8 @@
+{"file":".trellis/spec/native-desktop/index.md","reason":"诊断包集成与验证 index"}
+{"file":".trellis/spec/native-desktop/build-and-compatibility.md","reason":"诊断包集成与验证 build-and-compatibility"}
+{"file":".trellis/spec/native-desktop/cpp-conventions.md","reason":"诊断包集成与验证 cpp-conventions"}
+{"file":".trellis/spec/native-desktop/draw3-performance-diagnostics.md","reason":"诊断包集成与验证 draw3-performance-diagnostics"}
+{"file":".trellis/spec/native-desktop/ui3-render-diagnostics.md","reason":"诊断包集成与验证 ui3-render-diagnostics"}
+{"file":".trellis/spec/native-desktop/errors-logging-and-resources.md","reason":"诊断包集成与验证 errors-logging-and-resources"}
+{"file":".trellis/spec/native-desktop/mouse-hook-and-autocollapse.md","reason":"诊断包集成与验证 mouse-hook-and-autocollapse"}
+{"file":".trellis/spec/native-desktop/testing.md","reason":"测试入口、无窗口验证范围和看板地址要求"}

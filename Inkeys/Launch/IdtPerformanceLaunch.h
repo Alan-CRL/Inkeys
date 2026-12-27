@@ -23,6 +23,8 @@ namespace Inkeys::Launch
 		bool BeginFinalProcess(const std::wstring& executablePath,
 			const std::wstring& version, const std::wstring& editionDate,
 			const std::wstring& architecture) noexcept;
+		void StartTimeline() noexcept;
+		void ExportTimeline(int frameRate) noexcept;
 		bool Enabled() const noexcept { return !outputDirectory_.empty(); }
 		bool OwnsFinalProcess() const noexcept { return finalOwner_; }
 		const std::wstring& OutputDirectory() const noexcept { return outputDirectory_; }
@@ -35,6 +37,7 @@ namespace Inkeys::Launch
 			int exitCode, bool normalShutdown, bool restarting) noexcept;
 
 	private:
+		friend int RunPerformanceLaunchProbe() noexcept;
 		Json::Value Identity(const char* status) const;
 		bool ReadProcessIdentity() noexcept;
 		std::wstring outputDirectory_, executablePath_, version_, editionDate_, architecture_;
@@ -47,6 +50,7 @@ namespace Inkeys::Launch
 		bool finalOwner_ = false;
 		bool completed_ = false;
 		bool configured_ = false;
+		bool timelineRequested_ = false, timelineExported_ = false, timelineDropped_ = false;
 		bool uiAccessKnown_ = false;
 		bool uiAccess_ = false;
 	};

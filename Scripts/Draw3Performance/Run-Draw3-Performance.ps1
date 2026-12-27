@@ -6,7 +6,9 @@
     [int]$CaptureTimeoutSeconds = 0,
     [int]$HardwareTimeoutSeconds = 15,
     [switch]$Zip,
+    [switch]$ResourceProbes,
     [switch]$SkipResourceProbes,
+    [switch]$ZhaoxinProbe,
     [string]$HardwareQuery = '',
     [string]$CaptureRoot = ''
 )
@@ -107,38 +109,54 @@ function Collect-Hardware([string]$Root, [int]$TimeoutSeconds) {
     }
 }
 
-function Copy-CurrentLogs([string]$Root, [string]$Executable, [DateTime]$StartedUtc, [string]$OwnerLog) {
-    $copies=New-Object Collections.ArrayList; $budget=16777216L; $copied=0L; $count=0
-    $destination=Join-Path $Root 'ordinary-logs'
-    [void][IO.Directory]::CreateDirectory($destination)
-    $exeDirectory=Split-Path -Parent $Executable
-    $copiedPaths=@{}
-    if ($OwnerLog) {
-        try {
-            $ownerPath=[IO.Path]::GetFullPath($OwnerLog)
-            $parent=[IO.Path]::GetDirectoryName($ownerPath)
-            $file=[IO.Path]::GetFileName($ownerPath)
-            $current=($parent -eq (Join-Path $exeDirectory 'Inkeys\Logs') -and $file -match '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}(_[0-9]+)?[.]log$')
-            $legacy=(@((Join-Path $exeDirectory 'log'),(Join-Path $exeDirectory 'Inkeys\log')) -contains $parent -and $file -like 'idt*.log')
-            if (-not ($current -or $legacy)) { throw 'owner 日志路径不在软件日志目录' }
-            $info=New-Object IO.FileInfo($ownerPath)
-            if (-not $info.Exists -or $info.Length -gt $budget) { throw 'owner 日志缺失或超过复制预算' }
-            [IO.File]::Copy($ownerPath,(Join-Path $destination ('00-'+$info.Name)),$false)
-            $copiedPaths[$ownerPath]=$true; $count++; $copied+=$info.Length
-            [void]$copies.Add(@{name=$info.Name;status='copied_final_owner';bytes=$info.Length})
-        } catch { [void]$copies.Add(@{name=$OwnerLog;status='owner_log_unavailable';reason=$_.Exception.Message}) }
-    }
-    foreach ($directory in @((Join-Path $exeDirectory 'log'),(Join-Path $exeDirectory 'Inkeys\log'))) {
-        if (-not [IO.Directory]::Exists($directory)) { continue }
-        foreach ($item in @(Get-ChildItem -LiteralPath $directory -Filter 'idt*.log' -ErrorAction SilentlyContinue)) {
-            if ($copiedPaths.ContainsKey($item.FullName)) { continue }
-            if ($item.LastWriteTimeUtc -lt $StartedUtc.AddSeconds(-1)) { continue }
-            if ($count -ge 32 -or ($copied + $item.Length) -gt $budget) { [void]$copies.Add(@{name=$item.Name; status='skipped_budget'; bytes=$item.Length}); continue }
-            try { $target=Join-Path $destination ($count.ToString('D2') + '-' + $item.Name); [IO.File]::Copy($item.FullName,$target,$false); $copied+=$item.Length; $count++; [void]$copies.Add(@{name=$item.Name; status='copied_by_time_window'; bytes=$item.Length}) }
-            catch { [void]$copies.Add(@{name=$item.Name; status='unavailable'; reason=$_.Exception.Message}) }
+function Copy-CurrentLogs([string]$Root, [string]$Executable, $Completion) {
+    $budget=16777216L
+    $entry=@{name='';status='owner_log_unavailable'}
+    try {
+        # 只接受 Wait-PerfFinalProcess 校验过的最终进程。按时间窗口补收会混入中转或其他实例。
+        if (-not $Completion) { throw '缺少有效的 completion.json，无法确认本轮统一日志' }
+        $ownerLog=$Completion['log_file']
+        if ($null -eq $ownerLog) { throw '缺少 completion.log_file' }
+        if ($ownerLog -isnot [string] -or -not $ownerLog.Trim()) { throw 'completion.log_file 为空或类型无效' }
+        $ownerPath=[IO.Path]::GetFullPath($ownerLog)
+        $logsDirectory=Join-Path ([IO.Path]::GetDirectoryName($Executable)) 'Inkeys\Logs'
+        $name=[IO.Path]::GetFileName($ownerPath)
+        if ($ownerPath -ne $ownerLog -or [IO.Path]::GetDirectoryName($ownerPath) -ne $logsDirectory -or
+            $name -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}(_[0-9]+)?[.]log\z') {
+            throw 'completion.log_file 不符合软件统一日志目录或文件名规则'
         }
+        $entry['name']=$name
+        $info=New-Object IO.FileInfo($ownerPath)
+        if (-not $info.Exists) { throw ('统一日志文件缺失或不可访问，'+$name) }
+        if ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '统一日志文件是重解析点，无法确认来源' }
+        # 持有只读句柄至复制结束，防止检查后文件被替换或继续增长。
+        $source=[IO.File]::OpenRead($ownerPath)
+        try {
+            $entry['bytes']=$source.Length
+            if ($source.Length -eq 0) { throw '统一日志文件为空（0 字节）' }
+            if ($source.Length -gt $budget) { throw ('统一日志超过 16 MiB 复制预算，实际 '+$source.Length+' 字节') }
+            if ($info.CreationTimeUtc.ToFileTimeUtc() -lt [long]$Completion['process_start_filetime_utc']) { throw '统一日志创建时间早于最终进程' }
+            $buffer=New-Object byte[] 4096
+            $length=$source.Read($buffer,0,$buffer.Length)
+            $head=[Text.Encoding]::UTF8.GetString($buffer,0,$length)
+            if ($head -cnotmatch '\A==== Inkeys session start ====\r?\n[^\n]*\n[^\n]*\narch=[^\r\n]* pid=([0-9]+) userId=' -or
+                $Matches[1] -cne [string]$Completion['final_pid']) { throw '统一日志会话头缺失或 PID 与最终进程不符' }
+            $destination=Join-Path $Root 'ordinary-logs'
+            [void][IO.Directory]::CreateDirectory($destination)
+            $copyName='00-'+$name
+            $target=Join-Path $destination $copyName
+            [IO.File]::Copy($ownerPath,$target,$false)
+            $copy=New-Object IO.FileInfo($target)
+            if ($copy.Length -ne $source.Length) { throw '统一日志副本字节数与原文件不符' }
+            $entry['copy_name']=$copyName
+            $entry['status']='copied_final_owner'
+        } finally { $source.Dispose() }
+    } catch {
+        $entry['reason']=$_.Exception.Message
+        Write-Host ('本轮统一日志未能复制，原因是'+$entry['reason'])
     }
-    Write-PerfJson (Join-Path $Root 'ordinary-log-index.json') @{files=$copies; byte_budget=$budget; note='普通日志仅按本轮时间窗口辅助收集；不是最终进程身份或呈现成功证据'}
+    Write-PerfJson (Join-Path $Root 'ordinary-log-index.json') @{files=@($entry); byte_budget=$budget; note='仅收取最终进程完成握手指定且会话头匹配的统一日志'}
+    return ($entry['status'] -eq 'copied_final_owner')
 }
 
 $resultRoot=''; $bootstrap=$null; $collectorStatus=$null
@@ -150,7 +168,9 @@ try {
     if (-not $ManifestPath) { $ManifestPath=Join-Path $scriptDirectory 'diagnostic-manifest.json' }
     $manifest=Read-PerfJson $ManifestPath
     Test-PerfPackageManifest $manifest $ExePath $scriptDirectory
-    $exeHash=Get-PerfSha256 $ExePath
+    if ($ZhaoxinProbe -and $manifest['exe_architecture'] -cne 'x64') { throw '-ZhaoxinProbe 仅适用于 x64 诊断包' }
+    $runMatrix=$ResourceProbes -and -not $SkipResourceProbes
+    $exeHash=$manifest['exe_sha256']
     $names=@('Inkeys','Inkeys64','InkeysArm64',[IO.Path]::GetFileNameWithoutExtension($ExePath))
     foreach ($name in $names) { if ([Diagnostics.Process]::GetProcessesByName($name).Length -gt 0) { throw "已有 $name 进程。请正常退出该实例后再运行诊断包。" } }
     if (-not $OutputRoot) { $OutputRoot=Join-Path $scriptDirectory 'Inkeys-Draw3-Diagnostics' }
@@ -161,29 +181,49 @@ try {
     if ([IO.Directory]::Exists($resultRoot)) { throw '会话目录已经存在' }
     [void][IO.Directory]::CreateDirectory($resultRoot)
     $startedUtc=[DateTime]::UtcNow
-    Write-PerfJson (Join-Path $resultRoot 'collector-session.json') @{schema_version=1; capture_schema=2; package_revision=4; skip_resource_probes=[bool]$SkipResourceProbes; session_id=$sessionId; started_utc=$startedUtc.ToString('o'); exe_path=$ExePath; exe_sha256=$exeHash; exe_file_version=[Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath).FileVersion; exe_architecture=$manifest['exe_architecture']; argv=@('--draw3-performance',$resultRoot); package_id=$manifest['package_id']; launch_timeout_seconds=$LaunchTimeoutSeconds; capture_timeout_seconds=$CaptureTimeoutSeconds}
+    Write-PerfJson (Join-Path $resultRoot 'collector-session.json') @{schema_version=1; capture_schema=2; package_revision=5; resource_probes_requested=[bool]$ResourceProbes; skip_resource_probes=(-not $runMatrix); zhaoxin_probe=[bool]$ZhaoxinProbe; session_id=$sessionId; started_utc=$startedUtc.ToString('o'); exe_path=$ExePath; exe_sha256=$exeHash; exe_file_version=[Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath).FileVersion; exe_architecture=$manifest['exe_architecture']; argv=@('--draw3-performance',$resultRoot); package_id=$manifest['package_id']; launch_timeout_seconds=$LaunchTimeoutSeconds; capture_timeout_seconds=$CaptureTimeoutSeconds}
     [IO.File]::Copy([IO.Path]::GetFullPath($ManifestPath),(Join-Path $resultRoot 'diagnostic-manifest.json'),$false)
-    [IO.File]::WriteAllText((Join-Path $resultRoot 'observations.txt'),"请记录卡顿发生的时间、工具、动作、是否刚从空闲恢复、是否切页/撤销，以及体感不跟手的描述。此文件属于人工观察。" + [Environment]::NewLine,(New-Object Text.UTF8Encoding($true)))
+    [IO.File]::WriteAllText((Join-Path $resultRoot 'observations.txt'),"请记录卡顿或图形异常时间、工具、动作、主栏收起设置、是否刚从空闲恢复、是否切页/撤销、纠正顺序与重叠位置。此文件属于人工观察。" + [Environment]::NewLine,(New-Object Text.UTF8Encoding($true)))
     Write-Host '正在测试前收集硬件快照，完成后这些查询会全部退出。'
     Collect-Hardware $resultRoot $HardwareTimeoutSeconds
-    Write-Host '诊断包 4：软件即将启动。正常书写并复现卡顿，完成后从软件正常退出。'
-    Write-Host '软件退出后自动执行最多 8 分钟的无窗口资源对照。完成前请保留本窗口，随后自动生成报告。'
+    Write-Host 'Draw3 与 UI3 诊断包 5 即将启动。请手动书写、复现问题，再正常退出软件。后台采集期间无需打开其他调试设置。'
+    if ($ZhaoxinProbe) { Write-Host '已选择在软件退出后运行兆芯离屏探针，最长 60 秒。' }
+    if ($runMatrix) { Write-Host '已选择在软件退出后运行资源对照矩阵，最长 8 分钟。' }
+    Write-Host '请保留本窗口，直到中文报告生成。'
     Write-Host ('结果目录: ' + $resultRoot)
     $argumentText='--draw3-performance "' + $resultRoot.TrimEnd('\') + '"'
-    $bootstrap=Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path -Parent $ExePath) -ArgumentList $argumentText -PassThru -RedirectStandardOutput (Join-Path $resultRoot 'bootstrap.stdout.txt') -RedirectStandardError (Join-Path $resultRoot 'bootstrap.stderr.txt')
+    # 硬件采集可能持续较长时间，启动前再次按清单核验并持有只读句柄，防止目标中途被替换。
+    $lockedExe=[IO.File]::OpenRead($ExePath)
+    try {
+        if ((Get-PerfSha256 $ExePath) -cne $exeHash) { throw '硬件采集期间 EXE 已变化，已取消启动' }
+        $bootstrap=Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path -Parent $ExePath) -ArgumentList $argumentText -PassThru -RedirectStandardOutput (Join-Path $resultRoot 'bootstrap.stdout.txt') -RedirectStandardError (Join-Path $resultRoot 'bootstrap.stderr.txt')
+    } finally { $lockedExe.Dispose() }
     $bootstrapHandle=$bootstrap.Handle
     $collectorStatus=Wait-PerfFinalProcess $resultRoot $ExePath $LaunchTimeoutSeconds $CaptureTimeoutSeconds
     $bootstrapExit=$null
     if ($bootstrap.HasExited) { $bootstrap.WaitForExit(); $bootstrapExit=$bootstrap.ExitCode }
     $collectorStatus['bootstrap_pid']=$bootstrap.Id; $collectorStatus['bootstrap_exit_code']=$bootstrapExit; $collectorStatus['ended_utc']=[DateTime]::UtcNow.ToString('o')
     Write-PerfJson (Join-Path $resultRoot 'collector-status.json') $collectorStatus
-    $ownerLog=''; if ($collectorStatus['completion']) { $ownerLog=[string]$collectorStatus['completion']['log_file'] }
-    Copy-CurrentLogs $resultRoot $ExePath $startedUtc $ownerLog
+    $logCopied=Copy-CurrentLogs $resultRoot $ExePath $collectorStatus['completion']
+    $stopped=$collectorStatus['product_stopped_confirmed'] -eq $true
     $normalShutdown=$false
-    if ($collectorStatus['completion'] -and $collectorStatus['completion']['normal_shutdown'] -is [bool]) { $normalShutdown=$collectorStatus['completion']['normal_shutdown'] -eq $true }
-    Write-Host '正在检查最终产品停止证据并执行独立资源矩阵；单项失败会保留结果并继续。'
-    $matrix=Invoke-PerfResourceMatrix $resultRoot $ExePath $sessionId $exeHash ($collectorStatus['product_stopped_confirmed'] -eq $true) $normalShutdown ([bool]$SkipResourceProbes) 20 480 @() $names
-    Write-Host ('资源矩阵状态: '+$matrix.status+'；'+$matrix.reason)
+    if ($collectorStatus['completion'] -and $collectorStatus['completion']['normal_shutdown'] -is [bool]) {
+        $normalShutdown=$collectorStatus['completion']['normal_shutdown'] -and $collectorStatus['product_exit_code'] -eq 0 -and $collectorStatus['status'] -ne 'failed' -and $collectorStatus['reason'] -ne 'restart_requested'
+    }
+    $postTestFailed=$false; $skipReason='not_requested'
+    if ($SkipResourceProbes) { $skipReason='explicit_skip_resource_probes' }
+    if ($ZhaoxinProbe) {
+        $probe=Invoke-PerfZhaoxinProbe $resultRoot (Join-Path $scriptDirectory 'zhaoxin-probe.exe') $manifest['tool_sha256']['zhaoxin-probe.exe'] $stopped $normalShutdown $names
+        Write-Host ('兆芯探针状态: '+$probe.status+'，退出码 '+$probe.exit_code+' '+$probe.reason)
+        $postTestFailed=$probe.status -ne 'completed'
+        if ($runMatrix -and $probe['stopped_confirmed'] -eq $false) { $runMatrix=$false; $skipReason='zhaoxin_worker_stop_unconfirmed' }
+    }
+    # 默认只写跳过原因供离线分析，不启动资源 worker。旧 Skip 开关保留并优先。
+    $matrix=Invoke-PerfResourceMatrix $resultRoot $ExePath $sessionId $exeHash $stopped $normalShutdown (-not $runMatrix) 20 480 @() $names $skipReason
+    if ($runMatrix) {
+        Write-Host ('资源矩阵状态: '+$matrix.status+'，'+$matrix.reason)
+        if ($matrix.status -ne 'complete') { $postTestFailed=$true }
+    }
     # 软件仍运行时不读尚未封口的原始数据，离线报告只能保留 incomplete。
     & (Join-Path $scriptDirectory 'Analyze-Draw3-Performance.ps1') -CaptureRoot $resultRoot
     $analysisExit=$LASTEXITCODE
@@ -193,8 +233,8 @@ try {
             catch { Write-PerfJson (Join-Path $resultRoot 'zip-status.json') @{status='unavailable'; reason=$_.Exception.Message} }
         } else { Write-PerfJson (Join-Path $resultRoot 'zip-status.json') @{status='unavailable'; reason='此 PowerShell 没有 Archive 模块；完整结果目录仍可手动压缩'} }
     }
-    Write-Host ('采集状态: ' + $collectorStatus['status'] + '；请查看 report.md')
-    if ($collectorStatus['status'] -ne 'completed' -or $analysisExit -ne 0) { exit 2 }
+    Write-Host ('软件握手状态为 ' + $collectorStatus['status'] + '，采集结果请查看 report.md')
+    if ($collectorStatus['status'] -ne 'completed' -or -not $logCopied -or $analysisExit -ne 0 -or $postTestFailed) { exit 2 }
     exit 0
 } catch {
     Write-Host ('诊断包错误: ' + $_.Exception.Message)

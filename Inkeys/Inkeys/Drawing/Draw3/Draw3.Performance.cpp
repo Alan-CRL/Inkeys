@@ -1364,9 +1364,9 @@ namespace Inkeys::Drawing::Draw3
 			}
 			Json::Value session;
 			session["schema_version"] = 2;
-			session["capability_marker"] = "INKEYS_DRAW3_DIAGNOSTICS_V4";
-			session["package_revision"] = 4; session["qpc_frequency"] = Json::Int64(Frequency());
-			session["diagnostic_package_version"] = 4;
+			session["capability_marker"] = "INKEYS_DRAW3_DIAGNOSTICS_V5";
+			session["package_revision"] = 5; session["qpc_frequency"] = Json::Int64(Frequency());
+			session["diagnostic_package_version"] = 5;
 			for (const char* file : { "session.json", "frames.csv", "gpu.csv", "input-events.csv" }) session["raw_schemas"][file] = 2;
 			for (const char* file : { "initialization.json", "input-lifecycle.csv", "admission-events.csv", "graphics-calls.csv", "slow-graphics-calls.csv", "graphics-groups.csv", "resources.csv" })
 				session["raw_schemas"][file] = 1;

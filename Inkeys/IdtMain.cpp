@@ -1905,6 +1905,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	}
 	(void)Inkeys::Startup::Report(Inkeys::Startup::Milestone::DpiAwarenessReady);
 
+	// 启动预览可能是首个 UI 客户端，原始计量须在调度器启动前准备。
+	if (performanceLaunch.Enabled()) performanceLaunch.StartTimeline();
 	if (startupPreviewConfigured)
 	{
 		const HRESULT earlyRenderResult = Inkeys::UI::RenderPipeline::Initialize();
@@ -3329,6 +3331,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		launchMutex = NULL;
 	}
 
+	if (performanceLaunch.Enabled()) performanceLaunch.ExportTimeline(Inkeys::config.UI.FrameRate);
 	{ ShutdownTrace::Scope trace("main-finished-log"); Inkeys::Log::Info(Inkeys::Log::Module::Main, "已结束智绘教所有线程并关闭程序"); }
 	// 所有业务线程已 join、窗口/渲染/COM 已排空；仍可能残留的 detached 线程此后写入会被丢弃。
 	{ ShutdownTrace::Scope trace("main-log-flush"); Inkeys::Log::FlushAndStop(); }

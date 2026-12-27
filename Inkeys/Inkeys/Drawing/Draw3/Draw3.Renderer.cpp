@@ -1471,7 +1471,7 @@ namespace Inkeys::Drawing::Draw3
 	void InkRenderer::ReleaseResources()
 	{
 		if (performance_)
-			for (auto* resource : { globalCB.Get(), laserStyleCB.Get(), inkDataBuffer.Get(),
+			for (auto* resource : { globalCB.Get(), shapeCB_.Get(), laserStyleCB.Get(), inkDataBuffer.Get(),
 				compositeVertexBuffer.Get(), highlighterPrimitiveBuffer.Get() })
 				performance_->RetireResource(resource);
 		debugFrameBrush_.Reset(); // 旧画刷会让旧 D2D 设备继续存活。

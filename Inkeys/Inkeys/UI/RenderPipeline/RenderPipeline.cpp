@@ -405,7 +405,7 @@ namespace Inkeys::UI::RenderPipeline
 		}
 
 		void RawBeginBatch(std::chrono::steady_clock::time_point frameTime,
-			ClientMask registered, ClientMask work) noexcept
+			ClientMask registered, ClientMask work, int targetFps) noexcept
 		{
 			if (!rawActive) return;
 			rawIdle = false;
@@ -415,6 +415,7 @@ namespace Inkeys::UI::RenderPipeline
 			rawBatch.frameTimeTicks = Ticks(frameTime);
 			rawBatch.beginTicks = Ticks(std::chrono::steady_clock::now());
 			rawBatch.registered = registered;
+			rawBatch.targetFps = targetFps;
 			rawBatch.work = work;
 		}
 
@@ -786,7 +787,7 @@ namespace Inkeys::UI::RenderPipeline
 					const bool rawActive = static_cast<bool>(impl_->rawActive);
 					const bool frameSampleActive = diagnosticActive || rawActive;
 					if (diagnosticActive) impl_->diagnostics.BeginBatch(frameTime);
-					if (rawActive) impl_->RawBeginBatch(frameTime, registered, pending);
+					if (rawActive) impl_->RawBeginBatch(frameTime, registered, pending, frameRate);
 					if (recoveryPending)
 					{
 						// 恢复失败保留同一批 registered 客户端，下一节拍继续恢复而不使用旧 epoch。

@@ -124,6 +124,9 @@ export namespace Inkeys::UI::RenderPipeline
 		bool callbackException = false;
 		// 只由真正 raw capture 启用；旧异常 sink/TLS 不授权新七阶段与真戳。
 		bool detailedCaptureEnabled = false;
+		// 仅显式 raw capture 读取主栏目标、批动画及本帧真实布局值。
+		bool folded = false, foldActive = false;
+		double barWidth = 0.0, barOpacity = 0.0;
 		// 四阶段成功事务的软件确认时刻；不表示光学像素可见。
 		bool hasBarCommitStamp = false;
 		std::int64_t barCommitTicks = 0;
@@ -209,6 +212,7 @@ export namespace Inkeys::UI::RenderPipeline
 		std::int64_t recoveryStartTicks = 0, recoveryEndTicks = 0;
 		ClientMask work = 0, requested = 0, continued = 0, retried = 0;
 		ClientMask registered = 0, executed = 0;
+		int targetFps = 0; // 该批计算截止时间时实际使用的节拍。
 		std::uint64_t contextEpoch = 0;
 		bool contextValid = false, recoveryAttempted = false, recoverySucceeded = false;
 		bool deviceLost = false, stopped = false, validTime = true;

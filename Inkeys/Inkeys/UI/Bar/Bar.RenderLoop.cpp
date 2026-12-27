@@ -12130,9 +12130,20 @@ BarRenderLoopCoordinator::RenderFrame(
 	submitTargetsTimer.Stop();
 	finiteExit.Stage(Ui3FiniteDiagnosticStage::AdvanceAnimationsAndDeriveLayout);
 	FrameStageTimer advanceAnimationsTimer(diagnostics, FrameStage::AdvanceAnimationsAndDeriveLayout);
+	// 时间线推进至终点会立即变为非活动，末帧仍需计入本次动画。
+	if (diagnostics && diagnostics->detailedCaptureEnabled)
+		diagnostics->foldActive = state.mainBarBatch.timeline.IsActive();
 	const bool needRendering = AdvanceAnimationsAndDeriveLayout(state, frame)
 		|| state.displayTransitionActive;
 	advanceAnimationsTimer.Stop();
+	if (diagnostics && diagnostics->detailedCaptureEnabled)
+	{
+		diagnostics->folded = state.barState.fold;
+		diagnostics->foldActive = diagnostics->foldActive || state.mainBarBatch.timeline.IsActive();
+		const auto& mainBar = state.shapeMap[BarUISetShapeEnum::MainBar];
+		diagnostics->barWidth = mainBar->w.val;
+		diagnostics->barOpacity = mainBar->pct.val;
+	}
 	if (state.bottomDockFrameTransitionInvalidated)
 	{
 		// 旧候选不能确认新输入的屏障，下一帧重新消费完整状态。

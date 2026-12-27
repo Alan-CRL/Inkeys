@@ -200,3 +200,36 @@ Pen/HardPen/形状/Highlighter 可有真实内容 software Present proof。Laser
 - `admission-events.csv` schema 1 记录初始状态、base/shortcut/fatal 来源及前后 revision、请求值、合成状态；沿用既有 admission mutex 串行记录，同一最终开闭状态下来源变化也要留证。诊断 sink 在新 run reset 后挂接，导出前同步卸载；不得读取已销毁 Session。
 - `input-events.csv` schema 2 追加 `invalidation_reason`，不再只有汇总 `source_invalidated`。新增生命周期与门禁容量分别为 4096/1024，固定前缀、seen/retained/dropped 全链传递到 session/completion/离线报告；计入原 32 MiB 预算。关闭诊断时不新增取时或文件 I/O。
 - 无窗口回归覆盖真实生产门禁拒绝与隔离、关闭后重开的版本拒绝、generation 复用、固定容量饱和、门禁来源切换与卸载；脚本覆盖新旧 schema、拒绝与未出队的区别、缺失/重复/丢样。真实触屏复现仍由用户运行对应架构 Release 包确认。
+
+## 包 5 联合诊断（2026-12-27）
+
+### 1. 适用范围
+
+仅显式性能会话启用联合采样。复用最终进程、Draw3 Host 及 UI3 现有调度器，无常驻采集线程。输入、交互和渲染路径只在内存留证，正常停机后导出。v5 的启动和资源后测方式以本节为准。
+
+### 2. 入口
+
+- `Run-Draw3-Performance.cmd` 默认允许自由操作。`-ZhaoxinProbe` 仅在 x64 包显式运行独立探针。`-ResourceProbes` 启用 56 项 v3 后测，`-SkipResourceProbes` 优先跳过。产品停止状态不明时两项均跳过。`LatencyDiag.exe` 和 `StressLoad.exe` 由用户单独选择。
+- 版本为 `INKEYS_DRAW3_DIAGNOSTICS_V5`，基础 capture schema 2、probe revision 3。UIAccess 最终进程接收启动交接和已有白板意图，由原有 Adopt 校验。采集器核对清单、工具、最终 PID、创建时间及程序路径。
+
+### 3. 数据合同
+
+- 根目录四份新增文件均为 schema 1。`diagnostic-session.json` 记录会话、PID、QPC 频率、时钟校准窗口和容量账目。`ui3-batches.csv` 与 `ui3-frames.csv` 各至多 32768 行。每批 target_fps 是调度器计算截止时间时的档位。只在同客户端、代次和活动段内比较相邻回调。commit_status=2 才可用作主栏真实软件提交。收起末帧在推进前锁存活动状态，宽度和透明度取推进后值。
+- `diagnostic-events.csv` 最多 16384 行。related 关联 stroke 与 fold_draw / fold_erase / fold_skip，或 correction_begin 与实际应用结果及其同步瓦片。tile_pool 的 items 是贡献数，tile_replay 是从 1 起的切片序数。related=0 的普通重放不能归到邻近纠正。
+- 统一日志只认 `completion.log_file` 指向的本次 `Inkeys/Logs` 文件。采集时核对 PID、创建时间和 16 MiB 上限，离线核对索引和副本。Draw3 按 Host 的输入初始化区间区分 Pointer、Win32 鼠标和 RTS。仅 RTS 要求逐回调凭据。Shape 的工具编号为 9，present_mode 允许 0–4。
+
+### 4. 失败与缺证
+
+缺少终态字段、初始化计数不符、跨时钟边界无法判定、掉样、缺少本轮日志或探针缺硬件身份均保留原因。组件失败不能借另一组件的有效数据声称整轮完整。旧版无 UI 数据时标记未采集。
+
+### 5. 场景
+
+先展开主栏并书写，对照手动收起及空闲后的首笔。兆芯先纠正独立圆，再纠正交叠圆。比较 tile_pool 和独立探针中整组清除、单片清除、硬件与 WARP 各自的结果。
+
+### 6. 回归
+
+无窗口启动探针须覆盖接力、目录冲突和容量，生产计量探针须校验资源与准入。两种 PowerShell 的 `Test-Draw3-Performance.ps1` 覆盖新旧数据、缺证、双架构清单及 ZIP。真实 GUI、自动输入和目标驱动复现单独验收。
+
+### 7. 判读限制
+
+不要用回调结束代替成功提交，不要用时间重叠证明因果，也不要将 CPU 提交当作像素校验。独立探针的模拟故障只验证判别能力，现场根因要结合实际适配器、驱动与纠正记录。

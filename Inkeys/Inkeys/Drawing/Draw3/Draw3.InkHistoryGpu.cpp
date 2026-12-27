@@ -1,5 +1,7 @@
 ﻿module;
 
+#include "../../../Launch/IdtPerformanceTimeline.h"
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -776,8 +778,14 @@ namespace Inkeys::Drawing::Draw3
 			renderer->context->OMSetRenderTargets(0, nullptr, nullptr);
 			const float addClear[4] = {};
 			const float retainClear[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-			renderer->context->ClearRenderTargetView(itemPool.addRTVAll.Get(), addClear);
-			renderer->context->ClearRenderTargetView(itemPool.retainRTVAll.Get(), retainClear);
+			PerformanceGraphicsVoid(renderer->PerformanceSessionForOwner(), PerformanceGraphicsOperation::Clear,
+				PerformanceGraphicsRole::LayerTexture, "history_clear_item_pool_add",
+				[&] { return renderer->PerformanceArgumentsForOwner(itemPool.addTexture.Get(), 0, 0, nullptr, itemPool.sliceCount); },
+				[&] { renderer->context->ClearRenderTargetView(itemPool.addRTVAll.Get(), addClear); });
+			PerformanceGraphicsVoid(renderer->PerformanceSessionForOwner(), PerformanceGraphicsOperation::Clear,
+				PerformanceGraphicsRole::LayerTexture, "history_clear_item_pool_retain",
+				[&] { return renderer->PerformanceArgumentsForOwner(itemPool.retainTexture.Get(), 0, 0, nullptr, itemPool.sliceCount); },
+				[&] { renderer->context->ClearRenderTargetView(itemPool.retainRTVAll.Get(), retainClear); });
 		}
 
 		bool EnsureCompositionSlot()
@@ -1302,6 +1310,7 @@ namespace Inkeys::Drawing::Draw3
 				const RenderItemState& item = items[index];
 				if (!ItemContributesToTile(item, tile)) continue;
 				if (poolSlice == 0) ClearItemPool();
+				Inkeys::Launch::Timeline::Tile("tile_replay", tile.x, tile.y, poolSlice + 1);
 				if (!RasterItem(canvas, item, tile, itemPool, poolSlice, false)) return {};
 				if (!ApplyOperator(itemPool, poolSlice, tile, view, width, height, writeRects)) return {};
 				if (wroteL2) *wroteL2 = true;
@@ -1337,12 +1346,17 @@ namespace Inkeys::Drawing::Draw3
 				return true;
 			}
 			if (contributing == 1)
+			{
+				Inkeys::Launch::Timeline::Tile("tile_single", tile.x, tile.y, contributing);
 				return RasterItem(canvas, items[first], tile, destination, slice);
+			}
 			if (EnsureItemPool())
 			{
 				// 暂存池路径（C2a S9）：第 j 个贡献项光栅到预清的 slice j，再按原顺序逐级合成，
 				// 每级仍落同格式中间值；与下方逐项清除的路径逐字节一致，只省掉逐项清除。
 				ClearItemPool();
+				// 标记发生整组清除的重叠瓦片，不引入 GPU 同步读回。
+				Inkeys::Launch::Timeline::Tile("tile_pool", tile.x, tile.y, contributing);
 				uint32_t poolSlice = 0;
 				if (!RasterItem(canvas, items[first], tile, itemPool, poolSlice, false)) return false;
 				OperatorPage* accumulatorPage = &itemPool;
@@ -1365,6 +1379,7 @@ namespace Inkeys::Drawing::Draw3
 				}
 				return false;
 			}
+			Inkeys::Launch::Timeline::Tile("tile_fallback", tile.x, tile.y, contributing);
 			if (!RasterItem(canvas, items[first], tile, scratchPages[0], 0)) return false;
 			uint32_t accumulator = 0;
 			for (size_t index = first + 1; index <= last; ++index)

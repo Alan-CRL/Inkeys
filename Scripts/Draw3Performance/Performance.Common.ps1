@@ -325,11 +325,61 @@ function Get-PerfExeArchitecture([string]$Path) {
     } finally { $reader.Dispose(); $stream.Dispose() }
 }
 
-function Test-PerfV4Capability([string]$Path) {
-    # sentinel 是已引用的正式能力合同，旧版只有性能参数字面量也必须拒绝。
-    $bytes=[IO.File]::ReadAllBytes($Path)
-    $marker='INKEYS_DRAW3_DIAGNOSTICS_V4'
-    if ([Text.Encoding]::ASCII.GetString($bytes).IndexOf($marker,[StringComparison]::Ordinal) -lt 0 -and [Text.Encoding]::Unicode.GetString($bytes).IndexOf($marker,[StringComparison]::Ordinal) -lt 0) { throw 'EXE 缺少诊断包 4 能力标记；拒绝向旧 EXE 发送新参数' }
+function Test-PerfV5Capability([string]$Path) {
+    # 只读扫描 PE，按 NUL 结尾精确匹配，避免 V50 等前缀。按块检查，避免同时解码整个主程序的两份文本。
+    $required=@{}
+    foreach ($marker in @('INKEYS_DRAW3_DIAGNOSTICS_V5','INKEYS_DRAW3_DIAGNOSTICS_V3')) {
+        $required[$marker]=$marker+[char]0
+    }
+    foreach ($command in @('--draw3-performance','--draw3-resource-probe','--draw3-resource-probe-list')) {
+        $required[$command]=[Text.Encoding]::ASCII.GetString([Text.Encoding]::Unicode.GetBytes($command+[char]0))
+    }
+    $buffer=New-Object byte[] 1048576; $tail=''
+    $stream=[IO.File]::OpenRead($Path)
+    try {
+        while (($read=$stream.Read($buffer,0,$buffer.Length)) -gt 0) {
+            $chunk=$tail+[Text.Encoding]::ASCII.GetString($buffer,0,$read)
+            foreach ($key in @($required.Keys)) {
+                if ($chunk.IndexOf($required[$key],[StringComparison]::Ordinal) -ge 0) { $required.Remove($key) }
+            }
+            if ($required.Count -eq 0) { return }
+            # 保留比最长的 UTF-16 参数更长的尾部，以覆盖跨块字面量。
+            $tail=$chunk.Substring([Math]::Max(0,$chunk.Length-64))
+        }
+        throw ('EXE 缺少正式诊断能力或入口: '+($required.Keys -join ', '))
+    } finally { $stream.Dispose() }
+}
+
+function Get-PerfPackageTools([string]$Architecture) {
+    'LatencyDiag.exe'; 'StressLoad.exe'; 'd3dcompiler_47.dll'
+    if ($Architecture -ceq 'x64') { 'zhaoxin-probe.exe' }
+}
+
+function Test-PerfPackageTool([string]$Path,[string]$Architecture,[string]$ExpectedHash) {
+    $name=[IO.Path]::GetFileName($Path)
+    if ((Get-PerfExeArchitecture $Path) -cne $Architecture) { throw ('工具架构不符: '+$name) }
+    if ((Get-PerfSha256 $Path) -cne $ExpectedHash) { throw ('工具 SHA256 不符: '+$name) }
+    # 同架构的旧工具也可能缺少参数。这里不试运行自动输入、压力工具或探针。
+    switch ($name) {
+        'LatencyDiag.exe' { $required=@('--gpu-level','--rings','--no-stress','--no-user-load','--no-wpr','StressLoad.exe') }
+        'StressLoad.exe' { $required=@('--cpu','--gpu','--status-file','--frame-log') }
+        'd3dcompiler_47.dll' { return }
+        'zhaoxin-probe.exe' {
+            # 调查分支附带的已核对二进制，旁写报告命名与退出码均依赖这份实现。
+            if ($ExpectedHash -cne 'a77c27a1fee2e6cff2ce7a795198c12850e787bffc31f614ddd1db1cbb7e87b1') { throw '兆芯探针来源不符' }
+            $required=@('--no-pause')
+        }
+        default { throw ('未知诊断工具: '+$name) }
+    }
+    $commands=[Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($Path))
+    foreach ($literal in $required) {
+        if ($commands.IndexOf($literal+[char]0,[StringComparison]::Ordinal) -lt 0) { throw ($name+' 缺少 '+$literal) }
+    }
+}
+
+function Get-PerfRawSchemas {
+    return @{'session.json'=2;'initialization.json'=1;'frames.csv'=2;'input-events.csv'=2;'input-lifecycle.csv'=1;'admission-events.csv'=1;'gpu.csv'=2;'resources.csv'=1;'graphics-calls.csv'=1;'slow-graphics-calls.csv'=1;'graphics-groups.csv'=1;
+        'ui3-frames.csv'=1;'ui3-batches.csv'=1;'diagnostic-events.csv'=1;'diagnostic-session.json'=1}
 }
 
 function Test-PerfProbeContract($Record) {
@@ -342,19 +392,25 @@ function Test-PerfProbeContract($Record) {
 function Test-PerfPackageManifest($Manifest,[string]$Executable,[string]$ScriptDirectory) {
     [void](Get-PerfJsonInteger $Manifest 'schema_version' 1 1)
     [void](Get-PerfJsonInteger $Manifest 'capture_schema' 2 2)
-    [void](Get-PerfJsonInteger $Manifest 'package_revision' 4 4)
-    [void](Get-PerfJsonInteger $Manifest 'diagnostic_package_version' 4 4)
+    [void](Get-PerfJsonInteger $Manifest 'package_revision' 5 5)
+    [void](Get-PerfJsonInteger $Manifest 'diagnostic_package_version' 5 5)
     [void](Get-PerfJsonInteger $Manifest 'resource_probe_schema' 1 1)
     [void](Get-PerfJsonInteger $Manifest 'probe_revision' 3 3)
-    if ((Get-PerfJsonString $Manifest 'capability_marker') -cne 'INKEYS_DRAW3_DIAGNOSTICS_V4' -or (Get-PerfJsonString $Manifest 'resource_probe_profile') -cne 'draw3-resource-v3-fixed' -or (Get-PerfJsonString $Manifest 'command_line') -cne '--draw3-performance' -or (Get-PerfJsonString $Manifest 'resource_probe_command') -cne '--draw3-resource-probe' -or (Get-PerfJsonString $Manifest 'resource_probe_list_command') -cne '--draw3-resource-probe-list') { throw '包 manifest 的正式能力/入口不支持' }
+    if ((Get-PerfJsonString $Manifest 'capability_marker') -cne 'INKEYS_DRAW3_DIAGNOSTICS_V5' -or (Get-PerfJsonString $Manifest 'resource_probe_profile') -cne 'draw3-resource-v3-fixed' -or (Get-PerfJsonString $Manifest 'command_line') -cne '--draw3-performance' -or (Get-PerfJsonString $Manifest 'resource_probe_command') -cne '--draw3-resource-probe' -or (Get-PerfJsonString $Manifest 'resource_probe_list_command') -cne '--draw3-resource-probe-list') { throw '包 manifest 的正式能力/入口不支持' }
     if ((Get-PerfJsonString $Manifest 'exe_sha256') -cne (Get-PerfSha256 $Executable)) { throw 'EXE SHA256 与包 manifest 不符；请使用配套诊断包' }
     if ((Get-PerfJsonString $Manifest 'exe_architecture') -cne (Get-PerfExeArchitecture $Executable)) { throw 'EXE PE 架构与 manifest 不符' }
-    Test-PerfV4Capability $Executable
+    Test-PerfV5Capability $Executable
+    $tools=@(Get-PerfPackageTools $Manifest['exe_architecture'])
+    $toolHashes=$Manifest['tool_sha256']
+    if ($toolHashes -isnot [Collections.IDictionary] -or $toolHashes.Count -ne $tools.Count) { throw '工具 SHA256 清单不完整' }
+    foreach ($name in $tools) {
+        Test-PerfPackageTool (Join-Path $ScriptDirectory $name) $Manifest['exe_architecture'] (Get-PerfJsonString $toolHashes $name)
+    }
     $hashes=$Manifest['script_sha256']; if ($hashes -isnot [Collections.IDictionary] -or $hashes.Count -ne 5) { throw '用户文件 SHA256 清单不完整' }
     foreach ($name in @('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')) {
         if ((Get-PerfJsonString $hashes $name) -cne (Get-PerfSha256 (Join-Path $ScriptDirectory $name))) { throw ('用户文件 SHA256 不符: '+$name) }
     }
-    $expected=@{'session.json'=2;'initialization.json'=1;'frames.csv'=2;'input-events.csv'=2;'input-lifecycle.csv'=1;'admission-events.csv'=1;'gpu.csv'=2;'resources.csv'=1;'graphics-calls.csv'=1;'slow-graphics-calls.csv'=1;'graphics-groups.csv'=1}
+    $expected=Get-PerfRawSchemas
     if ($Manifest['raw_schemas'] -isnot [Collections.IDictionary]) { throw '缺少 raw_schemas' }
     foreach ($name in $expected.Keys) { [void](Get-PerfJsonInteger $Manifest['raw_schemas'] $name $expected[$name] $expected[$name]) }
 }
@@ -396,6 +452,79 @@ function Invoke-PerfOwnedWorker([string]$Executable,$Arguments,[string]$Director
         Write-PerfJson (Join-Path $Directory 'worker-status.json') $record
     }
     return $record
+}
+
+function Invoke-PerfZhaoxinProbe([string]$Root,[string]$Executable,[string]$ExeHash,[bool]$ProductStopped,[bool]$NormalShutdown,$ProductNames=@()) {
+    $path=Join-Path $Root 'zhaoxin-status.json'
+    $reportPath=Join-Path $Root 'zhaoxin-probe.txt'
+    $work=Join-Path $Root 'zhaoxin'
+    if ([IO.File]::Exists($path) -or [IO.File]::Exists($reportPath) -or [IO.Directory]::Exists($work)) { throw '本轮已有兆芯探针结果，不覆盖' }
+    $status=@{status='skipped';exit_code=$null;reason=$null;exe_sha256=$ExeHash;timeout_seconds=60}
+    if (-not $ProductStopped -or -not $NormalShutdown) { $status.reason='skipped_product_not_confirmed_stopped' }
+    foreach ($name in $ProductNames) {
+        if ([Diagnostics.Process]::GetProcessesByName([string]$name).Length -gt 0) { $status.reason='skipped_product_process_present' }
+    }
+    if ($status.reason) { Write-PerfJson $path $status; return $status }
+
+    # 探针只向真控制台输出，重定向时正文只在 EXE 旁的报告中。每轮隔离副本，禁止按时间猜测公共目录的旧报告。
+    $stage=Join-Path ([IO.Path]::GetTempPath()) ('inkeys-zx-'+[Guid]::NewGuid().ToString('N'))
+    $copy=Join-Path $stage 'zhaoxin-probe.exe'
+    $created=$false; $copied=$false; $locked=$null
+    $status.status='running'; Write-PerfJson $path $status
+    try {
+        [void][IO.Directory]::CreateDirectory($work)
+        if ([IO.Directory]::Exists($stage)) { throw '探针临时目录已存在' }
+        [void][IO.Directory]::CreateDirectory($stage); $created=$true
+        [IO.File]::Copy($Executable,$copy,$false); $copied=$true
+        $locked=[IO.File]::OpenRead($copy)
+        Test-PerfPackageTool $copy 'x64' $ExeHash
+        $worker=Invoke-PerfOwnedWorker $copy @('--no-pause') $work ($status.timeout_seconds*1000) $stage 4194304
+        $status.exit_code=$worker.exit_code; $status['stopped_confirmed']=$worker.stopped_confirmed
+        $status.status=$worker.status; $status.reason=$worker.reason
+        if ($worker.status -eq 'exited') {
+            $status.status='incomplete'
+            if (-not $worker.stopped_confirmed -or -not $worker.drains_complete -or $worker.stdout_error -or $worker.stderr_error) { throw '探针退出或输出未确认' }
+            $reports=@([IO.Directory]::GetFiles($stage,'zhaoxin-probe-report-*.txt'))
+            if ($reports.Count -ne 1 -or [IO.Path]::GetFileName($reports[0]) -notmatch '^zhaoxin-probe-report-[0-9]{8}-[0-9]{6}[.]txt$') { throw '缺少本轮唯一的兆芯探针报告' }
+            $report=New-Object IO.FileInfo($reports[0])
+            if ($report.Length -le 3 -or $report.Length -gt 1048576) { throw '探针报告为空或超过 1 MiB' }
+            [IO.File]::Copy($report.FullName,$reportPath,$false)
+            [IO.File]::Delete($report.FullName)
+            $raw=[IO.File]::ReadAllBytes($reportPath)
+            if ($raw[0] -ne 0xef -or $raw[1] -ne 0xbb -or $raw[2] -ne 0xbf) { throw '探针原始报告缺少 UTF-8 BOM' }
+            $body=[Text.Encoding]::UTF8.GetString($raw)
+            switch ($worker.exit_code) {
+                0 {
+                    # 当硬件枚举失败时，探针仅测 WARP 也可能返回 0，不能据此认定硬件通过。
+                    if (-not $body.Contains('驱动类型=HARDWARE') -or -not $body.Contains('驱动类型=WARP') -or -not $body.Contains('总体结果：全部通过')) { throw '硬件、WARP 或总体结果缺失' }
+                    $status.status='completed'
+                }
+                1 { $status.status='failed'; $status.reason='pixel_mismatch' }
+                2 { $status.status='aborted'; $status.reason='device_or_test_aborted' }
+                default { $status.status='failed'; $status.reason='unexpected_exit_code' }
+            }
+        }
+    } catch {
+        if ($status.status -ne 'incomplete') { $status.status='failed' }
+        $status.reason=$_.Exception.Message
+    } finally {
+        if ($locked) { $locked.Dispose() }
+        try {
+            if ($copied) {
+                # x64 仿真进程退出后，系统可能短暂保留映像映射。仅重试清理本轮副本。
+                for ($attempt=0; ; $attempt++) {
+                    try { [IO.File]::Delete($copy); break }
+                    catch {
+                        if ($attempt -ge 10) { throw }
+                        Start-Sleep -Milliseconds 100
+                    }
+                }
+            }
+            if ($created) { [IO.Directory]::Delete($stage,$false) }
+        } catch { $status['cleanup_error']=$_.Exception.Message }
+    }
+    Write-PerfJson $path $status
+    return $status
 }
 
 function Test-PerfProbeIdentity($Record,$List,$Case,[string]$SessionId,[string]$CaseDirectory,$Observed) {
@@ -445,12 +574,12 @@ function Test-PerfProbeResult($Result,$Start,$List,$Case,[string]$SessionId,[str
     return $status
 }
 
-function Invoke-PerfResourceMatrix([string]$Root,[string]$Executable,[string]$SessionId,[string]$ExeHash,[bool]$ProductStopped,[bool]$NormalShutdown,[bool]$Skip=$false,[int]$CaseTimeoutSeconds=20,[int]$MatrixTimeoutSeconds=480,$PrefixArguments=@(),$ProductNames=@()) {
+function Invoke-PerfResourceMatrix([string]$Root,[string]$Executable,[string]$SessionId,[string]$ExeHash,[bool]$ProductStopped,[bool]$NormalShutdown,[bool]$Skip=$false,[int]$CaseTimeoutSeconds=20,[int]$MatrixTimeoutSeconds=480,$PrefixArguments=@(),$ProductNames=@(),[string]$SkipReason='explicit_skip_resource_probes') {
     if ($CaseTimeoutSeconds -lt 1 -or $CaseTimeoutSeconds -gt 20 -or $MatrixTimeoutSeconds -lt 1 -or $MatrixTimeoutSeconds -gt 480) { throw '资源矩阵超时超出固定上限' }
     $matrixRoot=Join-Path $Root 'resource-probes'; if ([IO.Directory]::Exists($matrixRoot)) { throw '资源矩阵目录已存在，不覆盖或重跑初次对照' }
     [void][IO.Directory]::CreateDirectory($matrixRoot); $path=Join-Path $matrixRoot 'matrix.json'
     $matrix=@{schema_version=1;probe_revision=3;status='running';reason=$null;session_id=$SessionId;exe_path=$Executable;exe_sha256=$ExeHash;started_utc=[DateTime]::UtcNow.ToString('o');profile='draw3-resource-v3-fixed';case_timeout_seconds=$CaseTimeoutSeconds;matrix_timeout_seconds=$MatrixTimeoutSeconds;stdout_byte_limit=1048576;stderr_byte_limit=1048576;cleanup_reserve_seconds=6;raw_file_byte_limit=4194304;disk_byte_budget=67108864;product_stopped_confirmed=$ProductStopped;normal_shutdown=$NormalShutdown;expected_cases=@();cases=(New-Object Collections.ArrayList)}
-    if ($Skip) { $matrix.status='skipped'; $matrix.reason='explicit_skip_resource_probes' }
+    if ($Skip) { $matrix.status='skipped'; $matrix.reason=$SkipReason }
     elseif (-not $ProductStopped -or -not $NormalShutdown) { $matrix.status='skipped'; $matrix.reason='skipped_product_not_confirmed_stopped' }
     foreach ($name in $ProductNames) { if ([Diagnostics.Process]::GetProcessesByName([string]$name).Length -gt 0) { $matrix.status='skipped'; $matrix.reason='skipped_product_process_present' } }
     if ($matrix.status -eq 'skipped') { $matrix.ended_utc=[DateTime]::UtcNow.ToString('o'); Write-PerfJson $path $matrix; return $matrix }

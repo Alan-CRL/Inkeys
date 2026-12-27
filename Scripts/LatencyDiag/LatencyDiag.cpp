@@ -557,38 +557,31 @@ namespace
 	}
 
 	// ---------- Inkeys 日志 ----------
-	std::vector<std::wstring> LogFilesNewestFirst(const std::wstring& logsDir)
+	// PID 会复用，正文里也可能提到别的进程。只认本进程启动后创建且会话头匹配的统一日志。
+	std::wstring FindSessionLog(const std::wstring& logsDir, DWORD pid, const FILETIME& processStart)
 	{
-		struct LogFile { std::wstring name; FILETIME written; };
-		std::vector<LogFile> files;
+		if (logsDir.empty() || (!processStart.dwLowDateTime && !processStart.dwHighDateTime)) return {};
+		const std::string needle = " pid=" + std::to_string(pid) + " userId=";
 		WIN32_FIND_DATAW data{};
-		const HANDLE find = FindFirstFileW(Join(logsDir, L"*").c_str(), &data);
-		if (find != INVALID_HANDLE_VALUE)
+		const HANDLE find = FindFirstFileW(Join(logsDir, L"*.log").c_str(), &data);
+		if (find == INVALID_HANDLE_VALUE) return {};
+		std::wstring result;
+		do
 		{
-			do { if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) files.push_back({ data.cFileName, data.ftLastWriteTime }); }
-			while (FindNextFileW(find, &data));
-			FindClose(find);
-		}
-		std::sort(files.begin(), files.end(), [](const LogFile& a, const LogFile& b) { return CompareFileTime(&a.written, &b.written) > 0; });
-		std::vector<std::wstring> names;
-		for (const LogFile& file : files) names.push_back(file.name);
-		return names;
-	}
-
-	// 找属于该进程的会话日志：会话头含“pid=<pid> ”。只读文件开头，最多看最新的 8 个。
-	std::wstring FindSessionLog(const std::wstring& logsDir, DWORD pid)
-	{
-		const std::string needle = " pid=" + std::to_string(pid) + " ";
-		const std::vector<std::wstring> names = LogFilesNewestFirst(logsDir);
-		for (size_t i = 0; i < names.size() && i < 8; ++i)
-		{
-			std::ifstream file(Join(logsDir, names[i]).c_str(), std::ios::binary);
-			std::string head(4096, '\0');
-			file.read(head.data(), static_cast<std::streamsize>(head.size()));
-			head.resize(static_cast<size_t>(file.gcount()));
-			if (head.find(needle) != std::string::npos) return Join(logsDir, names[i]);
-		}
-		return {};
+			if ((data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+				CompareFileTime(&data.ftCreationTime, &processStart) < 0) continue;
+			const std::wstring path = Join(logsDir, data.cFileName);
+			std::ifstream file(path.c_str(), std::ios::binary);
+			char line[4096]{};
+			if (!file.getline(line, sizeof(line)) || std::string(line).find("==== Inkeys session start ====") != 0) continue;
+			// 第四行是 arch/targetArch/os/pid/userId。出现多个候选时不猜测归属。
+			if (!file.getline(line, sizeof(line)) || !file.getline(line, sizeof(line)) || !file.getline(line, sizeof(line)) ||
+				std::strncmp(line, "arch=", 5) != 0 || !std::strstr(line, needle.c_str())) continue;
+			if (!result.empty()) { result.clear(); break; }
+			result = path;
+		} while (FindNextFileW(find, &data));
+		FindClose(find);
+		return result;
 	}
 
 	struct InkeysLogInfo { std::wstring threshold = L"unknown", device, presentMode, input; };
@@ -667,7 +660,7 @@ namespace
 		return search.visible;
 	}
 
-	struct InkeysProcess { DWORD pid = 0; std::wstring exe; };
+	struct InkeysProcess { DWORD pid = 0; std::wstring exe; FILETIME created{}; };
 
 	// 只认拥有可见窗口的 Inkeys.exe（自检/离屏测试进程没有可见窗口）；多个时要求用户只保留一个。
 	std::vector<InkeysProcess> FindInkeys()
@@ -687,6 +680,8 @@ namespace
 				wchar_t path[MAX_PATH * 2] = {};
 				DWORD size = ARRAYSIZE(path);
 				if (QueryFullProcessImageNameW(query, 0, path, &size)) process.exe = path;
+				FILETIME created{}, exited{}, kernel{}, user{};
+				if (GetProcessTimes(query, &created, &exited, &kernel, &user)) process.created = created;
 				CloseHandle(query);
 			}
 			found.push_back(process);
@@ -1550,8 +1545,8 @@ int wmain(int argc, wchar_t** argv)
 	}
 	// Inkeys 会话日志：Draw3 的 [latency] 等统计只在“调试”等级写入，开测前确认，避免白跑一轮。
 	// 当前等级以配置为准（设置页修改后立即生效并写回 main.json；日志里的 session.config 只在启动时写一次）。
-	const std::wstring logsDir = Join(Join(inkeysDir, L"Inkeys"), L"Logs");
-	const std::wstring sessionLog = FindSessionLog(logsDir, inkeys.pid);
+	const std::wstring logsDir = inkeysDir.empty() ? L"" : Join(Join(inkeysDir, L"Inkeys"), L"Logs");
+	const std::wstring sessionLog = FindSessionLog(logsDir, inkeys.pid, inkeys.created);
 	const InkeysLogInfo logInfo = ParseInkeysLog(sessionLog);
 	const auto currentThreshold = [&]() -> std::wstring
 	{
@@ -1941,15 +1936,16 @@ int wmain(int argc, wchar_t** argv)
 		CloseHandle(inkeysHandle);
 	}
 
-	// 收集最近的 Inkeys 日志（按修改时间取最近 3 个，并保证包含本次会话日志）。
+	// 测量可能持续数分钟。归档时复核同一会话，缺失或不匹配时不补收其他日志。
+	std::wstring logCopy = L"session log missing or identity unconfirmed";
+	if (!sessionLog.empty() && FindSessionLog(logsDir, inkeys.pid, inkeys.created) == sessionLog)
 	{
-		std::vector<std::wstring> names = LogFilesNewestFirst(logsDir);
-		if (names.size() > 3) names.resize(3);
-		if (!sessionLog.empty() && std::find(names.begin(), names.end(), FileNameOf(sessionLog)) == names.end())
-			names.push_back(FileNameOf(sessionLog));
-		for (const std::wstring& name : names)
-			CopyFileW(Join(logsDir, name).c_str(), Join(Join(outDir, L"logs"), name).c_str(), FALSE);
+		if (CopyFileW(sessionLog.c_str(), Join(Join(outDir, L"logs"), FileNameOf(sessionLog)).c_str(), TRUE))
+			logCopy = L"copied";
+		else logCopy = Format(L"copy failed (error=%lu)", GetLastError());
 	}
+	env.Add(L"inkeys.logCopy", logCopy);
+	if (logCopy != L"copied") Out(L"WARNING: Inkeys log unavailable: " + logCopy);
 
 	std::wstring csv = L"load,tier,class,throttle,applyOk,classStatus,throttleOk,throttleError,readBack,foreground,shot,elapsedMs,latencyMs,tipDeg,noInk,captureFailed\r\n";
 	std::wstring summary;
