@@ -3914,8 +3914,9 @@ namespace
 					&& Near(result.uv[1].Min.x, 0.5F) && Near(result.uv[1].Max.x, 1),
 					"both real hero images use distinct halves of the presented fixed/speed texture");
 				for (int board = 0; board < 2; ++board)
-					checks.Expect(Near(result.bounds[board].GetWidth(), result.width, 1)
-						&& Near(result.bounds[board].GetHeight(), result.width * EraserDemoCanvasHeight / EraserDemoCanvasWidth, 1),
+					// 抗锯齿描边两侧共外扩 1px；x64 的 ImGui 用 SSE 近似平方根，会再多出约万分之一像素。
+					checks.Expect(Near(result.bounds[board].GetWidth(), result.width, 1.5F)
+						&& Near(result.bounds[board].GetHeight(), result.width * EraserDemoCanvasHeight / EraserDemoCanvasWidth, 1.5F),
 						"presenter width matches actual equal-aspect images under system DPI");
 				checks.Expect(width < 500 ? Near(result.bounds[0].Min.x, result.bounds[1].Min.x, 1)
 					&& result.bounds[0].Max.y < result.bounds[1].Min.y
@@ -5194,7 +5195,7 @@ namespace
 			float lineMin=FLT_MAX, lineMax=-FLT_MAX; const ImU32 strokeRgb=Design::Stroke&0x00FFFFFF;
 			for (const auto* list : ImGui::GetDrawData()->CmdLists)
 				for (const auto& vertex : list->VtxBuffer)
-					if ((vertex.col&0x00FFFFFF)==strokeRgb && (vertex.col>>24)!=0 && std::fabs(vertex.pos.y-dividerY)<=1.0F)
+					if ((vertex.col&0x00FFFFFF)==strokeRgb && (vertex.col>>24)!=0 && std::fabs(vertex.pos.y-dividerY)<=1.5F)
 					{ lineMin=(std::min)(lineMin,vertex.pos.x); lineMax=(std::max)(lineMax,vertex.pos.x); }
 			const float cardPadding=Design::Pixels(ImFluent::GetStyle().CardPadding);
 			checks.Expect(lineMin<=card->Pos.x-cardPadding+2*scale && lineMax>=card->Pos.x+card->Size.x+cardPadding-2*scale,
