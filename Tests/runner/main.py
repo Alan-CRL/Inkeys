@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import affected, baseline, build, catalog, diagnose, execute, report, schedule, store, win32
+from . import affected, baseline, build, catalog, diagnose, execute, projects, report, schedule, store, win32
 from .environment import Sensor
 from .store import BAD, ENVIRONMENT, LABELS, PASSED, WAITING
 
@@ -236,6 +236,8 @@ def prepare(context, names):
     try:
         stamp_path = os.path.join(ROOT, "Build", "Tests", "stamp-%s-%s%s.json" % (options.platform, options.config, options.flavor))
         if not options.no_build:
+            for name in projects.sync(ROOT):
+                print("已对齐测试文件列表：" + name)
             fresh = build.fingerprint(ROOT, INPUTS)
             stamp = build.read_stamp(stamp_path)
             stale = [n for n in names if stamp.get(n) != fresh or not os.path.exists(context.programs[n].executable)]

@@ -33,5 +33,8 @@
   <ItemGroup>
     <ClCompile Include="..\app\entry_stubs.cpp" />
   </ItemGroup>
+  <ItemGroup Label="TestFiles">
+    <ClCompile Include="shutdown_supervisor.test.cpp" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>
