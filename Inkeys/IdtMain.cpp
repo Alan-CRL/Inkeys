@@ -1000,9 +1000,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		~CommandPipeLifetime() { Inkeys::Launch::CommandPipe::server.Stop(); }
 	} commandPipeLifetime;
 	// 防止重复启动
+	bool superTopComplete = false;
 	{
 		// 相关标识
-		bool superTopComplete = false;
 		LaunchState::openWhiteboard = Inkeys::Launch::CommandPipe::HasWhiteboardArgument();
 
 		{
@@ -1633,7 +1633,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		// 调试器也跟不到被重新拉起的进程，所以带这两个参数启动时本次不做超级置顶重启。
 		const Inkeys::Plugin::Host::Arguments pluginArguments = Inkeys::Plugin::Host::ReadCommandLine();
 		const bool pluginRunSkipsSuperTop = pluginArguments.safeMode || !pluginArguments.developerDirectory.empty();
-		const bool superTopEnabled = !pluginRunSkipsSuperTop
+		// -SuperTopComplete 已经完成一次接力。最终进程仍需保留诊断参数和 UIAccess，
+		// 但不能再次发起 SuperTop，否则多个进程会竞争同一目录的 owner 锁。
+		const bool superTopEnabled = !superTopComplete && !pluginRunSkipsSuperTop
 			&& superTopProbe.ReadMini({ "PlugIn.SuperTop.Enable" }, true)
 			&& superTopProbe.PlugIn.SuperTop.Enable;
 
