@@ -164,6 +164,7 @@
     <ClCompile Include="Inkeys\UI\Setting\Setting.PointerInput.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Scroll.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Pages.cpp" />
+    <ClCompile Include="Inkeys\UI\Setting\Setting.PerformanceDashboard.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.EraserDemoGpu.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Shell.cpp" />
     <ClCompile Include="Inkeys\UI\StartupPlacement.cppm" />

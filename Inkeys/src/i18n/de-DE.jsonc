@@ -1333,7 +1333,9 @@
         "EmptyHint": "Nach einigen Strichen zeigt dieser Bereich, wie leicht dieses Gerät die Zeichenfläche bewältigt.",
         "PreviousTag": "Vor Einstellungsänderung",
         "PausedTag": "Aufzeichnung pausiert",
-        "NoDimensionData": "Noch keine Daten",
+        "SampleDeficitFormat": "Nicht gemessen (noch {0} nötig)",
+        "GeometryCorrection": "Geometriekorrektur",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Ca. {0} FPS",
         "Level":
         {

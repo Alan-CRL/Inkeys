@@ -37,6 +37,7 @@ namespace Inkeys::UI::Setting::Design
 			bool loadInitialized = false;
 			NavigationTween load;
 			std::array<NavigationTween, kDimensionCount> bars{};
+			std::array<NavigationTween, 2> geometryBars{}; // 几何纠正：抬笔延迟、识别计算
 			NavigationTween chevron;
 			// 档位底色：固定起点色与目标色之间按 0→1 进度插值（不做逐帧指数逼近）。
 			bool colorInitialized = false;
@@ -151,9 +152,19 @@ namespace Inkeys::UI::Setting::Design
 			return rounded >= 1000 ? std::string("999+") : std::to_string((std::max)(0L, rounded));
 		}
 
+		// 只在没有结论时显示。次数已够却没有可用数据（例如样本都没有计入渲染帧）时仍需再来一次，不显示“还差 0 次”。
 		std::string SampleDeficit(std::uint64_t remaining)
 		{
-			return std::string("未测量（还差 ") + std::to_string(remaining) + " 次）";
+			const std::uint64_t count = (std::max)(std::uint64_t{ 1 }, remaining);
+			return Format(IA(I18nKey.SettingsUI.Performance.Dashboard.SampleDeficitFormat), count);
+		}
+
+		// 秒，保留一位小数。
+		std::string LatencyText(double milliseconds)
+		{
+			const double seconds = (std::max)(0.0, milliseconds) / 1000.0;
+			const std::string value = seconds >= 99.95 ? std::string("99+") : std::format("{:.1f}", seconds);
+			return Format(IA(I18nKey.SettingsUI.Performance.Dashboard.GeometryLatencyFormat), value);
 		}
 	}
 
@@ -339,12 +350,18 @@ namespace Inkeys::UI::Setting::Design
 			}
 			else
 			{
-				const std::string hint = report.overallRemainingSamples > 0
-					? SampleDeficit(report.overallRemainingSamples)
-					: IA(I18nKey.SettingsUI.Performance.Dashboard.EmptyHint);
-				const float hintHeight = TextHeight(hint.c_str(), sideWidth, ImFluentTextStyle_Body);
-				TextAt(hint.c_str(), { sideLeft, y + (numberSize.y - hintHeight) * 0.5F }, sideWidth, ImFluentTextStyle_Body,
+				// 没有总体结论时总是给出剩余次数，下面一行小字说明怎样积累。
+				const std::string deficit = SampleDeficit(report.overallRemainingSamples);
+				const std::string hint = IA(I18nKey.SettingsUI.Performance.Dashboard.EmptyHint);
+				const float deficitHeight = TextHeight(deficit.c_str(), sideWidth, ImFluentTextStyle_BodyStrong);
+				const float hintHeight = TextHeight(hint.c_str(), sideWidth, ImFluentTextStyle_Caption);
+				const float sideHeight = deficitHeight + hintHeight + Pixels(2.0F);
+				// 窄窗口下说明会折成多行：从顶部排起并撑高这一块，不压到标题行或展开区。
+				const float sideTop = y + (std::max)(0.0F, (numberSize.y - sideHeight) * 0.5F);
+				TextAt(deficit.c_str(), { sideLeft, sideTop }, sideWidth, ImFluentTextStyle_BodyStrong, palette.textPrimary);
+				TextAt(hint.c_str(), { sideLeft, sideTop + deficitHeight + Pixels(2.0F) }, sideWidth, ImFluentTextStyle_Caption,
 					palette.textSecondary);
+				y += (std::max)(0.0F, sideHeight - numberSize.y);
 			}
 		}
 		y += numberSize.y + Pixels(8.0F);
@@ -379,6 +396,12 @@ namespace Inkeys::UI::Setting::Design
 			motion.bars[i].Target(figure.available ? static_cast<float>(figure.loadPercent) : 0.0F);
 			motion.bars[i].Advance(delta, kValueTweenSeconds / rate, animate);
 		}
+		for (std::size_t i = 0; i < motion.geometryBars.size(); ++i)
+		{
+			const GeometryFigure& figure = i == 0 ? report.geometryLift : report.geometryCompute;
+			motion.geometryBars[i].Target(figure.available ? static_cast<float>(figure.percent) : 0.0F);
+			motion.geometryBars[i].Advance(delta, kValueTweenSeconds / rate, animate);
+		}
 		if (ConditionalBlock details{ "##perf-details", motion.expanded }; details)
 		{
 			const ImVec2 start = ImGui::GetCursorScreenPos();
@@ -386,12 +409,37 @@ namespace Inkeys::UI::Setting::Design
 			draw->AddLine({ left, row }, { right, row }, palette.stroke, (std::max)(1.0F, Pixels(1.0F)));
 			row += Pixels(8.0F);
 			const float rowHeight = Pixels(kRowHeightDip);
-			const float nameWidth = Pixels(96.0F);
+			// 名称列按当前语言的最长名称加宽，避免折行压到相邻行；窄窗口下最多占三成。
+			const std::string geometryName = IA(I18nKey.SettingsUI.Performance.Dashboard.GeometryCorrection);
+			float nameWidth = TextWidth(geometryName.c_str(), ImFluentTextStyle_Body);
+			for (std::size_t i = 0; i < kDimensionCount; ++i)
+				nameWidth = (std::max)(nameWidth, TextWidth(DimensionName(i).c_str(), ImFluentTextStyle_Body));
+			nameWidth = std::clamp(nameWidth + Pixels(2.0F), Pixels(96.0F), (std::max)(Pixels(96.0F), contentWidth * 0.3F));
 			const float fpsWidth = Pixels(110.0F);
 			const float percentWidth = Pixels(64.0F);
 			const float barLeft = left + nameWidth + Pixels(8.0F);
 			const float barRight = (std::max)(barLeft + Pixels(40.0F), right - fpsWidth - percentWidth - Pixels(16.0F));
 			const float barHeight = Pixels(6.0F);
+			// 超过 100% 时整条填满，颜色已是超载色；放不下的条不画。
+			const auto drawBar = [&](float barStart, float barEnd, float centerY, float percent, ImU32 color)
+			{
+				if (barEnd - barStart < barHeight) return;
+				draw->AddRectFilled({ barStart, centerY - barHeight * 0.5F }, { barEnd, centerY + barHeight * 0.5F },
+					WithAlpha(palette.textSecondary, 40), barHeight * 0.5F);
+				const float ratio = std::clamp(percent / 100.0F, 0.0F, 1.0F);
+				if (ratio > 0.0F)
+					draw->AddRectFilled({ barStart, centerY - barHeight * 0.5F },
+						{ barStart + (std::max)(barHeight, (barEnd - barStart) * ratio), centerY + barHeight * 0.5F },
+						color, barHeight * 0.5F);
+			};
+			// 各行的百分比共用一列，右对齐。
+			const float percentRight = barRight + Pixels(8.0F) + percentWidth;
+			const auto drawPercent = [&](double percent, float textTop, ImU32 color)
+			{
+				const std::string text = PercentText(percent) + "%";
+				const float textWidth = TextWidth(text.c_str(), ImFluentTextStyle_Body);
+				TextAt(text.c_str(), { percentRight - textWidth, textTop }, textWidth + Pixels(2.0F), ImFluentTextStyle_Body, color);
+			};
 			for (std::size_t i = 0; i < kDimensionCount; ++i)
 			{
 				const Figure& figure = report.dimensions[i];
@@ -408,20 +456,8 @@ namespace Inkeys::UI::Setting::Design
 				{
 					const Level dimensionLevel = ClassifyFigure(figure);
 					const ImU32 barColor = palette.performanceAccent[static_cast<int>(dimensionLevel)];
-					const float centerY = row + rowHeight * 0.5F;
-					draw->AddRectFilled({ barLeft, centerY - barHeight * 0.5F }, { barRight, centerY + barHeight * 0.5F },
-						WithAlpha(palette.textSecondary, 40), barHeight * 0.5F);
-					// 超过 100% 时整条填满，颜色已是超载色。
-					const float ratio = std::clamp(motion.bars[i].value / 100.0F, 0.0F, 1.0F);
-					if (ratio > 0.0F)
-						draw->AddRectFilled({ barLeft, centerY - barHeight * 0.5F },
-							{ barLeft + (std::max)(barHeight, (barRight - barLeft) * ratio), centerY + barHeight * 0.5F },
-							barColor, barHeight * 0.5F);
-					const ImU32 valueColor = figure.lowSample ? palette.textSecondary : palette.textPrimary;
-					const std::string percent = PercentText(figure.loadPercent) + "%";
-					const float percentTextWidth = TextWidth(percent.c_str(), ImFluentTextStyle_Body);
-					TextAt(percent.c_str(), { barRight + Pixels(8.0F) + percentWidth - percentTextWidth, textTop },
-						percentTextWidth + Pixels(2.0F), ImFluentTextStyle_Body, valueColor);
+					drawBar(barLeft, barRight, row + rowHeight * 0.5F, motion.bars[i].value, barColor);
+					drawPercent(figure.loadPercent, textTop, figure.lowSample ? palette.textSecondary : palette.textPrimary);
 					// 该工具在用时的平均渲染帧率（按 DWM 合成周期实测）。
 					const std::string fpsText = Format(IA(I18nKey.SettingsUI.Performance.Dashboard.DimensionFpsFormat),
 						FpsText(figure.renderFps));
@@ -431,26 +467,60 @@ namespace Inkeys::UI::Setting::Design
 				}
 				row += rowHeight;
 			}
-			// 几何纠正使用两个独立的时间口径，均限制填充宽度，文字保留超过基准的真实百分比。
+			// 几何纠正有两个独立的时间口径：较短的一段是抬笔到纠正完成的平均延迟，后面写秒数；
+			// 其余宽度是识别计算占基准的百分比，条的右端与百分比都和上面各行对齐。
 			{
+				const GeometryFigure& lift = report.geometryLift;
+				const GeometryFigure& compute = report.geometryCompute;
 				const float textTop = row + (rowHeight - Pixels(20.0F)) * 0.5F;
-				TextAt("几何纠正", { left, textTop }, nameWidth, ImFluentTextStyle_Body, palette.textPrimary);
 				const float centerY = row + rowHeight * 0.5F;
-				const float split = barLeft + (barRight - barLeft) * 0.5F;
-				for (const auto& item : { std::pair<const GeometryFigure*, float>{ &report.geometryLift, barLeft },
-					std::pair<const GeometryFigure*, float>{ &report.geometryCompute, split } })
+				const float gap = Pixels(8.0F), segmentGap = Pixels(16.0F);
+				const auto barColor = [&](const GeometryFigure& figure)
 				{
-					const GeometryFigure& figure = *item.first;
-					const float start = item.second, end = item.second == barLeft ? split - Pixels(4.0F) : barRight;
-					draw->AddRectFilled({ start, centerY - barHeight * 0.5F }, { end, centerY + barHeight * 0.5F },
-						WithAlpha(palette.textSecondary, 40), barHeight * 0.5F);
-					if (figure.available)
-						draw->AddRectFilled({ start, centerY - barHeight * 0.5F },
-							{ start + (end - start) * static_cast<float>(std::clamp(figure.percent / 100.0, 0.0, 1.0)), centerY + barHeight * 0.5F },
-							palette.performanceAccent[static_cast<int>(ClassifyLoad(figure.percent))], barHeight * 0.5F);
-					const std::string value = figure.available ? PercentText(figure.percent) + "%" : SampleDeficit(figure.remainingSamples);
-					TextAt(value.c_str(), { end + Pixels(6.0F), textTop }, right - end, ImFluentTextStyle_Body,
-						figure.available ? palette.textPrimary : palette.textSecondary);
+					return palette.performanceAccent[static_cast<int>(ClassifyLoad(figure.percent))];
+				};
+				TextAt(geometryName.c_str(), { left, textTop }, nameWidth, ImFluentTextStyle_Body, palette.textPrimary);
+				if (!lift.available && !compute.available)
+				{
+					const std::string none = SampleDeficit((std::max)(lift.remainingSamples, compute.remainingSamples));
+					TextAt(none.c_str(), { barLeft, textTop }, right - barLeft, ImFluentTextStyle_Body, palette.textSecondary);
+				}
+				else
+				{
+					float secondLeft = barLeft;
+					if (lift.available)
+					{
+						const std::string latency = LatencyText(lift.averageMs);
+						const float latencyWidth = TextWidth(latency.c_str(), ImFluentTextStyle_Body);
+						// 按两位整数预留，数值变化时第二段不左右移动。
+						const float latencyColumn = (std::max)(latencyWidth, TextWidth(LatencyText(88800.0).c_str(), ImFluentTextStyle_Body));
+						const float firstWidth = (barRight - barLeft - gap - latencyColumn - segmentGap) * 0.4F;
+						const bool firstVisible = firstWidth >= barHeight;
+						if (firstVisible) drawBar(barLeft, barLeft + firstWidth, centerY, motion.geometryBars[0].value, barColor(lift));
+						const float latencyLeft = firstVisible ? barLeft + firstWidth + gap : barLeft;
+						TextAt(latency.c_str(), { latencyLeft, textTop }, latencyWidth + Pixels(2.0F), ImFluentTextStyle_Body,
+							palette.textPrimary);
+						secondLeft = latencyLeft + latencyColumn + segmentGap;
+					}
+					else
+					{
+						const std::string none = SampleDeficit(lift.remainingSamples);
+						TextAt(none.c_str(), { barLeft, textTop }, right - barLeft, ImFluentTextStyle_Body, palette.textSecondary);
+						secondLeft = barLeft + TextWidth(none.c_str(), ImFluentTextStyle_Body) + segmentGap;
+					}
+					if (compute.available)
+					{
+						drawBar(secondLeft, barRight, centerY, motion.geometryBars[1].value, barColor(compute));
+						// 窄窗口下左侧文字已占到百分比一列时不再画，避免重叠。
+						if (percentRight - TextWidth((PercentText(compute.percent) + "%").c_str(), ImFluentTextStyle_Body) >= secondLeft - gap)
+							drawPercent(compute.percent, textTop, palette.textPrimary);
+					}
+					else
+					{
+						const std::string none = SampleDeficit(compute.remainingSamples);
+						if (secondLeft + TextWidth(none.c_str(), ImFluentTextStyle_Body) <= right)
+							TextAt(none.c_str(), { secondLeft, textTop }, right - secondLeft, ImFluentTextStyle_Body, palette.textSecondary);
+					}
 				}
 				row += rowHeight;
 			}
@@ -536,15 +606,16 @@ namespace Inkeys::UI::Setting::Design
 			std::array<double, kDimensionCount> dimensions; // < 0 表示该工具暂无数据
 			std::uint32_t lowSampleMask;                    // 这些工具用少量帧，检查“样本少”的灰色数值
 			int frameRate;                                  // 0 = 跟随当前配置帧率
+			double liftMs, computeMs;                       // 几何纠正的平均耗时；< 0 表示还差 1 次
 		};
 		Preset preset{};
 		switch (preview)
 		{
-		case PerformanceDashboardPreview::Ample: preset = { 24.0, { 22.0, 18.0, 31.0, 27.0, 20.0, 35.0, 29.0 }, 0, 0 }; break;
-		case PerformanceDashboardPreview::Moderate: preset = { 63.0, { 58.0, -1.0, 74.0, 66.0, -1.0, 69.0, 71.0 }, 1u << 3, 0 }; break;
-		case PerformanceDashboardPreview::Tight: preset = { 88.0, { 84.0, 71.0, 97.0, 79.0, 92.0, 103.0, 95.0 }, 0, 0 }; break;
-		case PerformanceDashboardPreview::Overloaded: preset = { 142.0, { 131.0, 118.0, 168.0, 104.0, 125.0, 151.0, 137.0 }, 0, 0 }; break;
-		default: preset = { 47.0, { 45.0, -1.0, 52.0, -1.0, -1.0, 49.0, -1.0 }, 0, 60 }; break; // Previous：旧签名 60 FPS
+		case PerformanceDashboardPreview::Ample: preset = { 24.0, { 22.0, 18.0, 31.0, 27.0, 20.0, 35.0, 29.0 }, 0, 0, 123.0, 36.0 }; break;
+		case PerformanceDashboardPreview::Moderate: preset = { 63.0, { 58.0, -1.0, 74.0, 66.0, -1.0, 69.0, 71.0 }, 1u << 3, 0, -1.0, 186.0 }; break;
+		case PerformanceDashboardPreview::Tight: preset = { 88.0, { 84.0, 71.0, 97.0, 79.0, 92.0, 103.0, 95.0 }, 0, 0, 860.0, 276.0 }; break;
+		case PerformanceDashboardPreview::Overloaded: preset = { 142.0, { 131.0, 118.0, 168.0, 104.0, 125.0, 151.0, 137.0 }, 0, 0, 1480.0, 504.0 }; break;
+		default: preset = { 47.0, { 45.0, -1.0, 52.0, -1.0, -1.0, 49.0, -1.0 }, 0, 60, -1.0, -1.0 }; break; // Previous：旧签名 60 FPS
 		}
 		const int fps = preset.frameRate > 0 ? preset.frameRate : (frameRate > 0 ? frameRate : 120);
 		// 虚拟计数：负载 < 100% 时帧循环跟得上（渲染/计算帧率 = 画布帧率），
@@ -574,6 +645,13 @@ namespace Inkeys::UI::Setting::Design
 			const std::uint64_t frames = (preset.lowSampleMask & (1u << i)) != 0 ? 60 : 1800;
 			report.dimensions[i] = MakeFigure(counter(preset.dimensions[i], frames), fps, kLowSampleDimensionFrames);
 		}
+		const auto geometry = [](double averageMs, double baselineMs)
+		{
+			const std::uint64_t samples = averageMs < 0.0 ? kGeometrySampleThreshold - 1 : 20;
+			return MakeGeometryFigure(samples, (std::max)(0.0, averageMs) * static_cast<double>(samples), baselineMs);
+		};
+		report.geometryLift = geometry(preset.liftMs, kGeometryLiftBaselineMs);
+		report.geometryCompute = geometry(preset.computeMs, kGeometryComputeBaselineMs);
 		report.display = { 60, 120 }; // 动态刷新率机器上测得的范围
 		report.evaluatedUnixSeconds = static_cast<std::int64_t>(std::time(nullptr));
 		return report;

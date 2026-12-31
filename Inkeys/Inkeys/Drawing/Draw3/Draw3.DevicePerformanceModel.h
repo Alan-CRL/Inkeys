@@ -194,6 +194,12 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 		double targetMs = 0.0;    // 画布帧间隔（1000 / 画布帧率），判断掉帧
 	};
 
+	// 一帧的无限制渲染耗时：整帧耗时去掉等交换链空位的时间，和有余量才做的提前准备。
+	constexpr double FrameCostMs(double elapsedMs, double displayWaitMs, double spareWorkMs) noexcept
+	{
+		return (std::max)(0.0, elapsedMs - displayWaitMs - spareWorkMs);
+	}
+
 	// 绘制线程独占的一段累加结果：每个计数帧只做常数次加法，无锁、无分配。
 	struct Tally
 	{
@@ -592,7 +598,8 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 		report.overallRemainingSamples = total[1].samples >= kDimensionSampleThresholds[0] ? 0 :
 			kDimensionSampleThresholds[0] - total[1].samples;
 		// 总体结论由画笔样本单独门禁，荧光笔或其他工具的帧不能提前解锁它。
-		if (report.overallRemainingSamples != 0) report.overall.available = false;
+		// 画笔自身也要有渲染帧，否则总体百分比全部来自其他工具。
+		if (report.overallRemainingSamples != 0 || total[1].frames == 0) report.overall.available = false;
 		for (std::size_t i = 0; i < kDimensionCount; ++i)
 			report.dimensions[i] = MakeFigure(total[i + 1], frameRate, kLowSampleDimensionFrames, kDimensionSampleThresholds[i]);
 		report.geometryLift = MakeGeometryFigure(geometry.liftSamples, geometry.liftMs, kGeometryLiftBaselineMs);

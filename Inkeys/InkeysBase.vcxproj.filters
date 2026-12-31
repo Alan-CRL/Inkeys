@@ -418,6 +418,9 @@
     <ClCompile Include="Inkeys\UI\Setting\Setting.Pages.cpp">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\Setting\Setting.PerformanceDashboard.cpp">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\Setting\Setting.EraserDemoGpu.cpp">
       <Filter>Modules\Inkeys\UI\Setting</Filter>
     </ClCompile>

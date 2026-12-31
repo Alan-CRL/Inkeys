@@ -1333,7 +1333,9 @@
         "EmptyHint": "Зробіть кілька штрихів, і тут буде показано, наскільки легко пристрій відтворює полотно.",
         "PreviousTag": "До зміни налаштувань",
         "PausedTag": "Запис призупинено",
-        "NoDimensionData": "Немає даних",
+        "SampleDeficitFormat": "Не виміряно (ще {0})",
+        "GeometryCorrection": "Корекція геометрії",
+        "GeometryLatencyFormat": "{0} с",
         "DimensionFpsFormat": "Близько {0} FPS",
         "Level":
         {

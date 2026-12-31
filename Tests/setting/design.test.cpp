@@ -13,6 +13,7 @@
 #include "../../Inkeys/Inkeys/UI/Setting/Setting.Typography.h"
 #include "../../Inkeys/Inkeys/UI/Setting/Setting.Controls.h"
 #include "../../Inkeys/Inkeys/UI/Setting/Setting.Pages.h"
+#include "../../Inkeys/Inkeys/UI/Setting/Setting.PerformanceDashboard.h"
 #include "../../Inkeys/Inkeys/UI/Setting/Setting.SessionState.h"
 #include "../../Inkeys/Inkeys/UI/Setting/Setting.FrameSubmission.h"
 #include "../../Inkeys/Inkeys/UI/Setting/Setting.HomeBrand.h"
@@ -2741,6 +2742,121 @@ namespace
 		io.DisplaySize = previousDisplay; io.ConfigInputTrickleEventQueue = previousTrickle;
 		Design::ApplyPalette(previousDark);
 		std::cout << "[DiagnosticCopyButtons] scale=" << scale << " frames=" << frames << '\n';
+	}
+
+	// 性能看板展开区：任何语言、宽度下进度条与文字都不重叠，几何纠正行的条右端和百分比与上面各行对齐。
+	void CheckPerformanceDashboard(Checks& checks, ImFont* regular, ImFont* strong, ImFont* icons, float scale)
+	{
+		using namespace Inkeys::Drawing::Draw3::DevicePerformance;
+		using Preview = Design::PerformanceDashboardPreview;
+		Design::BindTextFonts(regular, strong); ImFluent::SetIconFont(icons);
+		auto& io = ImGui::GetIO();
+		const auto oldSize = io.DisplaySize; const bool oldTrickle = io.ConfigInputTrickleEventQueue;
+		io.ConfigInputTrickleEventQueue = false;
+		Design::ApplyPalette(false);
+		const auto& palette = Design::GetPalette();
+		const ImU32 track = (palette.textSecondary & ~IM_COL32_A_MASK) | (40u << IM_COL32_A_SHIFT);
+		struct Frame { std::vector<ImRect> tracks, texts; ImRect card; };
+		const auto draw = [&](const Report& report, float width, ImVec2 mouse, bool down)
+		{
+			io.DisplaySize = { (width + 32) * scale, 900 * scale };
+			io.AddMousePosEvent(mouse.x, mouse.y); io.AddMouseButtonEvent(0, down);
+			ImGui::NewFrame(); Design::ConfigureRowAnimations(0, false, 1);
+			ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize);
+			ImGui::Begin("##performance-dashboard-cpu", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+			ImFluent::PushFont(ImFluentTextStyle_Body);
+			const auto* list = ImGui::GetWindowDrawList();
+			const int first = list->VtxBuffer.Size;
+			Design::PerformanceDashboardInput input; input.report = &report; input.animationsEnabled = false;
+			(void)Design::RenderPerformanceDashboard(input);
+			Frame frame;
+			const auto& vertices = list->VtxBuffer;
+			frame.card = { { FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX } };
+			const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+			const auto shape = [&](int i) { return vertices[i].uv.x == white.x && vertices[i].uv.y == white.y; };
+			for (int i = first; i < vertices.Size && shape(i); ++i) frame.card.Add(vertices[i].pos);
+			// 细线用的是图集里的线条纹理，不在白点上；按描边颜色排除，免得当成文字。
+			const ImU32 stroke = palette.stroke & ~IM_COL32_A_MASK;
+			for (int i = first; i < vertices.Size;)
+			{
+				if (!shape(i) && (vertices[i].col & ~IM_COL32_A_MASK) == stroke && vertices[i].col != palette.textPrimary) ++i;
+				else if (!shape(i))
+				{
+					// 字形每四个顶点一组。
+					ImRect glyph{ { FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX } };
+					for (int corner = 0; corner < 4 && i < vertices.Size; ++corner) glyph.Add(vertices[i++].pos);
+					frame.texts.push_back(glyph);
+				}
+				else if (vertices[i].col == track)
+				{
+					// 抗锯齿的外沿顶点颜色相同但 alpha 为 0，与实心部分一起构成连续的一段。
+					ImRect bar{ { FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX } };
+					const ImU32 rgb = track & ~IM_COL32_A_MASK;
+					for (; i < vertices.Size && shape(i) && (vertices[i].col == track || vertices[i].col == rgb); ++i)
+						if (vertices[i].col == track) bar.Add(vertices[i].pos);
+					frame.tracks.push_back(bar);
+				}
+				else ++i;
+			}
+			ImFluent::PopFont(); ImGui::End(); ImGui::Render(); CheckDrawData(checks);
+			return frame;
+		};
+		// 展开状态在看板内部保存：点一次右上角按钮切换。
+		const auto toggle = [&](const Report& report, float width)
+		{
+			const auto card = draw(report, width, { -100, -100 }, false).card;
+			const ImVec2 button(card.Max.x - 40 * scale, card.Min.y + 36 * scale);
+			(void)draw(report, width, button, false); (void)draw(report, width, button, true);
+			(void)draw(report, width, button, false);
+		};
+		const auto overlaps = [](const Frame& frame)
+		{
+			int count = 0;
+			for (std::size_t i = 0; i < frame.texts.size(); ++i)
+				for (const auto& bar : frame.tracks) count += frame.texts[i].Overlaps(bar) ? 1 : 0;
+			for (std::size_t i = 0; i < frame.tracks.size(); ++i)
+				for (std::size_t j = i + 1; j < frame.tracks.size(); ++j) count += frame.tracks[i].Overlaps(frame.tracks[j]) ? 1 : 0;
+			return count;
+		};
+		toggle(Design::MakePerformanceDashboardPreview(Preview::Ample, 120), 900);
+		for (const float width : { 480.0F, 640.0F, 900.0F })
+			for (const auto preview : { Preview::Empty, Preview::Ample, Preview::Moderate, Preview::Overloaded, Preview::Previous })
+			{
+				Report report = Design::MakePerformanceDashboardPreview(preview, 120);
+				(void)draw(report, width, { -100, -100 }, false);
+				const Frame frame = draw(report, width, { -100, -100 }, false);
+				checks.Expect(!frame.texts.empty() && overlaps(frame) == 0, "dashboard bars never overlap text or each other");
+				for (const auto& text : frame.texts)
+					if (text.Max.x > frame.card.Max.x || text.Min.x < frame.card.Min.x) { checks.Expect(false, "dashboard text stays inside its card"); break; }
+				if (preview == Preview::Empty) checks.Expect(frame.tracks.empty(), "an empty report draws no bars");
+				if (preview != Preview::Ample || width < 640) continue;
+				checks.Expect(frame.tracks.size() == kDimensionCount + 2, "every dimension has one bar and geometry has two");
+				if (frame.tracks.size() != kDimensionCount + 2) continue;
+				const ImRect& reference = frame.tracks[0];
+				const ImRect& lift = frame.tracks[kDimensionCount];
+				const ImRect& compute = frame.tracks[kDimensionCount + 1];
+				checks.Expect(Near(lift.Min.x, reference.Min.x, 1) && Near(compute.Max.x, reference.Max.x, 1),
+					"geometry bars share the outer edges of the rows above");
+				checks.Expect(lift.GetWidth() < compute.GetWidth() && lift.Max.x < compute.Min.x, "the latency bar is the shorter one");
+				// 紧跟条右侧的第一列文字是百分比：取百分比列内最右的字形右沿，与第一行比较。
+				const auto percentRight = [&](const ImRect& bar)
+				{
+					float right = 0;
+					for (const auto& text : frame.texts)
+						if (text.GetCenter().y > bar.Min.y - 8 * scale && text.GetCenter().y < bar.Max.y + 8 * scale
+							&& text.Min.x > bar.Max.x && text.Max.x <= reference.Max.x + 73 * scale) right = (std::max)(right, text.Max.x);
+					return right;
+				};
+				checks.Expect(percentRight(compute) > 0 && Near(percentRight(compute), percentRight(reference), 1.5F * scale),
+					"the geometry percentage lines up with the column above");
+			}
+		// 笔数已够但没有渲染帧：仍显示剩余次数，不能退回没有次数的旧提示。
+		Report stalled; stalled.overallRemainingSamples = 0;
+		Report one; one.overallRemainingSamples = 1;
+		checks.Expect(draw(stalled, 900, { -100, -100 }, false).texts.size() == draw(one, 900, { -100, -100 }, false).texts.size(),
+			"an unavailable overall figure always states how many more are needed");
+		toggle(Design::MakePerformanceDashboardPreview(Preview::Ample, 120), 900); // 恢复收起
+		io.DisplaySize = oldSize; io.ConfigInputTrickleEventQueue = oldTrickle;
 	}
 
 	void CheckCopyAndCardPolish(Checks& checks, ImFont* regular, ImFont* strong, float scale)
@@ -9899,6 +10015,41 @@ static void CheckPageVisuals(Checks& checks, const std::array<ImFont*, 5>& fonts
 				}, 24);
 			(void)Inkeys::Testing::MatchImageFile(name, file, { page.importance });
 		}
+	// 性能看板样张：只输出供查看，不设基准图；重叠与对齐由 CheckPerformanceDashboard 判定。
+	if (scale > 1.5F) return;
+	for (const bool dark : { false, true })
+	{
+		Design::ApplyPalette(dark);
+		using Preview = Design::PerformanceDashboardPreview;
+		for (const auto preview : { Preview::Empty, Preview::Ample, Preview::Moderate, Preview::Overloaded })
+		{
+			auto report = Design::MakePerformanceDashboardPreview(preview, 120);
+			report.evaluatedUnixSeconds = 0; // 样张不带当前时间
+			int frame = 0;
+			const auto file = Inkeys::Testing::ArtifactDirectory() / "dashboard" / ("preview-" + std::to_string(static_cast<int>(preview))
+				+ (dark ? "-dark-" : "-light-") + std::to_string(static_cast<int>(scale * 100)) + ".png");
+			checks.failures += SaveSettingFontComparison(file, scale, [&]
+				{
+					Design::ConfigureRowAnimations(0, false, 1);
+					ImGui::SetNextWindowPos({ 0, 0 }); ImGui::SetNextWindowSize(io.DisplaySize);
+					ImGui::Begin("##visual-dashboard", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+					Design::BindTextFonts(fonts[0], fonts[1]); ImFluent::SetIconFont(fonts.back());
+					ImFluent::PushFont(ImFluentTextStyle_Body);
+					Design::PerformanceDashboardInput input; input.report = &report; input.animationsEnabled = false;
+					// 展开状态跨样张保留，只在第一张点一次。
+					static bool expanded = false;
+					const float top = ImGui::GetCursorScreenPos().y + 24 * scale;
+					const ImVec2 button(ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - 40 * scale, top + 36 * scale);
+					(void)Design::RenderPerformanceDashboard(input);
+					if (!expanded && frame == 2) io.AddMousePosEvent(button.x, button.y);
+					if (!expanded && frame == 4) io.AddMouseButtonEvent(0, true);
+					if (!expanded && frame == 6) { io.AddMouseButtonEvent(0, false); expanded = true; }
+					if (frame == 9) io.AddMousePosEvent(-100, -100);
+					++frame;
+					ImFluent::PopFont(); ImGui::End();
+				}, 24);
+		}
+	}
 }
 
 // 整组检查按缩放档和语言切开，每份只跑其中一块，可以并行，也能单独重现。
@@ -10214,6 +10365,7 @@ int RunSettingDesignTests(bool copyOnly = false, bool eraserOnly = false, bool a
 				CheckCicdAndSponsorContent(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckHomeFeedbackContent(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 				CheckCopyAndCardPolish(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], scale);
+				CheckPerformanceDashboard(checks, localeFonts[fontIndex], localeFonts[fontIndex + 1], fonts.back(), scale);
 			}
 			checks.Expect(LoadNavigationLabels(fontDirectory), "reorganized settings restore default language fixtures");
 		}
