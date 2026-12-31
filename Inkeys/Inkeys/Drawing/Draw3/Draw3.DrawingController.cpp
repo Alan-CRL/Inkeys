@@ -34223,6 +34223,9 @@ namespace Inkeys::Drawing::Draw3
 		// 形状识别（后台）：识别窗口、组与处理游标都在绘制线程（调度器）上；识别线程只按任务计算，每个任务都交回终态。
 		// 同一时刻最多一个在途任务；提案落地、作废或任务无结果时结算，之后才发下一个。
 		RecognitionScheduler recognitionScheduler;
+		// 识别耗时先在绘制线程短暂累加，随下一段性能账本一起移交，避免识别线程触碰账本锁。
+		DevicePerformance::GeometryTally recognitionGeometry;
+		std::set<std::uint64_t> countedRecognitionComputations;
 		std::optional<RecognitionProposal> pendingRecognitionProposal;
 		// 虚线纠正的暂扣：识别成立的虚线先不落地（任务已结算，后面的笔照常识别），等最后一节抬笔满 1 秒、
 		// 或下一笔的结果表明它不属于这条虚线时，才转入 pendingRecognitionProposal 走正式校验与落地。
@@ -34252,6 +34255,21 @@ namespace Inkeys::Drawing::Draw3
 		// 提案的去向写进识别诊断通道，用提案编号与识别线程写的数据集关联。
 		const auto reportRecognitionOutcome = [&](const RecognitionProposal& proposal, const char* outcome, int64_t applyMicroseconds)
 		{
+			const int64_t computeMicroseconds = recognitionMicroseconds(proposal.startQpc, proposal.completeQpc);
+			if (computeMicroseconds >= 0 && countedRecognitionComputations.insert(proposal.id).second)
+			{
+				++recognitionGeometry.computeSamples;
+				recognitionGeometry.computeMs += static_cast<double>(computeMicroseconds) / 1000.0;
+			}
+			if (std::strcmp(outcome, "applied") == 0 || std::strcmp(outcome, "applied_deferred") == 0)
+			{
+				const int64_t liftMicroseconds = recognitionMicroseconds(proposal.tailLiftQpc, recognitionQpc());
+				if (liftMicroseconds >= 0 && (proposal.kind == RecognitionProposalKind::Shape || proposal.IsLineKind()))
+				{
+					++recognitionGeometry.liftSamples;
+					recognitionGeometry.liftMs += static_cast<double>(liftMicroseconds) / 1000.0;
+				}
+			}
 			if (!ShapeRecognitionDiagnosticsEnabled()) return;
 			const int64_t now = recognitionQpc();
 			DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] proposal_id=" << proposal.id <<
@@ -35267,6 +35285,7 @@ namespace Inkeys::Drawing::Draw3
 		std::uint64_t performanceDeferredSegmentEpoch = 0;
 		bool performanceSignaturePending = false; // 新签名待在空闲时告知账本
 		uint32_t performanceFrameDimensions = 0; // 本帧在用工具维度，在结束的笔画移出 active 之前算好
+		uint32_t performanceActiveOperationDimensions = 0; // 平移/粒子连续活动段的去重状态
 		const auto currentPerformanceSignature = [&]() noexcept
 		{
 			// 实际生效状态（不是偏好）：回退、waitable/ULW 熔断、设备丢失转 WARP、合成变化都会自然改变签名。
@@ -35298,6 +35317,8 @@ namespace Inkeys::Drawing::Draw3
 		const auto submitPerformanceTally = [&]() noexcept
 		{
 			if (!devicePerformance_) return;
+			performanceTally.geometry.Merge(recognitionGeometry);
+			recognitionGeometry = {};
 			// 期间关闭了记录：丢弃本段（空段移交只清除忙碌标志），保证关闭后不再产生写盘。
 			if (!devicePerformance_->RecordingEnabled())
 			{
@@ -38183,6 +38204,8 @@ namespace Inkeys::Drawing::Draw3
 					if (!runtime->ended) continue;
 					if (runtime->tool == DrawingTool::Laser)
 					{
+						if (!runtime->cancelled)
+							performanceTally.AddOperationSample(DevicePerformance::ToolDimensionMask(static_cast<int>(runtime->tool)));
 						addFrameDirty(runtime->visibleDirty);
 						continue; // Laser 稳定预乘颜色层保留到生命周期结束，永不 resolve 到 L2。
 					}
@@ -38212,6 +38235,8 @@ namespace Inkeys::Drawing::Draw3
 						publishPenDiagnostics(*runtime, runtime->rebuildPoints);
 						if (committed)
 						{
+							// 成功进入文档后才登记有效笔/手势样本，避免取消或提交失败提前解锁门槛。
+							performanceTally.AddOperationSample(DevicePerformance::ToolDimensionMask(static_cast<int>(runtime->tool)));
 							if (metricsState_) metricsState_->BeginLocalWrite(metricsBeforeWrite);
 							InkPage* page = environments_.ActivePage();
 							InkCanvas* canvas = page->FindCanvas(kDefaultDeviceKey);
@@ -39408,6 +39433,11 @@ namespace Inkeys::Drawing::Draw3
 					// 画布上有粒子在飘（行进粒子、激光飘散、清空飘散及其碎裂过渡）的帧记入粒子维度，可与工具维度同帧并计。
 					if (renderer_.HasActiveLaserParticles() || canvasClearCrumbleActive)
 						dimensions |= DevicePerformance::DimensionBit(DevicePerformance::Dimension::Particles);
+					const uint32_t episodicDimensions = dimensions &
+						(DevicePerformance::DimensionBit(DevicePerformance::Dimension::Pan) |
+						DevicePerformance::DimensionBit(DevicePerformance::Dimension::Particles));
+					performanceTally.AddOperationSample(episodicDimensions & ~performanceActiveOperationDimensions);
+					performanceActiveOperationDimensions = episodicDimensions;
 				}
 				// 测量挂起到下一轮开始时结算；帧率截止等待分支会更新结束时刻并标记为按帧率推进。
 				pendingFrame = {};

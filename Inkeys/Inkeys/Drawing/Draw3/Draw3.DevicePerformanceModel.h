@@ -31,6 +31,11 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 	// 样本较少的提示阈值：总体约 5 s、单维度约 1 s（@120 FPS）。
 	inline constexpr std::uint64_t kLowSampleOverallFrames = 600;
 	inline constexpr std::uint64_t kLowSampleDimensionFrames = 120;
+	// 性能结论需要足够的有效操作样本，帧数保护仍由 Figure::lowSample 保留。
+	inline constexpr std::array<std::uint64_t, kDimensionCount> kDimensionSampleThresholds = { 40, 5, 5, 3, 2, 2, 2 };
+	inline constexpr std::uint64_t kGeometrySampleThreshold = 2;
+	inline constexpr double kGeometryLiftBaselineMs = 1000.0;
+	inline constexpr double kGeometryComputeBaselineMs = 300.0;
 	// 档位阈值（负载百分比）与掉帧修正。
 	inline constexpr double kAmpleBelowPercent = 50.0;
 	inline constexpr double kModerateBelowPercent = 80.0;
@@ -53,6 +58,9 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 	}
 
 	inline constexpr std::uint32_t kAllDimensionsMask = (1u << kDimensionCount) - 1u;
+	inline constexpr std::uint32_t kOverallParticipationMask = DimensionBit(Dimension::Writing) |
+		DimensionBit(Dimension::Highlighter) | DimensionBit(Dimension::Eraser) | DimensionBit(Dimension::Laser) |
+		DimensionBit(Dimension::Shape);
 
 	// drawingTool 为 Draw3 `DrawingTool` 的整数值（Pen=0 … Shape=9）；用整数避免本头依赖模块。
 	constexpr std::uint32_t ToolDimensionMask(int drawingTool) noexcept
@@ -78,6 +86,7 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 	struct Counter
 	{
 		std::uint64_t frames = 0;          // 渲染帧：有脏区且 Present 成功（ULW 节流合并跳过的帧也算，它照常画进了纹理）
+		std::uint64_t samples = 0;         // 有效笔/手势完成次数，不与渲染帧混用
 		double costMs = 0.0;               // 渲染帧的无限制渲染耗时之和
 		std::uint64_t timedFrames = 0;     // 渲染帧中帧间隔有效的帧
 		std::uint64_t displayedFrames = 0; // timedFrames 中提交落进新 DWM 合成周期的帧（实际上屏的帧）
@@ -89,6 +98,7 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 		void Merge(const Counter& other) noexcept
 		{
 			frames += other.frames;
+			samples += other.samples;
 			costMs += other.costMs;
 			timedFrames += other.timedFrames;
 			displayedFrames += other.displayedFrames;
@@ -101,6 +111,21 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 	};
 
 	using Counters = std::array<Counter, kCounterCount>;
+
+	struct GeometryTally
+	{
+		std::uint64_t liftSamples = 0;
+		double liftMs = 0.0;
+		std::uint64_t computeSamples = 0;
+		double computeMs = 0.0;
+
+		void Merge(const GeometryTally& other) noexcept
+		{
+			liftSamples += other.liftSamples; liftMs += other.liftMs;
+			computeSamples += other.computeSamples; computeMs += other.computeMs;
+		}
+		bool Empty() const noexcept { return liftSamples == 0 && computeSamples == 0; }
+	};
 
 	inline void MergeCounters(Counters& into, const Counters& from) noexcept
 	{
@@ -173,12 +198,19 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 	struct Tally
 	{
 		Counters counters{};
+		GeometryTally geometry;
 		DisplayRange display;
 
-		bool Empty() const noexcept { return counters[0].frames == 0 && counters[0].computeFrames == 0; }
+		bool Empty() const noexcept
+		{
+			return counters[0].frames == 0 && counters[0].computeFrames == 0 &&
+				std::none_of(counters.begin(), counters.end(), [](const Counter& counter) { return counter.samples != 0; }) &&
+				geometry.Empty();
+		}
 		void Clear() noexcept
 		{
 			counters = {};
+			geometry = {};
 			display = {};
 		}
 
@@ -213,10 +245,20 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 					counter.computeIntervalMs += sample.intervalMs;
 				}
 			};
-			add(counters[0]); // 总体每帧只计一次；多工具同帧时各维度都计
+			if ((dimensionMask & kOverallParticipationMask) != 0) add(counters[0]);
 			for (std::size_t i = 0; i < kDimensionCount; ++i)
 				if ((dimensionMask & (1u << i)) != 0) add(counters[i + 1]);
 			return true;
+		}
+
+		// 只在有效操作完成时调用，避免把一笔中的多个渲染帧当成多个样本。
+		void AddOperationSample(std::uint32_t dimensionMask) noexcept
+		{
+			dimensionMask &= kAllDimensionsMask;
+			if (dimensionMask == 0) return;
+			if ((dimensionMask & kOverallParticipationMask) != 0) ++counters[0].samples;
+			for (std::size_t i = 0; i < kDimensionCount; ++i)
+				if ((dimensionMask & (1u << i)) != 0) ++counters[i + 1].samples;
 		}
 	};
 
@@ -333,6 +375,7 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 	{
 		std::int32_t date = 0;
 		Counters counters{};
+		GeometryTally geometry;
 		DisplayRange display;
 		std::int64_t updatedUnixSeconds = 0;
 	};
@@ -357,6 +400,7 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 		if (it != record.days.end() && it->date == bucket.date)
 		{
 			MergeCounters(it->counters, bucket.counters);
+			it->geometry.Merge(bucket.geometry);
 			it->display.Merge(bucket.display);
 			it->updatedUnixSeconds = (std::max)(it->updatedUnixSeconds, bucket.updatedUnixSeconds);
 		}
@@ -394,13 +438,16 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 
 	// 把一段累加结果合并进“date × 签名”日桶。空段或非法日期不合并。
 	inline bool MergeTally(Store& store, const Signature& rawSignature, std::int32_t date,
-		std::int64_t nowUnixSeconds, const Counters& counters, const DisplayRange& display = {})
+		std::int64_t nowUnixSeconds, const Counters& counters, const DisplayRange& display = {},
+		const GeometryTally& geometry = {})
 	{
-		if (counters[0].frames == 0 || !IsValidDate(date)) return false;
+		if ((counters[0].frames == 0 && counters[0].computeFrames == 0 &&
+			std::none_of(counters.begin(), counters.end(), [](const Counter& counter) { return counter.samples != 0; }) &&
+			geometry.Empty()) || !IsValidDate(date)) return false;
 		const Signature signature = NormalizeSignature(rawSignature);
 		SignatureRecord& record = FindOrAddRecord(store, signature);
 		record.lastUsedUnixSeconds = (std::max)(record.lastUsedUnixSeconds, nowUnixSeconds);
-		MergeDay(record, DayBucket{ date, counters, display, nowUnixSeconds });
+		MergeDay(record, DayBucket{ date, counters, geometry, display, nowUnixSeconds });
 		PruneSignatures(store, &signature);
 		return true;
 	}
@@ -425,6 +472,7 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 	{
 		bool available = false;
 		std::uint64_t frames = 0;
+		std::uint64_t samples = 0;
 		double renderFps = 0.0;    // 平均渲染帧率（按 DWM 合成周期实测）；没有有效帧间隔时为 0
 		double computeFps = 0.0;   // 平均计算帧率；没有有效帧间隔时为 0
 		double unlimitedFps = 0.0; // 无限制渲染帧率
@@ -434,17 +482,29 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 		bool lowSample = false;
 	};
 
+	struct GeometryFigure
+	{
+		bool available = false;
+		std::uint64_t samples = 0;
+		double averageMs = 0.0;
+		double percent = 0.0;
+		std::uint64_t remainingSamples = kGeometrySampleThreshold;
+	};
+
 	// frameRate 为签名的画布帧率。负载百分比只看设备能否按画布帧率推进帧循环：
 	// - 耗时占比 = 平均无限制渲染耗时 / 画布帧间隔：帧循环按画布帧率推进（画布帧率高于刷新率时也是），
 	//   每帧都要装进画布帧间隔；
 	// - 缺口占比 = 画布帧率 / 计算帧率：计算帧率比画布帧率低 3% 以上（帧循环跟不上）时取 max(缺口占比, 耗时占比)，
 	//   至少为超载；否则取耗时占比，表示还剩多少余量。GPU 吃紧时 DComp 的 waitable 阻塞、ULW 的 Map 等待都会拖慢帧循环。
 	// 渲染帧率含显示器刷新率与呈现同步（ULW 读回、DWM 合成周期）的损失，不参与负载，避免把同步损失当成性能不足。
-	inline Figure MakeFigure(const Counter& counter, int frameRate, std::uint64_t lowSampleFrames) noexcept
+	inline Figure MakeFigure(const Counter& counter, int frameRate, std::uint64_t lowSampleFrames,
+		std::uint64_t sampleThreshold = 0) noexcept
 	{
 		Figure figure;
+		figure.samples = counter.samples;
 		if (counter.frames == 0 || frameRate <= 0) return figure;
-		figure.available = true;
+		figure.available = sampleThreshold == 0 || counter.samples >= sampleThreshold;
+		if (!figure.available) return figure;
 		figure.frames = counter.frames;
 		const double frames = static_cast<double>(counter.frames);
 		// 耗时之和极小（理论上不会出现）时不给出无穷大的帧率。
@@ -467,6 +527,18 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 		return figure;
 	}
 
+	inline GeometryFigure MakeGeometryFigure(std::uint64_t samples, double totalMs, double baselineMs) noexcept
+	{
+		GeometryFigure figure;
+		figure.samples = samples;
+		figure.remainingSamples = samples >= kGeometrySampleThreshold ? 0 : kGeometrySampleThreshold - samples;
+		if (samples < kGeometrySampleThreshold || !(totalMs >= 0.0) || !std::isfinite(totalMs)) return figure;
+		figure.available = true;
+		figure.averageMs = totalMs / static_cast<double>(samples);
+		figure.percent = figure.averageMs / baselineMs * 100.0;
+		return figure;
+	}
+
 	enum class ReportSource : std::uint8_t { None, CurrentSignature, PreviousSignature };
 
 	struct Report
@@ -476,6 +548,9 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 		Signature signature;
 		Figure overall;
 		std::array<Figure, kDimensionCount> dimensions{};
+		GeometryFigure geometryLift;
+		GeometryFigure geometryCompute;
+		std::uint64_t overallRemainingSamples = kDimensionSampleThresholds[0];
 		DisplayRange display; // 这些数据计数期间测得的显示器刷新率范围
 		std::int64_t evaluatedUnixSeconds = 0;
 		bool recordingEnabled = true;
@@ -503,17 +578,25 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 		if (!chosen) return report;
 
 		Counters total{};
+		GeometryTally geometry{};
 		for (const DayBucket& day : chosen->days)
 		{
 			MergeCounters(total, day.counters);
+			geometry.Merge(day.geometry);
 			report.display.Merge(day.display);
 			report.evaluatedUnixSeconds = (std::max)(report.evaluatedUnixSeconds, day.updatedUnixSeconds);
 		}
 		report.signature = chosen->signature;
 		const int frameRate = chosen->signature.frameRate;
-		report.overall = MakeFigure(total[0], frameRate, kLowSampleOverallFrames);
+		report.overall = MakeFigure(total[0], frameRate, kLowSampleOverallFrames, kDimensionSampleThresholds[0]);
+		report.overallRemainingSamples = total[1].samples >= kDimensionSampleThresholds[0] ? 0 :
+			kDimensionSampleThresholds[0] - total[1].samples;
+		// 总体结论由画笔样本单独门禁，荧光笔或其他工具的帧不能提前解锁它。
+		if (report.overallRemainingSamples != 0) report.overall.available = false;
 		for (std::size_t i = 0; i < kDimensionCount; ++i)
-			report.dimensions[i] = MakeFigure(total[i + 1], frameRate, kLowSampleDimensionFrames);
+			report.dimensions[i] = MakeFigure(total[i + 1], frameRate, kLowSampleDimensionFrames, kDimensionSampleThresholds[i]);
+		report.geometryLift = MakeGeometryFigure(geometry.liftSamples, geometry.liftMs, kGeometryLiftBaselineMs);
+		report.geometryCompute = MakeGeometryFigure(geometry.computeSamples, geometry.computeMs, kGeometryComputeBaselineMs);
 		if (!report.overall.available) report.source = ReportSource::None;
 		return report;
 	}

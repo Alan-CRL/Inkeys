@@ -51,6 +51,10 @@ namespace
 	{
 		Tally tally;
 		for (std::uint64_t i = 0; i < frames; ++i) tally.Add(mask, RenderedFrame(costMs, targetMs));
+		// 合成夹具把每个帧视为一个独立有效操作，生产路径则在笔/手势完成时单独登记。
+		tally.counters[0].samples = frames;
+		for (std::size_t i = 0; i < kDimensionCount; ++i)
+			if ((mask & DimensionBit(static_cast<Dimension>(i))) != 0) tally.counters[i + 1].samples = frames;
 		return tally;
 	}
 
@@ -67,6 +71,7 @@ namespace
 		const double count = static_cast<double>(frames);
 		Counter counter;
 		counter.frames = frames;
+		counter.samples = frames;
 		counter.costMs = avgCostMs * count;
 		counter.timedFrames = frames;
 		counter.displayedFrames = static_cast<std::uint64_t>(displayedRatio * count);
@@ -79,7 +84,7 @@ namespace
 
 	bool SameCounter(const Counter& a, const Counter& b)
 	{
-		return a.frames == b.frames && a.timedFrames == b.timedFrames && a.displayedFrames == b.displayedFrames &&
+		return a.frames == b.frames && a.samples == b.samples && a.timedFrames == b.timedFrames && a.displayedFrames == b.displayedFrames &&
 			a.missed == b.missed && a.computeFrames == b.computeFrames && Near(a.costMs, b.costMs, 1e-9) &&
 			Near(a.intervalMs, b.intervalMs, 1e-9) &&
 			Near(a.computeIntervalMs, b.computeIntervalMs, 1e-9);
@@ -349,7 +354,7 @@ int RunDraw3DevicePerformanceTests()
 		const Signature previous = DCompSignature(60);
 		expect(BuildReport(store, &current).source == ReportSource::None, "empty store");
 		MergeTally(store, previous, MakeDate(2026, 11, 1), 100,
-			MakeCounters(DimensionBit(Dimension::Laser), 100, 5.0, 1000.0 / 60.0));
+			MakeCounters(DimensionBit(Dimension::Writing) | DimensionBit(Dimension::Laser), 100, 5.0, 1000.0 / 60.0));
 		Report report = BuildReport(store, &current);
 		expect(report.source == ReportSource::PreviousSignature && report.signature.frameRate == 60,
 			"falls back to previous signature");
@@ -373,6 +378,22 @@ int RunDraw3DevicePerformanceTests()
 			report.dimensions[static_cast<int>(Dimension::Laser)].available == false, "dimension figures");
 		expect(report.overall.lowSample, "400 frames is low sample");
 		expect(!report.dimensions[0].lowSample && report.dimensions[5].lowSample, "dimension sample threshold");
+	}
+
+	// 几何纠正使用独立的有效样本和时间基准，纯几何段没有渲染帧也必须保留。
+	{
+		Store store;
+		const Signature signature = DCompSignature();
+		GeometryTally geometry;
+		geometry.liftSamples = 2; geometry.liftMs = 2000.0;
+		geometry.computeSamples = 2; geometry.computeMs = 600.0;
+		expect(MergeTally(store, signature, MakeDate(2026, 11, 6), 600, Counters{}, {}, geometry),
+			"geometry-only tally is merged");
+		const Report report = BuildReport(store, &signature);
+		expect(report.geometryLift.available && Near(report.geometryLift.averageMs, 1000.0) &&
+			Near(report.geometryLift.percent, 100.0), "lift geometry baseline");
+		expect(report.geometryCompute.available && Near(report.geometryCompute.averageMs, 300.0) &&
+			Near(report.geometryCompute.percent, 100.0), "compute geometry baseline");
 	}
 
 	// 加载合并：文件数据与启动后内存数据相加。

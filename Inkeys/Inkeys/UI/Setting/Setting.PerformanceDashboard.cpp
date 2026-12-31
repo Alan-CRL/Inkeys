@@ -150,6 +150,11 @@ namespace Inkeys::UI::Setting::Design
 			const long rounded = std::lround(percent);
 			return rounded >= 1000 ? std::string("999+") : std::to_string((std::max)(0L, rounded));
 		}
+
+		std::string SampleDeficit(std::uint64_t remaining)
+		{
+			return std::string("未测量（还差 ") + std::to_string(remaining) + " 次）";
+		}
 	}
 
 	PerformanceDashboardEvents RenderPerformanceDashboard(const PerformanceDashboardInput& input)
@@ -334,7 +339,9 @@ namespace Inkeys::UI::Setting::Design
 			}
 			else
 			{
-				const std::string hint = IA(I18nKey.SettingsUI.Performance.Dashboard.EmptyHint);
+				const std::string hint = report.overallRemainingSamples > 0
+					? SampleDeficit(report.overallRemainingSamples)
+					: IA(I18nKey.SettingsUI.Performance.Dashboard.EmptyHint);
 				const float hintHeight = TextHeight(hint.c_str(), sideWidth, ImFluentTextStyle_Body);
 				TextAt(hint.c_str(), { sideLeft, y + (numberSize.y - hintHeight) * 0.5F }, sideWidth, ImFluentTextStyle_Body,
 					palette.textSecondary);
@@ -393,7 +400,8 @@ namespace Inkeys::UI::Setting::Design
 				TextAt(name.c_str(), { left, textTop }, nameWidth, ImFluentTextStyle_Body, palette.textPrimary);
 				if (!figure.available)
 				{
-					const std::string none = IA(I18nKey.SettingsUI.Performance.Dashboard.NoDimensionData);
+					const std::string none = SampleDeficit(kDimensionSampleThresholds[i] > figure.samples
+						? kDimensionSampleThresholds[i] - figure.samples : 0);
 					TextAt(none.c_str(), { barLeft, textTop }, right - barLeft, ImFluentTextStyle_Body, palette.textSecondary);
 				}
 				else
@@ -420,6 +428,29 @@ namespace Inkeys::UI::Setting::Design
 					const float fpsTextWidth = TextWidth(fpsText.c_str(), ImFluentTextStyle_Body);
 					TextAt(fpsText.c_str(), { right - fpsTextWidth, textTop }, fpsTextWidth + Pixels(2.0F),
 						ImFluentTextStyle_Body, palette.textSecondary);
+				}
+				row += rowHeight;
+			}
+			// 几何纠正使用两个独立的时间口径，均限制填充宽度，文字保留超过基准的真实百分比。
+			{
+				const float textTop = row + (rowHeight - Pixels(20.0F)) * 0.5F;
+				TextAt("几何纠正", { left, textTop }, nameWidth, ImFluentTextStyle_Body, palette.textPrimary);
+				const float centerY = row + rowHeight * 0.5F;
+				const float split = barLeft + (barRight - barLeft) * 0.5F;
+				for (const auto& item : { std::pair<const GeometryFigure*, float>{ &report.geometryLift, barLeft },
+					std::pair<const GeometryFigure*, float>{ &report.geometryCompute, split } })
+				{
+					const GeometryFigure& figure = *item.first;
+					const float start = item.second, end = item.second == barLeft ? split - Pixels(4.0F) : barRight;
+					draw->AddRectFilled({ start, centerY - barHeight * 0.5F }, { end, centerY + barHeight * 0.5F },
+						WithAlpha(palette.textSecondary, 40), barHeight * 0.5F);
+					if (figure.available)
+						draw->AddRectFilled({ start, centerY - barHeight * 0.5F },
+							{ start + (end - start) * static_cast<float>(std::clamp(figure.percent / 100.0, 0.0, 1.0)), centerY + barHeight * 0.5F },
+							palette.performanceAccent[static_cast<int>(ClassifyLoad(figure.percent))], barHeight * 0.5F);
+					const std::string value = figure.available ? PercentText(figure.percent) + "%" : SampleDeficit(figure.remainingSamples);
+					TextAt(value.c_str(), { end + Pixels(6.0F), textTop }, right - end, ImFluentTextStyle_Body,
+						figure.available ? palette.textPrimary : palette.textSecondary);
 				}
 				row += rowHeight;
 			}

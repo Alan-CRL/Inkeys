@@ -188,3 +188,47 @@ Correct：绘制与复制复用同一局部完整字符串；只在user点击标
 
 ### 6. Tests Required
 - `Tests/platform/config_metadata.test.cpp`：默认值（1、true）、档位映射 2/4/5、越界回退均衡；注入假 setter 覆盖三档回退路线、成功即停、全部失败，以及画布信息两行文本的各分支。
+
+## 性能页几何纠正与有效样本门槛（2026-12-30）
+
+### 1. Scope / Trigger
+修改 `DevicePerformanceModel`、Draw3 性能账本、几何识别完成回执或性能页样本门槛时应用。目标是避免把渲染帧数误当成笔数，并保证几何耗时数据可跨统计段落盘。
+
+### 2. Signatures
+- `Tally::AddOperationSample(std::uint32_t dimensionMask) noexcept`：仅在一笔或一次手势有效完成时登记样本，不在每帧调用。
+- `GeometryTally { liftSamples, liftMs, computeSamples, computeMs }`：分别累计抬笔成功纠正和几何识别计算时间。
+- `MakeGeometryFigure(samples, totalMs, baselineMs)`：样本达到 `kGeometrySampleThreshold` 后计算平均耗时和基准百分比。
+- `MergeTally(..., const GeometryTally& geometry)`：允许纯几何数据段合并，即使该段没有渲染帧。
+
+### 3. Contracts
+- 工具门槛依次为画笔 40、荧光笔 5、橡皮 5、激光笔 3、形状拖动 2、画布平移 2、形状识别 2、粒子效果 2。
+- 抬笔纠正延迟与几何识别计算各需要 2 个有效样本。抬笔延迟只接受直线或图形成功纠正，识别计算包含抬笔和停留路径。
+- 总体百分比只由画笔达到 40 笔且有有效结果后解锁，计算排除画布平移、粒子效果和几何纠正。
+- 延迟基准为 1000ms，识别计算基准为 300ms。进度条填充比例限制在 0 到 1，文本保留真实超基准百分比。
+- 未达到门槛显示 `未测量（还差 x 次）`，`x` 为门槛减有效样本数并限制为非负值。
+- 新增 JSON 字段可选。旧账本缺少几何和有效样本字段时按零样本读取，不升文件版本。
+
+### 4. Validation & Error Matrix
+| 条件 | 必须行为 |
+| --- | --- |
+| 一笔有多个渲染帧 | 只登记一次有效操作样本 |
+| 取消、失败或重复完成回执 | 不增加对应样本 |
+| 平移或粒子连续活动 | 按活动段去重，不按帧重复计数 |
+| 几何段没有渲染帧 | 仍可移交和写入几何累计值 |
+| JSON 缺少新字段 | 按零样本读取并保持旧记录可用 |
+| 样本不足 | 保持不可用并显示剩余次数 |
+
+### 5. Good / Base / Bad Cases
+- Good：40 笔画笔后总体可用，单独的平移、粒子或几何样本不会改变总体百分比。
+- Base：新安装或旧账本只有帧数据时，项目显示未测量并提示剩余样本。
+- Bad：用 `Counter.frames` 代替笔数，或把页面刷新时刻当成抬笔纠正完成时间。
+
+### 6. Tests Required
+- `Tests/draw3/device_performance.test.cpp` 覆盖工具门槛、总体参与维度、几何基准、剩余样本和旧 JSON 读取。
+- Draw3 无窗口测试确认识别回执去重和几何纯数据段提交。
+- `InkeysRepo.sln` 的 `Debug | ARM64` solution build 必须通过。测试目标若受既有 `Rts*ForTesting` 链接缺失阻塞，需单独报告环境或基线问题。
+
+### 7. Wrong vs Correct
+Wrong：每个渲染帧递增样本数，或只在存在 `counters[0].frames` 时移交几何数据。
+
+Correct：在有效笔或手势完成时调用 `Tally::AddOperationSample`，几何耗时独立累加，并允许 `GeometryTally` 作为纯数据段合并。
