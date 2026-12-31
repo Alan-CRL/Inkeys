@@ -32,9 +32,11 @@ foreach ($name in @(Get-PerfPackageTools $architecture)) {
 if (-not $OutputDirectory) { $OutputDirectory=Join-Path $scriptDirectory '..\..\Build\Draw3PerformancePackages' }
 $OutputDirectory=[IO.Path]::GetFullPath($OutputDirectory)
 [void][IO.Directory]::CreateDirectory($OutputDirectory)
-$packageId='Draw3Performance-v5-'+$architecture+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[Guid]::NewGuid().ToString('N')
-$folder=Join-Path $OutputDirectory $packageId
-if ([IO.Directory]::Exists($folder)) { throw '包目录已存在' }
+$packageName='Draw3Performance-v5-'+$architecture
+$packageId=$packageName+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[Guid]::NewGuid().ToString('N')
+# 目录名不带时间和哈希，避免解压后握手文件超过 260 字符；只有 ZIP 名保留 7 位用于区分。
+$folder=Join-Path $OutputDirectory $packageName
+if ([IO.Directory]::Exists($folder)) { throw ('包目录已存在，请先移走以保留其中的诊断结果: '+$folder) }
 [void][IO.Directory]::CreateDirectory($folder)
 [IO.File]::Copy($ExePath,(Join-Path $folder 'Inkeys.exe'),$false)
 foreach ($name in $sources.Keys) {
@@ -56,7 +58,7 @@ Write-PerfJson (Join-Path $folder 'diagnostic-manifest.json') @{
     raw_schemas=(Get-PerfRawSchemas);
     entry_check='PE / V5 与资源 V3 标记 / CLI 字面量静态匹配，未执行 EXE';user_powershell_minimum='2.0';package_builder_powershell_minimum='5.1'
 }
-$zipPath=$folder+'.zip'
+$zipPath=$folder+'-'+$packageId.Substring($packageId.Length-32,7)+'.zip'
 Compress-Archive -LiteralPath $folder -DestinationPath $zipPath -ErrorAction Stop
 Write-Host ('诊断包目录: '+$folder)
 Write-Host ('诊断包 ZIP: '+$zipPath)

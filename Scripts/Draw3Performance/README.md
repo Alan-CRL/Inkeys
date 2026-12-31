@@ -1,5 +1,17 @@
 # Draw3 与 UI3 联合性能诊断包 v5
 
+## 启动与语言
+
+双击 **`Run-Draw3-Performance.cmd`** 即可开始一轮手动诊断，默认使用简体中文（`zh-cn`）。启动后请等待 Inkeys 窗口出现，在软件中手动书写并复现问题，从 Inkeys 正常退出，然后继续等待 CMD 窗口生成报告。诊断期间请保持 CMD 窗口开启。
+
+需要英文输出时，在命令行中使用 `-Language en-us` 启动。`-Lang en-us` 也可作为简写。
+
+```cmd
+Run-Draw3-Performance.cmd -Language en-us
+```
+
+语言只影响诊断包的提示、人工观察文件和采集会话记录，诊断参数和结果字段保持原有格式，便于后续分析工具读取。`report.md` 仍使用现有的中文技术分析模板。
+
 ## 兆芯专项（仅 x64）
 
 1. 完整解压到独立可写目录，退出所有 Inkeys，双击 **Run-Zhaoxin.cmd**，等同于运行 `Run-Draw3-Performance.cmd -ZhaoxinProbe -Zip`。包内没有 Inkeys/Config/main.json 时仅首次初始化 Draw3 硬件加速（兼容一），其余使用程序默认值。硬件设备强制兼容上传，硬件初始化失败可回退 WARP，WARP 不启用兼容上传。
@@ -12,8 +24,8 @@
 1. 将匹配设备的 x64 或 ARM64 包完整解压到本地可写的短路径。正常退出所有已运行的 Inkeys，再双击 **`Run-Draw3-Performance.cmd`**。先收集硬件快照，随后按原有 SuperTop/UIAccess 流程启动软件。请保留 CMD 窗口。
 2. **按平时习惯手动书写**。采集在后台进行，无需开启调试日志或其他调试设置。默认不自动输入、不施加压力、不跑资源矩阵或兆芯探针，不更改帧率、硬件加速或兼容选项，也不会自动上传。
 3. 建议每轮 **30–45 秒**。先慢写、快速转弯、连续抬落笔，再空闲几秒后重新落笔。采集容量固定，满后保留前段并记录丢样。若问题出现在后段，请另起一轮，优先复现该动作。
-4. 从 Inkeys **正常退出**，等 CMD 显示退出码。采集器核实最终进程的身份和退出记录后生成中文 `report.md` 与 `summary.json`。强制关闭可能丢失尚未导出的样本。默认结果在 CMD 同目录的 `Inkeys-Draw3-Diagnostics\draw3-时间戳-唯一编号` 中，每轮单独保存。
-5. 在 `observations.txt` 补记大致时刻、工具、显示分辨率与缩放、动作和体感。请检查设备信息、用户路径、普通日志等可能敏感的内容，按需分享**本轮完整结果目录**。手动修改观察记录后应重新压缩，避免旧 ZIP 遗漏补充内容。
+4. 从 Inkeys **正常退出**，再等待 **3–5 分钟**（性能较低的机器可能更久），直到 CMD 显示退出码，期间请勿关闭窗口。采集器核实最终进程的身份和退出记录后生成中文技术分析 `report.md` 与机器可读的 `summary.json`。强制关闭可能丢失尚未导出的样本。默认结果在 CMD 同目录的 `Inkeys-Draw3-Diagnostics\draw3-时间戳` 中，每轮单独保存，结束后打包为同名 ZIP（见下文）。
+5. 解压 ZIP 后可在 `observations.txt` 补记大致时刻、工具、显示分辨率与缩放、动作和体感。请检查设备信息、用户路径、普通日志等可能敏感的内容，按需分享**本轮完整 ZIP**。手动修改观察记录后应重新压缩，避免旧 ZIP 遗漏补充内容。
 
 ## 复现建议
 
@@ -50,7 +62,7 @@ Run-Draw3-Performance.cmd "D:\My Inkeys\Inkeys.exe" -OutputRoot "D:\Draw3 Result
 
 `-LaunchTimeoutSeconds 180` 控制最终握手等待，`-CaptureTimeoutSeconds 0` 表示等用户正常退出。指定等待上限后超时只结束采集，不终止或接管软件。若产品仍运行、没有正常退出证明、无法确认最终进程已停止或仍有同名产品，后测跳过。可在产品正常退出且文件导出齐全后重新离线分析。CMD 退出码 0 表示采集、分析及已选择的后测均返回成功，1 表示启动或采集脚本出错，2 表示采集、分析或所选后测有未完成或异常项。请同时查看各项状态文件。
 
-`-Zip` 在可用时自动压缩结果目录。缺少 Archive 模块或压缩失败时保留目录并写入 `zip-status.json`，仍可手动压缩。
+分析完成后自动把本轮结果目录压缩为同名 ZIP。只有确认软件已退出、ZIP 可打开且文件数一致时才删除原目录；缺少 Archive 模块或压缩失败时保留目录并写入 `zip-status.json`，仍可手动压缩。`-Zip` 保留兼容，显式指定时缺少 Archive 模块按失败返回。
 
 用户采集器和分析器以 **Windows PowerShell 2.0 / Win7 已有 .NET API** 为兼容目标，无需 Python、Excel、WMF 升级或 JSON/Archive cmdlet。JSON 使用随脚本编译的严格解析器，拒绝重复身份键；硬件用 System.Management/WMI。开发端 `Build-Package.ps1` 和测试脚本需要 PowerShell 5.1 或更新版本。当前 Windows PowerShell 5.1 / pwsh 的离线测试不代表真实 Win7 PowerShell 2.0 或低性能目标机验证。
 
@@ -116,4 +128,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Analyze-Draw3-Performa
 .\Test-Draw3-Performance.ps1
 ```
 
-打包器只复制指定文件。两种架构均含 Inkeys.exe、CMD、采集器、分析器、公共脚本、README、清单、LatencyDiag.exe、StressLoad.exe 与 d3dcompiler_47.dll，共 10 项。x64 另含 zhaoxin-probe.exe，共 11 项。打包与启动前静态核对 PE 架构、正式入口与能力字面量，清单分别记录主程序、脚本和工具的 SHA256。打包器不会试运行 EXE，不改常规发布 ZIP。正式交付仍需核对构建来源与实际运行结果。
+打包器只复制指定文件。两种架构均含 Inkeys.exe、两个 CMD 入口、采集器、分析器、公共脚本、README、清单、LatencyDiag.exe、StressLoad.exe 与 d3dcompiler_47.dll，共 11 项。x64 另含 zhaoxin-probe.exe，共 12 项。`Run-Zhaoxin.cmd` 在 ARM64 包中仍保留统一入口，但兆芯探针仅支持 x64，ARM64 环境会由采集器明确拒绝该专项。打包与启动前静态核对 PE 架构、正式入口与能力字面量，清单分别记录主程序、脚本和工具的 SHA256。打包器不会试运行 EXE，不改常规发布 ZIP。正式交付仍需核对构建来源与实际运行结果。

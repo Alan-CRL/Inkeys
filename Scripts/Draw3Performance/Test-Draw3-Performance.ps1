@@ -324,7 +324,9 @@ try {
         $packageOutput=Join-Path $testRoot ('packaged-'+$arch)
         & (Join-Path $scriptDirectory 'Build-Package.ps1') -ExePath $fakeExe -OutputDirectory $packageOutput -ToolDirectory $toolDir -CompilerPath $compiler
         $folders=@(Get-ChildItem -LiteralPath $packageOutput | Where-Object {$_.PSIsContainer})
-        Assert ($folders.Length -eq 1 -and $folders[0].Name -like ('Draw3Performance-v5-'+$arch+'-*')) ('unique v5 directory '+$arch)
+        Assert ($folders.Length -eq 1 -and $folders[0].Name -ceq ('Draw3Performance-v5-'+$arch)) ('short v5 directory '+$arch)
+        $zips=@(Get-ChildItem -LiteralPath $packageOutput -Filter '*.zip')
+        Assert ($zips.Length -eq 1 -and $zips[0].Name -cmatch ('^Draw3Performance-v5-'+$arch+'-[0-9a-f]{7}\.zip$')) ('short ZIP name '+$arch)
         $folder=$folders[0].FullName; $pack=Read-PerfJson (Join-Path $folder 'diagnostic-manifest.json')
         Test-PerfPackageManifest $pack (Join-Path $folder 'Inkeys.exe') $folder
         Assert ($pack['capture_schema'] -eq 2 -and $pack['package_revision'] -eq 5 -and $pack['capability_marker'] -ceq $v5 -and $pack['probe_revision'] -eq 3) ('v5 package and v3 resource protocol '+$arch)
@@ -332,8 +334,7 @@ try {
         foreach ($name in @('diagnostic-session.json','ui3-frames.csv','ui3-batches.csv','diagnostic-events.csv')) {
             Assert ($pack['raw_schemas'][$name] -eq 1) ('v5 raw schema '+$name)
         }
-        $scripts=@('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')
-        if ($arch -eq 'x64') { $scripts+='Run-Zhaoxin.cmd' }
+        $scripts=@('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md','Run-Zhaoxin.cmd')
         foreach ($name in $scripts) { Assert ($pack['script_sha256'][$name] -ceq (Get-PerfSha256 (Join-Path $scriptDirectory $name))) ('package script source SHA '+$name) }
         $tools=@('LatencyDiag.exe','StressLoad.exe','d3dcompiler_47.dll')
         if ($arch -eq 'x64') { $tools+='zhaoxin-probe.exe' }
@@ -343,7 +344,7 @@ try {
             Assert ($pack['tool_sha256'][$name] -ceq (Get-PerfSha256 $source) -and (Get-PerfExeArchitecture (Join-Path $folder $name)) -ceq $arch) ('tool source SHA/architecture '+$name)
         }
         $expected=@('Inkeys.exe','diagnostic-manifest.json')+$scripts+$tools
-        $archive=[IO.Compression.ZipFile]::OpenRead($folder+'.zip')
+        $archive=[IO.Compression.ZipFile]::OpenRead($zips[0].FullName)
         try {
             $names=@($archive.Entries | ForEach-Object { $_.FullName.Replace('\','/') })
             $paths=@($expected | ForEach-Object { $folders[0].Name+'/'+$_ })

@@ -10,9 +10,85 @@
     [switch]$SkipResourceProbes,
     [switch]$ZhaoxinProbe,
     [string]$HardwareQuery = '',
-    [string]$CaptureRoot = ''
+    [string]$CaptureRoot = '',
+    [Alias('Lang')]
+    [ValidateSet('zh-cn','en-us')]
+    [string]$Language = 'zh-cn'
 )
 $ErrorActionPreference = 'Stop'
+$env:INKEYS_DRAW3_LANGUAGE = $Language
+$script:Draw3Messages = @{
+    'zh-cn' = @{
+        header = "Draw3 + UI3 诊断包 v5`n`n请按以下步骤操作：`n1. 等待 Inkeys 窗口出现。`n2. 在 Inkeys 中手动书写并复现问题。`n3. 从 Inkeys 正常退出，不要直接结束进程。`n4. 退出后需要等待 3-5 分钟，本窗口才能生成报告并打包。期间没有新提示也属正常，请勿提前关闭。`n`n采集期间请保持本窗口开启，不需要打开其他调试设置。"
+        hardware_start = '正在测试前收集硬件快照，完成后这些查询会全部退出。'
+        launch_start = 'Draw3 与 UI3 诊断包 5 即将启动。请手动书写、复现问题，再正常退出软件。后台采集期间无需打开其他调试设置。'
+        zhaoxin_enabled = '已选择在软件退出后运行兆芯离屏探针，最长 60 秒。'
+        matrix_enabled = '已选择在软件退出后运行资源对照矩阵，最长 8 分钟。'
+        keep_open = '请保留本窗口，直到中文报告生成。'
+        result_root = '结果目录：{0}'
+        settings = 'Draw3 启动配置：{0}。实际设备及兼容上传见报告。'
+        zhaoxin_status = '兆芯探针状态：{0}，退出码 {1} {2}'
+        matrix_status = '资源矩阵状态：{0}，{1}'
+        zip = '压缩包：{0}'
+        folder_removed = '原结果文件夹已删除，report.md 在压缩包内。请发送这个 ZIP。'
+        handshake = '软件握手状态为 {0}，采集结果请查看 report.md。'
+        zip_failed = '压缩失败，请手动压缩结果目录：{0}'
+        log_copy_failed = '本轮统一日志未能复制，原因是 {0}'
+        error = '诊断包错误：{0}'
+        report_path = '报告已生成：{0}'
+        status_completed = '已完成'
+        status_failed = '失败'
+        status_incomplete = '未完成'
+        status_skipped = '已跳过'
+    }
+    'en-us' = @{
+        header = "Draw3 + UI3 Diagnostics Package v5`n`nFollow these steps:`n1. Wait for the Inkeys window to appear.`n2. Write manually in Inkeys and reproduce the issue.`n3. Exit Inkeys normally. Do not terminate the process directly.`n4. After Inkeys exits, wait 3-5 minutes while this window generates the report and ZIP. No new output during this time is normal; do not close it early.`n`nKeep this window open during collection. No other debug settings are required."
+        hardware_start = 'Collecting the hardware snapshot before the test. All hardware queries will exit when finished.'
+        launch_start = 'Draw3 and UI3 diagnostics package 5 is starting. Write manually, reproduce the issue, and exit Inkeys normally. No other debug settings are required during collection.'
+        zhaoxin_enabled = 'The Zhaoxin off-screen probe is enabled after Inkeys exits. It may run for up to 60 seconds.'
+        matrix_enabled = 'The resource comparison matrix is enabled after Inkeys exits. It may run for up to 8 minutes.'
+        keep_open = 'Keep this window open until the English report is generated.'
+        result_root = 'Result directory: {0}'
+        settings = 'Draw3 startup configuration: {0}. See the report for the actual device and compatibility upload.'
+        zhaoxin_status = 'Zhaoxin probe status: {0}, exit code {1} {2}'
+        matrix_status = 'Resource matrix status: {0}, {1}'
+        zip = 'ZIP archive: {0}'
+        folder_removed = 'The result folder was removed; report.md is inside the ZIP. Send this ZIP.'
+        handshake = 'Software handshake status: {0}. See report.md for the collected results.'
+        zip_failed = 'ZIP creation failed. Compress this result directory manually: {0}'
+        log_copy_failed = 'The final unified log could not be copied. Reason: {0}'
+        error = 'Diagnostic package error: {0}'
+        report_path = 'Report generated: {0}'
+        status_completed = 'completed'
+        status_failed = 'failed'
+        status_incomplete = 'incomplete'
+        status_skipped = 'skipped'
+    }
+}
+function Write-Draw3Message([string]$Key, [object[]]$Values = @()) {
+    $message = $script:Draw3Messages[$Language][$Key]
+    if ($Values.Count -gt 0) { $message = $message -f $Values }
+    Write-Host $message
+}
+function Get-Draw3StatusText([string]$Status) {
+    $key = 'status_' + $Status
+    $message = $script:Draw3Messages[$Language][$key]
+    if ($message) { return $message }
+    return $Status
+}
+function Get-Draw3ErrorMessage([string]$Message) {
+    if ($Language -ne 'en-us') { return $Message }
+    $translations = @{
+        '超时参数无效' = 'Invalid timeout parameters.'
+        '未找到 EXE；请传入路径或将诊断包放在软件旁' = 'Inkeys.exe was not found. Pass -ExePath or place the diagnostic package next to Inkeys.exe.'
+        '会话目录已经存在' = 'The session directory already exists.'
+    }
+    if ($translations.ContainsKey($Message)) { return $translations[$Message] }
+    if ($Message -like '已有 * 进程。请正常退出该实例后再运行诊断包。') {
+        return 'An Inkeys process is already running. Exit it normally before starting the diagnostic package.'
+    }
+    return $Message
+}
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
 $collectorScriptPath = $MyInvocation.MyCommand.Path
 . (Join-Path $scriptDirectory 'Performance.Common.ps1')
@@ -66,6 +142,8 @@ if ($HardwareQuery) {
     Write-PerfJson (Join-Path $CaptureRoot ('hardware-' + $HardwareQuery + '.json')) $value
     exit 0
 }
+
+Write-Draw3Message 'header'
 
 function Collect-Hardware([string]$Root, [int]$TimeoutSeconds) {
     $queries = New-Object Collections.ArrayList
@@ -153,7 +231,9 @@ function Copy-CurrentLogs([string]$Root, [string]$Executable, $Completion) {
         } finally { $source.Dispose() }
     } catch {
         $entry['reason']=$_.Exception.Message
-        Write-Host ('本轮统一日志未能复制，原因是'+$entry['reason'])
+        $logCopyMessage='本轮统一日志未能复制，原因是 {0}'
+        if ($env:INKEYS_DRAW3_LANGUAGE -eq 'en-us') { $logCopyMessage='The final unified log could not be copied. Reason: {0}' }
+        Write-Host ($logCopyMessage -f $entry['reason'])
     }
     Write-PerfJson (Join-Path $Root 'ordinary-log-index.json') @{files=@($entry); byte_budget=$budget; note='仅收取最终进程完成握手指定且会话头匹配的统一日志'}
     return ($entry['status'] -eq 'copied_final_owner')
@@ -176,27 +256,29 @@ try {
     if (-not $OutputRoot) { $OutputRoot=Join-Path $scriptDirectory 'Inkeys-Draw3-Diagnostics' }
     $OutputRoot=[IO.Path]::GetFullPath($OutputRoot)
     [void][IO.Directory]::CreateDirectory($OutputRoot)
-    $sessionId='draw3-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N')
+    # 会话目录名只保留时间，减少路径长度；同秒重名由下面的存在检查拒绝。
+    $sessionId='draw3-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
     $resultRoot=Join-Path $OutputRoot $sessionId
     if ([IO.Directory]::Exists($resultRoot)) { throw '会话目录已经存在' }
     [void][IO.Directory]::CreateDirectory($resultRoot)
     $startedUtc=[DateTime]::UtcNow
-    Write-PerfJson (Join-Path $resultRoot 'collector-session.json') @{schema_version=1; capture_schema=2; package_revision=5; resource_probes_requested=[bool]$ResourceProbes; skip_resource_probes=(-not $runMatrix); zhaoxin_probe=[bool]$ZhaoxinProbe; session_id=$sessionId; started_utc=$startedUtc.ToString('o'); exe_path=$ExePath; exe_sha256=$exeHash; exe_file_version=[Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath).FileVersion; exe_architecture=$manifest['exe_architecture']; argv=@('--draw3-performance',$resultRoot); package_id=$manifest['package_id']; launch_timeout_seconds=$LaunchTimeoutSeconds; capture_timeout_seconds=$CaptureTimeoutSeconds}
+    Write-PerfJson (Join-Path $resultRoot 'collector-session.json') @{schema_version=1; capture_schema=2; package_revision=5; language=$Language; resource_probes_requested=[bool]$ResourceProbes; skip_resource_probes=(-not $runMatrix); zhaoxin_probe=[bool]$ZhaoxinProbe; session_id=$sessionId; started_utc=$startedUtc.ToString('o'); exe_path=$ExePath; exe_sha256=$exeHash; exe_file_version=[Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath).FileVersion; exe_architecture=$manifest['exe_architecture']; argv=@('--draw3-performance',$resultRoot); package_id=$manifest['package_id']; launch_timeout_seconds=$LaunchTimeoutSeconds; capture_timeout_seconds=$CaptureTimeoutSeconds}
     [IO.File]::Copy([IO.Path]::GetFullPath($ManifestPath),(Join-Path $resultRoot 'diagnostic-manifest.json'),$false)
-    [IO.File]::WriteAllText((Join-Path $resultRoot 'observations.txt'),"请记录卡顿或图形异常时间、工具、动作、主栏收起设置、是否刚从空闲恢复、是否切页/撤销、纠正顺序与重叠位置。此文件属于人工观察。" + [Environment]::NewLine,(New-Object Text.UTF8Encoding($true)))
-    Write-Host '正在测试前收集硬件快照，完成后这些查询会全部退出。'
+    $observations = if ($Language -eq 'en-us') { 'Record the time, tool, action, bar-collapse setting, idle-recovery state, page change or undo, correction order, and overlap position for each hitch or visual anomaly. This file is for manual observations.' } else { '请记录卡顿或图形异常时间、工具、动作、主栏收起设置、是否刚从空闲恢复、是否切页/撤销、纠正顺序与重叠位置。此文件属于人工观察。' }
+    [IO.File]::WriteAllText((Join-Path $resultRoot 'observations.txt'),$observations + [Environment]::NewLine,(New-Object Text.UTF8Encoding($true)))
+    Write-Draw3Message 'hardware_start'
     Collect-Hardware $resultRoot $HardwareTimeoutSeconds
-    Write-Host 'Draw3 与 UI3 诊断包 5 即将启动。请手动书写、复现问题，再正常退出软件。后台采集期间无需打开其他调试设置。'
-    if ($ZhaoxinProbe) { Write-Host '已选择在软件退出后运行兆芯离屏探针，最长 60 秒。' }
-    if ($runMatrix) { Write-Host '已选择在软件退出后运行资源对照矩阵，最长 8 分钟。' }
-    Write-Host '请保留本窗口，直到中文报告生成。'
-    Write-Host ('结果目录: ' + $resultRoot)
+    Write-Draw3Message 'launch_start'
+    if ($ZhaoxinProbe) { Write-Draw3Message 'zhaoxin_enabled' }
+    if ($runMatrix) { Write-Draw3Message 'matrix_enabled' }
+    Write-Draw3Message 'keep_open'
+    Write-Draw3Message 'result_root' $resultRoot
     $argumentText='--draw3-performance "' + $resultRoot.TrimEnd('\') + '"'
     $configPath=Join-Path ([IO.Path]::GetDirectoryName($ExePath)) 'Inkeys\Config\main.json'
     $seeded=$ZhaoxinProbe -and (Initialize-PerfZhaoxinConfig $configPath)
     $settings=@{zhaoxin_probe=[bool]$ZhaoxinProbe; initialized_compatibility=[bool]$seeded; startup=(Get-PerfDrawSettings $configPath); shutdown=@{status='pending'}}
     Write-PerfJson (Join-Path $resultRoot 'draw3-settings.json') $settings
-    Write-Host ('Draw3 启动配置：'+$settings.startup.mode+'。实际设备及兼容上传见报告。')
+    Write-Draw3Message 'settings' $settings.startup.mode
     # 硬件采集可能持续较长时间，启动前再次按清单核验并持有只读句柄，防止目标中途被替换。
     $lockedExe=[IO.File]::OpenRead($ExePath)
     try {
@@ -223,32 +305,35 @@ try {
     if ($SkipResourceProbes) { $skipReason='explicit_skip_resource_probes' }
     if ($ZhaoxinProbe) {
         $probe=Invoke-PerfZhaoxinProbe $resultRoot (Join-Path $scriptDirectory 'zhaoxin-probe.exe') $manifest['tool_sha256']['zhaoxin-probe.exe'] $stopped $normalShutdown $names
-        Write-Host ('兆芯探针状态: '+$probe.status+'，退出码 '+$probe.exit_code+' '+$probe.reason)
+        Write-Draw3Message 'zhaoxin_status' (Get-Draw3StatusText $probe.status), $probe.exit_code, $probe.reason
         $postTestFailed=$probe.status -ne 'completed'
         if ($runMatrix -and $probe['stopped_confirmed'] -eq $false) { $runMatrix=$false; $skipReason='zhaoxin_worker_stop_unconfirmed' }
     }
     # 默认只写跳过原因供离线分析，不启动资源 worker。旧 Skip 开关保留并优先。
     $matrix=Invoke-PerfResourceMatrix $resultRoot $ExePath $sessionId $exeHash $stopped $normalShutdown (-not $runMatrix) 20 480 @() $names $skipReason
     if ($runMatrix) {
-        Write-Host ('资源矩阵状态: '+$matrix.status+'，'+$matrix.reason)
+        Write-Draw3Message 'matrix_status' (Get-Draw3StatusText $matrix.status), $matrix.reason
         if ($matrix.status -ne 'complete') { $postTestFailed=$true }
     }
     # 软件仍运行时不读尚未封口的原始数据，离线报告只能保留 incomplete。
     & (Join-Path $scriptDirectory 'Analyze-Draw3-Performance.ps1') -CaptureRoot $resultRoot
     $analysisExit=$LASTEXITCODE
-    $zipOk=-not $Zip
-    if ($Zip) {
-        if (Get-Command Compress-Archive -ErrorAction SilentlyContinue) {
-            try { Compress-Archive -LiteralPath $resultRoot -DestinationPath ($resultRoot + '.zip') -ErrorAction Stop; $zipOk=$true; Write-Host ('压缩包: ' + $resultRoot + '.zip') }
-            catch { Write-PerfJson (Join-Path $resultRoot 'zip-status.json') @{status='unavailable'; reason=$_.Exception.Message} }
-        } else { Write-PerfJson (Join-Path $resultRoot 'zip-status.json') @{status='unavailable'; reason='此 PowerShell 没有 Archive 模块；完整结果目录仍可手动压缩'} }
+    # 默认打包本轮结果；仅在产品确认停止且 ZIP 校验通过后删除原目录。
+    $packed=Compress-PerfResult $resultRoot $stopped
+    if (-not $packed.compressed) { Write-PerfJson (Join-Path $resultRoot 'zip-status.json') @{status='unavailable'; reason=$packed.reason} }
+    # 没有 Archive 模块且未显式要求 -Zip 时，保留目录不算本轮失败。
+    $zipOk=$packed.compressed -or (-not $packed.available -and -not $Zip)
+    Write-Draw3Message 'handshake' (Get-Draw3StatusText $collectorStatus['status'])
+    if ($packed.compressed) { Write-Draw3Message 'zip' $packed.path }
+    if ($packed.removed) { Write-Draw3Message 'folder_removed' }
+    else {
+        Write-Draw3Message 'report_path' (Join-Path $resultRoot 'report.md')
+        if (-not $packed.compressed) { Write-Draw3Message 'zip_failed' $resultRoot }
     }
-    Write-Host ('软件握手状态为 ' + $collectorStatus['status'] + '，采集结果请查看 report.md')
-    if (-not $zipOk) { Write-Warning ('压缩失败，请手动压缩结果目录：'+$resultRoot) }
     if (-not $zipOk -or $settings.startup.status -eq 'unavailable' -or $settings.shutdown.status -eq 'unavailable' -or $collectorStatus['status'] -ne 'completed' -or -not $logCopied -or $analysisExit -ne 0 -or $postTestFailed) { exit 2 }
     exit 0
 } catch {
-    Write-Host ('诊断包错误: ' + $_.Exception.Message)
+    Write-Draw3Message 'error' (Get-Draw3ErrorMessage $_.Exception.Message)
     if ($resultRoot) { Write-PerfJson (Join-Path $resultRoot 'collector-status.json') @{status='failed'; reason=$_.Exception.Message; ended_utc=[DateTime]::UtcNow.ToString('o')} }
     exit 1
 } finally { if ($bootstrap) { $bootstrap.Dispose() } }

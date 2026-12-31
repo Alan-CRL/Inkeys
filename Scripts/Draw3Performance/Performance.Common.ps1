@@ -220,6 +220,27 @@ function Write-PerfJson([string]$Path, $Value) {
     [IO.File]::Move($temporary, $Path)
 }
 
+function Compress-PerfResult([string]$Root, [bool]$RemoveSource) {
+    $result=@{path=($Root+'.zip'); available=$false; compressed=$false; removed=$false; reason=$null}
+    if (-not (Get-Command Compress-Archive -ErrorAction SilentlyContinue)) { $result.reason='此 PowerShell 没有 Archive 模块；完整结果目录仍可手动压缩'; return $result }
+    $result.available=$true
+    try {
+        Compress-Archive -LiteralPath $Root -DestinationPath $result.path -ErrorAction Stop
+        # 删除原目录前必须确认 ZIP 能打开且文件数齐全，避免丢失唯一的现场数据。
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $expected=@([IO.Directory]::GetFiles($Root,'*',[IO.SearchOption]::AllDirectories)).Length
+        $archive=[IO.Compression.ZipFile]::OpenRead($result.path)
+        try { $actual=@($archive.Entries | Where-Object { $_.Name }).Count } finally { $archive.Dispose() }
+        if ($actual -ne $expected) { throw ('ZIP 文件数不符: '+$actual+'/'+$expected) }
+        $result.compressed=$true
+    } catch { $result.reason=$_.Exception.Message; return $result }
+    if ($RemoveSource) {
+        try { [IO.Directory]::Delete($Root,$true); $result.removed=$true }
+        catch { $result.reason=$_.Exception.Message }
+    }
+    return $result
+}
+
 function Get-PerfSha256([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
     $hash = [Security.Cryptography.SHA256]::Create()
@@ -351,8 +372,7 @@ function Test-PerfV5Capability([string]$Path) {
 }
 
 function Get-PerfPackageScripts([string]$Architecture) {
-    @('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md')
-    if ($Architecture -eq 'x64') { 'Run-Zhaoxin.cmd' }
+    @('Run-Draw3-Performance.cmd','Run-Draw3-Performance.ps1','Analyze-Draw3-Performance.ps1','Performance.Common.ps1','README.md','Run-Zhaoxin.cmd')
 }
 
 # 仅首次创建。原子移动不会替换并发写入的用户设置。
@@ -367,9 +387,17 @@ function Initialize-PerfZhaoxinConfig([string]$Path) {
     } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }
 
+function Get-PerfLanguage {
+    if ($env:INKEYS_DRAW3_LANGUAGE -eq 'en-us') { return 'en-us' }
+    return 'zh-cn'
+}
+
 function Get-PerfDrawSettings([string]$Path) {
     # 仅回传绘制开关和数值，避免复制整份用户配置。
-    $record=@{status='missing'; options=@{}; mode='未保存（程序默认自动）'}
+    $language=Get-PerfLanguage
+    $defaultMode='未保存（程序默认自动）'
+    if ($language -eq 'en-us') { $defaultMode='Not saved (automatic default)' }
+    $record=@{status='missing'; options=@{}; mode=$defaultMode}
     if (-not [IO.File]::Exists($Path)) { return $record }
     try {
         $node=Read-PerfJson $Path 16777216
@@ -384,9 +412,17 @@ function Get-PerfDrawSettings([string]$Path) {
         }
         if ($node.ContainsKey('RenderAcceleration')) {
             $mode=Get-PerfJsonInteger $node 'RenderAcceleration' 0 3
-            $record.mode=@('自动','硬件加速','软件加速','硬件加速（兼容一）')[$mode]
-        } elseif ($node['EnableHardwareAcceleration'] -is [bool] -and -not $node['EnableHardwareAcceleration']) { $record.mode='软件加速（旧配置）' }
-    } catch { $record.status='unavailable'; $record.mode='配置读取异常，实际路径见 Host' }
+            if ($language -eq 'en-us') { $record.mode=@('Automatic','Hardware acceleration','Software acceleration','Hardware acceleration (compatibility)')[$mode] }
+            else { $record.mode=@('自动','硬件加速','软件加速','硬件加速（兼容一）')[$mode] }
+        } elseif ($node['EnableHardwareAcceleration'] -is [bool] -and -not $node['EnableHardwareAcceleration']) {
+            if ($language -eq 'en-us') { $record.mode='Software acceleration (legacy configuration)' }
+            else { $record.mode='软件加速（旧配置）' }
+        }
+    } catch {
+        $record.status='unavailable'
+        if ($language -eq 'en-us') { $record.mode='Configuration could not be read. See the Host record for the actual path.' }
+        else { $record.mode='配置读取异常，实际路径见 Host' }
+    }
     return $record
 }
 
