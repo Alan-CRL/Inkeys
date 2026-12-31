@@ -104,6 +104,10 @@
     <Filter Include="Modules\Inkeys\Window">
       <UniqueIdentifier>{ddcf2b67-f2c9-4dcc-a8a9-1de93c20acdb}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Inkeys\Graphics\Surface.cpp">
@@ -574,5 +578,285 @@
     <ClCompile Include="Inkeys\Business\PptSession.cpp">
       <Filter>Modules\Inkeys\Business</Filter>
     </ClCompile>
+    <ClCompile Include="IdtGlobals.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\inkStrokeModelerTest\draw3\shape_core.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="..\inkStrokeModelerTest\draw3\shape_uink_v11.inl">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imfluent\imfluent.h">
+      <Filter>头文件\Additional\imfluent</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imfluent\imfluent_icons.h">
+      <Filter>头文件\Additional\imfluent</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imfluent\imfluent_internal.h">
+      <Filter>头文件\Additional\imfluent</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imconfig.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imgui.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imgui_impl_dx11.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imgui_impl_win32.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imgui_internal.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imgui_offset_rect.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imstb_rectpack.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imstb_textedit.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="additional\imgui\imstb_truetype.h">
+      <Filter>头文件\Additional\imgui</Filter>
+    </ClInclude>
+    <ClInclude Include="IdtAtomic.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="IdtI18nKeys.g.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="IdtI18nLocales.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="IdtMain.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Business\DesktopShortcut.h">
+      <Filter>Modules\Inkeys\Business</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Business\PenWidthPolicy.hpp">
+      <Filter>Modules\Inkeys\Business</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Business\PptSession.h">
+      <Filter>Modules\Inkeys\Business</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Business\PptSessionToken.h">
+      <Filter>Modules\Inkeys\Business</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Bridge.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasFrameView.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CanvasPanSettings.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CompositionClock.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.CursorSettings.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceJson.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceLedger.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DevicePerformanceModel.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.DiagnosticOutput.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTarget.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EnvironmentTransaction.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.EraserCursor.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HapticDiagnostics.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HapticRequest.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.HighlighterNib.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PalmEraser.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Presentation.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.PresentationLayers.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Recovery.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.RtsStartup.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.ShapeInteraction.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.Shortcut.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.SpeedEraser.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Drawing\Draw3\Draw3.WhiteboardModel.h">
+      <Filter>Modules\Inkeys\Drawing\Draw3</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Graphics\Surface.Core.hpp">
+      <Filter>Modules\Inkeys\Graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Helper\FailedCleanupDeadline.h">
+      <Filter>Modules\Inkeys\Helper</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Input\UiPointerDiagnostics.h">
+      <Filter>Modules\Inkeys\Input</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Input\UiPointerInput.h">
+      <Filter>Modules\Inkeys\Input</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Input\UiTouchRouting.h">
+      <Filter>Modules\Inkeys\Input</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Log\Log.h">
+      <Filter>Modules\Inkeys\Log</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Message\Message.Legacy.hpp">
+      <Filter>Modules\Inkeys\Message</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Ppt\Ppt.Recovery.h">
+      <Filter>Modules\Inkeys\UI\Ppt</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\RenderPipeline\RenderPipeline.Diagnostics.h">
+      <Filter>Modules\Inkeys\UI\RenderPipeline</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Controls.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Design.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.EraserDemo.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.EraserDemoData.g.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.EraserDemoGpu.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.HomeBrand.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Layout.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Motion.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Navigation.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Pages.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.PageTransition.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.PerformanceDashboard.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.PointerInput.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Scroll.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.SessionState.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Theme.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\Setting\Setting.Typography.h">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\StartupPreview.Effect.h">
+      <Filter>Modules\Inkeys\UI</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Drawing.h">
+      <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Effects.Drawing.h">
+      <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\UI\StartupPreview\StartupPreview.Effects.Policy.h">
+      <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.CandidateMailbox.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.CanvasPolicy.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.CommandCompletion.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.DiagnosticSnapshot.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.MessageDispatch.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.NativeEventMailbox.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.PresentationLease.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.SafetyOverride.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.ShellFullscreen.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.Whiteboard.inl">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.ZOrderPolicy.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="PptSettingsPersistence.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="additional\imfluent\LICENSE">
+      <Filter>头文件\Additional\imfluent</Filter>
+    </None>
+    <None Include="additional\imfluent\UPSTREAM.md">
+      <Filter>头文件\Additional\imfluent</Filter>
+    </None>
+    <None Include="Inkeys\UI\Setting\Setting.Search.Pages.def">
+      <Filter>Modules\Inkeys\UI\Setting</Filter>
+    </None>
   </ItemGroup>
 </Project>
