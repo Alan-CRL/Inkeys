@@ -230,6 +230,7 @@ auto serviceDwellCorrection = [&]()
 				" type=" << CV::ShapeTypeName(result->proposal->result->type) << " mode=" << mode <<
 				" reason=" << (reason ? reason : "none") <<
 				" wait_us=" << recognitionMicroseconds(flight.submitQpc, now) << std::endl;
+		if (!reason) recordRecognitionCompute(*result->proposal); // 笔还按着，没有抬笔延迟
 		if (!reason) playCorrectionHaptic(strokeHapticCursor(*runtime), true, "dwell");
 	}
 	// 在途任务的那一笔已经无效：取消，尽快腾出线程。

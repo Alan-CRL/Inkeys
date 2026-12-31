@@ -1333,7 +1333,9 @@
         "EmptyHint": "Depois de alguns traços, esta área mostrará com que facilidade este dispositivo desenha a tela.",
         "PreviousTag": "Antes da alteração",
         "PausedTag": "Registro pausado",
-        "NoDimensionData": "Sem dados",
+        "SampleDeficitFormat": "Não medido (faltam {0})",
+        "GeometryCorrection": "Correção geométrica",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Aprox. {0} FPS",
         "Level":
         {

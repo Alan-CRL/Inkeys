@@ -4426,6 +4426,7 @@ namespace Inkeys::Drawing::Draw3
 			uint64_t recognitionEndInteraction = 0;
 			bool recognitionEndBoundaryKnown = false;
 			RecognitionStrokeEndReason recognitionEndReason = RecognitionStrokeEndReason::Unknown;
+			int64_t recognitionLiftQpc = 0; // 用户真实抬起的时刻；合成的收尾不算，为 0
 			SpeedEraserOcController speedEraserOc;
 			SpeedEraser::ContactSizeState eraserSize;
 			bool touchContactAreaAssistance = false;
@@ -27938,6 +27939,7 @@ namespace Inkeys::Drawing::Draw3
 						reconnectRuntime->awaitingReconnect = false;
 						reconnectRuntime->recognitionEndBoundaryKnown = false;
 						reconnectRuntime->recognitionEndReason = RecognitionStrokeEndReason::Unknown;
+						reconnectRuntime->recognitionLiftQpc = 0;
 						ClearPenTerminalState(reconnectRuntime->stroke);
 						if(reconnectRuntime->metricDeviceType!=InputDeviceType::Touch &&
 							reconnectRuntime->stroke.widthMode==StrokeWidthMode::SpeedEraser)
@@ -28593,6 +28595,7 @@ namespace Inkeys::Drawing::Draw3
 					runtime.recognitionEndInteraction = canvasInteractionAt(snapshot.qpc);
 					runtime.recognitionEndBoundaryKnown = true;
 					runtime.recognitionEndReason = RecognitionStrokeEndReason::PenUp;
+					runtime.recognitionLiftQpc = snapshot.phase == ContactPhase::Up && !syntheticTerminal ? snapshot.qpc : 0;
 				}
 				// 切工具的合成 Up 只闭合模型，不登记真实输入终态。
 				if (metricsState_ && !syntheticTerminal)
@@ -32706,6 +32709,8 @@ namespace Inkeys::Drawing::Draw3
 		// 设备性能看板：本帧做过一次性重活（设备恢复、合成变化、Resize、共享层重建、画布命令），不计入统计。
 		// 兼容呈现后端的普通平移也会请求全帧，不能据此判断场景切换。
 		bool performanceHeavyFrame = false;
+		// 本帧用剩余时间提前准备屏幕外或之后才用的瓦片所花的时间：有余量才做、没余量就跳过，不代表画这一帧的负担。
+		double performanceSpareWorkMs = 0.0;
 		auto processCanvasCommands = [&](DirtyRegion& frameDirty,
 			LaserParticleDirtySnapshot& particleSnapshot,
 			bool& forceFullPresent, int width, int height, bool rasterNeedsRecovery)
@@ -34223,9 +34228,35 @@ namespace Inkeys::Drawing::Draw3
 		// 形状识别（后台）：识别窗口、组与处理游标都在绘制线程（调度器）上；识别线程只按任务计算，每个任务都交回终态。
 		// 同一时刻最多一个在途任务；提案落地、作废或任务无结果时结算，之后才发下一个。
 		RecognitionScheduler recognitionScheduler;
-		// 识别耗时先在绘制线程短暂累加，随下一段性能账本一起移交，避免识别线程触碰账本锁。
-		DevicePerformance::GeometryTally recognitionGeometry;
-		std::set<std::uint64_t> countedRecognitionComputations;
+		// ---- 设备性能看板（绘制线程独占）----
+		// 帧内只向固定计数器做常数次加法：无锁、无分配、绝不写文件。抬笔进入空闲等待前才移交账本，
+		// 账本只在绘制空闲时由后台线程写盘。关闭记录时帧内不算维度、不累加、不移交。
+		// 声明在识别服务之前：识别常在抬笔后的空闲里完成，它的耗时直接计入同一段，下一次空闲移交随即入账。
+		DevicePerformance::Tally performanceTally;
+		std::uint64_t performanceSegmentEpoch = 0; // 当前段开始时账本的清除代次
+		// 帧以外的累加（笔/手势样本、识别耗时）之前调用。它们可能先于本段第一帧到达，
+		// 同样要标记忙碌并记下清除代次，否则清除数据后整段会被当成旧数据丢弃。
+		const auto openPerformanceSegment = [&]() noexcept -> bool
+		{
+			if (!devicePerformance_ || !devicePerformance_->RecordingEnabled()) return false;
+			if (performanceTally.Empty()) performanceSegmentEpoch = devicePerformance_->MarkBusy();
+			return true;
+		};
+		const auto recordPerformanceOperation = [&](std::uint32_t dimensionMask) noexcept
+		{
+			// 画布调试可视化时整帧都不计数，笔数也不能计，否则会没有帧却解锁门槛。
+			if (canvasDebugOptions_.load(std::memory_order_acquire) == 3u) return;
+			if ((dimensionMask & DevicePerformance::kAllDimensionsMask) != 0 && openPerformanceSegment())
+				performanceTally.AddOperationSample(dimensionMask);
+		};
+		// 只在纠正成功（抬笔落地或停留转换）时调用，每个提案一次；普通书写、识别失败与虚线不计入。
+		const auto recordRecognitionCompute = [&](const RecognitionProposal& proposal) noexcept
+		{
+			if (proposal.kind == RecognitionProposalKind::DashedLine || proposal.computeMicroseconds < 0 ||
+				!openPerformanceSegment()) return;
+			++performanceTally.geometry.computeSamples;
+			performanceTally.geometry.computeMs += static_cast<double>(proposal.computeMicroseconds) / 1000.0;
+		};
 		std::optional<RecognitionProposal> pendingRecognitionProposal;
 		// 虚线纠正的暂扣：识别成立的虚线先不落地（任务已结算，后面的笔照常识别），等最后一节抬笔满 1 秒、
 		// 或下一笔的结果表明它不属于这条虚线时，才转入 pendingRecognitionProposal 走正式校验与落地。
@@ -34252,24 +34283,20 @@ namespace Inkeys::Drawing::Draw3
 			if (!from || !to || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return -1;
 			return (to - from) * 1000000 / frequency.QuadPart;
 		};
+		// 抬笔纠正落地成功时登记计算时间与抬笔到完成的延迟；延迟哪些计入见 CountsAsLiftLatency。
+		const auto recordRecognitionLanding = [&](const RecognitionProposal& proposal, std::uint64_t currentInteraction,
+			bool hasFollowers) noexcept
+		{
+			recordRecognitionCompute(proposal);
+			if (!CountsAsLiftLatency(proposal, currentInteraction, hasFollowers)) return;
+			const int64_t microseconds = recognitionMicroseconds(proposal.liftQpc, recognitionQpc());
+			if (microseconds < 0 || !openPerformanceSegment()) return;
+			++performanceTally.geometry.liftSamples;
+			performanceTally.geometry.liftMs += static_cast<double>(microseconds) / 1000.0;
+		};
 		// 提案的去向写进识别诊断通道，用提案编号与识别线程写的数据集关联。
 		const auto reportRecognitionOutcome = [&](const RecognitionProposal& proposal, const char* outcome, int64_t applyMicroseconds)
 		{
-			const int64_t computeMicroseconds = recognitionMicroseconds(proposal.startQpc, proposal.completeQpc);
-			if (computeMicroseconds >= 0 && countedRecognitionComputations.insert(proposal.id).second)
-			{
-				++recognitionGeometry.computeSamples;
-				recognitionGeometry.computeMs += static_cast<double>(computeMicroseconds) / 1000.0;
-			}
-			if (std::strcmp(outcome, "applied") == 0 || std::strcmp(outcome, "applied_deferred") == 0)
-			{
-				const int64_t liftMicroseconds = recognitionMicroseconds(proposal.tailLiftQpc, recognitionQpc());
-				if (liftMicroseconds >= 0 && (proposal.kind == RecognitionProposalKind::Shape || proposal.IsLineKind()))
-				{
-					++recognitionGeometry.liftSamples;
-					recognitionGeometry.liftMs += static_cast<double>(liftMicroseconds) / 1000.0;
-				}
-			}
 			if (!ShapeRecognitionDiagnosticsEnabled()) return;
 			const int64_t now = recognitionQpc();
 			DiagnosticOutput::Line(recognitionLog) << "[ShapeRecognition] proposal_id=" << proposal.id <<
@@ -34562,6 +34589,7 @@ namespace Inkeys::Drawing::Draw3
 				record->endReason = runtime.recognitionEndReason;
 				record->hapticCursorId = strokeHapticCursor(runtime);
 				record->commitQpc = startQpc;
+				record->liftQpc = runtime.recognitionLiftQpc;
 				if (!FinalizeRecognitionStrokeBounds(*record)) return;
 				if (dwellContext)
 				{
@@ -35084,8 +35112,11 @@ namespace Inkeys::Drawing::Draw3
 			// 使暂缓条件消失的事件本身会让循环再转一轮，届时重新判定。
 			const bool reconnectPending = std::any_of(active.begin(), active.end(),
 				[](const RuntimeStroke* contact) { return contact && contact->awaitingReconnect; });
-			if (HasPhysicalContact(active) || !gestureContacts.empty() || reconnectPending || navigationActive ||
-				shapeUi.focus.Active() || commandBoundaryPending || window_.HasPendingCanvasCommand() ||
+			// 抬笔前就按着的另一个接触不推进交互代次，这里单独记下，等待时间不算设备的延迟。
+			const bool userBusy = HasPhysicalContact(active) || !gestureContacts.empty() || reconnectPending ||
+				navigationActive || shapeUi.focus.Active();
+			proposal.waitedForUser = proposal.waitedForUser || userBusy;
+			if (userBusy || commandBoundaryPending || window_.HasPendingCanvasCommand() ||
 				input_.HasPendingWork()) return;
 			if (proposal.kind == RecognitionProposalKind::Arrow)
 			{
@@ -35104,6 +35135,7 @@ namespace Inkeys::Drawing::Draw3
 				const bool applied = status == 1;
 				reportRecognitionOutcome(proposal, applied ? (followers.empty() ? "applied" : "applied_deferred") : "apply_failed",
 					recognitionMicroseconds(applyStart, recognitionQpc()));
+				if (applied) recordRecognitionLanding(proposal, landingInteraction, !followers.empty());
 				if (applied) playCorrectionHaptic(proposal.hapticCursorId, false, "landing");
 				// 成功时事务已经改写窗口并结算；失败时在这里结算。
 				if (!applied) recognitionScheduler.Settle(proposal.jobId);
@@ -35204,6 +35236,7 @@ namespace Inkeys::Drawing::Draw3
 			}
 			else recognitionScheduler.Settle(proposal.jobId);
 			reportRecognitionOutcome(proposal, applied ? "applied" : "apply_failed", applyMicroseconds);
+			if (applied) recordRecognitionLanding(proposal, landingInteraction, false);
 			if (applied) playCorrectionHaptic(proposal.hapticCursorId, false, "landing");
 			pendingRecognitionProposal.reset();
 			issueNextJob();
@@ -35272,16 +35305,12 @@ namespace Inkeys::Drawing::Draw3
 		unsigned consecutiveRasterFailures = 0;
 		ULONGLONG lastRasterFailureLogTick = 0;
 		bool activeLayerRebuildPending = false;
-		// ---- 设备性能看板（绘制线程独占）----
-		// 帧内只向固定计数器做常数次加法：无锁、无分配、绝不写文件。抬笔进入空闲等待前才移交账本，
-		// 账本只在绘制空闲时由后台线程写盘。关闭记录时帧内不算维度、不累加、不移交。
-		DevicePerformance::Tally performanceTally;
+		// ---- 设备性能看板：签名、分段与帧结算（累加器 performanceTally 在识别服务之前声明）----
 		DevicePerformance::Signature performanceSignature{};
 		bool performanceSignatureKnown = false;
 		// 帧内签名变化（熔断/回退，极少）时，旧签名的段转存到这个预分配槽，空闲时再移交：帧内不加锁、不分配。
 		DevicePerformance::Tally performanceDeferredTally;
 		DevicePerformance::Signature performanceDeferredSignature{};
-		std::uint64_t performanceSegmentEpoch = 0;          // 当前段开始时账本的清除代次
 		std::uint64_t performanceDeferredSegmentEpoch = 0;
 		bool performanceSignaturePending = false; // 新签名待在空闲时告知账本
 		uint32_t performanceFrameDimensions = 0; // 本帧在用工具维度，在结束的笔画移出 active 之前算好
@@ -35317,13 +35346,12 @@ namespace Inkeys::Drawing::Draw3
 		const auto submitPerformanceTally = [&]() noexcept
 		{
 			if (!devicePerformance_) return;
-			performanceTally.geometry.Merge(recognitionGeometry);
-			recognitionGeometry = {};
 			// 期间关闭了记录：丢弃本段（空段移交只清除忙碌标志），保证关闭后不再产生写盘。
 			if (!devicePerformance_->RecordingEnabled())
 			{
 				performanceTally.Clear();
 				performanceDeferredTally.Clear();
+				performanceActiveOperationDimensions = 0; // 样本已随本段丢弃：活动中途重新开启时，这次漫游或粒子重新登记
 			}
 			if (!performanceDeferredTally.Empty())
 			{
@@ -35358,7 +35386,8 @@ namespace Inkeys::Drawing::Draw3
 			bool valid = false;
 			double startMs = 0.0;
 			double endMs = 0.0;          // 进入帧率截止等待（或其他收尾等待）之前的时刻
-			double pacingWaitMs = 0.0;   // 本轮纯显示节拍等待，不算无限制渲染耗时
+			double pacingWaitMs = 0.0;   // 本轮等交换链空位的时间，不算无限制渲染耗时
+			double spareWorkMs = 0.0;    // 本轮用剩余时间做的提前准备，同样不算
 			bool paced = false;          // 本轮以帧率截止等待结束：下一轮开始 − 本轮开始 = 有效帧间隔
 			bool rendered = false;       // 有脏区且 Present 成功（不含调试板自刷新帧）
 			std::uint64_t commitsBefore = 0;
@@ -35388,7 +35417,7 @@ namespace Inkeys::Drawing::Draw3
 			const bool newSlot = committed && refreshSlots.Observe(presentation_.LastCommittedPresentMs(),
 				frame.displayTiming.vblankMs, frame.displayTiming.valid ? frame.displayTiming.periodMs : 0.0);
 			sample.displayed = frame.rendered && newSlot;
-			sample.costMs = (std::max)(0.0, frame.endMs - frame.startMs - frame.pacingWaitMs);
+			sample.costMs = DevicePerformance::FrameCostMs(frame.endMs - frame.startMs, frame.pacingWaitMs, frame.spareWorkMs);
 			sample.intervalMs = frame.paced && nextStartMs > frame.startMs ? nextStartMs - frame.startMs : -1.0;
 			sample.targetMs = 1000.0 / configuration_.timingProfile.target_fps;
 			if (frame.hud && canvasDebugOverlay)
@@ -35475,6 +35504,7 @@ namespace Inkeys::Drawing::Draw3
 					runtime->recognitionEndInteraction = 0;
 					runtime->recognitionEndBoundaryKnown = false;
 					runtime->recognitionEndReason = RecognitionStrokeEndReason::Unknown;
+					runtime->recognitionLiftQpc = 0;
 					runtime->laserParticleSeed = 0;
 					runtime->laserLayerId = 0;
 					ResetLaserParticleEmitterState(*runtime);
@@ -35867,6 +35897,7 @@ namespace Inkeys::Drawing::Draw3
 			framePacingWaitMs_ = 0.0;
 			lastPresentSucceeded_ = false;
 			performanceHeavyFrame = false;
+			performanceSpareWorkMs = 0.0;
 			performanceFrameDimensions = 0;
 		bool rasterSubmissionFailed = false;
 			bool forceFullPresent = outputTargetChanged || contentRevisionNeedsPresent;
@@ -35930,6 +35961,7 @@ namespace Inkeys::Drawing::Draw3
 								currentPageIndex_, tip, StoredStrokeCommitMode::NormalUp, allocateRasterStateToken);
 							if (committed)
 							{
+								recordPerformanceOperation(DevicePerformance::ToolDimensionMask(static_cast<int>(stroke->tool)));
 								const auto revision = currentPageRevision();
 								markPresentationMutation();
 								if (!committed->solidifiedConditionalGroup) submitStrokeAppend(revision, committed->strokeIndex);
@@ -36422,7 +36454,9 @@ namespace Inkeys::Drawing::Draw3
 							advance();
 							continue;
 						}
+						const double prebuildStartMs = GetQpcTimeMilliseconds();
 						const bool ready = historyGpuCache.PrebuildCompositionTile(request, tile, &prebuildFrame);
+						performanceSpareWorkMs += GetQpcTimeMilliseconds() - prebuildStartMs;
 						// 子树可以跨帧续建；槽位不足则跳过，避免堵住后续较小的树。
 						if (!ready && prebuildFrame.attempts >= kCompositionPrebuildNodesPerFrame)
 						{ panRecoveryYield = "prebuild-budget"; break; }
@@ -37054,9 +37088,15 @@ namespace Inkeys::Drawing::Draw3
 					continue;
 				}
 			}
+			// 静止帧与活动帧共用：补建只花剩余预算，两条路径都记入剩余时间工作。
+			const auto servicePostStopFrame = [&]
+			{
+				const double cacheStartMs = GetQpcTimeMilliseconds();
+				servicePostStopCache(postStopBudgetMs, rasterSubmissionFailed);
+				performanceSpareWorkMs += GetQpcTimeMilliseconds() - cacheStartMs;
+			};
 			const auto idleCacheWork = idleForCache
-				? ServiceIdleCacheFrame(panCachePhase, !compositionMaintenance.empty(),
-					[&] { servicePostStopCache(postStopBudgetMs, rasterSubmissionFailed); })
+				? ServiceIdleCacheFrame(panCachePhase, !compositionMaintenance.empty(), servicePostStopFrame)
 				: IdleCacheWork::None;
 			if (idleCacheWork == IdleCacheWork::Maintenance)
 			{
@@ -37138,6 +37178,11 @@ namespace Inkeys::Drawing::Draw3
 			{
 				sampleShapeFocusForTest(idleCacheWork != IdleCacheWork::PostStop);
 				finishPanBeforeIdle();
+				// 活动段已经结束就在空闲前收尾：之后可能没有“不含该维度”的帧，下一次漫游或粒子仍要另计一次。
+				if (!canvasPan.Active())
+					performanceActiveOperationDimensions &= ~DevicePerformance::DimensionBit(DevicePerformance::Dimension::Pan);
+				if (!renderer_.HasActiveLaserParticles() && !canvasClearCrumbleActive)
+					performanceActiveOperationDimensions &= ~DevicePerformance::DimensionBit(DevicePerformance::Dimension::Particles);
 				// 抬笔进入空闲：把本段设备性能累加移交账本（短锁合并，不做 I/O）。
 				if (!performanceTally.Empty() || !performanceDeferredTally.Empty() || performanceSignaturePending)
 					submitPerformanceTally();
@@ -38204,8 +38249,8 @@ namespace Inkeys::Drawing::Draw3
 					if (!runtime->ended) continue;
 					if (runtime->tool == DrawingTool::Laser)
 					{
-						if (!runtime->cancelled)
-							performanceTally.AddOperationSample(DevicePerformance::ToolDimensionMask(static_cast<int>(runtime->tool)));
+						if (!runtime->cancelled && !runtime->palmObservationOnly)
+							recordPerformanceOperation(DevicePerformance::ToolDimensionMask(static_cast<int>(runtime->tool)));
 						addFrameDirty(runtime->visibleDirty);
 						continue; // Laser 稳定预乘颜色层保留到生命周期结束，永不 resolve 到 L2。
 					}
@@ -38236,7 +38281,7 @@ namespace Inkeys::Drawing::Draw3
 						if (committed)
 						{
 							// 成功进入文档后才登记有效笔/手势样本，避免取消或提交失败提前解锁门槛。
-							performanceTally.AddOperationSample(DevicePerformance::ToolDimensionMask(static_cast<int>(runtime->tool)));
+							recordPerformanceOperation(DevicePerformance::ToolDimensionMask(static_cast<int>(runtime->tool)));
 							if (metricsState_) metricsState_->BeginLocalWrite(metricsBeforeWrite);
 							InkPage* page = environments_.ActivePage();
 							InkCanvas* canvas = page->FindCanvas(kDefaultDeviceKey);
@@ -39324,7 +39369,7 @@ namespace Inkeys::Drawing::Draw3
 			if (presentSucceeded) previousLaserParticleBounds = currentLaserParticleBounds;
 			// 呈现后再花可见恢复剩下的预算，补建本身不触碰 L2。
 			if (panCachePhase == PanCachePhase::AtRest && idleCacheWork != IdleCacheWork::PostStop)
-				servicePostStopCache(postStopBudgetMs, rasterSubmissionFailed);
+				servicePostStopFrame();
 			const double canvasFrameElapsedMilliseconds =
 				GetQpcTimeMilliseconds() - frameStartMs;
 			if (tracePanRender)
@@ -39436,8 +39481,12 @@ namespace Inkeys::Drawing::Draw3
 					const uint32_t episodicDimensions = dimensions &
 						(DevicePerformance::DimensionBit(DevicePerformance::Dimension::Pan) |
 						DevicePerformance::DimensionBit(DevicePerformance::Dimension::Particles));
-					performanceTally.AddOperationSample(episodicDimensions & ~performanceActiveOperationDimensions);
-					performanceActiveOperationDimensions = episodicDimensions;
+					// 按住但还没移动画布时不算一次漫游，等画布真正移动的那一帧再登记。
+					uint32_t startedDimensions = episodicDimensions & ~performanceActiveOperationDimensions;
+					if (!navigationRefreshed)
+						startedDimensions &= ~DevicePerformance::DimensionBit(DevicePerformance::Dimension::Pan);
+					recordPerformanceOperation(startedDimensions);
+					performanceActiveOperationDimensions = (performanceActiveOperationDimensions & episodicDimensions) | startedDimensions;
 				}
 				// 测量挂起到下一轮开始时结算；帧率截止等待分支会更新结束时刻并标记为按帧率推进。
 				pendingFrame = {};
@@ -39445,6 +39494,7 @@ namespace Inkeys::Drawing::Draw3
 				pendingFrame.startMs = frameStartMs;
 				pendingFrame.endMs = frameStartMs + canvasFrameElapsedMilliseconds;
 				pendingFrame.pacingWaitMs = framePacingWaitMs_;
+				pendingFrame.spareWorkMs = performanceSpareWorkMs;
 				pendingFrame.rendered = presentSucceeded && !canvasDebugOnlyFrame;
 				pendingFrame.commitsBefore = frameCommitsBefore;
 				pendingFrame.displayTiming = pendingFrame.valid ? presentation_.SampleDisplayTiming(frameStartMs)

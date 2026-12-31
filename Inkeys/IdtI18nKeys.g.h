@@ -1336,7 +1336,9 @@ inline constexpr struct I18nKeyRoot
                 const char* EmptyHint = "SettingsUI/Performance/Dashboard/EmptyHint";
                 const char* PreviousTag = "SettingsUI/Performance/Dashboard/PreviousTag";
                 const char* PausedTag = "SettingsUI/Performance/Dashboard/PausedTag";
-                const char* NoDimensionData = "SettingsUI/Performance/Dashboard/NoDimensionData";
+                const char* SampleDeficitFormat = "SettingsUI/Performance/Dashboard/SampleDeficitFormat";
+                const char* GeometryCorrection = "SettingsUI/Performance/Dashboard/GeometryCorrection";
+                const char* GeometryLatencyFormat = "SettingsUI/Performance/Dashboard/GeometryLatencyFormat";
                 const char* DimensionFpsFormat = "SettingsUI/Performance/Dashboard/DimensionFpsFormat";
                 struct Node__SettingsUI__Performance__Dashboard__Level
                 {

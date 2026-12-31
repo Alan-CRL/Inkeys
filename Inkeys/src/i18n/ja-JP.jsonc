@@ -1333,7 +1333,9 @@
         "EmptyHint": "少し描くと、このデバイスがどれだけ余裕を持ってキャンバスを描画できるかがここに表示されます。",
         "PreviousTag": "設定変更前",
         "PausedTag": "記録一時停止中",
-        "NoDimensionData": "データなし",
+        "SampleDeficitFormat": "未測定（あと {0} 回）",
+        "GeometryCorrection": "図形補正",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "約 {0} FPS",
         "Level":
         {

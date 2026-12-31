@@ -198,7 +198,6 @@
     <ClCompile Include="Inkeys\UI\Setting\Setting.ComponentEditor.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.Plugins.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.IconTextures.cpp" />
-    <ClCompile Include="Inkeys\UI\Setting\Setting.PerformanceDashboard.cpp" />
     <ClCompile Include="Inkeys\UI\Setting\Setting.cpp">
       <PreprocessorDefinitions Condition="'$(Configuration)'=='Debug'">INKEYS_SETTING_ENTRY_PROFILE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>

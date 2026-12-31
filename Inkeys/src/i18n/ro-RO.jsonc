@@ -1333,7 +1333,9 @@
         "EmptyHint": "După câteva trăsături, aici veți vedea cât de ușor desenează acest dispozitiv pânza.",
         "PreviousTag": "Înainte de modificare",
         "PausedTag": "Înregistrare întreruptă",
-        "NoDimensionData": "Fără date",
+        "SampleDeficitFormat": "Nemăsurat (mai trebuie {0})",
+        "GeometryCorrection": "Corecție geometrică",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Aprox. {0} FPS",
         "Level":
         {

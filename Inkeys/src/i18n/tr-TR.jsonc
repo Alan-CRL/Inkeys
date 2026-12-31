@@ -1333,7 +1333,9 @@
         "EmptyHint": "Birkaç çizgi çizdikten sonra burada bu cihazın tuvali ne kadar rahat çizdiği gösterilir.",
         "PreviousTag": "Ayar değişikliğinden önce",
         "PausedTag": "Kayıt duraklatıldı",
-        "NoDimensionData": "Henüz veri yok",
+        "SampleDeficitFormat": "Ölçülmedi ({0} kez daha)",
+        "GeometryCorrection": "Geometri düzeltme",
+        "GeometryLatencyFormat": "{0} sn",
         "DimensionFpsFormat": "Yaklaşık {0} FPS",
         "Level":
         {

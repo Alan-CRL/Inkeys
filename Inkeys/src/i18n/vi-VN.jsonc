@@ -1333,7 +1333,9 @@
         "EmptyHint": "Sau vài nét vẽ, mục này sẽ cho biết thiết bị vẽ trang vẽ nhẹ nhàng đến mức nào.",
         "PreviousTag": "Trước khi đổi cài đặt",
         "PausedTag": "Đã tạm dừng ghi",
-        "NoDimensionData": "Chưa có dữ liệu",
+        "SampleDeficitFormat": "Chưa đo (còn thiếu {0} lần)",
+        "GeometryCorrection": "Chỉnh sửa hình học",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Khoảng {0} FPS",
         "Level":
         {
