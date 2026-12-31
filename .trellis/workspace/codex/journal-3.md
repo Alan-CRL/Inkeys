@@ -1480,3 +1480,35 @@ Root cause: attaching the settings window to the canvas fails with error 87 on s
 ### Status
 
 [OK] **Completed**
+
+
+## Session 226: Performance dashboard geometry row, counting and pan load
+<!-- trellis-session: v=2 fp=92f342c83e3aa57a -->
+
+**Date**: 2026-12-31
+**Task**: Performance dashboard geometry row, counting and pan load
+**Branch**: `dev`
+
+### Summary
+
+Localized and realigned the geometry correction row (seconds plus percentage), limited latency and recognition time to successful non-dashed corrections, fixed idle hand-off and clear-epoch sample loss, and excluded swap chain waits and spare-time caching from frame cost so smooth pans no longer read as high load. Reviewed three times by Codex gpt-6.2-sol.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `dee1b17af` | fix(performance): correct geometry row, sample counting and pan load |
+| `346e4ceca` | docs(trellis): record performance dashboard counting and frame cost rules |
+
+### Testing
+
+- [OK] python Tests/run.py --product (Test x64): 259 passed; modeler/contact and modeler/thin-stroke fail the same way as before this work
+- [OK] Not run: foreground tests, ARM64 build, side-by-side pan measurement on a device
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
