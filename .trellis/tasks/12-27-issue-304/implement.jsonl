@@ -1,0 +1,3 @@
+{"file":".trellis/tasks/12-27-issue-304/research/root-cause.md","reason":"Issue #304 的调查结论、候选机制、公共输入链路和后续诊断要求"}
+{"file":".trellis/spec/native-desktop/input-and-ink.md","reason":"输入后端、RTS/Pointer 和画布接触路由的行为合同"}
+{"file":".trellis/spec/native/runtime-and-rendering.md","reason":"Draw3 输入消费、光标和激光渲染生命周期合同"}
