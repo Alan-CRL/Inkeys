@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 
-from . import build, coverage
+from . import build, coverage, projects
 
 FULL = (".vcxproj", ".props", ".targets", ".sln", "vcpkg.json")
 DOCUMENTS = (".md", ".txt", ".yml", ".yaml", ".filters", ".gitignore", ".gitattributes", ".html", ".py", ".ps1", ".jsonl")
@@ -33,11 +33,16 @@ def changed_files(root, since=None):
     """返回（改动的文件，说明）。默认取未提交的改动；工作区干净时取最近一次提交。"""
     untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z")
     if since:
-        return sorted(set(git(root, "diff", "--name-only", "-z", since) + untracked)), "相对 %s 的改动" % since
+        return _relevant(root, set(git(root, "diff", "--name-only", "-z", since) + untracked), since), "相对 %s 的改动" % since
     changed = set(git(root, "diff", "--name-only", "-z", "HEAD") + untracked)
     if any(not name.startswith(".trellis/") for name in changed):
-        return sorted(changed), "未提交的改动"
-    return sorted(set(git(root, "diff", "--name-only", "-z", "HEAD~1"))), "最近一次提交"
+        return _relevant(root, changed, "HEAD"), "未提交的改动"
+    return _relevant(root, set(git(root, "diff", "--name-only", "-z", "HEAD~1")), "HEAD~1"), "最近一次提交"
+
+
+def _relevant(root, changed, base):
+    """去掉只增减了测试文件列表的工程：增减的文件本身也在改动里，会单独分析。"""
+    return sorted(name for name in changed if not projects.only_lists(root, name, base))
 
 
 class Graph:

@@ -57,5 +57,17 @@
       <ObjectFileOutput>$(IntDir)imgui_eraser_demo_ps.cso</ObjectFileOutput>
     </FxCompile>
   </ItemGroup>
+  <ItemGroup Label="TestFiles">
+    <ClCompile Include="design.test.cpp" />
+    <ClCompile Include="eraser_demo.test.cpp" />
+    <ClCompile Include="font_benchmark.test.cpp" />
+    <ClCompile Include="home_warp.test.cpp" />
+    <ClCompile Include="pointer_input.test.cpp" />
+    <ClCompile Include="search.test.cpp" />
+    <ClCompile Include="session_state.test.cpp" />
+    <ClInclude Include="eraser_demo.h" />
+    <ClInclude Include="font_benchmark.h" />
+    <ClInclude Include="home_warp.h" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>
