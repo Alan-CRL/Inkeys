@@ -5322,6 +5322,11 @@ namespace Inkeys::Window
 	}
 	bool Service::Create(WindowSpec spec) { return impl_->Create(std::move(spec)); }
 	bool Service::Destroy(WindowRole role) { return impl_->Destroy(role); }
+	void KeepBarVisibleOnDesktop(EnvironmentWindowSnapshot& snapshot) noexcept
+	{
+		auto& bar = snapshot.surfaces[static_cast<std::size_t>(WindowRole::Bar)];
+		bar.visible = bar.hwnd != nullptr;
+	}
 	bool Service::Show(WindowRole role, std::function<bool()> stillDesired) { return impl_->Show(role, std::move(stillDesired)); }
 	bool Service::Hide(WindowRole role, std::function<bool()> stillDesired) { return impl_->Hide(role, std::move(stillDesired)); }
 	bool Service::HideAllUserWindows() { return impl_->HideAllUserWindows(); }

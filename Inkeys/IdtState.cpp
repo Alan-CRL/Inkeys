@@ -5284,6 +5284,7 @@ namespace Inkeys::Drawing::Draw3
 				if (!ok) { Failed("rejected:window-snapshot"); return; }
 				// 桌面复用快照会在提交时更新放大镜显隐，日志保留原始 T0 值。
 				logBefore = *before;
+				if (entering && !recreate) KeepBarVisibleOnDesktop(*before);
 				if (recreate)
 				{
 					const auto& old = before->surfaces[static_cast<std::size_t>(WindowRole::Whiteboard)];

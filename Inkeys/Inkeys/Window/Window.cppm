@@ -474,6 +474,8 @@ export namespace Inkeys::Window
 		bool whiteboardFullscreen = false;
 		WhiteboardWindowState whiteboardState = WhiteboardWindowState::Closed;
 	};
+	// 主栏在桌面和 PPT 环境下始终显示。启动时可能先进入白板，快照会记下尚未首次显示的主栏，不能照此恢复。
+	void KeepBarVisibleOnDesktop(EnvironmentWindowSnapshot& snapshot) noexcept;
 	struct WindowCandidateTarget
 	{
 		WindowRole role = WindowRole::Bar;

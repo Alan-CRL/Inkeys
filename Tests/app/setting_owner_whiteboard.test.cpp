@@ -44,17 +44,9 @@ namespace
 		return DefWindowProcW(hwnd, message, wParam, lParam);
 	}
 
-	void CheckRoundTrip(bool ppt, bool minimize, bool visible, bool cycle)
+	void StartWindows(Service& service)
 	{
 		using Role = WindowRole;
-		using Environment = SettingOwnerEnvironment;
-		using Action = WhiteboardTransitionAction;
-		using Phase = WhiteboardHandoffPhase;
-		using Op = WhiteboardWindowOperation;
-
-		CAPTURE(ppt, minimize, visible, cycle);
-		Inkeys::Log::Info(Inkeys::Log::Module::Window,
-			"[OwnerScenario] ppt={} minimize={} visible={} injectedCycle={}", ppt, minimize, visible, cycle);
 		std::vector<WindowSpec> specs;
 		for (const auto role : { Role::MagnifierHost, Role::DrawpadPresentation, Role::Drawpad,
 			Role::PptBottomLeft, Role::Bar, Role::Setting, Role::Whiteboard })
@@ -78,17 +70,35 @@ namespace
 			if (role == Role::Setting) spec.windowProc = SettingLayerProc;
 			specs.push_back(std::move(spec));
 		}
-		Service service;
 		REQUIRE(service.Start(std::move(specs)));
 		REQUIRE(service.SetOverlayTopmost(true));
+	}
+
+	void CheckRoundTrip(bool ppt, bool minimize, bool visible, bool cycle, bool drawing = true)
+	{
+		using Role = WindowRole;
+		using Environment = SettingOwnerEnvironment;
+		using Action = WhiteboardTransitionAction;
+		using Phase = WhiteboardHandoffPhase;
+		using Op = WhiteboardWindowOperation;
+
+		CAPTURE(ppt, minimize, visible, cycle, drawing);
+		Inkeys::Log::Info(Inkeys::Log::Module::Window,
+			"[OwnerScenario] ppt={} minimize={} visible={} injectedCycle={} drawing={}", ppt, minimize, visible, cycle, drawing);
+		Service service;
+		StartWindows(service);
 		const HWND setting = service.Handle(Role::Setting);
 		const HWND canvas = service.Handle(Role::Drawpad);
 		const HWND root = service.OverlayRoot();
 		const HWND pager = service.Handle(Role::PptBottomLeft);
+		const HWND bar = service.Handle(Role::Bar);
 		REQUIRE(IsWindow(setting));
 		REQUIRE(IsWindow(canvas));
 		REQUIRE(IsWindow(root));
 		REQUIRE(IsWindow(pager));
+		// 与白板快捷方式冷启动一致：主栏窗口已创建，但还没有首次显示。
+		REQUIRE(IsWindow(bar));
+		REQUIRE_FALSE(IsWindowVisible(bar));
 		REQUIRE(service.OwnerThreadId(Role::Setting) != service.OwnerThreadId(Role::Drawpad));
 		if (visible)
 		{
@@ -112,16 +122,18 @@ namespace
 		policy.PublishTool(false);
 		REQUIRE(Committed(service.RequestSettingOwner(policy.Resolve(primary))));
 		REQUIRE(GetWindow(setting, GW_OWNER) == nullptr);
-		policy.PublishTool(true);
+		policy.PublishTool(drawing);
 		REQUIRE(service.Show(Role::Drawpad));
 		// 现场即使绘制时改挂失败，仍能进入白板。记录首次失败并继续检查返回路径。
 		CHECK(Committed(service.RequestSettingOwner(policy.Resolve(primary))));
-		CHECK(GetWindow(setting, GW_OWNER) == canvas);
+		const HWND primaryOwner = drawing ? canvas : nullptr;
+		CHECK(GetWindow(setting, GW_OWNER) == primaryOwner);
 		CHECK(layerMatchesOwner());
 		REQUIRE((IsWindowVisible(setting) != FALSE) == visible);
 
 		auto desktop = std::make_shared<EnvironmentWindowSnapshot>();
 		REQUIRE(Committed(service.RequestEnvironmentWindowSnapshot(desktop)));
+		KeepBarVisibleOnDesktop(*desktop);
 		const auto board = service.EnsureWhiteboardWindow({ true });
 		REQUIRE(board.has_value());
 		const SettingOwnerScene whiteboard{ Environment::Whiteboard, board->generation };
@@ -131,10 +143,13 @@ namespace
 		};
 
 		// 仅模拟绘制端的阶段推进，窗口顺序、实际归属与显隐都由产品服务执行。
-		for (const bool entering : { true, false })
+		// 最小化后再还原一次，原窗口会重新显示到最前。
+		std::uint64_t id = 0;
+		for (const int step : minimize ? std::vector{ 1, 0, 1, 0 } : std::vector{ 1, 0 })
 		{
-			CAPTURE(entering);
-			const std::uint64_t id = entering ? 1 : 2;
+			const bool entering = step != 0;
+			++id;
+			CAPTURE(entering, id);
 			const auto previous = entering && !desktop->settingOwner ? SettingOwnerIntent{} :
 				policy.Resolve(entering ? primary : whiteboard);
 			REQUIRE(policy.Begin(id, entering ? whiteboard : primary, previous));
@@ -200,7 +215,10 @@ namespace
 			REQUIRE(run(Phase::PrepareCommit));
 			REQUIRE(transition(id, Action::Commit));
 			policy.Finish(id, true);
-			REQUIRE(GetWindow(setting, GW_OWNER) == (entering ? board->hwnd : canvas));
+			REQUIRE(GetWindow(setting, GW_OWNER) == (entering ? board->hwnd : primaryOwner));
+			// 迟到的首次显示在白板期间会被拒绝，离开时必须由环境切换补上。
+			if (entering) CHECK_FALSE(service.Show(Role::Bar));
+			CHECK((IsWindowVisible(bar) != FALSE) == !entering);
 			CHECK((IsWindowVisible(setting) != FALSE) == visible);
 			CHECK((IsWindowVisible(canvas) != FALSE) == !entering);
 			CHECK((IsWindowVisible(pager) != FALSE) == (ppt && !entering));
@@ -219,7 +237,10 @@ namespace
 		CHECK(layerChangesWhileOwned == 0);
 		if (!minimize)
 		{
-			REQUIRE(Committed(service.RequestDestroyWhiteboardWindow(*board)));
+			// 隐藏桌面上销毁窗口偶尔会卡约 2 秒，超过命令时限而窗口其实已销毁。与产品一样只对过期重发一次，真正失败仍会报错。
+			const auto destroy = service.RequestDestroyWhiteboardWindow(*board);
+			REQUIRE((Committed(destroy) || (destroy.Phase() == CommandPhase::Expired &&
+				Committed(service.RequestDestroyWhiteboardWindow(*board)))));
 			CHECK_FALSE(IsWindow(board->hwnd));
 			CHECK(IsWindow(setting));
 			CHECK(GetWindow(setting, GW_OWNER) == canvas);
@@ -228,11 +249,11 @@ namespace
 }
 
 // 隐藏桌面上连续激活多组白板会使 SetForegroundWindow 阻塞。每种退出路径使用独立桌面。
-static void CheckVisibilityCases(bool ppt, bool minimize)
+static void CheckVisibilityCases(bool ppt, bool minimize, bool drawing = true)
 {
 	Inkeys::Testing::StartSessionLog();
 	for (const bool visible : { false, true })
-		CheckRoundTrip(ppt, minimize, visible, false);
+		CheckRoundTrip(ppt, minimize, visible, false, drawing);
 	const auto log = Inkeys::Testing::StopSessionLog();
 	CHECK(log.find("[SettingOwnerProbe]") != std::string::npos);
 }
@@ -255,6 +276,31 @@ TEST_CASE("setting-owner-whiteboard-ppt-close", "[window][whiteboard][ppt][alone
 TEST_CASE("setting-owner-whiteboard-ppt-minimize", "[window][whiteboard][ppt][alone]")
 {
 	CheckVisibilityCases(true, true);
+}
+
+// 主栏首次显示前进入白板失败，恢复桌面后也要能看到主栏。
+TEST_CASE("whiteboard-enter-rollback-bar", "[window][whiteboard][alone]")
+{
+	using Role = WindowRole;
+	using Action = WhiteboardTransitionAction;
+	Service service;
+	StartWindows(service);
+	const HWND bar = service.Handle(Role::Bar);
+	REQUIRE(service.Show(Role::Drawpad));
+	REQUIRE_FALSE(IsWindowVisible(bar));
+	auto desktop = std::make_shared<EnvironmentWindowSnapshot>();
+	REQUIRE(Committed(service.RequestEnvironmentWindowSnapshot(desktop)));
+	KeepBarVisibleOnDesktop(*desktop);
+	const auto board = service.EnsureWhiteboardWindow({ true });
+	REQUIRE(board.has_value());
+	REQUIRE(Committed(service.RequestWhiteboardTransition(*board, 1, Action::BeginShow)));
+	REQUIRE(Committed(service.RequestDesktopGroupVisibility(desktop, true)));
+	CHECK_FALSE(IsWindowVisible(bar));
+	REQUIRE(Committed(service.RequestWhiteboardTransition(*board, 1, Action::Apply)));
+	REQUIRE(Committed(service.RequestDesktopGroupVisibility(desktop, false)));
+	REQUIRE(Committed(service.RequestWhiteboardTransition(*board, 1, Action::Rollback)));
+	CHECK(IsWindowVisible(bar));
+	CHECK_FALSE(IsWindowVisible(board->hwnd));
 }
 
 TEST_CASE("setting-owner-whiteboard-cycle", "[window][whiteboard][ppt][alone]")
