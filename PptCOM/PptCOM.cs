@@ -1601,7 +1601,9 @@ namespace PptCOM
                 if (com != null && (com.ErrorCode == unchecked((int)0x80010108) ||
                     com.ErrorCode == unchecked((int)0x800401FD) ||
                     com.ErrorCode == unchecked((int)0x80010007) ||
-                    com.ErrorCode == unchecked((int)0x80010012))) return true;
+                    com.ErrorCode == unchecked((int)0x80010012) ||
+                    // 本机 COM 服务进程已不在。强制结束放映软件后首次调用为 800706BE，随后持续返回此码（WPS 12 实测）。
+                    com.ErrorCode == unchecked((int)0x800706BA))) return true;
                 error = error.InnerException;
             }
             return false;
@@ -2126,6 +2128,8 @@ namespace PptCOM
 
         private long ResolveSlideShowHwnd(object application, object presentation, object window)
         {
+            // 仅复测取不到放映窗口的提供方；文稿、页码和命令不受影响。
+            if (Environment.GetEnvironmentVariable("INKEYS_PPT_FORCE_WINDOWLESS") == "1") return 0;
             long direct = 0;
             try
             {

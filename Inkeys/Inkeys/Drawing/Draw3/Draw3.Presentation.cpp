@@ -149,7 +149,7 @@ namespace Inkeys::Drawing::Draw3
 		}
 
 		Bridge::PresentationTarget TargetIdentityFor(
-			const PresentationDescriptor& descriptor)
+			const PresentationDescriptor& descriptor, std::uint64_t showSession)
 		{
 			Bridge::PresentationTarget target;
 			const auto normalizedPath = NormalizeAbsolutePath(descriptor.fullName);
@@ -157,11 +157,11 @@ namespace Inkeys::Drawing::Draw3
 				target.sourceIdentity = "path:" + *normalizedPath;
 			else
 			{
+				// 放映窗口句柄可能在同一场内时有时无，不能参与文稿身份。
 				target.processLocalIdentity = true;
 				target.sourceIdentity = "process:" +
 					std::to_string(GetCurrentProcessId()) + ":" + descriptor.provider + ":" +
-					std::to_string(descriptor.applicationProcessId) + ":" +
-					std::to_string(descriptor.slideShowHwnd) + ":" +
+					std::to_string(showSession) + ":" +
 					std::to_string(descriptor.bindingRevision) + ":" +
 					descriptor.presentationName;
 			}
@@ -174,8 +174,6 @@ namespace Inkeys::Drawing::Draw3
 			target.provider = descriptor.provider;
 			target.bindingRevision = descriptor.bindingRevision;
 			target.bindingToken = descriptor.provider + ":" +
-				std::to_string(descriptor.applicationProcessId) + ":" +
-				std::to_string(descriptor.slideShowHwnd) + ":" +
 				std::to_string(descriptor.bindingRevision);
 			target.totalPages = descriptor.totalPage;
 			target.slideIds = descriptor.slideIds;
@@ -318,7 +316,7 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	std::optional<Bridge::PresentationTarget> ResolvePresentationTarget(
-		const PresentationDescriptor& descriptor) noexcept
+		const PresentationDescriptor& descriptor, std::uint64_t showSession) noexcept
 	{
 		try
 		{
@@ -331,7 +329,7 @@ namespace Inkeys::Drawing::Draw3
 				(!descriptor.currentSlideId || descriptor.slideIds.size() != descriptor.totalPage ||
 					descriptor.slideIds[descriptor.currentPage - 1] != *descriptor.currentSlideId))
 				return std::nullopt;
-			Bridge::PresentationTarget target = TargetIdentityFor(descriptor);
+			Bridge::PresentationTarget target = TargetIdentityFor(descriptor, showSession);
 			target.pageIndex = descriptor.currentPage - 1;
 			target.slideId = descriptor.currentSlideId;
 			return Bridge::ValidPresentationPage(target) ? std::optional(target) : std::nullopt;
@@ -343,7 +341,7 @@ namespace Inkeys::Drawing::Draw3
 	}
 
 	std::optional<Bridge::PresentationTarget> ResolveEndScreenTarget(
-		const PresentationDescriptor& descriptor) noexcept
+		const PresentationDescriptor& descriptor, std::uint64_t showSession) noexcept
 	{
 		try
 		{
@@ -354,7 +352,7 @@ namespace Inkeys::Drawing::Draw3
 				descriptor.slideIds.size() != descriptor.totalPage ||
 				descriptor.totalPage > Bridge::kMaximumPresentationPages)
 				return std::nullopt;
-			Bridge::PresentationTarget target = TargetIdentityFor(descriptor);
+			Bridge::PresentationTarget target = TargetIdentityFor(descriptor, showSession);
 			target.pageKind = Bridge::PresentationPageKind::EndScreen;
 			target.pageIndex = target.totalPages;
 			return Bridge::ValidPresentationPage(target) ? std::optional(target) : std::nullopt;

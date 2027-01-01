@@ -145,6 +145,18 @@ namespace PptCOM.Tests
                     h.Outstanding("replacement") == 1,
                     "new COM show replaces readable old Active even with HWND0");
                 Check(h.State.Capture().Window == 0, "new show cannot inherit old HWND");
+                const string windowless = "INKEYS_PPT_FORCE_WINDOWLESS";
+                string previous = Environment.GetEnvironmentVariable(windowless);
+                try
+                {
+                    replacement.Properties["HWND"] = 300L;
+                    Environment.SetEnvironmentVariable(windowless, "1");
+                    Check(h.Observe() && h.State.Capture().Window == 0 && h.Current == 2 && h.Total == 3,
+                        "forced windowless mode hides the handle but keeps document pages");
+                    Environment.SetEnvironmentVariable(windowless, null);
+                    Check(h.Observe() && h.State.Capture().Window == 300, "default mode still reads the handle");
+                }
+                finally { Environment.SetEnvironmentVariable(windowless, previous); }
                 long replacedSession = h.State.Capture().Session;
                 h.Windows.Properties["Count"] = 0;
                 Check(h.Observe() && h.State.Capture().Lifecycle == "Inactive" &&
@@ -1189,7 +1201,7 @@ namespace PptCOM.Tests
             int terminalReleases = 0;
             foreach (int error in new[] {
                 unchecked((int)0x80040200), unchecked((int)0x80010108), unchecked((int)0x800401FD),
-                unchecked((int)0x80010007), unchecked((int)0x80010012) })
+                unchecked((int)0x80010007), unchecked((int)0x80010012), unchecked((int)0x800706BA) })
             {
                 int before = terminalReleases;
                 var terminal = new ComEventConnection(1, cookie => error,
@@ -1205,6 +1217,7 @@ namespace PptCOM.Tests
                 new COMException("disconnected", unchecked((int)0x80010108)),
                 new COMException("server died", unchecked((int)0x80010007)),
                 new COMException("server died before execution", unchecked((int)0x80010012)),
+                new COMException("server process is gone", unchecked((int)0x800706BA)),
                 new InvalidComObjectException() })
             {
                 using (var h = new ServerHarness())

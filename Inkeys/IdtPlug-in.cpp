@@ -1411,6 +1411,8 @@ void PptInfo()
 	int publishedVisible = -1;
 	auto nextVisibility = chrono::steady_clock::time_point::min();
 	auto nextMaintenance = chrono::steady_clock::time_point::min();
+	const char* inkBlockLogged = nullptr;
+	auto inkBlockedSince = chrono::steady_clock::now();
 	std::string lastIssue;
 	auto ReportIssue = [&](std::string issue)
 	{
@@ -1572,7 +1574,7 @@ void PptInfo()
 			controlPage.known && controlPage.currentPage == -1 &&
 			descriptor->currentPage == 0 && descriptor->totalPage > 0;
 		auto session = CapturePptSession();
-		bool confirmedWindowEnd = false;
+		bool confirmedEnd = false;
 		bool controlSessionAvailable = false;
 		bool windowControlAvailable = false;
 		bool focusAfterStart = false;
@@ -1586,7 +1588,7 @@ void PptInfo()
 			if (IsPptWindowConfirmedEnded(session, windowExists, ownerProcess,
 				PptProcessStartTime(ownerProcess)) && MatchesPptSession(session, CapturePptSession()))
 			{
-				confirmedWindowEnd = true;
+				confirmedEnd = true;
 				exitedThisTick = true;
 				exitWorkspaceEpoch = PptInputWorkspaceEpoch();
 				exitModeRevision = StateModeTransitionRevision();
@@ -1594,6 +1596,17 @@ void PptInfo()
 				EndSession();
 				session = CapturePptSession();
 			}
+		}
+		else if (IsWindowlessPptServiceEnded(session, serviceGeneration))
+		{
+			// 服务清理可能快于本线程采样，错过 Inactive；没有窗口可查时画布不能因此留在桌面上。
+			confirmedEnd = true;
+			exitedThisTick = true;
+			exitWorkspaceEpoch = PptInputWorkspaceEpoch();
+			exitModeRevision = StateModeTransitionRevision();
+			TraceTrueExit("service-ended", session);
+			EndSession();
+			session = CapturePptSession();
 		}
 		if (stateReliable && lifecycle == PptLifecycle::Active && descriptor
 			&& (ownerActive || trustedPage || pageStatus == PptPageStatus::EndScreen))
@@ -1610,14 +1623,15 @@ void PptInfo()
 			const bool endedSessionSnapshot = sessionApi && !session.active && session.localSession != 0 &&
 				session.serviceGeneration == serviceGeneration && session.showSessionRevision == showRevision
 				&& session.bindingRevision == descriptor->bindingRevision;
-			if (!descriptorWindowMatches || endedSessionSnapshot)
+			// 窗口只授权焦点与主栏定位；书写和翻页由 COM 场次、文稿与页码决定。
+			const auto admission = ResolvePptShowAdmission(ownerActive,
+				descriptorWindowMatches, endedSessionSnapshot);
+			if (!admission.ink)
 			{
-				// 窗口身份只授权墨迹/焦点；HWND0 不阻断 owner 已证实的 COM 基础控制。
 				trustedPage = false;
 				trustedEndScreen = false;
 			}
-			const bool controlSessionAllowed = !endedSessionSnapshot &&
-				(descriptorWindowMatches || (ownerActive && descriptor->slideShowHwnd == 0));
+			const bool controlSessionAllowed = admission.control;
 			if (!controlSessionAllowed) controlPage = {};
 			if (controlSessionAllowed &&
 				(!session.active || session.serviceGeneration != serviceGeneration
@@ -1649,6 +1663,9 @@ void PptInfo()
 				DesktopBarInstance().UpdateRendering();
 				focusAfterStart = descriptorWindowMatches;
 				descriptorChanged = true;
+				Inkeys::Log::Info(Inkeys::Log::Module::Ppt, "[PptShow] session={} provider={} window={}",
+					session.localSession, descriptor->provider, descriptorWindowMatches ? "ready"
+						: descriptor->slideShowHwnd ? "unverified" : "missing");
 			}
 			else if (controlSessionAllowed && descriptorWindowMatches &&
 				(session.showWindow != reinterpret_cast<std::uintptr_t>(showWindow)
@@ -1712,6 +1729,30 @@ void PptInfo()
 				(trustedEndScreen && cachedTarget->pageKind ==
 					D3::Bridge::PresentationPageKind::EndScreen));
 		const bool basicControl = controlSessionAvailable && controlPage.known && !trustedTarget;
+		// 翻页时短暂没有目标属正常；持续 1 秒仍缺才记录，同场同一原因只写一次。
+		if (const auto now = chrono::steady_clock::now();
+			!sessionApi || !session.active || trustedTarget || pptContinuousInkSession.load(std::memory_order_acquire) != 0)
+		{
+			if (trustedTarget && inkBlockLogged)
+				Inkeys::Log::Info(Inkeys::Log::Module::Ppt, "[PptInk] state=ready session={}", session.localSession);
+			inkBlockLogged = nullptr;
+			inkBlockedSince = now;
+		}
+		else if (now - inkBlockedSince >= 1s)
+		{
+			const std::string_view reason = PptInkBlockReason(stateReliable && cachedState ? &*cachedState : nullptr,
+				rawPage, rawTotal);
+			if (!inkBlockLogged || reason != inkBlockLogged)
+			{
+				inkBlockLogged = reason.data();
+				Inkeys::Log::Warn(Inkeys::Log::Module::Ppt,
+					"[PptInk] state=blocked reason={} session={} lifecycle={} pageStatus={} raw={}/{} descStatus={} desc={}/{} ids={}",
+					reason, session.localSession, static_cast<int>(lifecycle), static_cast<int>(pageStatus), rawPage, rawTotal,
+					descriptor ? static_cast<int>(descriptor->status) : -1,
+					descriptor ? descriptor->currentPage : 0, descriptor ? descriptor->totalPage : 0,
+					descriptor ? descriptor->slideIds.size() : 0);
+			}
+		}
 		if (!trustedTarget)
 		{
 			lock_guard lock(pptSessionMutex);
@@ -1793,7 +1834,7 @@ void PptInfo()
 			}
 		}
 		std::uint64_t targetRevision = 0;
-		if (sceneWorkspaceEpoch != 0 && !session.active && (confirmedWindowEnd ||
+		if (sceneWorkspaceEpoch != 0 && !session.active && (confirmedEnd ||
 			(stateReliable && lifecycle == PptLifecycle::Inactive)))
 		{
 			if (exitedThisTick)
