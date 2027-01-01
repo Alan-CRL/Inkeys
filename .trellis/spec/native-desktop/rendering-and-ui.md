@@ -2358,6 +2358,7 @@ Detail::ShellFullscreenState::WhiteboardTarget(Target, bool shown, bool visible,
 - **owner 链**：`MagnifierHost → DrawpadPresentation → Drawpad → Bar／四个分页窗`；放大镜宿主缺失时 `DrawpadPresentation` 没有 owner 并成为根。`OverlayRoot()` 按 MagnifierHost、DrawpadPresentation、Drawpad、Bar 的顺序取第一个存在的窗口。独立白板窗口无 owner，不在这条链里。
 - **根置顶**：独立白板显示期间（包括事务里已经应用显示的阶段）环境判定为白板，任何来源的根刷新都不对桌面根调用 `SetWindowPos`，结果为 `EnvironmentInactive`，按成功返回。`RootRaiseBand` 对白板环境和不活动环境返回空，不操作。白板失去前台也不抬桌面根。离开白板时由事务在 T5a 以明确的目的环境抬根一次，这是尽力操作。
 - **窗口层级强制规则**：层级操作只对根调用，不逐窗调整，不读回 Z 序。带切换或设置窗口刚改挂时对根补一次相同调用（`RootRaiseNeedsSettle`），仍只作用于根。这条规则适用于白板相关的全部改挂路径：进入白板、离开白板、白板窗口重建时的设置窗口改挂。不得为了让设置窗口位于画布之上而读取 Drawpad 或白板窗口的前驱，再把设置窗口插到相邻位置。
+- **进入白板时抬一次白板**：修改 owner 不会重排已有顺序，选择态设置窗口原本没有 owner，改挂后仍在刚显示的白板之下。T5a 改挂得到确认后，在白板窗口线程对白板这个根调用一次 `HWND_TOP`（`SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE`，不能带 `SWP_NOOWNERZORDER`），由系统把设置窗口带到上面；白板重建在候选 `PrepareCommit` 中同样处理。调用失败只记警告。它不激活窗口，用户已切到其他程序时白板不会越过去。由 `app/setting-owner-whiteboard-selection-*` 覆盖。
 - **Shell 全屏标记**：只标独立白板窗口。显示且非最小化时为 TRUE，隐藏、最小化、销毁时为 FALSE；T3 显示后即发布，不等 T5b。白板窗口被激活或任务栏重建时重申当前状态。桌面根、Drawpad、设置窗口和其余窗口一律不标记，桌面定格也不标记。标记首次失败记 Warn，恢复记 Info。
 - **设置窗口 owner 三态**：意图为 `Whiteboard | Drawpad | None`，带环境与目标代次。解析规则：白板环境为白板窗口；桌面／PPT 的绘制态为 Drawpad；桌面／PPT 的选择或穿透态没有 owner。
   - 工具切换只发布工具意图（`PublishTool`），由状态线程按当前已提交的环境解析并提交。环境切换事务进行中不提交工具引起的改挂，工具切换不得覆盖事务结果。

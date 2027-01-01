@@ -5199,6 +5199,7 @@ namespace Inkeys::Drawing::Draw3
 					steps.push_back([this, status] { return RequestSettingOwnerSwitch(request.id, false,
 						request.destination == Bridge::Workspace::Presentation && status.destination == Bridge::Workspace::Desktop); });
 					break;
+				case RaiseBoard: steps.push_back(Native(Action::Raise)); break;
 				case RaiseDesktop:
 					steps.push_back([this, status] { return service.RequestWorkspaceRootRaise(
 						status.destination == Bridge::Workspace::Presentation, request.id); });
