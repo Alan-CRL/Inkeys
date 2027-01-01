@@ -76,3 +76,13 @@ python Tests/run.py app/whiteboard-command app/setting-owner-whiteboard-desktop-
 用户已确认关闭白板后的目标行为是恢复 Desktop 主界面，并继续使用当前完整 Inkeys 实例。安全退出进程不作为 issue #302 的首选结果。
 
 本次只提交 Trellis 任务记录和调查证据。产品实现、额外调查和任务激活延后，后续与 `12-26-whiteboard-exit-owner-87` 的 UIAccess 白板退出修复合并处理。
+
+## 2027-01-01 复现与独立根因
+
+白板退出报 87 修复后，本问题仍然存在，原先“同一根因”的判断不成立。Windows 11 26200 x64，Test 主程序，`-Whiteboard` 冷启动后关闭白板：超级置顶开、关各一次，以及修复前代码两次，主栏均不显示，进程继续运行，日志无 87 与回滚。
+
+- 进入白板的日志为 `hidden=[]`，正常流程为 `hidden=[Drawpad,Bar]`。启动里程碑完成后立即请求白板，此时主栏窗口尚未首次显示。
+- 关闭白板的日志为 `shown=[DrawpadPresentation]`。离开事务按进入时的 T0 快照恢复桌面组，快照里的主栏不可见，因此主栏不再出现。
+- 代码位置：`IdtMain.cpp` 的 `TakeReadyPending` 分支，`IdtState.cpp` 的 `End()` 保存 `desktop = before`，以及 `WindowSteps` 的 `ShowDesktop`。
+
+待选方向，尚未批准：离开白板时按主栏应有的显隐恢复，不照搬进入时尚未就绪的快照；或者等主栏首次显示后再处理白板启动请求。
