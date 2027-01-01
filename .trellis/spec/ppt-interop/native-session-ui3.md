@@ -24,7 +24,7 @@
 - **绘制与 HWND 无关**（2027-01-01 用户确认）：文稿与页只认 COM（`ActivePresentation`、`SlideShowWindow.View.Slide`）。`ResolvePptShowAdmission` 分别给出翻页、墨迹、窗口三项：前两项只要场次有效；窗口项只管焦点、主栏定位和窗口关闭检测。句柄为 0、失效或 PID 不符都按“没有可用窗口”处理，不得关闭画布或翻页。descriptor 的 PID 由同一个 HWND 反查得来，比较它不能证明文稿归属。没有可用窗口时不抢焦点、不猜测OS目标。
 - 没有窗口锚点的场次靠两处结束：托管侧确认断开（见 [com-contract.md](com-contract.md)）发布 Inactive；绑定服务代次变化（`IsWindowlessPptServiceEnded`）。不用 IsWindow(0) 推断退出。已结束场次的迟到 Active 缓存不能重开。
 - 画布未开放的原因写普通日志：新场次一条 `[PptShow] … window=ready/unverified/missing`；目标持续缺失 1 秒写 `[PptInk] state=blocked reason=…`，同因不重复，恢复时写 `state=ready`。不含路径和标题。
-- HWND保留用户已确认dynamic读不到的包装标量例外；Win32后备必须有关联文稿/提供方进程/放映窗口的证据，标题或候选唯一不是独立身份。OS焦点仍验证非零窗口及当前场次；页级墨迹不验证窗口。不能只用固定HWND/PID的FakeAccessor宣称真实兼容。
+- HWND保留用户已确认dynamic读不到的包装标量例外；读不到时按 [com-contract.md](com-contract.md)“标题识别”查找，不确定时返回 0。OS焦点仍验证非零窗口及当前场次；页级墨迹不验证窗口。不能只用固定HWND/PID的FakeAccessor宣称真实兼容。
 - 基础控制页码不代表画布已加载，不写PptInfoStateBuffer、不发送pagePresented/Draw3 UI-ready；以PageStateMode的Pending/BasicControl/InkReady显式区分发布模式，不能凭targetRevision=0假装ready。提升为可信墨迹目标仍走完整target→Present→UI ack，旧Presentation目标必须隔离。
 - UI内部pageAckEpoch随页码、target或mode变化推进，相同publication幂等；该代次必须来自实际PageControl渲染快照，经commit tracker传至五参内部回执。Ppt在同一stateMutex内校验代次并转发原四参native纯值回执，防止同数字同target的Pending→InkReady恢复接收旧帧。它不改变COM/Draw3 wire schema。
 - 无事件时比较本次成功取得show的COM identity；旧对象的Active属性仍能读取不代表仍是当前show。更换时明确转移窗口所有权并推进场次，明确showCount=0后废弃旧show。Count缺成员可由fresh show文稿identity与View/页证据判断，属性失败本身不证明结束。

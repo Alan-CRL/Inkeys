@@ -41,6 +41,7 @@
     <Compile Include="PptComDiagnostics.cs" />
     <Compile Include="PresentationDescriptor.cs" />
     <Compile Include="SlideShowSession.cs" />
+    <Compile Include="SlideShowWindowEvidence.cs" />
     <Compile Include="ComEventConnection.cs" />
     <Compile Include="ManagedLog.cs" />
   </ItemGroup>

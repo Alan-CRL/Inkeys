@@ -57,7 +57,7 @@ JSON schema version 1 恰含 `schemaVersion/provider/status/fullName/presentatio
 - `【直接确认】`（2026-12-16 三轮实测）Office 播放动画时，owner 的任何调用（观察、描述符、ROT、批注）只要与直连 `View.Next` 同时进行，都可能把这次 `Next` 拖到 0.2–1.1 s。`Next` 开始时 owner 空闲：0/132 次超过 200 ms；owner 有调用在进行：22/406 次超过 200 ms。只去掉每步观察无效；owner 完全静默可消除停顿，但当前实现下每步 `Next` 升至约 54 ms，页面确认也会推迟。新增连续翻页期间的 owner 调用前须评估这一影响。数据见归档任务 `12-16-ppt-longpress-next-stall-experiment` 的 `research/experiment-result.md`。
 - 常规文稿/页/拓扑属性、集合和命令必须由生产 C# `dynamic` 访问；字符串 accessor 只是测试/分派边界，不能以 `InvokeMember` 充当 dynamic。只有逐成员有证据说明 dynamic 无法实现的能力才允许包装例外；busy 不触发另一访问方式重复执行有副作用命令。
 - `【直接确认】`（2026-12-16 用户裁定）**为什么用 dynamic**：dynamic 是为 COM 注册损坏、PIA 类型化接口/反射无法使用时准备的，COM 完好时同样适用。目前即使 COM 损坏，也拿不到事件绑定与 HWND，所以这条后备路径并不完整。已知代价：dynamic 读 View 与直连 `View.Next` 并发时，会引发停顿（见上方 2026-12-16 实测条及任务 `12-16-ppt-longpress-owner-yield` 的 `research/slowdown-experiment.md`）。**近期不把 dynamic 换成反射或类型化访问**；等将来 PPT COM 插件化、多线程化以后，再同时提供 dynamic 与 interop（类型化/反射）两种访问方式。
-- **HWND 标量例外**：用户确认历史测试中 dynamic 无法取得 HWND，PIA 元数据亦标为 FRestricted；沿用借用的类型接口标量读取，不要求普通 dynamic 前置重试。包装不可用时仅用有文稿/COM绑定进程与放映窗口关联证据的 Win32 后备；标题唯一或前台窗口不足以证明身份。借用窗口 RCW 不额外释放；未知窗口不阻断已确认COM场次的对象定向基础控制和页级墨迹。
+- **HWND 标量例外**：用户确认历史测试中 dynamic 无法取得 HWND，PIA 元数据亦标为 FRestricted；沿用借用的类型接口标量读取，不要求普通 dynamic 前置重试。读不到时按下方“标题识别”查找；前台窗口不足以证明身份。借用窗口 RCW 不额外释放；未知窗口不阻断已确认COM场次的对象定向基础控制和页级墨迹。
 - 断开判定（2027-01-01，WPS 12.1.0.29670 实测）：放映软件被强制结束后，首次调用返回 `800706BE`，之后持续返回 `800706BA`。`800706BA` 表示本机服务进程已不在，`IsDisconnectedComObject` 与事件解绑均按断开处理；`800706BE` 只说明单次调用失败，仍为 Unknown。`Application.HWND` 在首场放映后可能失效，不能用作进程锚点。
 - 无句柄复测：仅进程环境变量 `INKEYS_PPT_FORCE_WINDOWLESS=1` 时 `ResolveSlideShowHwnd` 返回 0，其余读取和命令不变，用来在有句柄的软件上复现“取不到放映窗口”。
 - application、active presentation 和 slide-show window 由 service owner 长期持有，reader/类型标量包装只借用，reader 不释放。`View`、`View.Slide`、`Slides` 及每个 `Slides.Item(i)` 是本次获取的 temporary；必须在 `finally` 按子到父每次恰好 `ReleaseComObject` 一次，不得 `foreach`、链式 COM 属性或 temporary `FinalReleaseComObject`。
@@ -198,9 +198,32 @@ native 调用处可见 `_com_error` 处理。`【合理推断】` 新调用应�
 
 `【合理推断】` 修改绑定/恢复时按源码现有分类分别验证：应用暂忙、放映结束、文档切换、COM 对象失效、应用退出和重新绑定；事件绑定/解绑及 slide-show window → presentation → application 的清理依赖不能只改一半。
 
+## 已知问题：WPS 2013 绑到第二个 COM 对象时读不到页码（暂不修）
+
+2026-10-18 `0eb1c7c58` 起就有；用户 2027-01-01 决定暂不处理，留到恢复原本的 COM 绑定、ROT 独立成模式、加入 VSTO 并多线程化时一并解决。
+
+- WPS 2013 在 ROT 注册两个对象：CLSID `{44720441-94BF-4940-926D-4F38FECF2A47}` 与 `…2A48`。同一份文稿从两边都能取到，但缺失成员的报错不同：`View.State` 在 2A47 上是 `RuntimeBinderException`，在 2A48 上是 `NotImplementedException`（`80004001`）；`SlideShowWindow.HWND` 分别是 `80020006` 与 `NotImplementedException`。
+- `IsMissingComMember` 不认 `NotImplementedException`，读页在 `State` 处中断，从未尝试 `View.Slide`。表现为页数一直加载、画布不开放，日志 `[PptInk] state=blocked reason=page-data`。翻页和退出不受影响。
+- 触发条件：一次 ROT 扫描先查 2A47（未放映，优先级 1），放映恰好在查 2A48 之前开始（优先级 3）。之后两者同为 3，不会换回。放映中重启 Inkeys 通常会连回 2A47。
+- 修复时：`State` 未实现按缺成员处理（`PptCOM.cs` 两处、`PresentationDescriptor.cs` 一处）；并考虑持续读不到页时改绑同一文稿的另一个对象。2A48 上能否读 `Slide`、`SlideIndex`、`SlideID` 及结束页的表现**没有证据**，须先实测。
+- 多线程化时：并行扫描会改变两个对象的先后，绑定选择不能依赖 ROT 顺序或扫描时机。
+
 ## HWND 与窗口控制
 
-`【直接确认】` owner通过统一ResolveSlideShowHwnd解析窗口，先用已确认必要的类型标量例外，再用有COM进程/文稿关联的Win32候选；GetPptHwnd只取纯值缓存。native将基本控制与窗口/墨迹能力分开，无可信窗口时不Focus、不自动接管Office笔。
+`【直接确认】` owner通过统一ResolveSlideShowHwnd解析窗口，先用已确认必要的类型标量例外，再按标题识别；GetPptHwnd只取纯值缓存。native将基本控制与窗口/墨迹能力分开，无可信窗口时不Focus、不自动接管Office笔。
+
+**标题识别**（`SlideShowWindowEvidence`，2027-01-01 用户确认的统一模板，PowerPoint 与 WPS 共用）：
+
+- 模板为 `<含 WPS 或 PowerPoint 的文字> - [<文稿名>]`。方括号可以没有，文稿名可以缺失，连字符两侧空格数不定。产品名和放映字样只在分隔符之前查找，文稿名里出现同样文字不算。
+- 类名：`screenClass`；或进程名以 wps/wpp 开头的 `QWidget`、`Qt*WindowIcon`。PowerPoint 与 WPS 12 的编辑窗口标题是 `<文稿名> - PowerPoint`、`<文稿名> - WPS Office`，靠类名排除。
+- **不能只靠模板**：WPS 2013 的编辑窗口 `WPS 演示 - [x.ppt]` 与放映窗口 `WPS演示 幻灯片放映 - [x.ppt]` 同进程、同类名、同模板。候选须有放映字样或铺满显示器（其他界面语言走后者），按优先级选：文稿名相符且有放映字样 → 文稿名相符且铺满 → 名字缺失或不符但有放映字样 → 名字缺失或不符但铺满。名字不符不拒绝，因为未保存文稿在其他语言里的标题无法预知（用户确认）。最高一级多于一个时只沿用正在使用的窗口，没有则返回 0。
+- **已知缺陷：放映字样依赖界面语言**（用户 2027-01-01 决定保留，以后再改）。只认“幻灯片放映”和“Slide Show”，只影响 WPS 的 Qt 窗口；PowerPoint 靠 `screenClass`，与语言无关。其他语言的 WPS 退到“铺满显示器”判断，此时：窗口方式放映识别不到；任务栏自动隐藏且编辑窗口最大化时分不清，返回 0；两者同时出现可能误认编辑窗口。
+  - 影响有限：只有 COM 读不到句柄时才走到这里（COM 损坏，或 WPS 2013 这类本来就不提供句柄的版本）。识别不到只是不交还焦点、主栏用默认位置，书写和翻页照常。名字不符也接受，所以自己的放映窗口没被认出、又有另一个符合条件的窗口时会认错：焦点交错，且该窗口关闭会提前结束本场。
+  - 以后重新考虑的时机：用户计划恢复原本的 COM 绑定、把 ROT 作为独立模式、加入 VSTO 并改为多线程。届时优先从这些来源取得句柄，再决定标题识别是否还需要放映字样。
+- 不使用 `Application.HWND` 取进程：实测 WPS 2013 没有该属性；PowerPoint 16 只有类型接口能读，反射返回 `80020003`、dynamic 抛 `MissingMemberException`，会与 `SlideShowWindow.HWND` 一起失效。也不读 `SlideShowWindow.Presentation`，WPS 2013 上未验证。
+- 忙碌与断开仍向外抛，不转为标题识别。结果不决定能否书写；但 native 会把已取得窗口的关闭当作本场结束，所以不确定时必须返回 0。
+- 开销：WPS 2013 实机（虚拟机，开着 PptCOM 诊断日志）单次约 9 ms、每轮维护约 3 次共 31 ms，都在 owner 线程且不持有 View。多线程化时应减少同一轮的重复枚举。
+- 日志 `[PptCOM] show-window source=com|title class=…|none reason=…` 只在变化时输出，不写标题和文稿名。复测用 `INKEYS_PPT_FORCE_WINDOWLESS`：`1` 完全无窗口，`title` 只屏蔽 COM 句柄。
 
 `【合理推断】` 修改窗口发现时应覆盖 PowerPoint/WPS 的类名与进程、多个演示文稿/放映窗口、不可见或已销毁窗口、句柄复用和前台窗口不等于实际放映窗口的情况。是否支持所有 Office 位数由测试矩阵决定，不能仅凭 HWND API 外推。
 

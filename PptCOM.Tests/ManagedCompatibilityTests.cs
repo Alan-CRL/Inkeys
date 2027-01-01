@@ -835,6 +835,26 @@ namespace PptCOM.Tests
             }
         }
 
+        private static void TestContinuousPageWithoutWindow()
+        {
+            using (var h = new ServerHarness())
+            {
+                h.Graph.Window.Properties.Remove("HWND");
+                h.State.Observe(1, false, 0);
+                Check(h.Observe() && h.State.Capture().Window == 0, "windowless show is active");
+                h.Call("RefreshPresentationDescriptorIfNeeded", true);
+                Check(h.Get("stablePresentationTopology") != null, "windowless show has a stable topology");
+                Check(BeginPress(h, 32) == 1 && NavigatePress(h, 32, true) == 1 && h.Observe(),
+                    "windowless long press hands one page to the owner");
+                var state = Json(h.Server.GetSlideShowState(0));
+                var descriptor = (Dictionary<string, object>)state["descriptor"];
+                Check((string)state["pageStatus"] == "Valid" && (string)descriptor["status"] == "StableSlideIds" &&
+                    Convert.ToInt64(descriptor["slideShowHwnd"]) == 0 &&
+                    Convert.ToInt32(descriptor["applicationProcessId"]) == 0,
+                    "long-press pages keep their identity without a window");
+            }
+        }
+
         private static void TestContinuousServiceStop()
         {
             using (var h = new ServerHarness())
@@ -1291,24 +1311,84 @@ namespace PptCOM.Tests
             }
         }
 
+        private static SlideShowWindowEvidence Window(int handle, string className, string title,
+            bool covers = false, string process = "wpp")
+        {
+            return new SlideShowWindowEvidence { Handle = new IntPtr(handle), ClassName = className,
+                Title = title, CoversMonitor = covers, ProcessName = process };
+        }
+
+        private static int Pick(string document, int previous, params SlideShowWindowEvidence[] windows)
+        {
+            string reason;
+            return SlideShowWindowEvidence.Select(windows, SlideShowWindowEvidence.DocumentNames(document, null),
+                new IntPtr(previous), out reason).ToInt32();
+        }
+
         private static void TestWindowEvidence()
         {
-            var show = new SlideShowWindowEvidence { Handle = new IntPtr(100), ProcessId = 10,
-                ClassName = "screenClass", Title = "Deck.pptx - Compatible Show" };
-            var edit = new SlideShowWindowEvidence { Handle = new IntPtr(101), ProcessId = 10,
-                ClassName = "PPTFrameClass", Title = show.Title };
-            Check(SlideShowWindowEvidence.Select(new[] { edit }, 10, "Deck.pptx") == IntPtr.Zero,
-                "unique title does not turn an editor into show evidence");
-            Check(SlideShowWindowEvidence.Select(new[] { show, edit }, 10, "Deck.pptx") == show.Handle,
-                "known show class requires independent process/document association");
-            Check(SlideShowWindowEvidence.Select(new[] { show }, 11, "Deck.pptx") == IntPtr.Zero &&
-                SlideShowWindowEvidence.Select(new[] { show }, 0, "Deck.pptx") == IntPtr.Zero &&
-                SlideShowWindowEvidence.Select(new[] { show }, 10, "Other.pptx") == IntPtr.Zero,
-                "wrong/unknown COM process or wrong document is rejected");
-            var other = new SlideShowWindowEvidence { Handle = new IntPtr(102), ProcessId = 10,
-                ClassName = "screenClass", Title = "Other.pptx" };
-            Check(SlideShowWindowEvidence.Select(new[] { show, other }, 10, "Deck.pptx") == IntPtr.Zero,
-                "multiple show windows remain ambiguous even with one matching title");
+            // 标题与类名取自 2027-01-01 实机采集；文稿名另取。
+            var wps2013 = Window(1, "QWidget", "WPS演示 幻灯片放映 - [课件.ppt]", true);
+            var wps2013Edit = Window(2, "QWidget", "WPS 演示 - [课件.ppt]");
+            var wps2013EditFull = Window(3, "QWidget", "WPS 演示 - [课件.ppt]", true);
+            var wps12 = Window(4, "Qt5QWindowIcon", "WPS Presentation Slide Show - [课件.pptx]", true);
+            var wps12Edit = Window(5, "PP12FrameClass", "课件.pptx - WPS Office", true, "wps");
+            var office = Window(6, "screenClass", "PowerPoint 幻灯片放映  -  课件.pptx", true, "POWERPNT");
+            var officeEdit = Window(7, "PPTFrameClass", "新建 Microsoft PowerPoint 幻灯片.pptx - PowerPoint", true, "POWERPNT");
+
+            Check(Pick(@"C:\x\课件.ppt", 0, wps2013Edit, wps2013) == 1, "WPS 2013 show is found beside its editor");
+            Check(Pick(@"C:\x\课件.ppt", 0, wps2013EditFull, wps2013) == 1,
+                "a full-screen WPS 2013 editor does not hide the marked show");
+            Check(Pick(@"C:\x\课件.pptx", 0, wps12, wps12Edit) == 4, "WPS 12 show is found beside its editor");
+            Check(Pick(@"C:\x\课件.pptx", 0, office, officeEdit) == 6, "PowerPoint show is found without Application.HWND");
+            Check(Pick("演示文稿1", 0, Window(1, "QWidget", "WPS演示 幻灯片放映 - [演示文稿1]", true)) == 1 &&
+                Pick("演示文稿1", 0, Window(1, "screenClass", "PowerPoint 幻灯片放映  -  演示文稿1", true, "POWERPNT")) == 1,
+                "unsaved documents are recognized");
+            Check(Pick(@"C:\x\新建 Microsoft PowerPoint 幻灯片.pptx", 0, officeEdit) == 0 &&
+                Pick(@"C:\x\课件.pptx", 0, wps12Edit) == 0, "editor classes are never show evidence");
+            Check(Pick(@"C:\x\幻灯片放映.ppt", 0, Window(1, "QWidget", "WPS 演示 - [幻灯片放映.ppt]")) == 0,
+                "a show marker inside the document name does not turn the editor into a show");
+
+            // 其他界面语言没有已知放映字样，靠铺满屏幕区分编辑窗口。
+            var foreign = Window(8, "QWidget", "WPS Präsentation Vorführung - [课件.ppt]", true);
+            var foreignEdit = Window(9, "QWidget", "WPS Präsentation - [课件.ppt]");
+            Check(Pick(@"C:\x\课件.ppt", 0, foreign, foreignEdit) == 8, "another language uses monitor coverage");
+            Check(Pick(@"C:\x\课件.ppt", 0, foreignEdit) == 0, "an unmarked window below full screen is not a show");
+            Check(Pick(@"C:\x\课件.ppt", 0, foreign, wps2013EditFull) == 0 &&
+                Pick(@"C:\x\课件.ppt", 8, foreign, wps2013EditFull) == 8,
+                "indistinguishable windows stay unknown unless one is already in use");
+
+            // 方括号内容可以缺失或不同，但不能压过名字匹配的窗口。
+            Check(Pick(@"C:\x\课件.ppt", 0, Window(1, "QWidget", "WPS演示 幻灯片放映 - []", true)) == 1 &&
+                Pick(@"C:\x\课件.ppt", 0, Window(1, "QWidget", "WPS演示 幻灯片放映 -", true)) == 1 &&
+                Pick(@"C:\x\课件.ppt", 0, Window(1, "QWidget", "WPS演示 幻灯片放映 - [课件]", true)) == 1 &&
+                Pick(@"C:\x\课件.ppt", 0, Window(1, "QWidget", "WPS演示 幻灯片放映 - [别名]", true)) == 1,
+                "document text in the title is optional for a marked show");
+            Check(Pick(@"C:\x\课件.ppt", 0, wps2013, Window(10, "QWidget", "WPS演示 幻灯片放映 - [新课件.ppt]", true)) == 1,
+                "the exact document wins over a longer name containing it");
+            Check(Pick(@"C:\x\课件.pptx", 0, office, Window(11, "QWidget", "WPS演示 幻灯片放映 - [其他.ppt]", true)) == 6,
+                "shows from two programs are separated by document");
+            Check(Pick(@"C:\x\无关.ppt", 0, office, wps2013) == 0, "two unrelated shows remain ambiguous");
+            // 未保存文稿在其他语言里的标题无法预知：名字对不上仍可用，但排在名字相符的窗口之后。
+            var foreignOther = Window(12, "QWidget", "WPS Präsentation Vorführung - [Präsentation1]", true);
+            var foreignBlank = Window(13, "QWidget", "WPS Präsentation Vorführung - []", true);
+            Check(Pick("演示文稿1", 0, foreignOther, foreignEdit) == 12 && Pick("演示文稿1", 0, foreignBlank) == 13,
+                "an unknown or empty document text is accepted when nothing better exists");
+            Check(Pick(@"C:\x\课件.ppt", 0, foreignOther, foreign, foreignBlank) == 8,
+                "a matching document outranks unknown and empty document text");
+            Check(Pick(@"C:\x\课件.ppt", 0, Window(11, "QWidget", "WPS演示 幻灯片放映 - [其他.ppt]", true), foreign) == 8,
+                "a matching document outranks a show marker on another document");
+            Check(Pick("演示文稿1", 0, foreignOther, wps2013) == 1, "a show marker outranks monitor coverage when neither name matches");
+            Check(Pick("演示文稿1", 0, foreignOther, foreignBlank) == 0 && Pick("演示文稿1", 13, foreignOther, foreignBlank) == 13,
+                "equally ranked windows stay unknown unless one is already in use");
+
+            Check(Pick(@"C:\x\课件.ppt", 0, Window(1, "QWidget", wps2013.Title, true, "other")) == 0 &&
+                Pick(@"C:\x\课件.ppt", 0, Window(1, "QWidget", "演示 幻灯片放映 - [课件.ppt]", true)) == 0,
+                "a Qt window needs both the WPS process and the product name");
+            Check(Pick("Deck.pptx", 0, Window(1, "screenClass", "Deck.pptx - Compatible Show", false, "compatible")) == 1 &&
+                Pick("Other.pptx", 0, Window(1, "screenClass", "Deck.pptx - Compatible Show", false, "compatible")) == 0,
+                "compatible programs using the known show class still need the document");
+            Check(Pick(null, 0, wps2013) == 1 && Pick("a|<b", 0, wps2013) == 1, "unreadable document names do not throw");
         }
 
         private sealed class ThrowingCleanupWriter : System.IO.TextWriter
@@ -2553,6 +2633,7 @@ namespace PptCOM.Tests
             TestContinuousDrain();
             TestContinuousEndBoundary();
             TestContinuousPageHandoff();
+            TestContinuousPageWithoutWindow();
             TestContinuousServiceStop();
             TestContinuousSettledPress();
             TestPageChangeEventMarksPending();
