@@ -277,6 +277,7 @@ Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态�
 - 窗口层级强制规则——平时只对根调用、只补缺少标志的成员、不读回 Z 序——同样适用于环境切换事务里的设置窗口改挂（进入白板、离开白板、白板窗口重建）：改挂之后不得读取其他窗口的层级位置，也不得把设置窗口插到某个窗口的相邻位置。
 - 启动前保留 `PrepareDraw3WindowTopmost` 的 HWND/代次身份校验，根置顶结果不影响其返回值。首帧同步刷新成功立即报 `InitialTopmostRefresh`。失败记录日志并继续启动，设置补报标记后由首次成功刷新补报一次。该里程碑权重为 0。
 - 设置窗口归属失败由 `ReconcileSettingOwnerDesiredState` 重试：同一目标 250 ms 起倍增、封顶 2 s，目标变化立即提交。该命令完成会唤醒状态循环，失败后不退避就会形成每秒数千次的空转（2026-12-24 实测约 8000 次/秒），并拖住所有等待窗口回执的界面。由 `app/setting-owner-retry` 覆盖。
+- 设置窗口改挂命令可以切换设置窗口自身的置顶标志，这是“只对根调用”的受控例外（用户 2027-01-01 批准），仅限 `SetSettingOwnedByDrawpad` 命令内部。原因：UIAccess 进程的置顶窗口在更高的系统窗口层，owner 与被拥有窗口不同层时 `SetWindowLongPtrW(GWLP_HWNDPARENT)` 报 87，两个方向都一样。顺序固定为：先解绑，再切换置顶，最后挂到同层的新 owner；新旧 owner 置顶状态相同时只改挂。以 owner 的 `WS_EX_TOPMOST` 判断，不用 `GetWindowBand` 做业务判断。由 `app/setting-owner-whiteboard-*` 覆盖顺序，真实跨层只能在 uiAccess=1 的主程序上验证。
 - 排查白板退出时设置窗口改挂报 87，按同一事务核对 Test 日志的 `[SettingOwnerProbe]` 和 `[WhiteboardWindow]`。以当前进程的 `uiAccess` 判断权限，启动摘要的 `superTop=0` 不能排除 UIAccess。若失败后 `command recovered` 对应的 `target` 与 `actual` 均为白板，只能说明白板归属已恢复。确认挂回画布需核对目标画布句柄与实际归属。窗口层编号仅供诊断。
 - 普通根刷新与 PPT 提升无需恢复兄弟顺序。需要回滚的 Set 策略恢复保存的带区或全屏标志，再按 `Recovery` 抬当前根。工作区回滚继续处理它实际改动的窗口状态。
 
@@ -295,7 +296,7 @@ Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态�
 
 - Good：桌面刷新只抬根，即使竞争窗穿插，仍可完成原生刷新。
 - Base：Win32 继承带区与 owner 顺序。绘制态 Setting 保持 Drawpad owner；白板环境下 Setting 挂在白板窗口上，随它处于普通窗口带。
-- Bad：链完整时仍对覆盖层逐窗调用、对覆盖层逐窗执行 `HWND_TOP`、对外窗穿插返回策略失败、用根置顶结果阻止 Draw3 Host 启动，或在设置窗口改挂后读取别的窗口的 Z 序位置再把设置窗口插到相邻位置。
+- Bad：链完整时仍对覆盖层逐窗调用、对覆盖层逐窗执行 `HWND_TOP`、对外窗穿插返回策略失败、用根置顶结果阻止 Draw3 Host 启动，或在设置窗口改挂后读取别的窗口的 Z 序位置再把设置窗口插到相邻位置；先改挂再切换置顶（超级置顶下报 87，白板无法退出）。
 
 ### 6. Tests Required
 

@@ -1,6 +1,7 @@
 ﻿#include "../support/Fixture.h"
 #include "../support/SessionLog.h"
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -17,6 +18,30 @@ namespace
 			const auto phase = receipt.Phase();
 			return phase != CommandPhase::Queued && phase != CommandPhase::Executing;
 		}) && receipt.Phase() == CommandPhase::Committed;
+	}
+
+	// 超级置顶下跨窗口层改挂会报 87，普通权限测不到系统限制，只能锁定顺序：切换置顶时设置窗口必须没有 owner。
+	std::atomic_int layerChanges = 0, layerChangesWhileOwned = 0;
+
+	bool Topmost(HWND hwnd)
+	{
+		return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+	}
+
+	LRESULT CALLBACK SettingLayerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+	{
+		// 系统转发的 WINDOWPOS 不保留 HWND_TOPMOST，改为比较前后的实际标志。
+		if (message == WM_WINDOWPOSCHANGED)
+		{
+			thread_local bool previous = false;
+			if (const bool current = Topmost(hwnd); current != previous)
+			{
+				previous = current;
+				++layerChanges;
+				if (GetWindow(hwnd, GW_OWNER)) ++layerChangesWhileOwned;
+			}
+		}
+		return DefWindowProcW(hwnd, message, wParam, lParam);
 	}
 
 	void CheckRoundTrip(bool ppt, bool minimize, bool visible, bool cycle)
@@ -50,6 +75,7 @@ namespace
 				};
 			}
 			if (role == Role::Drawpad) spec.exStyle = WS_EX_NOREDIRECTIONBITMAP;
+			if (role == Role::Setting) spec.windowProc = SettingLayerProc;
 			specs.push_back(std::move(spec));
 		}
 		Service service;
@@ -71,6 +97,14 @@ namespace
 			REQUIRE(Inkeys::Testing::PumpUntil("settings visible", [&] { return IsWindowVisible(setting) != FALSE; }));
 		}
 		if (ppt) REQUIRE(service.Show(Role::PptBottomLeft));
+		REQUIRE(Topmost(canvas));
+		layerChanges = layerChangesWhileOwned = 0;
+		// 改挂命令完成时就要与新 owner 同层，不能等随后的根刷新补齐。
+		const auto layerMatchesOwner = [&]
+		{
+			const HWND owner = GetWindow(setting, GW_OWNER);
+			return Topmost(setting) == (owner && Topmost(owner));
+		};
 
 		SettingOwnerPolicy policy;
 		const SettingOwnerScene primary{ ppt ? Environment::Presentation : Environment::Desktop,
@@ -83,6 +117,7 @@ namespace
 		// 现场即使绘制时改挂失败，仍能进入白板。记录首次失败并继续检查返回路径。
 		CHECK(Committed(service.RequestSettingOwner(policy.Resolve(primary))));
 		CHECK(GetWindow(setting, GW_OWNER) == canvas);
+		CHECK(layerMatchesOwner());
 		REQUIRE((IsWindowVisible(setting) != FALSE) == visible);
 
 		auto desktop = std::make_shared<EnvironmentWindowSnapshot>();
@@ -117,7 +152,9 @@ namespace
 					{
 						const auto target = policy.Requested(id, op == Op::RestoreSetting);
 						REQUIRE(target.has_value());
-						if (!Committed(service.RequestSettingOwner(*target))) return false;
+						const bool committed = Committed(service.RequestSettingOwner(*target));
+						CHECK(layerMatchesOwner());
+						if (!committed) return false;
 						break;
 					}
 					case Op::ApplyBoard: REQUIRE(transition(id, Action::Apply)); break;
@@ -156,6 +193,8 @@ namespace
 				CHECK_FALSE(IsWindowVisible(canvas));
 				CHECK(GetWindow(setting, GW_OWNER) == board->hwnd);
 				CHECK((IsWindowVisible(setting) != FALSE) == visible);
+				CHECK_FALSE(Topmost(setting));
+				CHECK(layerChangesWhileOwned == 0);
 				return;
 			}
 			REQUIRE(run(Phase::PrepareCommit));
@@ -168,6 +207,16 @@ namespace
 			CHECK((IsWindowVisible(board->hwnd) != FALSE) == (entering || minimize));
 			CHECK((IsIconic(board->hwnd) != FALSE) == (!entering && minimize));
 		}
+		// 回到选择后没有 owner，也不再置顶。
+		policy.PublishTool(false);
+		REQUIRE(Committed(service.RequestSettingOwner(policy.Resolve(primary))));
+		CHECK(GetWindow(setting, GW_OWNER) == nullptr);
+		CHECK_FALSE(Topmost(setting));
+		policy.PublishTool(true);
+		REQUIRE(Committed(service.RequestSettingOwner(policy.Resolve(primary))));
+		CHECK(layerMatchesOwner());
+		CHECK(layerChanges > 0);
+		CHECK(layerChangesWhileOwned == 0);
 		if (!minimize)
 		{
 			REQUIRE(Committed(service.RequestDestroyWhiteboardWindow(*board)));

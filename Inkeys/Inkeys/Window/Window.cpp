@@ -4553,49 +4553,50 @@ namespace Inkeys::Window
 				const int bandBefore = band(hwnd), targetBand = band(desiredOwner);
 				const auto styleBefore = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
 #endif
-				bool succeeded = true;
 				DWORD error = ERROR_SUCCESS;
-				if (previousOwner != desiredOwner)
+				const auto topmost = [](HWND window) noexcept
 				{
+					return window && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+				};
+				const auto setOwner = [&](HWND owner) noexcept
+				{
+					if (GetWindow(hwnd, GW_OWNER) == owner) return true;
 					// GWLP_HWNDPARENT 对顶层窗口修改的是 owner，保留 Fluent frame；命令在 Setting 线程执行。
 					SetLastError(ERROR_SUCCESS);
 					const LONG_PTR previous = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT,
-						reinterpret_cast<LONG_PTR>(desiredOwner));
-					error = GetLastError();
-					succeeded = previous != 0 || error == ERROR_SUCCESS;
-					if (succeeded && GetWindow(hwnd, GW_OWNER) != desiredOwner)
-					{
-						succeeded = false;
-						error = ERROR_GEN_FAILURE;
-					}
-				}
-
-				// 从桌面置顶树改挂独立白板时，设置随新 owner 回到普通窗口层级。
-				const bool leaveTopmost = command.identityRole == WindowRole::Whiteboard
-					&& (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
-				if (succeeded && (!command.enabled || leaveTopmost))
+						reinterpret_cast<LONG_PTR>(owner));
+					const DWORD result = GetLastError();
+					if (previous == 0 && result != ERROR_SUCCESS) { error = result; return false; }
+					if (GetWindow(hwnd, GW_OWNER) != owner) { error = ERROR_GEN_FAILURE; return false; }
+					return true;
+				};
+				// UIAccess 进程的置顶窗口在更高的窗口层，系统拒绝跨层改挂并报 87。进出置顶 owner 时
+				// 先解绑再切换置顶，最后挂到同层的新 owner；没有 owner 时切换也不会牵动画布或白板。
+				const auto moveTo = [&](HWND owner, bool top) noexcept
 				{
-					SetLastError(ERROR_SUCCESS);
-					succeeded = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-						SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE;
-					if (!succeeded)
+					if (topmost(hwnd) != top)
 					{
-						error = GetLastError();
-						if (error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
+						if (!setOwner(nullptr)) return false;
+						SetLastError(ERROR_SUCCESS);
+						if (!SetWindowPos(hwnd, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+							SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
+						{
+							error = GetLastError();
+							if (error == ERROR_SUCCESS) error = ERROR_GEN_FAILURE;
+							return false;
+						}
 					}
-				}
-
-				if (!succeeded && GetWindow(hwnd, GW_OWNER) != previousOwner)
+					return setOwner(owner);
+				};
+				const bool previousTopmost = topmost(hwnd);
+				// 已挂在目标画布上时保持幂等，画布自身换带由根刷新带动。
+				const bool unchanged = previousOwner == desiredOwner && desiredOwner && command.identityRole != WindowRole::Whiteboard;
+				const bool succeeded = unchanged || moveTo(desiredOwner, topmost(desiredOwner));
+				if (!succeeded && (GetWindow(hwnd, GW_OWNER) != previousOwner || topmost(hwnd) != previousTopmost))
 				{
-					// 后半段失败时恢复原 owner，禁止留下只完成一半的窗口关系。
-					SetLastError(ERROR_SUCCESS);
-					const LONG_PTR restored = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT,
-						reinterpret_cast<LONG_PTR>(previousOwner));
-					const DWORD rollbackError = GetLastError();
-					if ((restored == 0 && rollbackError != ERROR_SUCCESS) ||
-						GetWindow(hwnd, GW_OWNER) != previousOwner)
-						error = rollbackError == ERROR_SUCCESS
-							? ERROR_GEN_FAILURE : rollbackError;
+					// 中途失败时恢复原 owner 与原窗口层，禁止留下只完成一半的窗口关系；恢复成功则保留首个错误码。
+					const DWORD failure = error;
+					if (moveTo(previousOwner, previousOwner ? topmost(previousOwner) : previousTopmost)) error = failure;
 				}
 				if (!succeeded && !commandFailureActive_[static_cast<std::size_t>(command.type)][RoleIndex(command.role)])
 					LogSettingOwnerFailure(hwnd, desiredOwner, error);
