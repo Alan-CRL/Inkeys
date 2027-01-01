@@ -44,31 +44,6 @@ using System.Windows.Forms;
 
 namespace PptCOM
 {
-    internal sealed class SlideShowWindowEvidence
-    {
-        public IntPtr Handle;
-        public uint ProcessId;
-        public string ClassName;
-        public string Title;
-
-        public static IntPtr Select(IEnumerable<SlideShowWindowEvidence> candidates,
-            uint processId, string fileName)
-        {
-            if (processId == 0 || string.IsNullOrEmpty(fileName)) return IntPtr.Zero;
-            SlideShowWindowEvidence selected = null;
-            foreach (var candidate in candidates)
-            {
-                if (candidate.Handle == IntPtr.Zero || candidate.ProcessId != processId ||
-                    !string.Equals(candidate.ClassName, "screenClass", StringComparison.OrdinalIgnoreCase)) continue;
-                if (selected != null) return IntPtr.Zero;
-                selected = candidate;
-            }
-            return selected != null && selected.Title != null &&
-                selected.Title.IndexOf(fileName, StringComparison.OrdinalIgnoreCase) >= 0
-                ? selected.Handle : IntPtr.Zero;
-        }
-    }
-
     [ComVisible(true)]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     [Guid("65F6E9C1-63EC-4003-B89F-8F425A3C2FEA")]
@@ -198,6 +173,7 @@ namespace PptCOM
         private int showObservationPending = 1;
         private string slideNameCache = string.Empty;
         private long slideShowHwndCache;
+        private string showWindowSource;
         // 仅 owner 使用。本轮控制页与兼容 raw 槽分开，旧数字不能替代本次观察。
         private SlideShowObservationStamp observedShow;
         private int observedPage;
@@ -591,6 +567,7 @@ namespace PptCOM
             nextPresentationDescriptorRefreshUtc = DateTime.MinValue;
             presentationDescriptorRetryUtc = DateTime.MaxValue;
             Interlocked.Exchange(ref slideShowHwndCache, 0);
+            showWindowSource = null;
             Interlocked.Exchange(ref slideNameCache, string.Empty);
         }
 
@@ -1032,7 +1009,7 @@ namespace PptCOM
                 if (activePresentation == null) return false;
 
                 slideShowWindow = presentationAccessor.GetProperty(activePresentation, "SlideShowWindow");
-                hwnd = GetPptHwndFromSlideShowWindow(slideShowWindow);
+                hwnd = GetPptHwndFromSlideShowWindow(activePresentation, slideShowWindow);
                 return hwnd != IntPtr.Zero;
             }
             catch
@@ -1047,7 +1024,7 @@ namespace PptCOM
         }
         private bool ShouldKeepCurrentBindingForSamePresentation(object bestApp)
         {
-            IntPtr currentHwnd = GetPptHwndFromSlideShowWindow((object)pptSlideShowWindow);
+            IntPtr currentHwnd = GetPptHwndFromSlideShowWindow((object)pptActivePresentation, (object)pptSlideShowWindow);
             IntPtr bestHwnd;
 
             if (currentHwnd != IntPtr.Zero && TryGetActiveSlideShowHwndForCompare(bestApp, out bestHwnd))
@@ -1061,7 +1038,7 @@ namespace PptCOM
             if (currentFullName.Length == 0 || bestFullName.Length == 0) return false;
             return string.Equals(currentFullName, bestFullName, StringComparison.OrdinalIgnoreCase);
         }
-        private bool IsSlideShowWindowActive(object sswObj)
+        private bool IsSlideShowWindowActive(object presentation, object sswObj)
         {
             try
             {
@@ -1079,7 +1056,7 @@ namespace PptCOM
                 IntPtr sswHwnd = IntPtr.Zero;
                 try
                 {
-                    sswHwnd = GetPptHwndFromSlideShowWindow(sswObj);
+                    sswHwnd = GetPptHwndFromSlideShowWindow(presentation, sswObj);
                     // sswHwnd = GetSlideShowWindowHwnd(ssw);
                 }
                 catch { return false; }
@@ -1441,7 +1418,7 @@ namespace PptCOM
                                             else
                                             {
                                                 // 针对 WPP 的 Active 在非全屏播放下不一定生效的情况
-                                                if (IsSlideShowWindowActive(ssWindow))
+                                                if (IsSlideShowWindowActive((object)activePres, (object)ssWindow))
                                                 {
                                                     TraceRotScan("  [Fix] App process has focus via PID check. Upgrading priority to 3.");
 
@@ -1700,6 +1677,7 @@ namespace PptCOM
                         }
                         *pptCurrentPage = *pptTotalPage = -1;
                         Interlocked.Exchange(ref slideShowHwndCache, 0);
+                        showWindowSource = null;
                         PublishSlideShowLifecycle();
                     }
                     return true;
@@ -1878,7 +1856,7 @@ namespace PptCOM
             }
 
             PresentationDescriptorValue topology = stablePresentationTopology;
-            bool hasTopology = hwnd != 0 && sample.SlideId.HasValue && topology != null &&
+            bool hasTopology = sample.SlideId.HasValue && topology != null &&
                 topology.bindingRevision == sample.Stamp.Binding &&
                 stablePresentationTopologySession == sample.Stamp.Session &&
                 topology.totalPage == total && topology.slideIds != null && topology.slideIds.Length == total &&
@@ -1890,6 +1868,7 @@ namespace PptCOM
             if (hasTopology)
             {
                 candidate.slideShowHwnd = hwnd;
+                if (hwnd == 0) candidate.applicationProcessId = 0;
                 candidate.currentSlideId = sample.SlideId;
             }
             bool committed = slideShowSession.PublishContinuousPage(sample.Stamp, candidate,
@@ -2104,13 +2083,11 @@ namespace PptCOM
             catch { return -1; }
             finally { SafeRelease(view); }
         }
-        private IntPtr GetPptHwndFromSlideShowWindow(object window)
+        private IntPtr GetPptHwndFromSlideShowWindow(object presentation, object window)
         {
-            try
-            {
-                object value = ReadScalar(window, "HWND");
-                return value is IntPtr ? (IntPtr)value : new IntPtr(Convert.ToInt64(value, CultureInfo.InvariantCulture));
-            }
+            string source;
+            // 可能是另一个程序的放映，分不清时不能借用当前绑定的窗口。
+            try { return new IntPtr(FindSlideShowHwnd(presentation, window, IntPtr.Zero, out source)); }
             catch { return IntPtr.Zero; }
         }
 
@@ -2128,85 +2105,55 @@ namespace PptCOM
 
         private long ResolveSlideShowHwnd(object application, object presentation, object window)
         {
-            // 仅复测取不到放映窗口的提供方；文稿、页码和命令不受影响。
-            if (Environment.GetEnvironmentVariable("INKEYS_PPT_FORCE_WINDOWLESS") == "1") return 0;
-            long direct = 0;
-            try
-            {
-                object value = ReadScalar(window, "HWND");
-                direct = value is IntPtr ? ((IntPtr)value).ToInt64() : Convert.ToInt64(value, CultureInfo.InvariantCulture);
-            }
-            catch (Exception error)
-            {
-                uint code;
-                if (IsDisconnectedComObject(error) || TryGetBusyComErrorCode(error, out code)) throw;
-            }
-            if (direct != 0)
-                return !Marshal.IsComObject(window) || IsWindow(new IntPtr(direct)) ? direct : 0;
-            if (!Marshal.IsComObject(application)) return 0;
-
-            object showPresentation = null;
-            try
-            {
-                // HWND 是已验证的受限标量例外；Application.HWND 只给出进程锚，绝不直接当放映句柄。
-                var typedApplication = application as Microsoft.Office.Interop.PowerPoint.Application;
-                // 兼容仅提供晚绑定 HWND 的应用。应用窗口只用于确定进程，仍须核实放映窗口和文稿。
-                IntPtr applicationWindow = typedApplication != null ? new IntPtr(typedApplication.HWND) :
-                    GetPptHwndFromSlideShowWindow(application);
-                if (!IsWindow(applicationWindow)) return 0;
-                uint processId;
-                GetWindowThreadProcessId(applicationWindow, out processId);
-                if (processId == 0 || GetSlideShowWindowsCount(application) != 1) return 0;
-                showPresentation = presentationAccessor.GetProperty(window, "Presentation");
-                if (!AreComObjectsEqual(showPresentation, presentation)) return 0;
-                string fullName = Convert.ToString(ReadScalar(presentation, "FullName"), CultureInfo.InvariantCulture);
-                return GetPptHwndWin32(fullName, processId).ToInt64();
-            }
-            catch (Exception error)
-            {
-                uint code;
-                if (IsDisconnectedComObject(error) || TryGetBusyComErrorCode(error, out code)) throw;
-                return 0;
-            }
-            finally { SafeRelease(showPresentation); }
+            string source;
+            long hwnd = FindSlideShowHwnd(presentation, window,
+                new IntPtr(Interlocked.Read(ref slideShowHwndCache)), out source);
+            if (Interlocked.Exchange(ref showWindowSource, source) != source)
+                ManagedLog.Write(ManagedLog.LevelInfo, "[PptCOM] show-window source=" + source);
+            return hwnd;
         }
 
-        private IntPtr GetPptHwndWin32(string presFullName, uint processId)
+        private long FindSlideShowHwnd(object presentation, object window, IntPtr previous, out string source)
         {
-            try
+            // 仅复测用：1 表示完全没有窗口，title 表示 COM 读不到句柄、只能按标题识别。
+            string forced = Environment.GetEnvironmentVariable("INKEYS_PPT_FORCE_WINDOWLESS");
+            source = "none reason=forced";
+            if (forced == "1") return 0;
+            if (forced != "title")
             {
-                string fileName = Path.GetFileName(presFullName);
-                if (processId == 0 || string.IsNullOrWhiteSpace(fileName)) return IntPtr.Zero;
-                // 不按应用名称筛选。只接受进程、文稿与放映窗口类都能对应的唯一候选。
-                List<SlideShowWindowEvidence> candidates = new List<SlideShowWindowEvidence>();
-                EnumWindows((hwnd, parameter) =>
+                try
                 {
-                    uint actualProcessId;
-                    GetWindowThreadProcessId(hwnd, out actualProcessId);
-                    if (actualProcessId != processId || !IsWindowVisible(hwnd)) return true;
-                    StringBuilder className = new StringBuilder(256);
-                    GetClassName(hwnd, className, className.Capacity);
-                    StringBuilder title = new StringBuilder(GetWindowTextLength(hwnd) + 1);
-                    GetWindowText(hwnd, title, title.Capacity);
-                    candidates.Add(new SlideShowWindowEvidence { Handle = hwnd, ProcessId = actualProcessId,
-                        ClassName = className.ToString(), Title = title.ToString() });
-                    return true;
-                }, IntPtr.Zero);
-                IntPtr result = SlideShowWindowEvidence.Select(candidates, processId, fileName);
-                uint finalProcessId;
-                if (result == IntPtr.Zero || !IsWindow(result) ||
-                    GetWindowThreadProcessId(result, out finalProcessId) == 0 || finalProcessId != processId)
-                    return IntPtr.Zero;
-                StringBuilder finalClass = new StringBuilder(256);
-                GetClassName(result, finalClass, finalClass.Capacity);
-                StringBuilder finalTitle = new StringBuilder(GetWindowTextLength(result) + 1);
-                GetWindowText(result, finalTitle, finalTitle.Capacity);
-                if (!string.Equals(finalClass.ToString(), "screenClass", StringComparison.OrdinalIgnoreCase) ||
-                    finalTitle.ToString().IndexOf(fileName, StringComparison.OrdinalIgnoreCase) < 0)
-                    return IntPtr.Zero;
-                return result;
+                    object value = ReadScalar(window, "HWND");
+                    long direct = value is IntPtr ? ((IntPtr)value).ToInt64() : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+                    if (direct != 0 && (!Marshal.IsComObject(window) || IsWindow(new IntPtr(direct))))
+                    { source = "com"; return direct; }
+                }
+                catch (Exception error)
+                {
+                    uint code;
+                    if (IsDisconnectedComObject(error) || TryGetBusyComErrorCode(error, out code)) throw;
+                }
             }
-            catch { return IntPtr.Zero; }
+            source = "none reason=no-com-object";
+            if (!Marshal.IsComObject(window)) return 0;
+            // WPS 2013 与类型接口损坏的 PowerPoint 连 Application.HWND 也读不到，因此不要求应用窗口提供进程。
+            string detail;
+            IntPtr found = SlideShowWindowEvidence.Select(SlideShowWindowEvidence.Capture(),
+                SlideShowWindowEvidence.DocumentNames(ReadDocumentName(presentation, "FullName"), ReadDocumentName(presentation, "Name")),
+                previous, out detail);
+            source = (found != IntPtr.Zero ? "title " : "none ") + detail;
+            return found.ToInt64();
+        }
+
+        private string ReadDocumentName(object presentation, string name)
+        {
+            try { return Convert.ToString(ReadScalar(presentation, name), CultureInfo.InvariantCulture); }
+            catch (Exception error)
+            {
+                uint code;
+                if (IsDisconnectedComObject(error) || TryGetBusyComErrorCode(error, out code)) throw;
+                return null;
+            }
         }
 
         private int GetCurrentSlideIndexFromView(object view, int? viewState)
@@ -2563,8 +2510,6 @@ namespace PptCOM
         { RequestOwnerCommand(slideShowSession.Capture(), SlideShowOwnerOperation.Activate, false); }
 
         // 外部引用函数
-        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")]
@@ -2577,20 +2522,7 @@ namespace PptCOM
         private static extern int CLSIDFromProgID(string lpszProgID, out Guid pclsid);
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetWindowTextLength(IntPtr hWnd);
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool IsWindowVisible(IntPtr hWnd);
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool IsWindow(IntPtr hWnd);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maximum);
-
     }
 }
 
