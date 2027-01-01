@@ -232,7 +232,7 @@ export namespace Inkeys::Window
 
 	enum class WhiteboardWindowState { Closed, Opening, Shown, Minimized, Restoring, Closing };
 	enum class WhiteboardHandoffPhase { ShowDestination, PrepareCommit, Restore };
-	enum class WhiteboardWindowOperation { ShowDesktop, ApplyBoard, MoveSetting, RaiseDesktop, HideDesktop, RestoreDesktop, RestoreBoard, RestoreSetting };
+	enum class WhiteboardWindowOperation { ShowDesktop, ApplyBoard, MoveSetting, RaiseBoard, RaiseDesktop, HideDesktop, RestoreDesktop, RestoreBoard, RestoreSetting };
 
 	// S2 决定何时进入各阶段。这里排列窗口动作，调用方逐个等待 owner 线程的回执。
 	[[nodiscard]] inline std::vector<WhiteboardWindowOperation> PlanWhiteboardWindowOperations(
@@ -248,7 +248,8 @@ export namespace Inkeys::Window
 		}
 		if (phase == WhiteboardHandoffPhase::PrepareCommit)
 		{
-			if (entering) return { MoveSetting };
+			// 改挂不会重排已有顺序，抬一次白板才能把原本无 owner 的设置窗口带到它上面。
+			if (entering) return { MoveSetting, RaiseBoard };
 			return { MoveSetting, RaiseDesktop };
 		}
 		// 恢复时先让旧画布可见，再改挂设置，最后退下新组。
@@ -256,7 +257,7 @@ export namespace Inkeys::Window
 		return { RestoreBoard, RestoreSetting, HideDesktop };
 	}
 
-	enum class WhiteboardTransitionAction { BeginShow, BeginMinimize, BeginClose, Apply, Commit, Rollback };
+	enum class WhiteboardTransitionAction { BeginShow, BeginMinimize, BeginClose, Apply, Raise, Commit, Rollback };
 	enum class WhiteboardIntent { Minimize, Restore, Close };
 	enum class WhiteboardIntentSource { SystemCommand, Size, CloseMessage };
 	struct WhiteboardIntentEvent

@@ -4205,6 +4205,7 @@ namespace Inkeys::Window
 				if (IsWindowVisible(old)) return false;
 				candidateNative_->fullscreen = shellFullscreen_;
 				candidateNative_->PublishFullscreen(hwnd);
+				if (owner == hwnd) candidateNative_->Raise(hwnd, id);
 				break;
 			case Action::Restore:
 				candidateNative_->fullscreen.reset();
@@ -4310,6 +4311,7 @@ namespace Inkeys::Window
 				case Action::BeginMinimize: return whiteboardNative_->BeginTransition(hwnd, id, State::Minimized);
 				case Action::BeginClose: return whiteboardNative_->BeginTransition(hwnd, id, State::Closed);
 				case Action::Apply: return whiteboardNative_->ApplyTransition(hwnd, id);
+				case Action::Raise: return whiteboardNative_->RaiseTransition(hwnd, id);
 				case Action::Rollback: return whiteboardNative_->FinishTransition(hwnd, id, false);
 				case Action::Commit: return whiteboardNative_->FinishTransition(hwnd, id, true);
 				}

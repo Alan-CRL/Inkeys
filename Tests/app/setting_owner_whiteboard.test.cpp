@@ -28,6 +28,13 @@ namespace
 		return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
 	}
 
+	bool IsAbove(HWND upper, HWND lower)
+	{
+		for (HWND next = GetWindow(upper, GW_HWNDNEXT); next; next = GetWindow(next, GW_HWNDNEXT))
+			if (next == lower) return true;
+		return false;
+	}
+
 	LRESULT CALLBACK SettingLayerProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		// 系统转发的 WINDOWPOS 不保留 HWND_TOPMOST，改为比较前后的实际标志。
@@ -173,6 +180,7 @@ namespace
 						break;
 					}
 					case Op::ApplyBoard: REQUIRE(transition(id, Action::Apply)); break;
+					case Op::RaiseBoard: REQUIRE(transition(id, Action::Raise)); break;
 					case Op::RestoreBoard: REQUIRE(transition(id, Action::Rollback)); break;
 					case Op::HideDesktop: REQUIRE(Committed(service.RequestDesktopGroupVisibility(desktop, true))); break;
 					case Op::ShowDesktop:
@@ -216,6 +224,7 @@ namespace
 			REQUIRE(transition(id, Action::Commit));
 			policy.Finish(id, true);
 			REQUIRE(GetWindow(setting, GW_OWNER) == (entering ? board->hwnd : primaryOwner));
+			if (entering && visible) CHECK(IsAbove(setting, board->hwnd));
 			// 迟到的首次显示在白板期间会被拒绝，离开时必须由环境切换补上。
 			if (entering) CHECK_FALSE(service.Show(Role::Bar));
 			CHECK((IsWindowVisible(bar) != FALSE) == !entering);
@@ -278,6 +287,16 @@ TEST_CASE("setting-owner-whiteboard-ppt-minimize", "[window][whiteboard][ppt][al
 	CheckVisibilityCases(true, true);
 }
 
+TEST_CASE("setting-owner-whiteboard-selection-close", "[window][whiteboard][alone]")
+{
+	CheckVisibilityCases(false, false, false);
+}
+
+TEST_CASE("setting-owner-whiteboard-selection-minimize", "[window][whiteboard][alone]")
+{
+	CheckVisibilityCases(false, true, false);
+}
+
 // 主栏首次显示前进入白板失败，恢复桌面后也要能看到主栏。
 TEST_CASE("whiteboard-enter-rollback-bar", "[window][whiteboard][alone]")
 {
@@ -294,6 +313,8 @@ TEST_CASE("whiteboard-enter-rollback-bar", "[window][whiteboard][alone]")
 	const auto board = service.EnsureWhiteboardWindow({ true });
 	REQUIRE(board.has_value());
 	REQUIRE(Committed(service.RequestWhiteboardTransition(*board, 1, Action::BeginShow)));
+	// 白板尚未显示时不能抬升。
+	CHECK_FALSE(Committed(service.RequestWhiteboardTransition(*board, 1, Action::Raise)));
 	REQUIRE(Committed(service.RequestDesktopGroupVisibility(desktop, true)));
 	CHECK_FALSE(IsWindowVisible(bar));
 	REQUIRE(Committed(service.RequestWhiteboardTransition(*board, 1, Action::Apply)));

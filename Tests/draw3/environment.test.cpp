@@ -1463,6 +1463,7 @@ namespace
 						case ShowDesktop: desk = true; break;
 						case ApplyBoard: board = entering; break;
 						case MoveSetting: boardOwnsSetting = entering; break;
+						case RaiseBoard: if (!boardOwnsSetting || !board) return false; break;
 						case RaiseDesktop: if (boardOwnsSetting || !desk) return false; raised = true; break;
 						case HideDesktop: desk = false; break;
 						case RestoreDesktop: desk = entering; break;

@@ -1710,7 +1710,8 @@ namespace
 			"T5a moves visible settings and hides old board before retirement");
 		check(act(19, Candidate::Commit) && !IsWindow(fresh->hwnd) && service.Handle(WindowRole::Whiteboard) == candidate->hwnd
 			&& service.WindowGeneration(WindowRole::Whiteboard) == candidate->generation && intents.load() == initialIntents
-			&& GetWindow(settingHwnd, GW_OWNER) == candidate->hwnd && IsWindowVisible(settingHwnd),
+			&& GetWindow(settingHwnd, GW_OWNER) == candidate->hwnd && IsWindowVisible(settingHwnd)
+			&& IsAbove(settingHwnd, candidate->hwnd),
 			"commit retires old HWND without synthetic intents or losing settings");
 		BoardTaskbarProbe buttons{ GetClassLongPtrW(candidate->hwnd, GCW_ATOM) };
 		check(EnumWindows(CountVisibleBoardButton, reinterpret_cast<LPARAM>(&buttons)) && buttons.count == 1,

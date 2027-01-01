@@ -191,6 +191,23 @@ namespace Inkeys::Window
 				return applied && !machine.RestoringWithCloseQueued();
 			}
 
+			// 设置窗口刚挂到白板时仍留在原来的顺序。只抬白板这个根，由系统把它拥有的窗口带到上面；
+			// 不激活，失败只影响本次顺序，不阻止交接。
+			void Raise(HWND hwnd, std::uint64_t id) const noexcept
+			{
+				if (SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) return;
+				const DWORD error = GetLastError();
+				Log::TryFormat(Log::Level::Warn, Log::Module::Window,
+					"[WhiteboardWindow] operation=raise tx={} result=failed error={}", id, error);
+			}
+
+			bool RaiseTransition(HWND hwnd, std::uint64_t id) const noexcept
+			{
+				if (!id || id != transaction || !applied || target != WhiteboardWindowState::Shown) return false;
+				Raise(hwnd, id);
+				return true;
+			}
+
 			bool FinishTransition(HWND hwnd, std::uint64_t id, bool commit)
 			{
 				// 窗口动作可能已经生效，而回执在发布前过期。重发同一终态时不再派发排队意图。
