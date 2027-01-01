@@ -78,6 +78,8 @@
     <ClCompile Include="Inkeys\Plugin\Plugin.Catalog.cpp" />
     <ClCompile Include="Inkeys\Plugin\Plugin.Guard.cppm" />
     <ClCompile Include="Inkeys\Plugin\Plugin.Guard.cpp" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.LogFile.cppm" />
+    <ClCompile Include="Inkeys\Plugin\Plugin.LogFile.cpp" />
     <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cppm" />
     <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cpp" />
     <ClCompile Include="Inkeys\Plugin\Plugin.Settings.cppm" />
@@ -104,6 +106,7 @@
     <ClCompile Include="additional\imfluent\imfluent.cpp" />
     <ClCompile Include="Inkeys\Conv\Conv.Text.cppm" />
     <ClCompile Include="Inkeys\Log\Log.cpp" />
+    <ClCompile Include="Inkeys\Log\Log.Files.cpp" />
     <ClCompile Include="Inkeys\Helper\FailedCleanupDeadline.cpp" />
     <ClCompile Include="Inkeys\Helper\Helper.Fatal.State.cpp" />
     <ClCompile Include="Inkeys\Helper\Helper.ProcessScheduling.cppm" />
@@ -301,6 +304,7 @@
     <ClInclude Include="Inkeys\Input\UiPointerInput.h" />
     <ClInclude Include="Inkeys\Input\UiTouchRouting.h" />
     <ClInclude Include="Inkeys\Log\Log.h" />
+    <ClInclude Include="Inkeys\Log\Log.Files.h" />
     <ClInclude Include="Inkeys\Message\Message.Legacy.hpp" />
     <ClInclude Include="Inkeys\UI\Ppt\Ppt.Recovery.h" />
     <ClInclude Include="Inkeys\UI\RenderPipeline\RenderPipeline.Diagnostics.h" />

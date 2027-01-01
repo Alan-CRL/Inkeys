@@ -1522,6 +1522,11 @@
           "MinHost": "最低 Inkeys 版本",
           "Capabilities": "要求的功能",
           "Folder": "所在資料夾",
+          "LogFolder":
+          {
+            "N": "開啟記錄資料夾",
+            "E": "在檔案總管中開啟存放此外掛程式記錄的資料夾。從未寫入記錄的外掛程式，資料夾是空的。"
+          },
           "PackageTitle": "外掛程式安裝",
           "PackageNotInstalled": "Inkeys 內建此外掛程式的安裝版，安裝後即可啟用。",
           "PackageInstalled": "解除安裝會刪除外掛程式的程式檔案，可以選擇是否保留使用者資料；升級或降級會以 Inkeys 內建的版本取代本機版本，使用者資料保留。",

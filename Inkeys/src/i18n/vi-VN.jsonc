@@ -1522,6 +1522,11 @@
           "MinHost": "Phiên bản Inkeys tối thiểu",
           "Capabilities": "Khả năng được yêu cầu",
           "Folder": "Thư mục chứa",
+          "LogFolder":
+          {
+            "N": "Mở thư mục nhật ký",
+            "E": "Mở thư mục chứa nhật ký của tiện ích này trong File Explorer. Thư mục trống nếu tiện ích chưa từng ghi nhật ký."
+          },
           "PackageTitle": "Cài đặt tiện ích",
           "PackageNotInstalled": "Inkeys có sẵn bản cài đặt của tiện ích này. Sau khi cài đặt, bạn có thể bật nó.",
           "PackageInstalled": "Gỡ cài đặt sẽ xóa các tệp chương trình của tiện ích, bạn có thể chọn có giữ dữ liệu người dùng hay không. Nâng cấp hoặc hạ cấp sẽ thay phiên bản cục bộ bằng phiên bản đi kèm Inkeys và giữ nguyên dữ liệu người dùng.",

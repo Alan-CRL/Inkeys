@@ -1,0 +1,6 @@
+{"file": ".trellis/tasks/01-01-plugin2-framework/prd.md", "reason": "父任务需求、裁定与分期"}
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "插件服务、线程、停止与退出、目录安全约定"}
+{"file": ".trellis/spec/native-desktop/errors-logging-and-resources.md", "reason": "主日志的规则与资源归属"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "新增文案与键值生成"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 模块、编码与换行约定"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口与标准流程"}

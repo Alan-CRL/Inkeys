@@ -1522,6 +1522,11 @@
           "MinHost": "Versão mínima do Inkeys",
           "Capabilities": "Capacidades solicitadas",
           "Folder": "Local",
+          "LogFolder":
+          {
+            "N": "Abrir pasta de logs",
+            "E": "Abre no Explorador de Arquivos a pasta onde os logs deste plugin são armazenados. A pasta fica vazia se o plugin nunca gravou um log."
+          },
           "PackageTitle": "Instalação do plugin",
           "PackageNotInstalled": "O Inkeys inclui uma cópia instalável deste plugin. Instale-o para poder ativá-lo.",
           "PackageInstalled": "A desinstalação remove os arquivos de programa do plugin, e você pode escolher se mantém os dados de usuário. Atualizar ou fazer downgrade substitui a versão local pela incluída no Inkeys e mantém os dados de usuário.",

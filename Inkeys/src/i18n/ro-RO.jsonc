@@ -1522,6 +1522,11 @@
           "MinHost": "Versiune minimă Inkeys",
           "Capabilities": "Capabilități solicitate",
           "Folder": "Locație",
+          "LogFolder":
+          {
+            "N": "Deschide folderul jurnalelor",
+            "E": "Deschide în Explorer folderul în care sunt stocate jurnalele acestei extensii. Folderul este gol dacă extensia nu a scris niciodată un jurnal."
+          },
           "PackageTitle": "Instalarea extensiei",
           "PackageNotInstalled": "Inkeys include o copie instalabilă a acestei extensii. Instalați-o pentru a o putea activa.",
           "PackageInstalled": "Dezinstalarea șterge fișierele de program ale extensiei; puteți alege dacă păstrați datele de utilizator. Actualizarea sau revenirea la o versiune anterioară înlocuiește versiunea locală cu cea inclusă în Inkeys și păstrează datele de utilizator.",

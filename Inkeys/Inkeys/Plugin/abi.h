@@ -73,6 +73,12 @@ static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVe
 #define INKEYS_LOG_WARN  2u
 #define INKEYS_LOG_ERROR 3u
 
+// 插件日志文件的状态（IInkeysLog2::GetState）
+#define INKEYS_LOG_STATE_IDLE        0u // 还没有建立日志文件
+#define INKEYS_LOG_STATE_WRITING     1u // 已建立，正在写
+#define INKEYS_LOG_STATE_UNAVAILABLE 2u // 建立或写入失败，本次运行不再写
+#define INKEYS_LOG_STATE_FULL        3u // 已达到大小上限，本次运行不再写
+
 // 进程架构（IInkeysHostInfo::GetArchitecture）
 #define INKEYS_ARCH_X86   1u
 #define INKEYS_ARCH_X64   2u
@@ -103,6 +109,7 @@ static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVe
 #define INKEYS_SERVICE_POLICY_VERSION   1u
 
 // 0.3.0 新增的服务
+#define INKEYS_SERVICE_LOG_VERSION_2   2u // inkeys.log 的第 2 版
 #define INKEYS_SERVICE_WINDOWS         L"inkeys.windows"
 #define INKEYS_SERVICE_WINDOWS_VERSION 1u
 
@@ -198,12 +205,32 @@ IInkeysPlugin : public IUnknown
 // 宿主服务
 // ---------------------------------------------------------------------------
 
-// inkeys.log v1：写入 Inkeys 的日志文件，宿主自动附上插件 ID。
+// inkeys.log v1：写插件自己的日志文件，位于插件目录下的 Logs\，每次运行一个，文件名是建立它的时间。
+// 第一次写日志时才建立，从不写日志的插件没有日志文件。
+// 0.3.0 起如此；更早的宿主写进 Inkeys 自己的日志文件，并自动附上插件 ID。
 struct __declspec(uuid("22BFBBF9-1F59-4476-BA63-56F2C094524E")) __declspec(novtable)
 IInkeysLog : public IUnknown
 {
 	// level 取 INKEYS_LOG_*。message 为一行文本，不必带换行。
+	// 低于用户在 Inkeys 设置里选的日志等级的内容不写，返回 S_OK；超过 16000 个字符的部分截掉。
 	virtual HRESULT STDMETHODCALLTYPE Write(uint32_t level, const wchar_t* message) = 0;
+};
+
+// inkeys.log v2：在 v1 之上增加主动建立与查询。与 v1 写进同一个文件。取得服务与查询都不会建立文件或目录。
+struct __declspec(uuid("9F9D1E3C-2097-4501-837E-975FBCAF3304")) __declspec(novtable)
+IInkeysLog2 : public IInkeysLog
+{
+	// 现在就建立日志文件，里面只有几行文件头；不受日志等级影响。已经建立时直接返回 S_OK。
+	virtual HRESULT STDMETHODCALLTYPE Open() = 0;
+
+	// 当前状态，取 INKEYS_LOG_STATE_*。
+	virtual HRESULT STDMETHODCALLTYPE GetState(uint32_t* state) = 0;
+
+	// 日志文件的绝对路径。还没有建立时返回 S_FALSE，*path 为空指针。停止写入（失败或到上限）后仍返回原来的路径。
+	virtual HRESULT STDMETHODCALLTYPE GetFilePath(IInkeysString** path) = 0;
+
+	// 日志目录的绝对路径，末尾带反斜杠。目录不一定已经存在。
+	virtual HRESULT STDMETHODCALLTYPE GetDirectory(IInkeysString** path) = 0;
 };
 
 // inkeys.paths v1：插件相关的目录。返回的路径都是绝对路径，末尾带反斜杠。

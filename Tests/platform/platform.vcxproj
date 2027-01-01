@@ -44,6 +44,7 @@
     <ClCompile Include="message_box.test.cpp" />
     <ClCompile Include="mouse_hook_transport.test.cpp" />
     <ClCompile Include="plugin.test.cpp" />
+    <ClCompile Include="plugin_log.test.cpp" />
     <ClCompile Include="present_decision.test.cpp" />
     <ClCompile Include="render_scheduler.test.cpp" />
     <ClCompile Include="startup_preview_state.test.cpp" />

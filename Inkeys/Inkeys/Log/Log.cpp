@@ -1,4 +1,5 @@
 ﻿#include "Log.h"
+#include "Log.Files.h"
 
 #include <windows.h>
 
@@ -354,97 +355,14 @@ namespace Inkeys::Log
 			return urgent;
 		}
 
-		struct LogFileName
-		{
-			std::int64_t time = 0; // 本地时间按秒编码的可比较键
-			unsigned suffix = 0;
-		};
-
-		bool Digits(const std::wstring& text, std::size_t begin, std::size_t count, int& value) noexcept
-		{
-			value = 0;
-			for (std::size_t index = begin; index < begin + count; ++index)
-			{
-				if (text[index] < L'0' || text[index] > L'9') return false;
-				value = value * 10 + (text[index] - L'0');
-			}
-			return true;
-		}
-
-		// 只匹配本规范命名：YYYY-MM-DDTHH-MM-SS(_N).log；不使用 std::regex，避免异常与开销。
-		bool ParseLogFileName(const std::wstring& name, LogFileName& parsed) noexcept
-		{
-			constexpr std::size_t baseLength = 19; // YYYY-MM-DDTHH-MM-SS
-			if (name.size() < baseLength + 4) return false;
-			if (name.compare(name.size() - 4, 4, L".log") != 0) return false;
-			if (name[4] != L'-' || name[7] != L'-' || name[10] != L'T' || name[13] != L'-' || name[16] != L'-') return false;
-			int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-			if (!Digits(name, 0, 4, year) || !Digits(name, 5, 2, month) || !Digits(name, 8, 2, day)
-				|| !Digits(name, 11, 2, hour) || !Digits(name, 14, 2, minute) || !Digits(name, 17, 2, second))
-				return false;
-			if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60) return false;
-			std::tm local{};
-			local.tm_year = year - 1900; local.tm_mon = month - 1; local.tm_mday = day;
-			local.tm_hour = hour; local.tm_min = minute; local.tm_sec = second; local.tm_isdst = -1;
-			const std::time_t time = std::mktime(&local);
-			if (time == static_cast<std::time_t>(-1)) return false;
-			parsed.time = static_cast<std::int64_t>(time);
-			parsed.suffix = 0;
-			const std::size_t tailBegin = baseLength, tailEnd = name.size() - 4;
-			if (tailBegin == tailEnd) return true;
-			if (name[tailBegin] != L'_' || tailEnd - tailBegin < 2 || tailEnd - tailBegin > 6) return false;
-			int suffix = 0;
-			if (!Digits(name, tailBegin + 1, tailEnd - tailBegin - 1, suffix)) return false;
-			parsed.suffix = static_cast<unsigned>(suffix);
-			return true;
-		}
-
-		// 清理：排除当前会话文件；先删超期，再按最旧优先删到总量（含当前文件）不超限。
+		// 清理日志目录；当前会话文件计入总量但不删。
 		void RunRetention()
 		{
-			const int days = retentionDays.load(std::memory_order_relaxed);
-			const int maxMb = retentionMaxMb.load(std::memory_order_relaxed);
-			if (days <= 0 && maxMb <= 0) return;
-			namespace fs = std::filesystem;
-			struct Candidate { fs::path path; LogFileName key; std::uintmax_t size; };
-			std::vector<Candidate> candidates;
-			std::uintmax_t total = 0;
-			std::error_code ec;
-			for (fs::directory_iterator it(logDirectory, ec), end; !ec && it != end; it.increment(ec))
-			{
-				std::error_code entryError;
-				if (!it->is_regular_file(entryError) || entryError) continue;
-				const std::wstring name = it->path().filename().wstring();
-				LogFileName key;
-				if (!ParseLogFileName(name, key)) continue;
-				const auto size = it->file_size(entryError);
-				if (entryError) continue;
-				total += size;
-				if (_wcsicmp(it->path().wstring().c_str(), currentFile.c_str()) == 0) continue;
-				candidates.push_back({ it->path(), key, size });
-			}
-			std::sort(candidates.begin(), candidates.end(), [](const Candidate& left, const Candidate& right)
+			Files::Clean(logDirectory, currentFile, retentionDays.load(std::memory_order_relaxed),
+				retentionMaxMb.load(std::memory_order_relaxed), [](const std::wstring& name, int error)
 				{
-					return left.key.time != right.key.time ? left.key.time < right.key.time : left.key.suffix < right.key.suffix;
+					WriteDirect(Level::Debug, fmt::format("retention remove failed file={} error={}", ToUtf8(name), error));
 				});
-			const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
-			const std::int64_t cutoff = days > 0 ? now - static_cast<std::int64_t>(days) * 24 * 60 * 60 : INT64_MIN;
-			const std::uintmax_t limit = maxMb > 0 ? static_cast<std::uintmax_t>(maxMb) * 1024u * 1024u : 0;
-			for (const auto& candidate : candidates)
-			{
-				const bool expired = candidate.key.time < cutoff;
-				const bool oversize = limit != 0 && total > limit;
-				// 列表按时间升序：一旦既未超期又未超限，后续文件只会更新，不必继续。
-				if (!expired && !oversize) break;
-				std::error_code removeError;
-				if (fs::remove(candidate.path, removeError) && !removeError) total -= (std::min)(total, candidate.size);
-				else
-				{
-					// 删除失败（多为被占用）只记 Debug，不重试。
-					WriteDirect(Level::Debug, fmt::format("retention remove failed file={} error={}",
-						ToUtf8(candidate.path.filename().wstring()), removeError.value()));
-				}
-			}
 		}
 
 		void FlushSink()
@@ -538,32 +456,6 @@ namespace Inkeys::Log
 			// 等级/通道/清理参数此时尚未读取配置，由 ApplyConfig 写入 session.config 行补全。
 			raw("==============================");
 			sink->set_formatter(MakeLineFormatter());
-		}
-
-		// 原子预留文件名：CREATE_NEW 保证同秒多进程也不会写同一文件。
-		// 不标 noexcept：内部字符串分配失败需交给 Start 的 catch 进入丢弃模式，而不是 terminate。
-		bool ReserveLogFile(const std::wstring& directory, const std::tm& local, std::wstring& path)
-		{
-			wchar_t base[32]{};
-			swprintf_s(base, L"%04d-%02d-%02dT%02d-%02d-%02d", local.tm_year + 1900, local.tm_mon + 1,
-				local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec);
-			for (unsigned suffix = 0; suffix < 100; ++suffix)
-			{
-				wchar_t name[48]{};
-				if (suffix == 0) swprintf_s(name, L"%s.log", base);
-				else swprintf_s(name, L"%s_%u.log", base, suffix);
-				std::wstring candidate = directory + L"\\" + name;
-				const HANDLE file = CreateFileW(candidate.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-					nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-				if (file != INVALID_HANDLE_VALUE)
-				{
-					CloseHandle(file);
-					path = std::move(candidate);
-					return true;
-				}
-				if (GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS) return false;
-			}
-			return false;
 		}
 
 		void EnterDiscard(const wchar_t* reason) noexcept
@@ -718,11 +610,13 @@ namespace Inkeys::Log
 				return false;
 			}
 			std::wstring path;
-			if (!ReserveLogFile(directory, local, path))
+			const HANDLE reserved = Files::ReserveFile(directory, local, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, path);
+			if (reserved == INVALID_HANDLE_VALUE)
 			{
 				EnterDiscard(L"Inkeys log: cannot create log file, logging disabled\n");
 				return false;
 			}
+			CloseHandle(reserved);
 			currentFile = path;
 			sink = new spdlog::sinks::basic_file_sink_st(path, false);
 			WriteSessionHeader(info, local, now);

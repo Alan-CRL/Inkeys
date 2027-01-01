@@ -1522,6 +1522,11 @@
           "MinHost": "Inkeys-Mindestversion",
           "Capabilities": "Angeforderte Funktionen",
           "Folder": "Speicherort",
+          "LogFolder":
+          {
+            "N": "Protokollordner öffnen",
+            "E": "Den Ordner mit den Protokollen dieses Plugins im Datei-Explorer öffnen. Der Ordner ist leer, wenn das Plugin noch nie ein Protokoll geschrieben hat."
+          },
           "PackageTitle": "Plugininstallation",
           "PackageNotInstalled": "Inkeys enthält eine installierbare Kopie dieses Plugins. Nach der Installation kann es aktiviert werden.",
           "PackageInstalled": "Beim Deinstallieren werden die Programmdateien des Plugins gelöscht; Sie können wählen, ob die Benutzerdaten erhalten bleiben. Ein Upgrade oder Downgrade ersetzt die lokale Version durch die in Inkeys enthaltene; die Benutzerdaten bleiben erhalten.",

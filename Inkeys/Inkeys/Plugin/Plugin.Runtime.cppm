@@ -24,6 +24,12 @@ export namespace Inkeys::Plugin
 {
 	enum class LogLevel : std::uint8_t { Debug, Info, Warn, Error };
 
+	struct LogRetention
+	{
+		int days = 0;         // 保留天数，0 为不限
+		int maxMegabytes = 0; // 每个插件的日志总量上限，0 为不限
+	};
+
 	// 窗口层级（inkeys.windows）要用的宿主能力，由胶合层接到窗口服务；list 为空时宿主没有这项服务。
 	// 除 list 外都不抛异常，并且都不等待插件窗口所在的线程。
 	enum class HostWindowAnchor : std::uint8_t { Bar, Canvas, Drawing };
@@ -59,7 +65,10 @@ export namespace Inkeys::Plugin
 		std::uint32_t osMinor = 0;
 		std::uint32_t osBuild = 0;
 		std::wstring (*languageTag)() = nullptr;                          // 当前界面语言
-		void (*log)(LogLevel, std::wstring_view) noexcept = nullptr;      // 写宿主日志
+		void (*log)(LogLevel, std::wstring_view) noexcept = nullptr;      // 写宿主日志（只有宿主自己产生的记录，插件写的不经过这里）
+		// 插件自己的日志文件（inkeys.log）用的等级过滤与清理规则。为空时分别表示全部写入、不清理旧文件。
+		bool (*logEnabled)(LogLevel) noexcept = nullptr;
+		LogRetention (*logRetention)() noexcept = nullptr;
 		void (*autoDisable)(const DisableRecord&) noexcept = nullptr;     // 运行期隔离后禁用该插件（改配置）
 		// 插件不再运行时的清理，每个插件只调用一次：已停止、已隔离、加载、创建或启动失败时在该插件的工作线程上调用；
 		// 到宿主退出时还没轮到的（例如退出回调超时的），由退出流程在主线程上补调。调用时运行时不持有任何锁。
@@ -80,6 +89,7 @@ export namespace Inkeys::Plugin
 		// 内置插件（编进宿主 exe）：与 entryPath 二选一。不调用 LoadLibraryExW，入口取自内置表；图标从资源读；
 		// 出错照常隔离但不自动禁用；插件目录（directory）只在要用时才创建。
 		const BuiltinPlugin* builtin = nullptr;
+		std::string version;              // 清单里的插件版本，写进插件日志的文件头
 	};
 
 	enum class RunState : std::uint8_t

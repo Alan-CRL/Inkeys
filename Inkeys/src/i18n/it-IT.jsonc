@@ -1522,6 +1522,11 @@
           "MinHost": "Versione minima di Inkeys",
           "Capabilities": "Funzionalità richieste",
           "Folder": "Posizione",
+          "LogFolder":
+          {
+            "N": "Apri cartella dei registri",
+            "E": "Apre in Esplora file la cartella che contiene i registri di questo plugin. La cartella è vuota se il plugin non ha mai scritto un registro."
+          },
           "PackageTitle": "Installazione del plugin",
           "PackageNotInstalled": "Inkeys include una copia installabile di questo plugin. Installalo per poterlo attivare.",
           "PackageInstalled": "La disinstallazione elimina i file del programma del plugin; puoi scegliere se conservarne i dati utente. L’aggiornamento o il downgrade sostituisce la versione locale con quella inclusa in Inkeys e conserva i dati utente.",

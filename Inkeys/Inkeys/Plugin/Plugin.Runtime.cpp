@@ -38,6 +38,7 @@ import Inkeys.Plugin.Settings;
 import Inkeys.Plugin.Policy;
 import Inkeys.Plugin.Builtin;
 import Inkeys.Plugin.Managed;
+import Inkeys.Plugin.LogFile;
 
 namespace Inkeys::Plugin
 {
@@ -48,6 +49,11 @@ namespace Inkeys::Plugin
 		// 组件目录不引用接口头文件，环境编号各写了一份，这里保证两边一致。
 		static_assert(BarEnvironmentDesktop == INKEYS_BAR_ENVIRONMENT_DESKTOP
 			&& BarEnvironmentWhiteboard == INKEYS_BAR_ENVIRONMENT_WHITEBOARD);
+		// 日志文件模块同样不引用接口头文件，状态编号各写了一份。
+		static_assert(static_cast<std::uint32_t>(PluginLogState::Idle) == INKEYS_LOG_STATE_IDLE
+			&& static_cast<std::uint32_t>(PluginLogState::Writing) == INKEYS_LOG_STATE_WRITING
+			&& static_cast<std::uint32_t>(PluginLogState::Unavailable) == INKEYS_LOG_STATE_UNAVAILABLE
+			&& static_cast<std::uint32_t>(PluginLogState::Full) == INKEYS_LOG_STATE_FULL);
 		// 版本结构已冻结（abi.h 里同样有断言）：宿主一侧也钉住尺寸与各字段偏移，接口头文件被误改时这里编译不过。
 		static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVersion, size) == 0
 			&& offsetof(InkeysPluginAbiVersion, major) == 4 && offsetof(InkeysPluginAbiVersion, minor) == 6
@@ -56,7 +62,8 @@ namespace Inkeys::Plugin
 		using Clock = std::chrono::steady_clock;
 
 		constexpr DWORD CppExceptionCode = 0xE06D7363;  // MSVC 的 C++ 异常
-		constexpr std::size_t MaxLogCharacters = 4000;
+		constexpr std::size_t MaxLogCharacters = 16000; // 插件一次写入的上限；托管异常的堆栈常有几千个字符
+		constexpr auto FailureReportInterval = std::chrono::seconds(60); // 同一插件的回调失败最多隔这么久记一条
 		constexpr std::uint32_t MinTimerIntervalMs = 10;
 		constexpr std::size_t MaxPlugins = 64;          // 归因表容量；超出的插件仍可运行，只是崩溃时无法按线程归因
 		constexpr std::size_t MaxIdBytes = 129;
@@ -228,10 +235,24 @@ namespace Inkeys::Plugin
 			Instance* owner = nullptr;
 		};
 
-		class LogService final : public ServiceBase<IInkeysLog>
+		// v1 与 v2 是同一个对象：IInkeysLog2 派生自 IInkeysLog。
+		class LogService final : public ServiceBase<IInkeysLog2>
 		{
 		public:
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+			{
+				if (object && IsEqualIID(iid, __uuidof(IInkeysLog)))
+				{
+					*object = static_cast<IInkeysLog*>(this);
+					return S_OK;
+				}
+				return ServiceBase<IInkeysLog2>::QueryInterface(iid, object);
+			}
 			HRESULT STDMETHODCALLTYPE Write(std::uint32_t level, const wchar_t* message) override;
+			HRESULT STDMETHODCALLTYPE Open() override;
+			HRESULT STDMETHODCALLTYPE GetState(std::uint32_t* state) override;
+			HRESULT STDMETHODCALLTYPE GetFilePath(IInkeysString** path) override;
+			HRESULT STDMETHODCALLTYPE GetDirectory(IInkeysString** path) override;
 		};
 		class PathsService final : public ServiceBase<IInkeysPaths>
 		{
@@ -354,6 +375,13 @@ namespace Inkeys::Plugin
 			SessionSlot* sessionSlot = nullptr;
 			HANDLE startupDone = nullptr;        // 加载与启动回调结束（无论成败）
 			HANDLE shutdownDone = nullptr;       // 退出回调结束，或线程已不再运行
+			PluginLogFile logFile;               // 插件自己的日志文件，自带锁
+
+			// 回调返回失败的结果，只在工作线程上读写。宿主投递的事件在隔离之内执行，先把结果放在这里，出来后再记录。
+			HRESULT eventResult = S_OK;
+			const wchar_t* eventKind = L"";
+			std::optional<Clock::time_point> failureReported; // 上一次记录的时间
+			std::uint64_t failuresSkipped = 0;                // 那之后没有记录的次数
 
 			HostObject host;
 			LogService log;
@@ -509,11 +537,11 @@ namespace Inkeys::Plugin
 			auto* call = static_cast<StageCall*>(context);
 			call->result = call->plugin->OnShutdown(call->value);
 		}
-		struct CallbackCall { IInkeysCallback* callback; bool invoke; bool release; };
+		struct CallbackCall { IInkeysCallback* callback; bool invoke; bool release; HRESULT result = S_OK; };
 		void CallbackThunk(void* context)
 		{
 			auto* call = static_cast<CallbackCall*>(context);
-			if (call->invoke) (void)call->callback->Invoke();
+			if (call->invoke) call->result = call->callback->Invoke();
 			// Invoke 可能拖到宿主结束退出等待之后才返回：此时这条线程已被放弃，不再调用插件的 Release（接口规则 9）。
 			if (call->release && !closed.load(std::memory_order_acquire)) call->callback->Release();
 		}
@@ -719,6 +747,30 @@ namespace Inkeys::Plugin
 			return true;
 		}
 
+		// 回调返回失败：插件照常运行，只在宿主日志里留一条。插件自己的日志里通常有更详细的说明（SDK 封装会写），
+		// 但插件可以不写日志，宿主这一条不依赖它。高频定时器可能每次都失败，所以限制频率。只在工作线程上调用。
+		void ReportCallbackResult(Instance& instance, const wchar_t* kind, HRESULT result) noexcept
+		{
+			if (SUCCEEDED(result)) return;
+			try
+			{
+				const auto now = Clock::now();
+				if (instance.failureReported && now - *instance.failureReported < FailureReportInterval)
+				{
+					++instance.failuresSkipped;
+					return;
+				}
+				wchar_t hex[16]{};
+				swprintf_s(hex, L"0x%08X", static_cast<unsigned>(result));
+				std::wstring line = L"插件 " + instance.wideId + L" 的" + kind + L"回调返回失败，错误码 " + hex;
+				if (instance.failuresSkipped) line += L"；此前另有 " + std::to_wstring(instance.failuresSkipped) + L" 次回调失败没有逐条记录";
+				instance.failureReported = now;
+				instance.failuresSkipped = 0;
+				Log(LogLevel::Warn, line);
+			}
+			catch (...) {}
+		}
+
 		// 工作线程主循环：依次处理待释放的回调、排队的待办、到期的定时器。
 		void RunLoop(Instance& instance)
 		{
@@ -748,10 +800,13 @@ namespace Inkeys::Plugin
 					{
 						CallbackCall call{ item.callback, true, true };
 						if (!Guarded(instance, CallbackThunk, &call, &fault)) { Quarantine(instance, fault); return; }
+						ReportCallbackResult(instance, L"投递任务", call.result);
 					}
 					else if (item.kind == ItemKind::Event)
 					{
+						instance.eventResult = S_OK;
 						if (!Guarded(instance, EventThunk, &item.event, &fault)) { Quarantine(instance, fault); return; }
+						ReportCallbackResult(instance, instance.eventKind, instance.eventResult);
 					}
 					else if (item.kind == ItemKind::Stage)
 					{
@@ -811,6 +866,7 @@ namespace Inkeys::Plugin
 					}
 					lock.unlock();
 					if (!Guarded(instance, CallbackThunk, &call, &fault)) { Quarantine(instance, fault); return; }
+					ReportCallbackResult(instance, L"定时器", call.result);
 					lock.lock();
 					continue;
 				}
@@ -956,6 +1012,13 @@ namespace Inkeys::Plugin
 			if (instance->slot) instance->slot->threadId.store(GetCurrentThreadId(), std::memory_order_release);
 			const bool running = Bootstrap(*instance);
 			SetEvent(instance->startupDone);
+			// 清理旧的插件日志要遍历目录，放在放行宿主之后，不占启动等待的时间。
+			if (!closed.load(std::memory_order_acquire) && state->options.logRetention)
+			{
+				const LogRetention retention = state->options.logRetention();
+				try { instance->logFile.Clean(retention.days, retention.maxMegabytes); }
+				catch (...) {}
+			}
 			// 宿主已结束退出等待（启动超时的线程到这时才加载完）：不再补排就绪、退出，也不进入工作循环。
 			if (running && !closed.load(std::memory_order_acquire))
 			{
@@ -1046,6 +1109,37 @@ namespace Inkeys::Plugin
 			return instance.developer && IsDebuggerPresent() ? INFINITE : timeoutMs;
 		}
 
+		// 把插件日志文件的变化记进宿主日志，并转成接口的返回值。
+		HRESULT ReportLogFile(Instance& instance, const PluginLogResult& result)
+		{
+			switch (result.event)
+			{
+			case PluginLogEvent::Opened:
+				Log(LogLevel::Info, L"插件 " + instance.wideId + L" 的日志写入 " + instance.logFile.FilePath());
+				break;
+			case PluginLogEvent::Failed:
+				Log(LogLevel::Warn, L"插件 " + instance.wideId + L" 的日志文件无法建立或写入，本次运行不再记录它的日志："
+					+ (result.error == ERROR_STOPPED_ON_SYMLINK ? std::wstring(L"Logs 目录是符号链接或目录联接")
+						: L"系统错误码 " + std::to_wstring(result.error)));
+				break;
+			case PluginLogEvent::Full:
+				Log(LogLevel::Warn, L"插件 " + instance.wideId + L" 的日志文件已达到大小上限，本次运行不再记录它的日志");
+				break;
+			default: break;
+			}
+			return result.error ? HRESULT_FROM_WIN32(result.error) : S_OK;
+		}
+
+		// 写在插件日志开头的说明。
+		std::string LogFileHeader(const LoadRequest& request)
+		{
+			const char* architecture = state->options.architecture == Architecture::Arm64 ? "arm64"
+				: state->options.architecture == Architecture::X86 ? "x86" : "x64";
+			return "plugin=" + request.id + " version=" + (request.version.empty() ? std::string("unknown") : request.version)
+				+ "\r\nhost=" + Narrow(state->options.hostVersionString) + " arch=" + architecture
+				+ " pid=" + std::to_string(GetCurrentProcessId());
+		}
+
 		// ---- 服务实现 ----
 		HRESULT STDMETHODCALLTYPE LogService::Write(std::uint32_t level, const wchar_t* message)
 		{
@@ -1054,14 +1148,58 @@ namespace Inkeys::Plugin
 			if (closed.load(std::memory_order_acquire)) return E_ABORT;
 			try
 			{
-				const std::size_t length = wcsnlen(message, MaxLogCharacters);
-				const std::wstring line = L"[" + owner->wideId + L"] " + std::wstring(message, length);
-				Log(static_cast<LogLevel>(level), line);
-				// 开发加载的插件：日志同时送到调试器，开发者在 Visual Studio 的输出窗口里就能看到。
-				if (owner->developer) OutputDebugStringW((line + L"\n").c_str());
+				std::size_t length = wcsnlen(message, MaxLogCharacters + 1);
+				const bool truncated = length > MaxLogCharacters;
+				if (truncated)
+				{
+					length = MaxLogCharacters;
+					if (IS_HIGH_SURROGATE(message[length - 1])) --length; // 不从一个字符中间截断
+				}
+				const std::wstring_view text(message, length);
+				// 开发加载的插件：日志同时送到调试器，开发者在 Visual Studio 的输出窗口里就能看到。不受日志等级影响。
+				if (owner->developer) OutputDebugStringW((L"[" + owner->wideId + L"] " + std::wstring(text) + L"\n").c_str());
+				if (state->options.logEnabled && !state->options.logEnabled(static_cast<LogLevel>(level))) return S_OK;
+				return ReportLogFile(*owner, owner->logFile.Write(level, text, truncated));
 			}
 			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE LogService::Open()
+		{
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try { return ReportLogFile(*owner, owner->logFile.Open()); }
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE LogService::GetState(std::uint32_t* state)
+		{
+			if (!state) return E_POINTER;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try { *state = static_cast<std::uint32_t>(owner->logFile.State()); }
+			catch (...) { return E_FAIL; }
 			return S_OK;
+		}
+
+		HRESULT STDMETHODCALLTYPE LogService::GetFilePath(IInkeysString** path)
+		{
+			if (!path) return E_POINTER;
+			*path = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				std::wstring file = owner->logFile.FilePath();
+				return file.empty() ? S_FALSE : ReturnString(path, std::move(file));
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE LogService::GetDirectory(IInkeysString** path)
+		{
+			if (!path) return E_POINTER;
+			*path = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try { return ReturnString(path, owner->logFile.Directory()); }
+			catch (...) { return E_OUTOFMEMORY; }
 		}
 
 		HRESULT STDMETHODCALLTYPE PathsService::GetPluginDirectory(IInkeysString** path)
@@ -1189,7 +1327,8 @@ namespace Inkeys::Plugin
 					// 这里已在插件工作线程上。注销之后才轮到的点击不派发：接收对象可能已经在这条线程上释放了。
 					if (component->removed.load(std::memory_order_acquire)) return;
 					const InkeysBarClick click{ sizeof(InkeysBarClick), environment };
-					(void)component->sink->OnClick(&click);
+					component->owner->eventKind = L"主栏点击";
+					component->owner->eventResult = component->sink->OnClick(&click);
 				});
 			}
 			catch (...) {}
@@ -1952,7 +2091,8 @@ namespace Inkeys::Plugin
 			if (!name || !service) return E_POINTER;
 			*service = nullptr;
 			if (closed.load(std::memory_order_acquire)) return E_ABORT;
-			// 目前每个服务只有版本 1；以后新增版本时在这里按版本分支，旧版本继续保留。
+			// 新增版本时在这里按版本分支，旧版本继续保留。除日志服务外目前都只有版本 1。
+			if (version == INKEYS_SERVICE_LOG_VERSION_2 && wcscmp(name, INKEYS_SERVICE_LOG) == 0) return owner->log.QueryInterface(iid, service);
 			if (version != 1) return E_NOINTERFACE;
 			if (wcscmp(name, INKEYS_SERVICE_LOG) == 0) return owner->log.QueryInterface(iid, service);
 			if (wcscmp(name, INKEYS_SERVICE_PATHS) == 0) return owner->paths.QueryInterface(iid, service);
@@ -2016,8 +2156,8 @@ namespace Inkeys::Plugin
 						sink = target->settingsSink;
 					}
 					if (!sink) return; // 插件没有订阅，或已经取消
-					if (button) (void)sink->OnButton(wideId.c_str());
-					else (void)sink->OnChanged(wideId.c_str());
+					target->eventKind = button ? L"设置项按钮" : L"设置项改动";
+					target->eventResult = button ? sink->OnButton(wideId.c_str()) : sink->OnChanged(wideId.c_str());
 				});
 			}
 			catch (...) { return false; }
@@ -2050,6 +2190,7 @@ namespace Inkeys::Plugin
 			instance->developer = request.developer;
 			instance->builtin = request.builtin;
 			instance->managed = request.managed && !request.builtin;
+			instance->logFile.Configure({ request.directory, request.builtin != nullptr, LogFileHeader(request) });
 			instance->host.owner = instance.get();
 			instance->log.owner = instance.get();
 			instance->paths.owner = instance.get();
@@ -2463,6 +2604,40 @@ namespace Inkeys::Plugin
 				std::printf("[PluginHost] log: %s\n", utf8);
 			}
 		};
+		// 插件写的日志在它自己的文件里，不经过宿主日志。
+		const auto instanceOf = [&entry]() -> Instance*
+		{
+			for (Instance* instance : AllInstances())
+				if (instance->id == entry->id && !instance->builtin) return instance;
+			return nullptr;
+		};
+		const auto pluginLog = [&instanceOf]() -> std::wstring
+		{
+			const Instance* instance = instanceOf();
+			const std::wstring file = instance ? instance->logFile.FilePath() : std::wstring();
+			const auto text = file.empty() ? std::nullopt : SelfTestReadFile(file);
+			return text ? Widen(*text) : std::wstring();
+		};
+		// 打印插件自己的日志，再把这次自检产生的文件删掉；目录里原有的东西不动。
+		const auto finishPluginLog = [&]
+		{
+			const std::wstring text = pluginLog();
+			for (std::size_t begin = 0; begin < text.size();)
+			{
+				const std::size_t end = (std::min)(text.find(L'\n', begin), text.size());
+				std::wstring line = text.substr(begin, end - begin);
+				if (!line.empty() && line.back() == L'\r') line.pop_back();
+				std::printf("[PluginHost] plugin log: %s\n", Narrow(line).c_str());
+				begin = end + 1;
+			}
+			Instance* const instance = instanceOf();
+			if (!instance) return;
+			const std::wstring file = instance->logFile.FilePath();
+			if (file.empty()) return;
+			instance->logFile.Close();
+			(void)DeleteFileW(file.c_str());
+			(void)RemoveDirectoryW((instance->directory / LogDirectoryName).c_str()); // 只有空目录才删得掉
+		};
 		const auto restoreValues = [&]
 		{
 			// 把取值文件恢复成自检之前的样子。
@@ -2491,6 +2666,7 @@ namespace Inkeys::Plugin
 				options.autoDisable = SelfTestAutoDisable;
 				LoadRequest request{ entry->id, entry->directory, entry->entryPath, false };
 				request.managed = true;
+				request.version = entry->manifest ? FormatVersion(entry->manifest->version) : std::string();
 				StartRuntime(options, { request });
 				NotifyReady(); // 示例的定时器在就绪回调里设定，fault-crash 在定时器回调里触发
 				if (crash)
@@ -2531,6 +2707,7 @@ namespace Inkeys::Plugin
 				}
 				restoreValues();
 				printLog();
+				finishPluginLog();
 				std::printf("[PluginHost] failures=%d\n", failures);
 				return failures;
 			}
@@ -2576,6 +2753,7 @@ namespace Inkeys::Plugin
 		{
 			LoadRequest request{ entry->id, entry->directory, entry->entryPath, true };
 			request.managed = managed;
+			request.version = entry->manifest ? FormatVersion(entry->manifest->version) : std::string();
 			requests.push_back(std::move(request));
 		}
 
@@ -2749,9 +2927,10 @@ namespace Inkeys::Plugin
 		};
 		const auto logged = [&](std::wstring_view fragment)
 		{
-			std::scoped_lock lock(selfTestLogMutex);
-			return std::count_if(lines.begin(), lines.end(),
-				[fragment](const std::wstring& line) { return line.find(fragment) != std::wstring::npos; });
+			const std::wstring text = pluginLog();
+			std::ptrdiff_t count = 0;
+			for (std::size_t at = text.find(fragment); at != std::wstring::npos; at = text.find(fragment, at + fragment.size())) ++count;
+			return count;
 		};
 		const bool declared = settings.View(entry->id, "zh-CN").Valid();
 		check(declared && settingValue("greeting-enabled") == SettingValue::Bool(true) && settingValue("count") == SettingValue::Int(3)
@@ -2823,13 +3002,18 @@ namespace Inkeys::Plugin
 		}
 		// 留出时间让就绪回调与至少一次定时器触发执行。
 		Sleep(3000);
-		std::size_t pluginLines = 0;
 		{
+			const Instance* instance = instanceOf();
+			const std::wstring text = pluginLog();
+			const auto pluginLines = std::count(text.begin(), text.end(), L'\n');
+			check(instance && instance->logFile.State() == PluginLogState::Writing && pluginLines >= 4 + 3
+				&& logged(L"日志文件 = " + instance->logFile.FilePath()) == 1,
+				"plugin writes its own log file from startup, ready and timer callbacks and can query its path");
 			std::scoped_lock lock(selfTestLogMutex);
-			const std::wstring prefix = L"[" + Widen(entry->id) + L"] ";
-			for (const auto& line : lines) if (line.rfind(prefix, 0) == 0) ++pluginLines;
+			check(std::none_of(lines.begin(), lines.end(), [&](const std::wstring& line)
+				{ return line.find(L"设置项已改动") != std::wstring::npos || line.find(L"count = 3") != std::wstring::npos; }),
+				"lines written by the plugin do not reach the host log");
 		}
-		check(pluginLines >= 3, "plugin writes log lines from startup, ready and timer callbacks");
 		if (declared)
 			check(logged(L"设置项已改动：greeting-enabled") == 1 && logged(L"设置项已改动：last-test") == 0,
 				"the plugin is notified once per user change and not for values it writes itself");
@@ -2866,6 +3050,7 @@ namespace Inkeys::Plugin
 		}
 		restoreValues();
 		printLog();
+		finishPluginLog();
 		std::printf("[PluginHost] failures=%d\n", failures);
 		return failures;
 	}

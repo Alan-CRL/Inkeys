@@ -1522,6 +1522,11 @@
           "MinHost": "Versión mínima de Inkeys",
           "Capabilities": "Capacidades solicitadas",
           "Folder": "Ubicación",
+          "LogFolder":
+          {
+            "N": "Abrir carpeta de registros",
+            "E": "Abre en el Explorador de archivos la carpeta con los registros de este complemento. La carpeta está vacía si el complemento nunca ha escrito un registro."
+          },
           "PackageTitle": "Instalación del complemento",
           "PackageNotInstalled": "Inkeys incluye una copia instalable de este complemento. Instálalo para poder activarlo.",
           "PackageInstalled": "Al desinstalarlo se eliminan los archivos de programa del complemento y puedes elegir si conservar sus datos de usuario. Al actualizarlo o revertirlo, la versión local se sustituye por la incluida en Inkeys y se conservan los datos de usuario.",

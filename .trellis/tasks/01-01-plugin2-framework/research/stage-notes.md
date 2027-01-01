@@ -63,13 +63,14 @@
 - 0.3.0 要改的地方：两份 `abi.h`、`plugin.hpp`、`dotnet/src/Inkeys.Plugin`（含包版本）、C++ 与 C# 模板、两个 Hello 示例、`schema/`、README。
 - 0.x 要求次版本完全相等，所以 IslandCaller 与 SecRandom 的清单 `sdk` 字段和二进制都要更新，再放进主仓库 `Inkeys/src/plugin/builtin/`（资源在 `Inkeys/Inkeys.rc` 503 起）。用户目录里已安装的 0.2.0 版本如何升级，也要核对。
 - 官网文档在 `E:\Project\Inkeys\website\docs\plugin\`（`abi.md`、`bar.md`、`csharp.md`、`samples.md`、`versioning.md`、`ai.md` 等），需新增窗口、界面、UI3 窗口三页。
+- 官网还要改日志的说法（第 1.5 阶段起插件日志写进插件目录下的 `Logs\`）：`README.md`、`lifecycle.md` 的服务表与“日志写进 Inkeys 的日志文件”一句、`csharp.md`、`safety.md` 中讲异常写到哪里的段落，并补上 `Open`、`Started`、`State`、`FilePath`、`Directory`。
 - 实机：Win7 与 Win11、x86 / x64 / ARM64，PowerPoint 与 WPS 放映，白板。
 
 ## 第 1 阶段留下的事（2027-01-01）
 
 **还没有定论或没有测过**
 
-- 每个插件单独的日志文件：现在都写进 Inkeys 主日志，行首带插件 ID。已向用户建议另写一份并保留主日志，用户还没有答复。
+- 每个插件单独的日志文件：已由用户定为第 1.5 阶段，见 `../../01-01-plugin2-a2-log/`。
 - C# Hello 的 `--tool plugin` 自检崩溃过一次，原因未知，之后 180 多次没有复现。抓栈工具是第 1 阶段任务的 `research/probe/crashwatch.cpp`。
 - 用户同意收尾时没有逐项说明实机结果。没有记录的有：停住时点主栏、放映、白板全过程、定格画面、挂接时的绘制与主栏动画、绘制状态下拖动设置窗口、Win7。
 

@@ -771,6 +771,12 @@ namespace Inkeys::UI::Setting::Plugins
 		{
 			if (!item->directory.empty()) shellOpen(item->directory);
 		}
+		// 插件自己的日志文件夹：插件没写过日志、没启用时也能打开，不存在就先建立（同设置的日志页）。没安装的没有目录。
+		if (item->installed && Design::ButtonRow("##third-party-info-log-folder", IA(detail.LogFolder.N).c_str(),
+			IA(detail.LogFolder.E).c_str(), "\uf42e", IA(keys.Open).c_str()))
+		{
+			if (const std::wstring logs = Host::PreparePluginLogDirectory(*item); !logs.empty()) shellOpen(logs);
+		}
 	}
 
 	PackageOutcome RunPackageAction(PackageAction action, const std::string& pluginId, bool keepData)

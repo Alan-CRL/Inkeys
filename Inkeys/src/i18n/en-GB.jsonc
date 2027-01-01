@@ -1522,6 +1522,11 @@
           "MinHost": "Minimum Inkeys version",
           "Capabilities": "Requested capabilities",
           "Folder": "Location",
+          "LogFolder":
+          {
+            "N": "Open log folder",
+            "E": "Open the folder that stores this plugin's logs in File Explorer. The folder is empty if the plugin has never written a log."
+          },
           "PackageTitle": "Plugin installation",
           "PackageNotInstalled": "Inkeys includes an installable copy of this plugin. Install it to be able to enable it.",
           "PackageInstalled": "Uninstalling removes the plugin's program files, and you can choose whether to keep its user data. Upgrading or downgrading replaces the local version with the one included in Inkeys and keeps the user data.",

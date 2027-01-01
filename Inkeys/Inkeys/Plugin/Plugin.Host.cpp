@@ -34,6 +34,7 @@ import Inkeys.Plugin.BarCatalog;
 import Inkeys.Plugin.Settings;
 import Inkeys.Plugin.Policy;
 import Inkeys.Plugin.Builtin;
+import Inkeys.Plugin.LogFile;
 import Inkeys.Window;
 
 namespace Inkeys::Plugin::Host
@@ -142,17 +143,30 @@ namespace Inkeys::Plugin::Host
 			return I18n::locale().code;
 		}
 
-		void WriteLog(LogLevel level, std::wstring_view text) noexcept
+		Inkeys::Log::Level MapLevel(LogLevel level) noexcept
 		{
-			Inkeys::Log::Level mapped = Inkeys::Log::Level::Info;
 			switch (level)
 			{
-			case LogLevel::Debug: mapped = Inkeys::Log::Level::Debug; break;
-			case LogLevel::Warn: mapped = Inkeys::Log::Level::Warn; break;
-			case LogLevel::Error: mapped = Inkeys::Log::Level::Error; break;
-			default: break;
+			case LogLevel::Debug: return Inkeys::Log::Level::Debug;
+			case LogLevel::Warn: return Inkeys::Log::Level::Warn;
+			case LogLevel::Error: return Inkeys::Log::Level::Error;
+			default: return Inkeys::Log::Level::Info;
 			}
-			Inkeys::Log::Write(mapped, Inkeys::Log::Module::Plugin, text);
+		}
+		void WriteLog(LogLevel level, std::wstring_view text) noexcept
+		{
+			Inkeys::Log::Write(MapLevel(level), Inkeys::Log::Module::Plugin, text);
+		}
+		// 插件自己的日志文件沿用设置里的日志等级（立即生效）与清理规则（下次加载时生效）。
+		bool PluginLogEnabled(LogLevel level) noexcept { return Inkeys::Log::Enabled(MapLevel(level)); }
+		LogRetention PluginLogRetention() noexcept
+		{
+			const auto& logging = Inkeys::config.Application.Logging;
+			return { logging.RetentionDays.load(), logging.MaxSizeMB.load() };
+		}
+		std::string ManifestVersionText(const CatalogEntry& entry)
+		{
+			return entry.manifest ? FormatVersion(entry.manifest->version) : std::string();
 		}
 
 		// 把运行时与配置的现状合成一份给设置页的视图。调用方须持有 hostMutex。
@@ -970,6 +984,7 @@ namespace Inkeys::Plugin::Host
 			if (entry == builtins.end() || !plugin) continue;
 			LoadRequest request{ entry->id, entry->directory, {}, false };
 			request.builtin = plugin;
+			request.version = ManifestVersionText(*entry);
 			requests.push_back(std::move(request));
 		}
 		for (const std::string& id : plan.thirdParty)
@@ -978,6 +993,7 @@ namespace Inkeys::Plugin::Host
 			if (entry == found.end() || !entry->hasCode || entry->entryPath.empty()) continue;
 			LoadRequest request{ entry->id, entry->directory, entry->entryPath, false };
 			request.managed = entry->manifest && entry->manifest->entryType == EntryType::Dotnet;
+			request.version = ManifestVersionText(*entry);
 			requests.push_back(std::move(request));
 		}
 		std::optional<CatalogEntry> developer;
@@ -1003,6 +1019,7 @@ namespace Inkeys::Plugin::Host
 				std::erase_if(requests, [&](const LoadRequest& request) { return request.id == developer->id && !request.builtin; });
 				LoadRequest request{ developer->id, developer->directory, developer->entryPath, true };
 				request.managed = developer->manifest && developer->manifest->entryType == EntryType::Dotnet;
+				request.version = ManifestVersionText(*developer);
 				requests.push_back(std::move(request));
 			}
 		}
@@ -1018,6 +1035,8 @@ namespace Inkeys::Plugin::Host
 		options.osBuild = static_cast<std::uint32_t>(system.buildNumber);
 		options.languageTag = CurrentLanguage;
 		options.log = WriteLog;
+		options.logEnabled = PluginLogEnabled;
+		options.logRetention = PluginLogRetention;
 		options.autoDisable = AutoDisable;
 		options.pluginStopped = PluginStopped;
 		options.windows = WindowFunctions();
@@ -1076,6 +1095,22 @@ namespace Inkeys::Plugin::Host
 	void Shutdown() noexcept
 	{
 		if (runtimeStarted.load(std::memory_order_acquire)) ShutdownRuntime(ShutdownTimeoutMs);
+	}
+
+	std::wstring PreparePluginLogDirectory(const ViewItem& item) noexcept
+	{
+		try
+		{
+			if (!item.installed || item.directory.empty()) return {};
+			const fs::path directory(item.directory);
+			if (const DWORD error = Inkeys::Plugin::PreparePluginLogDirectory(directory, item.builtin))
+			{
+				Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件 {} 的日志文件夹无法打开，系统错误码 {}", item.id, error);
+				return {};
+			}
+			return (directory / LogDirectoryName).wstring();
+		}
+		catch (...) { return {}; }
 	}
 
 	HostWindowFunctions WindowFunctions() noexcept

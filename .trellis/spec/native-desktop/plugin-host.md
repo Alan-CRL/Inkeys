@@ -20,6 +20,7 @@
 | `Inkeys.Plugin.Builtin` | 内置插件表 `BuiltinPlugins`、`FindBuiltinPlugin`、`ReadBuiltinManifest`、`ReadBuiltinFile`、`InspectBuiltinPlugins`；内置第三方插件表 `BundledPlugins`、`FindBundledPlugin`、`ReadBundledManifest`、`WriteBundledPackage`（读 exe 的 RCDATA 资源） | 否 |
 | `Inkeys.Plugin.Managed` | `EnsureRuntime`、`RuntimeStarted`、`GetFunction`（按需启动 .NET 10、释放并初始化引导程序集、从托管程序集取入口函数） | 否（只读 exe 资源与插件根目录） |
 | `Inkeys/PluginBootstrap/`（C#，`net10.0`） | 引导程序集 `Inkeys.PluginBootstrap.dll`：`Bootstrap.Initialize`（设置全进程未处理异常处理器并回调宿主） | — |
+| `Inkeys.Plugin.LogFile` | `PluginLogFile`（建立、写入、状态、清理）、`PreparePluginLogDirectory` | 否 |
 | `Inkeys.Plugin.Runtime` | `StartRuntime`、`NotifyReady`、`ShutdownRuntime`、`RuntimeSnapshot`、`TakePreviousSession`、`RecordFaultFromCrash`、`RunRuntimeSelfTest` | 否（宿主能力经 `RuntimeOptions` 的函数指针注入） |
 | `Inkeys.Plugin.Host` | `Initialize`、`NotifyReady`、`Shutdown`、`Snapshot`、`RequestRescan`、`SetModuleEnabled`、`SetPluginEnabled`、`ReadCommandLine` | 是（配置、日志、多语言、`pluginPath`、`editionDate`） |
 | `Setting.Plugins.h/.cpp` | 设置页“第三方插件”一节与详情子页 | 只经 `Inkeys.Plugin.Host` |
@@ -209,6 +210,22 @@
 - **句柄复用**：登记时给窗口打标记（`Inkeys.ExternalWindow` 属性），之后每次操作都核对，避免误动系统重新分配给别人的句柄。
 - **测试**：`platform/external-window*`（登记表、固定点位、“绘制”点位、生命周期与停住）、`app/plugin-windows`（运行时到窗口服务的完整链路）、`app.exe --tool plugin`（两份 Hello 示例的 `window-demo` 按钮）。隐藏桌面上的插件侧线程要先调用 `ImmDisableIME(0)`，否则系统加载输入法偶尔会永久卡住。
 
+### 3.9.2 插件日志（`inkeys.log` v1、v2）
+
+源任务：`.trellis/tasks/01-01-plugin2-a2-log`。
+
+- **两条路分开**：插件经 `inkeys.log` 写的内容只进 `<插件目录>\Logs\`；运行时内部的 `Log()` 只写宿主自己产生的记录，进 Inkeys 主日志。不要把插件写的内容再送进 `options.log`。
+- **何时建立文件**：只有 `Write`（等级通过时）与 v2 的 `Open`（不看等级）。取得服务、查询、清理都不建立文件或目录。SDK 封装在插件创建时就取得服务，所以“取得服务”不能当作“要写日志”。
+- **由调用线程直接 `WriteFile`**，不经缓冲与写线程：崩溃时已写的行仍在文件里，慢磁盘只拖慢插件自己。宿主线程不得经这里写日志。持文件锁时不调用宿主日志，结果经 `PluginLogResult` 交出，由 `ReportLogFile` 在锁外记录。
+- **停用是一次性的**：建立或写入失败、到达 32 MB 后，本次运行不再尝试，主日志各记一条。
+- **命名与清理**与主日志共用 `Log/Log.Files.h`，改规则时两边一起变。沿用设置里的等级（立即生效）、保留天数与大小上限（每个插件分别计算，加载后在插件工作线程上清理一次，放在 `startupDone` 之后）。
+- **文件不共享删除**：同一程序目录同时运行的另一个实例清理旧日志时，删不掉正在写的这一份。
+- **目录安全**：建立与清理之前都经 `CheckContainedPath`；插件目录已不在时不重新建出来（内置插件除外，它的目录按需建立）。
+- **回调失败由宿主记录**：投递任务、定时器、主栏点击、设置事件返回失败时，`ReportCallbackResult` 在主日志记一条，每个插件每分钟最多一条，不停用插件。新增由插件实现的回调时，也要把返回值交给它。
+- **v2 的布局**：C++ 的 `IInkeysLog2` 派生自 `IInkeysLog`；C# 声明里把 v1 的方法直接列在最前，不用接口继承（源生成器会生成没有注释的公开成员，触发 CS1591）。
+- **生命周期**：更新不动 `Logs\`；卸载时随插件删除，保留数据时也删。
+- **测试**：`platform/plugin-log-*`、`platform/log-file-cleaning`（文件规则），`app/plugin-log-service`（运行时完整链路），`app.exe --tool plugin`（两份 Hello）。
+
 ### 3.10 托管插件（.NET 10）
 
 源任务：`.trellis/tasks/12-12-plugin-c-dotnet-sdk`（`design.md` 第 1–4 节）。托管插件在宿主眼里与原生插件相同：入口函数交出 `IInkeysPlugin*`，之后全部经 `abi.h` 往来；运行时、服务、主栏、设置、策略都不区分。
@@ -300,6 +317,7 @@
 | 插件停止（含出错隔离、启动失败）时仍持有凭据 | 宿主收回全部凭据，功能点随之恢复；之后句柄方法返回 `ERROR_INVALID_STATE`（退出等待结束后 `E_ABORT`） |
 | 新增顶层工具的写入点 | 必须调用 `AnnotationEntryDeniedLocked` 或在 3.9 的表里写明放行理由，并在 `app/bar-state-mode` 的 `plugin-annotation-entry-policy` 阶段补断言 |
 | 改了会话记录的布局 | 只追加字段；必须改动已有字段时提升 `SessionVersion`（旧文件会被当作损坏而忽略） |
+| 插件的 `Logs` 是符号链接或目录联接、被同名文件占住、无法写入 | 不写到插件目录之外；主日志一条警告，该插件本次不再写日志，照常运行 |
 
 ## 5. Good / Base / Bad Cases
 
