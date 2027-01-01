@@ -79,6 +79,8 @@ export namespace Inkeys::Drawing::Draw3
 	int RunCanvasPanFeelProductionProbe() noexcept;
 	// 无 HWND：复用生产手掌转换、邻域准入与接续身份接缝。
 	int RunPalmEraserProductionProbe() noexcept;
+	// 无 HWND：真实模型验证长按后续画、抬笔、断触接续与时间轴还原。
+	int RunIdleModelGapProductionProbe() noexcept;
 	// 无 HWND、无磁盘：真实 Coordinator/CPU history 验证 Run 共用内容 proof 接缝。
 	int RunDraw3ContentProofProductionProbe() noexcept;
 	int RunWhiteboardStorageProductionTest() noexcept;

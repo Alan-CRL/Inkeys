@@ -178,6 +178,7 @@ auto applyDwellConversion = [&](RuntimeStroke& runtime, const RecognitionProposa
 	runtime.stroke.predictedResults.clear();
 	ResolvePenSettlingPreview(runtime.stroke, { next.rawEndpoint.x, next.rawEndpoint.y },
 		runtime.stroke.logicalInputTime, true, runtime.lastModelInputTime);
+	LeavePenModelClock(runtime);
 	runtime.shape = std::move(next);
 	ExtractShapeModeledEndpoint(runtime);
 	runtime.dwellEligible = false;

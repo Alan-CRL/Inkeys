@@ -6893,6 +6893,28 @@ namespace Inkeys::Drawing::Draw3
 			return std::forward<Call>(call)();
 		}
 
+		// 普通笔自由书写的 lastModelInputTime 是模型时间；其他工具及已转成图形的笔使用真实时间。
+		bool UsesPenModelClock(const RuntimeStroke& runtime) noexcept
+		{
+			return runtime.stroke.useDisplayTime && !runtime.shape.active;
+		}
+
+		// 普通笔就地转成图形前调用：此后改用真实时间，已跳过的静止时间仍留在 modelTimeOffset。
+		void LeavePenModelClock(RuntimeStroke& runtime) noexcept
+		{
+			const auto& stroke = runtime.stroke;
+			// lastModelInputTime 在入模前推进，可能属于一次失败的尝试；停笔试算又不更新 lastAccepted。
+			// 两者都不能代表模型时钟，以最近一次成功建模的结果为准。失败的尝试可能已改变偏移，
+			// 因此 lastAccepted 是模型时钟在当前偏移下的真实时间坐标，只用于算空档，不等于那次输入的物理时刻。
+			const double accepted = stroke.hasLatestModeledResult
+				? stroke.latestModeledResult.time.Value() : runtime.lastModelInputTime;
+			runtime.lastModelInputTime += stroke.modelTimeOffset;
+			runtime.lastAcceptedModelInputTime = accepted + stroke.modelTimeOffset;
+		}
+
+		// 所有工具的物理 Move/Up 与断触接续都经此进入模型。next 与 inputTime 使用真实时间；
+		// 模型时间 = 真实时间 - stroke.modelTimeOffset，新增输出在返回前换回真实时间。
+		// Pen/HardPen 自由书写已由 ResolvePenModelInputTime 换算，这里原样透传。
 		absl::Status UpdateRuntimeContactModel(RuntimeStroke& runtime,
 			const ink::stroke_model::Input& next, double inputTime,
 			std::vector<ink::stroke_model::Result>& modelOutput,
@@ -6917,14 +6939,39 @@ namespace Inkeys::Drawing::Draw3
 				if (auto status = MetricsModelCall(costs, 1, metricFrequency,
 					[&] { return runtime.stroke.modeler.Update(anchor, runtime.stroke.modeledResults); }); !status.ok()) return status;
 				runtime.lastAcceptedModelInputTime = anchor.time.Value();
+				runtime.stroke.modelTimeOffset = 0.0; // 模型已在真实时间上重启，此前跳过的静止时间不再适用。
 				runtime.stroke.predictedResults.clear();
 				runtime.stroke.predictedPoints.clear();
 				++runtime.eraserDiagnostics.idleModelReanchors;
 				// 合成种子不交给速度/面积控制器，不成为新的运动或定尺证据。
 			}
+			if (UsesPenModelClock(runtime))
+			{
+				auto status = MetricsModelCall(costs, 1, metricFrequency,
+					[&] { return runtime.stroke.modeler.Update(next, modelOutput); });
+				if (status.ok()) runtime.lastAcceptedModelInputTime = inputTime;
+				return status;
+			}
+			// 按住不动时没有新输入，模型会在下一次更新补算整段空档；超出单次预算即报错且时钟不再前进。
+			// 静止时间没有轨迹可算，只留最后一小段。步数按库内同样的 float 间隔与向上取整计算，未超限的停顿保持原值。
+			double offset = runtime.stroke.modelTimeOffset;
+			const double idle = inputTime - runtime.lastAcceptedModelInputTime;
+			if (std::ceil(static_cast<float>(idle) * sampling.min_output_rate) > sampling.max_outputs_per_call)
+				offset += idle - kPenLongStopSeconds;
+			auto modelInput = next;
+			modelInput.time = ink::stroke_model::Time(inputTime - offset);
+			const size_t outputBefore = modelOutput.size();
 			auto status = MetricsModelCall(costs, 1, metricFrequency,
-				[&] { return runtime.stroke.modeler.Update(next, modelOutput); });
-			if (status.ok()) runtime.lastAcceptedModelInputTime = inputTime;
+				[&] { return runtime.stroke.modeler.Update(modelInput, modelOutput); });
+			if (!status.ok()) return status; // 失败不提交偏移，下一次仍从同一个已接受时刻计算。
+			// 笔宽渐变同样不把跳过的静止算作已经过去，否则恢复后的第一点会突变。
+			runtime.stroke.widthEstimator.lastTime += offset - runtime.stroke.modelTimeOffset;
+			runtime.stroke.modelTimeOffset = offset;
+			runtime.lastAcceptedModelInputTime = inputTime;
+			// 图形只取末点位置；其余工具的点时间、宽度区间和尾窗都要求真实时间。
+			if (offset != 0.0 && !runtime.shape.active)
+				for (size_t index = outputBefore; index < modelOutput.size(); ++index)
+					modelOutput[index].time = ink::stroke_model::Time(modelOutput[index].time.Value() + offset);
 			return status;
 		}
 
@@ -8398,9 +8445,12 @@ namespace Inkeys::Drawing::Draw3
 				return result;
 			}
 			const double gapSeconds = QpcDeltaSeconds(down.qpc, candidate.deferredUpSnapshot.qpc, qpcFrequency);
+			// 冻结的预测仍是模型时间，抬笔时刻须先换到同一时间轴再比较。
+			const double upModelTime = candidate.stroke.useDisplayTime ? candidate.lastModelInputTime
+				: candidate.lastModelInputTime - candidate.stroke.modelTimeOffset;
 			const auto motion = ResolveInterruptedStrokeReconnectMotion(candidate.reconnectPredictedResults,
 				candidate.stroke.realPoints, candidate.reconnectDirection, candidate.filteredInputSpeed,
-				candidate.lastModelInputTime, gapSeconds, dpiScale);
+				upModelTime, gapSeconds, dpiScale);
 			return EvaluateInterruptedStrokeReconnect({
 				.previousPosition = candidate.deferredUpSnapshot.position,
 				.previousUpQpc = candidate.deferredUpSnapshot.qpc,
@@ -12633,7 +12683,7 @@ namespace Inkeys::Drawing::Draw3
 					acceptedPalm.Observe(ContactAreaFromSnapshot(sample), sample.qpc);
 					check(PromotePalmRuntime(held, acceptedPalm, sample, idleConfiguration, 1000), "held eraser has a real prepared Fixed model");
 					held.palm.Advance(1200);
-					if (!isPalm) held.palm = {}; // 普通 Fixed 对照不能借手掌修复改变既有路径。
+					if (!isPalm) held.palm = {}; // 普通 Fixed 不得走手掌的重新定锚。
 					const auto acceptedPoints = held.stroke.realPoints;
 					const float acceptedDiameter = held.stroke.widthEstimator.baseDiameter;
 					const auto acceptedSelection = held.selectedTool;
@@ -12648,9 +12698,10 @@ namespace Inkeys::Drawing::Draw3
 					const auto next = makeInput(terminal ? ink::stroke_model::Input::EventType::kUp : ink::stroke_model::Input::EventType::kMove,
 						nextTime, sample.position.x + 20);
 					const auto status = UpdateRuntimeContactModel(held, next, nextTime, held.stroke.modeledResults, idleParameters);
-					check(status.ok() == isPalm && held.eraserDiagnostics.idleModelReanchors == (isPalm ? 1 : 0),
-						"long-gap Move and Up reanchor active palms while ordinary Fixed remains unchanged");
-					if (!status.ok()) continue;
+					check(status.ok() && held.eraserDiagnostics.idleModelReanchors == (isPalm ? 1 : 0) &&
+						(held.stroke.modelTimeOffset > 0) != isPalm,
+						"long-gap Move and Up reanchor active palms while ordinary Fixed skips the idle time");
+					if (!status.ok() || !isPalm) continue; // 普通橡皮的轨迹等价性由 RunIdleModelGapProductionProbe 覆盖。
 					AppendRuntimeModeledPoints(held, -1, nextTime);
 					check(held.stroke.realPoints.size() > acceptedPoints.size() &&
 						std::equal(acceptedPoints.begin(), acceptedPoints.end(), held.stroke.realPoints.begin(),
@@ -13008,6 +13059,299 @@ namespace Inkeys::Drawing::Draw3
 		}
 		catch (...) { check(false, "production probe exception"); }
 		if (!failures) std::fputs("[Draw3Palm] PASS: CPU promotion, exact ownership, observation admission, deadline and real model continuation; no GPU/HWND\n", stderr);
+		return failures;
+	}
+
+	int RunIdleModelGapProductionProbe() noexcept
+	{
+		int failures = 0;
+		std::string context;
+		const auto check = [&](bool ok, const char* label, std::source_location where = std::source_location::current())
+		{
+			(void)Inkeys::Testing::Record(ok, label, where);
+			if (!ok) { ++failures; std::fprintf(stderr, "[Draw3IdleGap] FAIL: %s [%s] line=%u\n", label, context.c_str(), unsigned(where.line())); }
+		};
+		try
+		{
+			using Input = ink::stroke_model::Input;
+			constexpr int64_t kFrequency = 10'000'000;
+			struct Case { const char* name; DrawingTool tool; InputDeviceType device; StrokeWidthMode width; };
+			constexpr Case cases[] = {
+				{ "laser-mouse", DrawingTool::Laser, InputDeviceType::MouseLeft, StrokeWidthMode::SimulatedPressure },
+				{ "laser-touch", DrawingTool::Laser, InputDeviceType::Touch, StrokeWidthMode::SimulatedPressure },
+				{ "laser-pen", DrawingTool::Laser, InputDeviceType::Pen, StrokeWidthMode::LaserPressure },
+				{ "highlighter", DrawingTool::Highlighter, InputDeviceType::MouseLeft, StrokeWidthMode::Fixed },
+				{ "fixed-eraser-mouse", DrawingTool::Eraser, InputDeviceType::MouseLeft, StrokeWidthMode::Fixed },
+				{ "fixed-eraser-touch", DrawingTool::Eraser, InputDeviceType::Touch, StrokeWidthMode::Fixed },
+				{ "fixed-eraser-pen", DrawingTool::Eraser, InputDeviceType::Pen, StrokeWidthMode::Fixed },
+				{ "speed-eraser-pen", DrawingTool::Eraser, InputDeviceType::Pen, StrokeWidthMode::SpeedEraser },
+				{ "speed-eraser-mouse", DrawingTool::Eraser, InputDeviceType::MouseLeft, StrokeWidthMode::SpeedEraser },
+				{ "line", DrawingTool::SolidLine, InputDeviceType::MouseLeft, StrokeWidthMode::Fixed },
+				{ "rectangle", DrawingTool::OutlineRectangle, InputDeviceType::MouseLeft, StrokeWidthMode::Fixed },
+				{ "shape", DrawingTool::Shape, InputDeviceType::Touch, StrokeWidthMode::Fixed },
+			};
+			struct Session
+			{
+				RuntimeStroke runtime;
+				ink::stroke_model::StrokeModelParams eraserParams;
+				double time = 0;
+				float x = 100, y = 200;
+				Session(const StrokeModelConfiguration& config, const Case& item, InkPredictionMode mode)
+					: runtime(config.expectedSpeed)
+				{
+					eraserParams = config.modelParams;
+					eraserParams.prediction_params = ink::stroke_model::DisabledPredictorParams{};
+					runtime.inUse = true; runtime.selectedTool = runtime.tool = item.tool;
+					runtime.metricDeviceType = item.device;
+					ResetNominalStroke(runtime, 20.0f, config, item.width);
+					const auto params = LatchStrokeDrawingOptions(runtime.stroke, config, item.tool == DrawingTool::Eraser,
+						DecodeGeneralDrawingOptions(EncodeGeneralDrawingOptions(true, mode)), true);
+					runtime.shape.active = IsShapeDrawingTool(item.tool);
+					if (item.width == StrokeWidthMode::SpeedEraser)
+					{
+						SpeedEraser::Config speed;
+						runtime.speedEraserOc.Reset(x, y, 0, SpeedEraser::StartKind::Hover, speed);
+						runtime.eraserSize.Reset(runtime.speedEraserOc.Diameter(), 0);
+						runtime.speedEraserModelDiameter = runtime.speedEraserOc.Diameter();
+					}
+					runtime.filteredInputSpeed = 500;
+					ready = runtime.stroke.modeler.Reset(params).ok() &&
+						runtime.stroke.modeler.Update(Make(Input::EventType::kDown), runtime.stroke.modeledResults).ok();
+					Accept();
+				}
+				bool ready = false;
+				Input Make(Input::EventType event) const
+				{
+					return { .event_type = event, .position = { x, y }, .time = ink::stroke_model::Time(time),
+						.pressure = .7f, .tilt = 1.2f, .orientation = .1f };
+				}
+				void Accept()
+				{
+					if (runtime.shape.active) ExtractShapeModeledEndpoint(runtime);
+					else AppendRuntimeModeledPoints(runtime, 500, time);
+				}
+				// 与 Run 一致：调用前先推进尝试时钟，成功后才接纳几何。
+				bool Send(Input::EventType event, double elapsed, float dx, float dy)
+				{
+					time += elapsed; x += dx; y += dy;
+					runtime.lastModelInputTime = time;
+					if (!UpdateRuntimeContactModel(runtime, Make(event), time, runtime.stroke.modeledResults, eraserParams).ok()) return false;
+					Accept();
+					return true;
+				}
+				DirectX::XMFLOAT2 VisibleTip()
+				{
+					auto& stroke = runtime.stroke;
+					stroke.predictedResults.clear();
+					if (stroke.predictionMode != InkPredictionMode::Disabled) (void)stroke.modeler.Predict(stroke.predictedResults);
+					if (runtime.shape.active)
+						return ResolveShapeLiveEndpoint(stroke.predictedResults, runtime.shape.modeledEndpoint,
+							runtime.shape.hasModeledEndpoint, { x, y }, runtime.shape.rawFallbackRequired);
+					RebuildPredictedPoints(stroke);
+					const auto& tip = stroke.predictedPoints.empty() ? stroke.realPoints.back() : stroke.predictedPoints.back();
+					return { tip.x, tip.y };
+				}
+			};
+			const auto near2 = [](DirectX::XMFLOAT2 a, DirectX::XMFLOAT2 b) { return std::hypot(a.x - b.x, a.y - b.y) < .01f; };
+			for (const auto profile : { StrokeTimingProfileId::Fps30, StrokeTimingProfileId::Fps60,
+				StrokeTimingProfileId::Fps120, StrokeTimingProfileId::Fps240 })
+			for (const auto mode : { InkPredictionMode::Disabled, InkPredictionMode::StrokeEnd, InkPredictionMode::Kalman })
+			for (const auto& item : cases)
+			{
+				const auto config = CreateStrokeModelConfiguration(96, profile);
+				const double frame = 1.0 / config.timingProfile.target_fps;
+				context = std::string(item.name) + " fps=" + std::to_string(int(config.timingProfile.target_fps)) + " prediction=" + std::to_string(int(mode));
+				const double limit = config.timingProfile.max_outputs_per_call / config.timingProfile.min_output_rate;
+				const size_t budget = static_cast<size_t>(kPenLongStopSeconds * config.timingProfile.min_output_rate) + 4;
+				// 对照只停 0.25 秒，从不超限；长按路径的轨迹必须与它一致。
+				Session held(config, item, mode), control(config, item, mode);
+				bool ok = held.ready && control.ready, same = true, tips = true;
+				const auto both = [&](Input::EventType event, double heldElapsed, double controlElapsed, float dx, float dy)
+				{
+					ok &= held.Send(event, heldElapsed, dx, dy) && control.Send(event, controlElapsed, dx, dy);
+					tips &= near2(held.VisibleTip(), control.VisibleTip());
+				};
+				for (int i = 0; i < 20; ++i) both(Input::EventType::kMove, frame, frame, 6, 0);
+				for (int round = 0; round < 2; ++round)
+				{
+					const size_t before = held.runtime.stroke.realPoints.size();
+					const double resumeFrom = held.time;
+					both(Input::EventType::kMove, limit + .5 + round * 7, kPenLongStopSeconds, 0, 6);
+					if (!held.runtime.shape.active)
+					{
+						const auto& points = held.runtime.stroke.realPoints;
+						check(points.size() > before && points.size() - before <= budget, "idle gap appends only the bounded last moment");
+						// 荧光笔丢弃间距不足 0.25 px 的点，末点可以早几个采样。
+						const double tail = item.tool == DrawingTool::Highlighter ? .02 : 1e-4;
+						check(points.back().time <= held.time + 1e-4 && points.back().time > held.time - tail &&
+							points[before].time > held.time - kPenLongStopSeconds - 1e-4 && points[before].time > resumeFrom,
+							"new points stay on the real time axis");
+						check(GetPredictionDurationSeconds(held.runtime.stroke) < .2, "skipped idle time never counts as prediction length");
+					}
+					for (int i = 0; i < 20; ++i) both(Input::EventType::kMove, frame, frame, 0, 6);
+				}
+				const auto compare = [&]
+				{
+					if (held.runtime.shape.active) return;
+					const auto& a = held.runtime.stroke.realPoints; const auto& b = control.runtime.stroke.realPoints;
+					same = a.size() == b.size();
+					for (size_t i = 0; same && i < a.size(); ++i) same = near2({ a[i].x, a[i].y }, { b[i].x, b[i].y }) &&
+						(item.width == StrokeWidthMode::SpeedEraser || std::abs(a[i].r - b[i].r) < .002f);
+					check(std::is_sorted(a.begin(), a.end(), [](const InkPoint& p, const InkPoint& q) { return p.time < q.time; }),
+						"point time never runs backwards");
+				};
+				compare();
+				check(ok, item.name);
+				check(same && tips, "long hold continues exactly like a short pause, including prediction");
+				check(held.runtime.stroke.modelTimeOffset > 2 * limit && control.runtime.stroke.modelTimeOffset == 0,
+					"each long hold skips its own idle time and short pauses skip none");
+				if (item.tool == DrawingTool::Highlighter || item.tool == DrawingTool::Eraser)
+				{
+					// 长按后断触：抬笔点先按 Move 进入模型并冻结预测，再由相同判据匹配和接续。
+					const auto reconnect = [&](Session& session)
+					{
+						auto& runtime = session.runtime;
+						if (runtime.stroke.predictionMode != InkPredictionMode::Disabled)
+							(void)runtime.stroke.modeler.Predict(runtime.reconnectPredictedResults);
+						runtime.deferredUpSnapshot.position = { session.x, session.y };
+						runtime.deferredUpSnapshot.qpc = std::llround(session.time * kFrequency);
+						runtime.reconnectDirection = { 0, 1 };
+						ContactSnapshot down; down.position = { session.x, session.y + 12 };
+						down.qpc = runtime.deferredUpSnapshot.qpc + kFrequency / 50;
+						return EvaluateRuntimeReconnectCandidate(runtime, ReconnectIdentity(runtime), down, kFrequency, 1);
+					};
+					const auto a = reconnect(held), b = reconnect(control);
+					check(a.matched == b.matched && a.motionSource == b.motionSource && std::abs(a.endpointError - b.endpointError) < .05f &&
+						std::abs(a.predictionHorizonMilliseconds - b.predictionHorizonMilliseconds) < .05,
+						"reconnect judgement is unaffected by skipped idle time");
+					both(Input::EventType::kMove, .02, .02, 0, 12);
+					check(ok && tips, "stroke continues after reconnect");
+				}
+				both(Input::EventType::kUp, limit + 3, kPenLongStopSeconds, 3, 3);
+				compare();
+				check(ok && same && tips, "a long hold ended by Up finishes like a short pause");
+			}
+
+			// 未超限时必须与直接调用模型逐值相同。
+			for (const auto& item : cases)
+			{
+				if (IsShapeDrawingTool(item.tool)) continue;
+				const auto config = CreateStrokeModelConfiguration(96);
+				Session session(config, item, InkPredictionMode::Kalman), plain(config, item, InkPredictionMode::Kalman);
+				bool identical = session.ready && plain.ready;
+				for (const double elapsed : { .008, .008, .004, 1.0, .008, 5.0, .016 })
+				{
+					identical &= session.Send(Input::EventType::kMove, elapsed, 5, 2);
+					plain.time += elapsed; plain.x += 5; plain.y += 2;
+					identical &= plain.runtime.stroke.modeler.Update(plain.Make(Input::EventType::kMove), plain.runtime.stroke.modeledResults).ok();
+				}
+				const auto& a = session.runtime.stroke.modeledResults; const auto& b = plain.runtime.stroke.modeledResults;
+				identical &= a == b; // 含速度、加速度、倾角与方向的全部字段。
+				check(identical && session.runtime.stroke.modelTimeOffset == 0, "normal pauses keep the original model results bit for bit");
+			}
+
+			// 上限两侧逐步核对：库能接受的最后一步仍原样输入，只有库会拒绝时才跳过静止时间。
+			for (const auto profile : { StrokeTimingProfileId::Fps30, StrokeTimingProfileId::Fps60,
+				StrokeTimingProfileId::Fps120, StrokeTimingProfileId::Fps240 })
+			for (const auto mode : { InkPredictionMode::Disabled, InkPredictionMode::StrokeEnd, InkPredictionMode::Kalman })
+			for (const auto& item : cases)
+			for (const auto event : { Input::EventType::kMove, Input::EventType::kUp })
+			for (const int steps : { 1998, 1999, 2000, 2001 })
+			{
+				const auto config = CreateStrokeModelConfiguration(96, profile);
+				context = std::string(item.name) + " fps=" + std::to_string(int(config.timingProfile.target_fps)) + " steps=" + std::to_string(steps);
+				Session session(config, item, mode), plain(config, item, mode);
+				(void)session.Send(Input::EventType::kMove, .01, 5, 2);
+				plain.time += .01; plain.x += 5; plain.y += 2;
+				(void)plain.runtime.stroke.modeler.Update(plain.Make(Input::EventType::kMove), plain.runtime.stroke.modeledResults);
+				const double gap = (steps - .5) / config.timingProfile.min_output_rate;
+				const bool sent = session.Send(event, gap, 5, 2);
+				plain.time += gap; plain.x += 5; plain.y += 2;
+				const bool accepted = plain.runtime.stroke.modeler.Update(plain.Make(event), plain.runtime.stroke.modeledResults).ok();
+				check(sent && accepted == (steps <= config.timingProfile.max_outputs_per_call) &&
+					(session.runtime.stroke.modelTimeOffset == 0) == accepted, "idle time is skipped only when the model would reject it");
+				if (!accepted) continue;
+				const auto& end = plain.runtime.stroke.modeledResults.back().position;
+				check(session.runtime.shape.active
+					? session.runtime.shape.modeledEndpoint.x == end.x && session.runtime.shape.modeledEndpoint.y == end.y
+					: session.runtime.stroke.modeledResults == plain.runtime.stroke.modeledResults,
+					"longest accepted pause keeps the original model results");
+			}
+
+			const auto config = CreateStrokeModelConfiguration(96);
+			const double limit = config.timingProfile.max_outputs_per_call / config.timingProfile.min_output_rate;
+			for (const auto tool : { DrawingTool::Pen, DrawingTool::HardPen }) for (const double failedAttempt : { 0.0, .7, 1.5 })
+			{
+				// 普通笔先长按续画留下偏移，再被停留纠正成图形，随后再次长按。
+				context = std::string(tool == DrawingTool::Pen ? "pen" : "hard-pen") + (failedAttempt > 0 ? " failed-attempt=" + std::to_string(failedAttempt) : "");
+				Session pen(config, { "pen", tool, InputDeviceType::MouseLeft, StrokeWidthMode::Fixed }, InkPredictionMode::Kalman);
+				auto& runtime = pen.runtime;
+				runtime.stroke.useDisplayTime = true;
+				check(UsesPenModelClock(runtime), "free pen writing keeps its own model clock");
+				const auto penMove = [&](double elapsed)
+				{
+					pen.time += elapsed; pen.x += 5;
+					const double modelTime = ResolvePenModelInputTime(runtime.stroke, pen.time, runtime.lastModelInputTime, config.timingProfile);
+					runtime.lastModelInputTime = modelTime;
+					auto input = pen.Make(Input::EventType::kMove); input.time = ink::stroke_model::Time(modelTime);
+					const double offset = runtime.stroke.modelTimeOffset;
+					const size_t first = runtime.stroke.modeledResults.size();
+					if (!UpdateRuntimeContactModel(runtime, input, modelTime, runtime.stroke.modeledResults, pen.eraserParams).ok()) return false;
+					AppendNewModeledPoints(runtime.stroke, 500);
+					return runtime.stroke.modelTimeOffset == offset && runtime.stroke.modeledResults.size() > first &&
+						std::abs(runtime.stroke.modeledResults.back().time.Value() - modelTime) < 1e-6;
+				};
+				bool ok = penMove(.01) && penMove(.01) && penMove(limit + 1) && penMove(.01);
+				check(ok && runtime.stroke.modelTimeOffset > 0, "pen input passes through untouched with its own offset");
+				double acceptedTime = pen.time;
+				if (failedAttempt > 0)
+				{
+					// 尝试时钟已前进但模型拒绝了输入；转换后的空档仍须从最后成功的时刻算起。
+					pen.time += limit * failedAttempt;
+					auto bad = pen.Make(Input::EventType::kMove);
+					bad.position.x = std::numeric_limits<float>::quiet_NaN();
+					runtime.lastModelInputTime = ResolvePenModelInputTime(runtime.stroke, pen.time, runtime.lastModelInputTime, config.timingProfile);
+					bad.time = ink::stroke_model::Time(runtime.lastModelInputTime);
+					check(!UpdateRuntimeContactModel(runtime, bad, runtime.lastModelInputTime, runtime.stroke.modeledResults, pen.eraserParams).ok(),
+						"pen attempt is rejected before conversion");
+					// 超限的尝试在失败前已把偏移加大，模型时钟在新偏移下只落后这一小段。
+					if (failedAttempt > 1) acceptedTime = pen.time - kPenLongStopSeconds;
+				}
+				LeavePenModelClock(runtime);
+				check(std::abs(runtime.lastModelInputTime - pen.time) < 1e-6 &&
+					std::abs(runtime.lastAcceptedModelInputTime - acceptedTime) < 1e-6, "converted stroke resumes on the real time axis");
+				runtime.shape.active = true;
+				ExtractShapeModeledEndpoint(runtime);
+				ok = pen.Send(Input::EventType::kMove, failedAttempt > 0 ? limit * .7 : .3, 5, 0) && pen.Send(Input::EventType::kMove, limit + 2, 0, 5);
+				for (int i = 0; i < 40; ++i) ok &= pen.Send(Input::EventType::kMove, .008, 0, i < 20 ? 5.0f : .1f);
+				const auto tip = pen.VisibleTip();
+				check(ok && !runtime.shape.rawFallbackRequired && std::hypot(tip.x - pen.x, tip.y - pen.y) < 3,
+					"corrected shape keeps modelled tracking after long holds");
+			}
+			{
+				// 触摸固定橡皮已有偏移后再激活手掌：重新定锚把模型放回真实时间。
+				Session touch(config, { "palm", DrawingTool::Eraser, InputDeviceType::Touch, StrokeWidthMode::Fixed }, InkPredictionMode::Disabled);
+				check(touch.Send(Input::EventType::kMove, .01, 5, 0) && touch.Send(Input::EventType::kMove, limit + 1, 5, 0) &&
+					touch.runtime.stroke.modelTimeOffset > 0, "touch fixed eraser skips idle time before palm activation");
+				touch.runtime.palm.active = true;
+				check(touch.Send(Input::EventType::kMove, limit + 1, 5, 0) && touch.runtime.stroke.modelTimeOffset == 0 &&
+					touch.runtime.eraserDiagnostics.idleModelReanchors == 1 && touch.Send(Input::EventType::kUp, .01, 5, 0) &&
+					std::abs(touch.runtime.stroke.realPoints.back().time - touch.time) < .1,
+					"palm reanchor restarts on the real time axis");
+			}
+			{
+				// 更新失败不得提交偏移，否则重试会重复跳过。
+				Session laser(config, cases[0], InkPredictionMode::Kalman);
+				(void)laser.Send(Input::EventType::kMove, .01, 5, 0);
+				auto bad = laser.Make(Input::EventType::kMove);
+				bad.position.x = std::numeric_limits<float>::quiet_NaN();
+				check(!UpdateRuntimeContactModel(laser.runtime, bad, laser.time + limit + 1, laser.runtime.stroke.modeledResults, laser.eraserParams).ok() &&
+					laser.runtime.stroke.modelTimeOffset == 0 && laser.Send(Input::EventType::kMove, limit + 1, 5, 0),
+					"failed update leaves the clock untouched and the next one recovers");
+			}
+		}
+		catch (...) { check(false, "idle gap probe exception"); }
+		if (!failures) std::fputs("[Draw3IdleGap] PASS: long hold, reconnect and time axis with the real model; no GPU/HWND\n", stderr);
 		return failures;
 	}
 
@@ -27864,9 +28208,9 @@ namespace Inkeys::Drawing::Draw3
 						++reconnectRuntime->diagnosticModelUpdates;
 					const size_t metricsRealBefore = metricsState_ ? reconnectRuntime->stroke.realPoints.size() : 0;
 					const size_t motionOutputBefore = reconnectModelOutput.size();
-					if (absl::Status status = MetricsModelCall(metricsState_ ? metricsState_->CurrentCosts() : nullptr, 1,
-						metricsState_ ? metricsState_->metricFrequency : 0, [&] { return reconnectRuntime->stroke.modeler.Update(
-						reconnectInput, reconnectModelOutput); }); status.ok())
+					if (absl::Status status = UpdateRuntimeContactModel(*reconnectRuntime, reconnectInput, inputTime,
+						reconnectModelOutput, eraserModelParams, metricsState_ ? metricsState_->CurrentCosts() : nullptr,
+						metricsState_ ? metricsState_->metricFrequency : 0); status.ok())
 					{
 						// 运动采集：续接开始新的物理接触段；这次更新的输出含模型对空档的插值，单独标记。
 						{
@@ -28428,10 +28772,11 @@ namespace Inkeys::Drawing::Draw3
 						{ runtime.lastSpeedSnapshot.position.x, runtime.lastSpeedSnapshot.position.y },
 						{ snapshot.position.x, snapshot.position.y });
 					runtime.stroke.logicalInputTime = std::max(runtime.stroke.logicalInputTime, inputTime);
-					inputTime = ResolvePenModelInputTime(runtime.stroke, inputTime,
-						runtime.lastModelInputTime, configuration_.timingProfile);
 				}
-				else inputTime = std::max(inputTime, runtime.lastModelInputTime + 0.000001);
+				inputTime = UsesPenModelClock(runtime)
+					? ResolvePenModelInputTime(runtime.stroke, inputTime,
+						runtime.lastModelInputTime, configuration_.timingProfile)
+					: std::max(inputTime, runtime.lastModelInputTime + 0.000001);
 				runtime.lastModelInputTime = inputTime;
 				const float pressure = KeepLastValidStylusValue(
 					modelSnapshot.pressure, 1.0f, runtime.lastPressure);

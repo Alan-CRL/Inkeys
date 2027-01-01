@@ -9101,6 +9101,91 @@ namespace Inkeys::Drawing::Draw3
 		if (failures == 0) Report("PASS", "all hidden integration checks");
 		return failures == 0 ? 0 : 1;
 	}
+	int RunIdleHoldReconnectHiddenTest() noexcept
+	{
+		int failures = 0;
+		try
+		{
+			Inkeys::Window::Service service(64);
+			StyleContext style{ &service };
+			struct StopBeforeWindowDestruction
+			{
+				Inkeys::Window::Service& service;
+				~StopBeforeWindowDestruction() { StopProduct(); service.StopAndJoin(); }
+			} stopGuard{ service };
+			const std::wstring suffix = std::to_wstring(GetCurrentProcessId()) + L".IdleHold";
+			std::vector<Inkeys::Window::WindowSpec> specs;
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::MagnifierHost,
+				L"Inkeys.Draw3.Hidden.Magnifier." + suffix, DefWindowProcW, 320, 240));
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::DrawpadPresentation,
+				L"Inkeys.Draw3.Hidden.Presentation." + suffix, DefWindowProcW, 320, 240));
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::Drawpad,
+				L"Inkeys.Draw3.Hidden.Drawpad." + suffix, HiddenDrawpadWindowProc, 320, 240));
+			if (!Check(service.Start(specs), "idle hold creates invisible windows", failures)) return 1;
+			const HWND drawpad = service.Handle(Inkeys::Window::WindowRole::Drawpad);
+			const HostStyleCallbacks callbacks{ &style, &ApplyDrawpadStyle };
+			HostStartOptions options{ HostPresentationMode::UlwDirtyRect };
+			options.allowDirectComposition = false;
+			options.enableHiddenTestContactInjection = true;
+			options.frameRate = 240; // 该档约 4.2 秒即超出单次补点上限，按住时间最短。
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad,
+				service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation)), callbacks, options, {}),
+				"idle hold host starts", failures)) return 1;
+			ProductHost().SetInterruptedStrokeReconnectEnabled(true);
+			ProductHost().SetInterruptedStrokeReconnectDevices(true, true);
+			const auto post = [&](HiddenTestContactPhase phase, int x, int y)
+			{
+				return PostMessageW(drawpad, kDraw3HiddenTestContactMessage,
+					static_cast<WPARAM>(phase) | kHiddenTestTouchFlag, MAKELPARAM(x, y)) != FALSE;
+			};
+			for (const auto tool : { Bridge::Tool::Highlighter, Bridge::Tool::FixedEraser })
+			{
+				Bridge::ProductState state;
+				state.tool = tool; state.selectionMode = false; state.autoSaveEnabled = false;
+				PublishProductState(state);
+				Check(WaitUntil([tool]
+				{
+					const auto host = ProductHost().RuntimeSnapshot();
+					return !host.selectionMode && host.appliedTool == tool;
+				}), "idle hold tool is applied", failures);
+				// 模型失败时 Up 不会进入等待接续，再次落下必成第二笔。真实时序受机器负载影响，允许重试；缺陷每次都会失败。
+				int strokes = 0;
+				for (int attempt = 0; attempt < 3 && strokes != 1; ++attempt)
+				{
+					const auto before = ProductHost().RuntimeSnapshot().inputRecycled;
+					post(HiddenTestContactPhase::Down, 40, 60);
+					for (int step = 1; step <= 15; ++step) { std::this_thread::sleep_for(10ms); post(HiddenTestContactPhase::Move, 40 + step * 4, 60); }
+					std::this_thread::sleep_for(4600ms);
+					for (int step = 1; step <= 20; ++step) { post(HiddenTestContactPhase::Move, 100, 60 + step * 4); std::this_thread::sleep_for(10ms); }
+					post(HiddenTestContactPhase::Up, 100, 140);
+					std::this_thread::sleep_for(15ms);
+					post(HiddenTestContactPhase::Down, 100, 146);
+					for (int step = 1; step <= 8; ++step) { std::this_thread::sleep_for(10ms); post(HiddenTestContactPhase::Move, 100, 146 + step * 4); }
+					post(HiddenTestContactPhase::Up, 100, 178);
+					Check(WaitUntil([before]
+					{
+						const auto host = ProductHost().RuntimeSnapshot();
+						return host.inputRecycled >= before + 2 && host.canUndo;
+					}), "idle hold contacts all finish", failures);
+					// 逐次撤销即可数出实际入库的笔数。
+					for (strokes = 0; strokes < 4 && ProductHost().RuntimeSnapshot().canUndo; ++strokes)
+					{
+						const auto undone = ProductHost().RuntimeSnapshot().undoCommandCount;
+						PublishProductCommand(Bridge::CommandType::Undo);
+						// 撤销未完成就不知道真实笔数，必须判失败，不能按已数到的笔数通过。
+						if (!Check(WaitUntil([undone] { return ProductHost().RuntimeSnapshot().undoCommandCount > undone; }),
+							"idle hold Undo completes", failures)) return 1;
+						std::this_thread::sleep_for(50ms);
+					}
+					Check(!ProductHost().RuntimeSnapshot().canUndo, "idle hold counts every stored stroke", failures);
+				}
+				Check(strokes == 1, "stroke held past the model budget still reconnects as one stroke", failures);
+			}
+		}
+		catch (...) { Check(false, "idle hold hidden test exception", failures); }
+		if (failures == 0) Report("PASS", "long hold, resume and reconnect on the real drawing thread");
+		return failures == 0 ? 0 : 1;
+	}
 	int RunShapeFocusHiddenTest(bool routedInputOnly) noexcept
 	{
 		_CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
