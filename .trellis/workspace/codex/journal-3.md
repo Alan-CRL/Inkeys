@@ -1480,3 +1480,26 @@ Root cause: attaching the settings window to the canvas fails with error 87 on s
 ### Status
 
 [OK] **Completed**
+
+
+## Session 229: 放映画布穿透与放映窗口标题识别
+<!-- trellis-session: v=2 fp=f8ccb16bc2b3b975 -->
+
+**Date**: 2027-01-01
+**Task**: 放映画布穿透与放映窗口标题识别
+**Branch**: `bugfix/chore`
+
+### Summary
+
+句柄缺失时放映画布仍可书写；COM 读不到句柄时按标题识别 PowerPoint 与 WPS 放映窗口，按文稿名与放映字样分四级优先。WPS 2013 绑到第二个 COM 对象时读不到页码、放映字样依赖界面语言，均记入 com-contract.md 留待 COM 重构。未确认：WPS 2013 焦点交还；四级优先级后的真实书写复测。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `41a08b639` | fix(ppt): allow ink when the slideshow window handle is unavailable |
+| `87cd867d7` | fix(ppt): find the slideshow window by title when COM has no handle |
+
+### Status
+
+[OK] **Completed**
