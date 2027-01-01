@@ -1512,3 +1512,26 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 ### Next Steps
 
 - None - task complete
+
+
+## Session 227: 插件第 1 阶段：窗口层级服务
+<!-- trellis-session: v=2 fp=6c881a40f8a64142 -->
+
+**Date**: 2027-01-01
+**Task**: 插件第 1 阶段：窗口层级服务
+**Branch**: `feature/plugin2`
+
+### Summary
+
+新增 inkeys.windows 服务：插件可列出 Inkeys 窗口、把自己的窗口挂到主栏/画布/绘制点位、登记定格排除；SDK 提交 78aa2a5。实机反馈的换点位无反应与拖动卡顿已修，插件窗口逻辑重构进 ExternalWindowHost。四轮 gpt-6.3-astra 独立复审。遗留事项记在父任务 01-01-plugin2-framework 的 stage-notes.md；第 2 阶段用户要求先不规划。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b574cef89` | feat(plugin): add inkeys.windows service for window layering |
+| `a36aed413` | fix(plugin): stop dragging from stuttering while windows are attached |
+
+### Status
+
+[OK] **Completed**

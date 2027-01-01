@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 226
-- **Last Active**: 2026-12-31
+- **Total Sessions**: 227
+- **Last Active**: 2027-01-01
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1514 | Active |
+| `journal-3.md` | ~1537 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 227 | 2027-01-01 | 插件第 1 阶段：窗口层级服务 | `b574cef89`, `a36aed413` | `feature/plugin2` |
 | 226 | 2026-12-31 | Performance dashboard geometry row, counting and pan load | `dee1b17af`, `346e4ceca` | `dev` |
 | 224 | 2026-12-24 | Fix dead PPT page controls in draw mode | `e4c6d74de`, `779d67a33` | `feature/test` |
 | 223 | 2026-12-23 | 测试架构重建：验收、收尾与归档 | `877d9f5a`, `17ef1283`, `f7fdd8dc`, `357ffbc7` | `feature/test` |
