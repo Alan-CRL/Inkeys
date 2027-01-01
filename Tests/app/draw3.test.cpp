@@ -47,6 +47,7 @@ INKEYS_SUITE("draw3-renderer-pixel", "[warp][draw3][alone]", [] { return Draw3Se
 INKEYS_SUITE("draw3-renderer-pixel-hardware", "[gpu][draw3][alone]", [] { return Draw3SelfTest([] { return RunRendererHardwarePixelTest(); }); });
 INKEYS_SUITE("draw3-shape-editor-native-input", "[window][draw3][shape][alone]", [] { return RunShapeEditorNativeInputTests(); });
 INKEYS_SUITE("draw3-pen-taper", "[pure][draw3][alone]", [] { return Draw3SelfTest([] { return RunPenTaperProductionProbe(); }); });
+INKEYS_SUITE("draw3-idle-model-gap", "[pure][draw3][alone]", [] { return Draw3SelfTest([] { return RunIdleModelGapProductionProbe(); }); });
 INKEYS_SUITE("draw3-palm-eraser", "[pure][draw3][eraser][alone]", [] { return Draw3SelfTest([] { return RunPalmEraserProductionProbe(); }); });
 INKEYS_SUITE("draw3-pen-width", "[pure][draw3][alone]", [] { return Draw3SelfTest([] { return RunPenWidthProductionProbe(); }); });
 INKEYS_SUITE("draw3-disabled-recovery-crash", "[window][draw3][nohook][alone]", [] { return RunDisabledRecoveryCrashTest(); });
@@ -67,6 +68,7 @@ INKEYS_SUITE("draw3-ppt-current-load-retry", "[window][draw3][ppt][alone]", [] {
 INKEYS_SUITE("draw3-ulw-pipeline", "[window][draw3][alone]", [] { return Draw3SelfTest([] { return RunUlwPipelineSelfTest(); }); });
 // 每份约一分钟：按真实节奏移动橡皮，并包含两次 7 秒停顿来验证长时间按住不动；缩短会改变被测条件。
 INKEYS_SHARDED_SUITE("draw3-eraser-hidden", "[window][draw3][eraser][alone]", 2, [] { return Draw3SelfTest([] { return RunHiddenWindowIntegrationTest(true); }); });
+INKEYS_SUITE("draw3-idle-hold-hidden", "[window][draw3][alone]", [] { return Draw3SelfTest([] { return RunIdleHoldReconnectHiddenTest(); }); });
 INKEYS_SUITE("draw3-shape-focus-hidden", "[window][draw3][shape][alone]", [] { return Draw3SelfTest([] { return RunShapeFocusHiddenTest(); }); });
 INKEYS_SUITE("draw3-hidden", "[window][draw3][alone]", [] { return Draw3SelfTest([] { return RunHiddenWindowIntegrationTest(); }); });
 INKEYS_SUITE("draw3-haptic-trace", "[present][draw3][alone]", [] { return Draw3SelfTest([] { return RunHapticTraceTest(); }); });

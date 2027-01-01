@@ -1,3 +1,5 @@
-{"file":".trellis/tasks/12-27-issue-304/research/root-cause.md","reason":"Issue #304 的调查结论、候选机制、公共输入链路和后续诊断要求"}
-{"file":".trellis/spec/native-desktop/input-and-ink.md","reason":"输入后端、RTS/Pointer 和画布接触路由的行为合同"}
-{"file":".trellis/spec/native/runtime-and-rendering.md","reason":"Draw3 输入消费、光标和激光渲染生命周期合同"}
+{"file": ".trellis/tasks/12-27-issue-304/research/root-cause.md", "reason": "已复现的根因与受影响位置"}
+{"file": ".trellis/spec/native/runtime-and-rendering.md", "reason": "停笔收敛、模型时间压缩与激光生命周期合同"}
+{"file": ".trellis/spec/native-desktop/input-and-ink.md", "reason": "笔锋、停笔与橡皮输入合同"}
+{"file": ".trellis/spec/native-desktop/palm-eraser.md", "reason": "手掌橡皮长空档重新定锚合同"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口与用例写法"}

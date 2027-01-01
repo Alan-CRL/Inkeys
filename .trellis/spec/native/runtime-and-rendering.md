@@ -393,6 +393,19 @@ Correct：`mouseUsesSystemCursor -> WindowController 原子单一真值 -> 同�
 
 依据：`StrokeWidthEstimator::Append`、`UpdateRawPositionAndDetectMovement`、`UpdateIdleFreezeState`、`RebuildPredictedPoints`。
 
+## Scenario: 长按空档与模型时间轴
+
+修改 `UpdateRuntimeContactModel`、断触接续入模、停留纠正转换、合成收尾，或新增使用 `StrokeModeler` 的画布工具时适用。来源 issue #304。
+
+- **根因约束**：`StrokeModeler::Update` 一次补算整段输入空档，超过 `max_outputs_per_call`（2000）返回错误且不推进自身时钟，此后空档只增不减，本笔永久失败。30/60/120/240 FPS 的阈值是 11.1/8.3/5.6/4.2 秒。不得靠改库或调高上限绕过：普通笔和触摸橡皮的保护读取同一个值。
+- **唯一入口**：物理 Move/Up 和断触接续都经 `UpdateRuntimeContactModel` 进入模型，不得直接调用 `modeler.Update`。普通笔空帧试算、停笔恢复、抬笔续写属于既有例外。
+- **时间轴**：Pen/HardPen 自由书写（`UsesPenModelClock`）在调用前由 `ResolvePenModelInputTime` 换算，`lastModelInputTime` 是模型时间，本函数原样透传。其他工具及已转成图形的笔，`lastModelInputTime`、`lastAcceptedModelInputTime`、`realPoints[].time` 都是真实时间，模型时间 = 真实时间 − `modelTimeOffset`。
+- **压缩**：距上次成功输入的步数 `ceil(float(idle) * min_output_rate)` 大于上限时（与库内判定相同，不得提前），只给模型 `kPenLongStopSeconds`。偏移在 Update 成功后才提交。笔宽估算器的 `lastTime` 同步跳过，否则恢复后第一点粗细突变。
+- **输出**：新增结果立即加回偏移；图形只取末点位置，不回写。Predict 结果保持模型时间，由 `RebuildPredictedPoints` 加偏移；断触判据须先把抬笔时刻换到模型时间。
+- **切换**：普通笔就地转成图形前调用 `LeavePenModelClock`，已接受时刻取 `latestModeledResult`：`lastModelInputTime` 可能属于失败的尝试，`lastAcceptedModelInputTime` 不含停笔试算推进的时间。换算结果只用于算空档，失败尝试已改变偏移时不等于物理输入时刻。触摸笔速/手掌橡皮重新定锚后 `modelTimeOffset` 清零。
+- **光标不是输入证据**：接触中的自绘光标取可见笔迹末端（`liveCursorTip`），模型失败时也会停住，不能据此判断输入断流。
+- **测试**：`app/draw3-idle-model-gap` 以“只停 0.25 秒”的同一轨迹为对照，覆盖四档帧率、三种预测、连续两次长按、断触接续、停留纠正、手掌重新定锚、失败不提交，以及未超限时逐值不变。`app/draw3-idle-hold-hidden` 在真实绘制线程上验证荧光笔与橡皮长按、断触接续后仍是一笔。
+
 ## Scenario: 普通笔停笔模型收敛与冻结
 
 ### 1. Scope / Trigger

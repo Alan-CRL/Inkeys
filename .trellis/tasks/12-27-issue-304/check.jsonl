@@ -1,4 +1,5 @@
-{"file":".trellis/tasks/12-27-issue-304/research/root-cause.md","reason":"检查后续调查是否保留已确认事实、候选机制和不确定性边界"}
-{"file":"Inkeys/Inkeys/Drawing/Draw3/Draw3.RealtimeStylus.cpp","reason":"核对 Packets、PublishMove、PublishPenCursor 和 RTS 事件链路"}
-{"file":"Inkeys/Inkeys/Drawing/Draw3/Draw3.ContactInput.cpp","reason":"核对 Move 发布失败原因、路由状态和 mailbox 唤醒"}
-{"file":"Inkeys/Inkeys/Drawing/Draw3/Draw3.DrawingController.cpp","reason":"核对消费、光标刷新、激光生命周期、seal 和绘制线程等待"}
+{"file": ".trellis/tasks/12-27-issue-304/research/root-cause.md", "reason": "已复现的根因与受影响位置"}
+{"file": ".trellis/spec/native/runtime-and-rendering.md", "reason": "停笔收敛、模型时间压缩与激光生命周期合同"}
+{"file": ".trellis/spec/native-desktop/input-and-ink.md", "reason": "笔锋、停笔与橡皮输入合同"}
+{"file": ".trellis/spec/native-desktop/palm-eraser.md", "reason": "手掌橡皮长空档重新定锚合同"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口与用例写法"}
