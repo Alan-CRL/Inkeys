@@ -1535,3 +1535,25 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 ### Status
 
 [OK] **Completed**
+
+
+## Session 228: 插件自己的日志文件（第 1.5 阶段）
+<!-- trellis-session: v=2 fp=430b90b940f6c9d8 -->
+
+**Date**: 2027-01-01
+**Task**: 插件自己的日志文件（第 1.5 阶段）
+**Branch**: `feature/plugin2`
+
+### Summary
+
+插件经 inkeys.log 写的日志改写到插件目录下的 Logs，主日志只留宿主记录；新增 inkeys.log v2（Open、状态、路径查询）与属性页打开日志文件夹按钮；SDK 提交 58bad7f。独立复审与实机确认通过，未推送。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `376b72328` | feat(plugin): write plugin logs to the plugin's own folder |
+
+### Status
+
+[OK] **Completed**
