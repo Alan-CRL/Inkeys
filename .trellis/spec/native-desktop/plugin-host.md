@@ -196,6 +196,19 @@
 - 已知取舍：“橡皮面板清空后回到画笔或形状”属于批注工具之间切换，被禁时清空照常执行、工具留在橡皮；三态互斥使被 `bar.button` 禁用的当前工具按钮只显示为禁用。
 - 已知窗口（2026-12-14 复审确认，不改代码）：PPT 自动接管先查一次 `IsAnnotationEntryDenied`，随后才让 PowerPoint 退出原生批注（COM 调用），最后在状态锁内由 `ChangeStateModeToPptAnnotation` 再判一次。插件恰好在这几毫秒的 COM 调用期间 `Deny` 时，PowerPoint 已退出原生批注、Inkeys 又拒绝进入，用户需要自己重新选笔。PptCOM 没有“恢复原生批注工具”的接口（只有 `GetSlideShowAnnotationTool` 与 `ExitSlideShowAnnotationTool`），所以不做补偿；锁内的最终检查保留。同样的窗口在接管前状态修订号变化、放映场次变化时本来就存在。
 
+### 3.9.1 窗口层级（`inkeys.windows` v1）
+
+源任务：`.trellis/tasks/01-01-plugin2-a-windows`，实测依据在它的 `research/cross-thread-owner.md`。
+
+- **分层**：登记表是 `Window/Window.External.h` 的 `ExternalWindowRegistry`（纯逻辑）；窗口服务持有它，负责探测与层级；运行时经 `RuntimeOptions::windows` 访问，不依赖 `Inkeys.Window`；接线在 `Host::WindowFunctions()`。
+- **服务方法不等待任何窗口线程**：owner 在调用方线程当场改好，层级由维护线程异步调整。新增方法也要遵守，否则会与“窗口线程正向调用方的窗口发消息”互相等死。
+- **点位**：`bar`、`canvas` 的 owner 恒为当前主栏、画布，进出白板不变；`drawing` 跟随设置窗口的实际 owner，在 `SetSettingOwnedByDrawpad` 命令回报之前同步，不另写场景判断。
+- **拒绝工作线程上的窗口**：插件工作线程不处理窗口消息，挂上会拖住窗口线程。`CreatedOnPluginWorker` 检查全部插件的工作线程，返回 `ERROR_INVALID_THREAD_ID`。
+- **停止与退出**：登记后再看一次停止标志，写法同 `PolicyService::Deny`。`RevokeHostRegistrations` 收回挂接与定格排除；`ShutdownRuntime` 在投递退出回调之前先解除全部挂接，退出期间 `Attach` 返回 `ERROR_INVALID_STATE`。插件的窗口从不由宿主销毁。
+- **定格排除**与挂接是两张互不相关的表，挂接不会自动登记；上限都是每插件 16 个，各自计算。
+- **句柄复用**：登记时给窗口打标记（`Inkeys.ExternalWindow` 属性），之后每次操作都核对，避免误动系统重新分配给别人的句柄。
+- **测试**：`platform/external-window*`（登记表、固定点位、“绘制”点位、生命周期与停住）、`app/plugin-windows`（运行时到窗口服务的完整链路）、`app.exe --tool plugin`（两份 Hello 示例的 `window-demo` 按钮）。隐藏桌面上的插件侧线程要先调用 `ImmDisableIME(0)`，否则系统加载输入法偶尔会永久卡住。
+
 ### 3.10 托管插件（.NET 10）
 
 源任务：`.trellis/tasks/12-12-plugin-c-dotnet-sdk`（`design.md` 第 1–4 节）。托管插件在宿主眼里与原生插件相同：入口函数交出 `IInkeysPlugin*`，之后全部经 `abi.h` 往来；运行时、服务、主栏、设置、策略都不区分。

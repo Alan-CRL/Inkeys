@@ -27,8 +27,8 @@
 // 12. 由插件实现并交给宿主的事件接收对象（IInkeysBarComponentSink、IInkeysSettingsSink）与回调对象一样，
 //     只在插件工作线程上被调用，引用计数规则同第 9 条。事件是排队送达的：收到时宿主一侧的状态可能已经又变了，
 //     需要当前值时应重新读取。
-// 13. 宿主交给插件的句柄对象（IInkeysBarComponent、IInkeysPolicyToken）：最后一次 Release 等同于
-//     调用它的 Remove / Revoke。插件停止后这些对象的方法返回失败，宿主会自动撤掉它们代表的东西。
+// 13. 宿主交给插件的句柄对象（IInkeysBarComponent、IInkeysPolicyToken、IInkeysWindowAttachment）：最后一次 Release
+//     等同于调用它的 Remove / Revoke / Detach。插件停止后这些对象的方法返回失败，宿主会自动撤掉它们代表的东西。
 #pragma once
 
 #include <stddef.h>
@@ -102,6 +102,10 @@ static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVe
 #define INKEYS_SERVICE_SETTINGS_VERSION 1u
 #define INKEYS_SERVICE_POLICY_VERSION   1u
 
+// 0.3.0 新增的服务
+#define INKEYS_SERVICE_WINDOWS         L"inkeys.windows"
+#define INKEYS_SERVICE_WINDOWS_VERSION 1u
+
 // 主栏所在环境（InkeysBarClick::environment）
 #define INKEYS_BAR_ENVIRONMENT_DESKTOP    1u // 桌面主栏（含放映时）
 #define INKEYS_BAR_ENVIRONMENT_WHITEBOARD 2u // 白板主栏
@@ -109,6 +113,23 @@ static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVe
 // 功能点（IInkeysPolicy::Deny 的 featureId）。命名规则：小写、点分，“域.动作[:对象]”。
 #define INKEYS_FEATURE_ANNOTATION_ENTER  L"annotation.enter" // 开始批注，以及在批注工具之间切换
 #define INKEYS_FEATURE_BAR_BUTTON_PREFIX L"bar.button:"      // 后接主栏组件的完整 ID
+
+// 窗口的挂接点位（IInkeysWindows::Attach 的 anchor）
+#define INKEYS_WINDOW_ANCHOR_BAR     L"bar"     // 主栏之上。始终置顶，进入白板后也继续显示
+#define INKEYS_WINDOW_ANCHOR_CANVAS  L"canvas"  // 画布之上，挂上时排在主栏之下。始终置顶，进入白板后也继续显示
+#define INKEYS_WINDOW_ANCHOR_DRAWING L"drawing" // 与 Inkeys 的设置窗口一致，随场景自动切换：绘制时在画布之上并置顶，
+                                                // 白板里在白板之上、不置顶，选择时是普通窗口
+
+// 窗口的状态（InkeysWindowInfo::flags）
+#define INKEYS_WINDOW_VISIBLE   0x1u
+#define INKEYS_WINDOW_TOPMOST   0x2u
+#define INKEYS_WINDOW_MINIMIZED 0x4u
+
+// 挂接的状态（IInkeysWindowAttachment::GetState）
+#define INKEYS_ATTACH_ACTIVE    1u // 已挂在目标窗口上
+#define INKEYS_ATTACH_FREE      2u // drawing 点位当前不需要挂接（选择状态），窗口按普通窗口显示
+#define INKEYS_ATTACH_SUSPENDED 3u // 暂时解除：目标窗口还不存在，或本窗口没有响应。会自动恢复
+#define INKEYS_ATTACH_ENDED     4u // 已结束：主动解除，或窗口已销毁
 
 // 插件自定义错误之外，宿主服务常用的失败码（都是标准 HRESULT）：
 //   E_INVALIDARG                                  参数不合法（空指针、越界、格式不对；图标路径不合规、扩展名不对、
@@ -359,6 +380,74 @@ IInkeysPolicy : public IUnknown
 	// 不认识的功能点返回 HRESULT_FROM_WIN32(ERROR_NOT_FOUND)。
 	virtual HRESULT STDMETHODCALLTYPE Deny(
 		const wchar_t* featureId, const wchar_t* reason, IInkeysPolicyToken** token) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 窗口层级（inkeys.windows v1）
+// ---------------------------------------------------------------------------
+
+// Inkeys 的一个顶层窗口。
+struct InkeysWindowInfo
+{
+	uint32_t size;        // 调用方填 sizeof(InkeysWindowInfo)
+	uint32_t flags;       // INKEYS_WINDOW_* 的组合
+	HWND hwnd;
+	HWND owner;           // 系统里的 owner 窗口，没有时为空
+	RECT bounds;          // 屏幕坐标
+	uint32_t zOrder;      // 由上到下的次序，0 为最上；只在同一份列表里比较
+	uint32_t reserved;    // 置 0
+	const wchar_t* id;    // 稳定名称，见 IInkeysWindows::GetWindows；在列表对象存活期间有效
+	const wchar_t* title; // 窗口标题，同上
+};
+
+// 某一时刻的窗口列表，由上到下排列。取得之后不再变化。
+struct __declspec(uuid("C686E2C0-EBD1-4A7A-B620-6FC4F273F1BB")) __declspec(novtable)
+IInkeysWindowList : public IUnknown
+{
+	virtual HRESULT STDMETHODCALLTYPE GetCount(uint32_t* count) = 0;
+
+	// index 越界时返回 E_INVALIDARG。
+	virtual HRESULT STDMETHODCALLTYPE GetAt(uint32_t index, InkeysWindowInfo* info) = 0;
+};
+
+// 一次挂接。可从任意线程调用。
+struct __declspec(uuid("5365C26E-D6CC-4C42-94F8-C21BCF0FA695")) __declspec(novtable)
+IInkeysWindowAttachment : public IUnknown
+{
+	// 换一个点位，取 INKEYS_WINDOW_ANCHOR_*。窗口已销毁或已解除时返回 HRESULT_FROM_WIN32(ERROR_INVALID_STATE)。
+	virtual HRESULT STDMETHODCALLTYPE SetAnchor(const wchar_t* anchor) = 0;
+
+	// 当前状态，取 INKEYS_ATTACH_*。
+	virtual HRESULT STDMETHODCALLTYPE GetState(uint32_t* state) = 0;
+
+	// 解除挂接，恢复窗口原来的 owner 与置顶标志。不会销毁窗口。重复调用无害。
+	virtual HRESULT STDMETHODCALLTYPE Detach() = 0;
+};
+
+// 本服务的方法都不等待插件窗口所在的线程，可以在持有自己的锁时调用。
+struct __declspec(uuid("294100ED-D2E4-42F8-A0CC-09570EB03E73")) __declspec(novtable)
+IInkeysWindows : public IUnknown
+{
+	// 列出 Inkeys 自己的顶层窗口。现有的名称：
+	//   bar 主栏；canvas、canvas.presentation 画布；magnifier 定格画面；settings 设置；whiteboard 白板；
+	//   pager.bottom.left、pager.bottom.right、pager.middle.left、pager.middle.right 翻页控件。
+	// 当前不存在的窗口不在列表里；以后的版本可能增减名称，使用前先查询。
+	virtual HRESULT STDMETHODCALLTYPE GetWindows(IInkeysWindowList** list) = 0;
+
+	// 把插件自己的顶层窗口挂到一个点位，anchor 取 INKEYS_WINDOW_ANCHOR_*。
+	//  - 挂接后窗口成为 Inkeys 窗口的 owned 窗口：层级由宿主维护，没有任务栏按钮；插件不要再自己改 owner 或置顶。
+	//  - 窗口必须创建在插件自己的、会处理窗口消息的线程上。插件工作线程不处理窗口消息，在回调里直接创建的窗口
+	//    会被拒绝（HRESULT_FROM_WIN32(ERROR_INVALID_THREAD_ID)）。C# 用 WinForms 或 WPF 时同理，要另开界面线程。
+	//  - 窗口的线程停止响应时宿主会暂时解除挂接，恢复响应后自动挂回，避免拖住主栏。
+	//  - 目标窗口还不存在时（例如在启动回调里）不算失败，状态为 INKEYS_ATTACH_SUSPENDED，建好后自动挂上。
+	//  - 插件停止或宿主退出时自动解除，不会销毁插件的窗口。
+	// 失败：不是窗口、是子窗口、不属于本进程、是 Inkeys 自己的窗口时 E_INVALIDARG；不认识的点位 ERROR_NOT_FOUND；
+	// 窗口已经挂接 ERROR_ALREADY_EXISTS；每个插件最多 16 个，超过时 ERROR_NOT_ENOUGH_QUOTA（均为 HRESULT_FROM_WIN32）。
+	virtual HRESULT STDMETHODCALLTYPE Attach(HWND window, const wchar_t* anchor, IInkeysWindowAttachment** attachment) = 0;
+
+	// 让插件自己的顶层窗口不出现在定格画面里（与设置窗口相同），或取消。与挂接无关：挂接不会自动登记，
+	// 没挂接的窗口也能登记。从下一次定格起生效。每个插件最多 16 个；窗口销毁或插件停止后自动失效。重复设置无害。
+	virtual HRESULT STDMETHODCALLTYPE SetFreezeExcluded(HWND window, BOOL excluded) = 0;
 };
 
 // ---------------------------------------------------------------------------

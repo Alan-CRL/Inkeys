@@ -1,0 +1,30 @@
+{
+  "id": "plugin2-framework",
+  "name": "plugin2-framework",
+  "title": "插件能力扩展：窗口挂接、界面读取与操控、UI3 窗口、计时器（SDK 0.3.0）",
+  "description": "扩展插件 SDK 到 0.3.0：插件窗口挂接到 Inkeys 层级、读取并触发界面按钮与状态通知、宿主托管的 UI3 窗口，并用第三个插件计时器验证。按阶段实施。",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "codex",
+  "assignee": "codex",
+  "createdAt": "2027-01-01",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "dev",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "01-01-plugin2-a-windows"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "sdk": "0.3.0"
+  }
+}

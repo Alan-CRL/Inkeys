@@ -1,0 +1,9 @@
+{"file": ".trellis/tasks/01-01-plugin2-framework/prd.md", "reason": "父任务需求、用户裁定与分期"}
+{"file": ".trellis/tasks/01-01-plugin2-framework/research/stage-notes.md", "reason": "后续阶段的现状与待定事项，避免本阶段接口挡住后面"}
+{"file": ".trellis/tasks/01-01-plugin2-a-windows/handoff.md", "reason": "当前状态、已定事项与易错点"}
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "插件服务、线程、停止与退出、错误码约定"}
+{"file": ".trellis/spec/native-desktop/canvas-freeze-boundaries.md", "reason": "覆盖层根窗口置顶、设置窗口归属与定格边界"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板窗口事务、设置窗口改挂与销毁顺序"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 模块、编码与换行约定"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、标准流程与看板地址要求"}
+{"file": ".trellis/tasks/12-23-overlay-topmost-not-applied/research/root-cause.md", "reason": "置顶断链的根因与恢复方式"}

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "../Helper/FailedCleanupDeadline.h"
+#include "Window.External.h"
 
 #include <array>
 #include <atomic>
@@ -37,6 +38,23 @@ export namespace Inkeys::Window
 		DisplayObserver,
 		Whiteboard,
 		Count,
+	};
+
+	// 插件窗口的挂接点位、状态与结果（登记表见 Window.External.h）。
+	using Detail::ExternalAnchor;
+	using Detail::ExternalState;
+	using Detail::ExternalResult;
+
+	// 窗口服务管理的一个顶层窗口。id 是稳定名称，不承诺每个名称永远存在。
+	struct ManagedWindowInfo
+	{
+		std::wstring id;
+		std::wstring title;
+		HWND hwnd = nullptr;
+		HWND owner = nullptr;
+		RECT bounds{};
+		bool visible = false, topmost = false, minimized = false;
+		std::uint32_t zOrder = 0; // 0 为最上，只在同一次列表内比较
 	};
 
 	enum class SettingOwnerTarget { None, Drawpad, Whiteboard };
@@ -605,6 +623,21 @@ export namespace Inkeys::Window
 			bool hide, std::function<bool()> stillDesired = {});
 		[[nodiscard]] CommandReceipt RequestDestroyWhiteboardWindow(WhiteboardWindowIdentity identity, WhiteboardWindowLogContext log = {});
 		[[nodiscard]] std::wstring Title(WindowRole role) const;
+
+		// ---- 插件窗口 ----
+		// 以下方法可从任意线程调用，都不等待窗口线程或插件窗口所在的线程。
+		// 当前存在的 Inkeys 顶层窗口，由上到下排列；不含子窗口与只收消息的窗口。
+		[[nodiscard]] std::vector<ManagedWindowInfo> ManagedWindows() const;
+		// 归属当场改好，层级随后由维护线程整理。目标窗口还不存在时先等着，建好后自动挂上。
+		[[nodiscard]] ExternalResult AttachExternalWindow(std::string_view plugin, HWND hwnd, ExternalAnchor anchor, std::uint64_t& token);
+		[[nodiscard]] ExternalResult SetExternalWindowAnchor(std::uint64_t token, ExternalAnchor anchor);
+		[[nodiscard]] ExternalState ExternalWindowState(std::uint64_t token);
+		void DetachExternalWindow(std::uint64_t token) noexcept;
+		void DetachExternalWindows(std::string_view plugin) noexcept;
+		// 不出现在定格画面里；与挂接无关，从下一次定格起生效。
+		[[nodiscard]] ExternalResult SetFreezeExcluded(std::string_view plugin, HWND hwnd, bool excluded);
+		void RemoveFreezeExcluded(std::string_view plugin) noexcept;
+		[[nodiscard]] std::vector<HWND> FreezeExcludedWindows();
 		[[nodiscard]] static HWND LastFocusWindow() noexcept;
 
 		[[nodiscard]] std::optional<WhiteboardWindowIdentity> EnsureWhiteboardWindow(WhiteboardWindowOptions options = {});

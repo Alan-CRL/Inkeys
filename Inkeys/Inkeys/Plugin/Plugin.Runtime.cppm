@@ -1,5 +1,7 @@
 ﻿module;
 
+#include <windows.h>
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -22,6 +24,31 @@ export namespace Inkeys::Plugin
 {
 	enum class LogLevel : std::uint8_t { Debug, Info, Warn, Error };
 
+	// 窗口层级（inkeys.windows）要用的宿主能力，由胶合层接到窗口服务；list 为空时宿主没有这项服务。
+	// 除 list 外都不抛异常，并且都不等待插件窗口所在的线程。
+	enum class HostWindowAnchor : std::uint8_t { Bar, Canvas, Drawing };
+	struct HostWindow
+	{
+		std::wstring id;
+		std::wstring title;
+		HWND hwnd = nullptr;
+		HWND owner = nullptr;
+		RECT bounds{};
+		std::uint32_t flags = 0;  // 取 abi.h 的 INKEYS_WINDOW_*
+	};
+	struct HostWindowFunctions
+	{
+		std::vector<HostWindow> (*list)() = nullptr; // 由上到下排列
+		// 返回值直接交给插件；凭据号只在成功时有效。
+		HRESULT (*attach)(std::string_view pluginId, HWND window, HostWindowAnchor anchor, std::uint64_t* token) noexcept = nullptr;
+		HRESULT (*setAnchor)(std::uint64_t token, HostWindowAnchor anchor) noexcept = nullptr;
+		std::uint32_t (*state)(std::uint64_t token) noexcept = nullptr; // 取 abi.h 的 INKEYS_ATTACH_*
+		void (*detach)(std::uint64_t token) noexcept = nullptr;
+		void (*detachPlugin)(std::string_view pluginId) noexcept = nullptr;
+		HRESULT (*setFreezeExcluded)(std::string_view pluginId, HWND window, bool excluded) noexcept = nullptr;
+		void (*removeFreezeExcluded)(std::string_view pluginId) noexcept = nullptr;
+	};
+
 	struct RuntimeOptions
 	{
 		std::filesystem::path root;       // 插件根目录（Inkeys\Plugin\）；会话记录文件也放在这里
@@ -37,6 +64,7 @@ export namespace Inkeys::Plugin
 		// 插件不再运行时的清理，每个插件只调用一次：已停止、已隔离、加载、创建或启动失败时在该插件的工作线程上调用；
 		// 到宿主退出时还没轮到的（例如退出回调超时的），由退出流程在主线程上补调。调用时运行时不持有任何锁。
 		void (*pluginStopped)(std::string_view pluginId) noexcept = nullptr;
+		HostWindowFunctions windows;                                      // 窗口层级；插件停止时由运行时收回
 		std::uint32_t startupTimeoutMs = 5000;                            // 等待单个插件完成加载与启动回调的上限
 	};
 

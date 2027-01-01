@@ -1,0 +1,66 @@
+# 后续阶段的记录（第 2–4 阶段）
+
+2026-12-31 至 2027-01-01 讨论时查到的现状、待定事项与建议。行号对应 `e7cdea1a7`；除另注明外，路径相对 `Inkeys/Inkeys/`。已裁定的需求以 `../prd.md` 为准；这里标“建议”的都没有定，开工前要和用户确认。
+
+## 共通
+
+- 插件接口：`Plugin/abi.h` 与 SDK 的 `include/inkeys/plugin/abi.h` 当前逐字节相同，版本 0.2.0。现有服务：log、paths、tasks、hostinfo、bar、settings、policy。
+- 宿主给每个插件一条工作线程，回调都在上面串行执行，宿主线程不调用插件代码。事件经 `PostEvent` 排队送达。
+- 新服务照 `PolicyService` 的写法：句柄最后一次释放等于撤销；登记后再检查一次插件是否已停止；`RevokeHostRegistrations` 统一收回。
+
+## 第 2 阶段：界面读取与操控
+
+### 现状
+
+- 通用按钮 `UI3::ButtonClass`（`UI/UI3/UI3.Button.cppm` 81）没有 ID；主栏的 `BarButtonClass`（`UI/Bar/Bar.Button.cppm` 53）才有字符串 `id` 与 `clickFunc`。
+- 列表容器 `ButtonListOf`（`UI/UI3/UI3.List.cppm` 17）的 `Snapshot()` 能取到强引用快照。
+- 主栏按钮分固定区 A1、扩展区、固定区 A2（`Bar.Button.cppm` 112）。固定区是“不允许在界面删除的按钮”清单的来源。溢出与“更多”里的按钮由 `GetMoreButtonSnapshot()` 给出。
+- 二级面板的列表有枚举 `PanelListId`（`UI/Bar/Bar.PanelLayoutModel.cppm` 14）：颜色、笔型、三种粗细、图形各页、橡皮尺寸与操作。
+- 面板关闭按钮等不在列表里，状态是 `BarContentState` 的零散字段（`UI/Bar/Bar.State.cppm`）。
+- 翻页按钮由 `UI/PageControl/` 另行管理，长按是按时间重复翻页（`PageControl.cpp` 3493）。
+- 主栏点击的统一入口是 `BarUISetClass::DispatchButtonAction`（`UI/Bar/Bar.Interaction.cpp` 498），在交互线程上执行。
+- 桌面主栏与白板主栏是不同实例，设置里的组件预览也是单独实例；预览不应暴露给插件。
+- 场景快照 `GetWorkspaceSceneSnapshot()`（`Inkeys/IdtState.h` 183），含切换中与最小化。
+- 停靠与位置的策略在 `UI/Bar/Bar.BottomDock.cppm`，已有“进入场景前的状态”与恢复逻辑，做临时停靠时要与它协调。
+- 状态指示器：类型是固定枚举，开关是四个固定布尔值，容量 25（`UI/Bar/Bar.StatusIndicatorModel.cppm`）；发布与撤下为 `PublishStatusIndicator`、`RetireStatusIndicator`（`UI/Bar/Bar.Main.cppm` 2332 起）；设置页在 `UI/Setting/Setting.Pages.cpp` 2555 起。
+
+### 开工前要确认
+
+1. 用户说“长按可以瞬间完成”：对主栏按钮，长按等于直接触发长按结果；对翻页按钮，长按本来是连续翻页，瞬间完成时翻一页还是可指定次数？
+2. 桌面与白板各有一套主栏时，查询默认给当前场景的，还是两套都给？建议默认当前场景，并标明所属环境。
+3. 二级面板没有展开时，里面的按钮能不能查到、能不能点？
+4. 被策略禁用或灰显的按钮，插件点击时返回失败。建议如此，插件不能绕过禁用。
+5. 临时停靠与位置：何时恢复（释放句柄、插件停止、场景切换），用户手动拖动之后是否就放弃恢复。建议以用户的拖动为准。
+6. 多个插件同时改主栏位置时谁生效。
+7. 固定按钮清单的稳定 ID 命名；列表外的关闭按钮怎样命名。
+8. 状态通知的分类与内容（`../design.md` 第 2 节）用户说“可以，但要介绍得详细一些”，展开后的表已发给用户，尚未逐项确认。
+9. 状态指示器：图标用现有字形还是允许插件自带；点击能否回调插件；常驻与短时两种是否都开放；用户的开关放在现有勾选项之后。
+
+## 第 3 阶段：UI3 窗口
+
+### 现状
+
+- UI3 是 C++ 模块，接口里有 `std::function`、模板与 `ComPtr`，不能直接跨 DLL 或给 C# 用，需要另做一层声明式接口。
+- 渲染管线客户端是固定枚举 `Client`（`UI/RenderPipeline/RenderPipeline.cppm` 68），一个调度线程串行出帧，只支持 30 / 60 帧。插件窗口要能动态登记，并保证一个窗口出错或过慢不拖住主栏。
+- D2D 工厂是多线程类型（`RenderPipeline.cpp` 1154）。
+- 分层窗口的绘制与提交已有现成封装：`FrameTarget`、`FrameTransaction`（`UI/UI3/UI3.Host.cppm` 33、148），输入走 `RegisterInteractionSurface`（`UI3.HostInput.cppm`）。
+- 新增承载 UI3 的窗口必须遵守 `.trellis/spec/native-desktop/ui3-layers.md` 第 4、7 节，走 `SurfaceFramePipeline`；脏区调试外框由其中的 `SurfaceDebugOverlay` 统一提供。
+- 现有控件与图元：按钮、列表、面板、取色器、长按进度、等待动效；矩形、超椭圆、SVG、PNG、文字。
+
+### 开工前要确认
+
+1. 自定义绘制区：建议插件录制 D2D 命令列表，主渲染线程回放。先做原型，看性能、设备重建、软硬件后端切换，以及插件录制错误命令时的后果。
+2. 控件标识与更新方式：建议句柄加一次性提交，一批改动在同一帧生效。
+3. 窗口的拖动、缩放、边界限制、焦点与键盘输入、DPI 与多显示器、位置记忆各由谁负责。
+4. 窗口的创建选项要包含第 1 阶段的点位，以及“不进入定格画面”。
+5. 窗口位于谁的线程。放在宿主线程上可以避开第 1 阶段“插件窗口卡死”的问题。
+6. 每个插件的窗口数、控件数与图像尺寸上限。
+
+## 第 4 阶段：计时器与 0.3.0
+
+- 计时器用 C++，与 IslandCaller、SecRandom 一样放在 `E:\Project\Inkeys\PlugIn\` 下单独成仓库。是否随主程序内置提供：曾建议内置，用户说“具体的后面再定”。
+- 待定功能：倒计时、正计时、当前时间，全屏大字、结束铃声、缩成小窗、随放映自动开始。
+- 0.3.0 要改的地方：两份 `abi.h`、`plugin.hpp`、`dotnet/src/Inkeys.Plugin`（含包版本）、C++ 与 C# 模板、两个 Hello 示例、`schema/`、README。
+- 0.x 要求次版本完全相等，所以 IslandCaller 与 SecRandom 的清单 `sdk` 字段和二进制都要更新，再放进主仓库 `Inkeys/src/plugin/builtin/`（资源在 `Inkeys/Inkeys.rc` 503 起）。用户目录里已安装的 0.2.0 版本如何升级，也要核对。
+- 官网文档在 `E:\Project\Inkeys\website\docs\plugin\`（`abi.md`、`bar.md`、`csharp.md`、`samples.md`、`versioning.md`、`ai.md` 等），需新增窗口、界面、UI3 窗口三页。
+- 实机：Win7 与 Win11、x86 / x64 / ARM64，PowerPoint 与 WPS 放映，白板。

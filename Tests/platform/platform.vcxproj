@@ -34,6 +34,7 @@
     <ClCompile Include="config_metadata.test.cpp" />
     <ClCompile Include="display.test.cpp" />
     <ClCompile Include="drag_session.test.cpp" />
+    <ClCompile Include="external_window.test.cpp" />
     <ClCompile Include="fatal_watchdog.test.cpp" />
     <ClCompile Include="freeze_state.test.cpp" />
     <ClCompile Include="keyboard_shortcut_config.test.cpp" />

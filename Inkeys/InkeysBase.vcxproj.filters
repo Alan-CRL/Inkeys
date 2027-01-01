@@ -823,6 +823,9 @@
     <ClInclude Include="Inkeys\Window\Window.DiagnosticSnapshot.h">
       <Filter>Modules\Inkeys\Window</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.External.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Window\Window.MessageDispatch.h">
       <Filter>Modules\Inkeys\Window</Filter>
     </ClInclude>

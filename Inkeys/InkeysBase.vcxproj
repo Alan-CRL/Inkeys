@@ -329,6 +329,7 @@
     <ClInclude Include="Inkeys\Window\Window.CanvasPolicy.h" />
     <ClInclude Include="Inkeys\Window\Window.CommandCompletion.h" />
     <ClInclude Include="Inkeys\Window\Window.DiagnosticSnapshot.h" />
+    <ClInclude Include="Inkeys\Window\Window.External.h" />
     <ClInclude Include="Inkeys\Window\Window.MessageDispatch.h" />
     <ClInclude Include="Inkeys\Window\Window.NativeEventMailbox.h" />
     <ClInclude Include="Inkeys\Window\Window.PresentationLease.h" />

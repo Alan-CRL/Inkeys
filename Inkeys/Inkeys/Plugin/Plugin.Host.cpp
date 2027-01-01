@@ -4,6 +4,7 @@
 #include "../../IdtI18n.h"
 #include "../../IdtStart.h"
 #include "../Log/Log.h"
+#include "abi.h"
 
 #include <shellapi.h>
 
@@ -33,6 +34,7 @@ import Inkeys.Plugin.BarCatalog;
 import Inkeys.Plugin.Settings;
 import Inkeys.Plugin.Policy;
 import Inkeys.Plugin.Builtin;
+import Inkeys.Window;
 
 namespace Inkeys::Plugin::Host
 {
@@ -338,6 +340,34 @@ namespace Inkeys::Plugin::Host
 
 		// 插件不再运行（已停止、已隔离、加载或启动失败）时的清理。可能在该插件的工作线程上，
 		// 也可能在退出流程的主线程上执行；这里只动纯数据的目录，不写日志、不碰界面。
+		// 窗口层级：接口头文件与窗口服务各写了一份编号，这里保证两边一致。
+		using Inkeys::Window::ExternalAnchor;
+		using Inkeys::Window::ExternalResult;
+		using Inkeys::Window::ExternalState;
+		static_assert(static_cast<std::uint32_t>(ExternalState::Active) == INKEYS_ATTACH_ACTIVE
+			&& static_cast<std::uint32_t>(ExternalState::Free) == INKEYS_ATTACH_FREE
+			&& static_cast<std::uint32_t>(ExternalState::Suspended) == INKEYS_ATTACH_SUSPENDED
+			&& static_cast<std::uint32_t>(ExternalState::Ended) == INKEYS_ATTACH_ENDED);
+
+		[[nodiscard]] HRESULT WindowResult(ExternalResult result) noexcept
+		{
+			switch (result)
+			{
+			case ExternalResult::Ok: return S_OK;
+			case ExternalResult::AlreadyAttached: return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+			case ExternalResult::LimitReached: return HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+			// 凭据对应的登记已经没有了（窗口已销毁或已解除），或窗口服务正在停止。
+			case ExternalResult::NotFound:
+			case ExternalResult::Stopped: return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+			default: return E_INVALIDARG;
+			}
+		}
+		[[nodiscard]] ExternalAnchor WindowAnchor(HostWindowAnchor anchor) noexcept
+		{
+			return anchor == HostWindowAnchor::Bar ? ExternalAnchor::Bar
+				: anchor == HostWindowAnchor::Canvas ? ExternalAnchor::Canvas : ExternalAnchor::Drawing;
+		}
+
 		void PluginStopped(std::string_view pluginId) noexcept
 		{
 			try
@@ -990,6 +1020,7 @@ namespace Inkeys::Plugin::Host
 		options.log = WriteLog;
 		options.autoDisable = AutoDisable;
 		options.pluginStopped = PluginStopped;
+		options.windows = WindowFunctions();
 
 		// 五、读入设置项的声明与取值。要加载的插件在启动回调里就会读设置，所以必须先于运行时启动。
 		// 启动路径上只读本次要加载的那些；其余插件等用户打开插件页时由后台扫描读入。
@@ -1045,6 +1076,44 @@ namespace Inkeys::Plugin::Host
 	void Shutdown() noexcept
 	{
 		if (runtimeStarted.load(std::memory_order_acquire)) ShutdownRuntime(ShutdownTimeoutMs);
+	}
+
+	HostWindowFunctions WindowFunctions() noexcept
+	{
+		HostWindowFunctions functions;
+		functions.list = []
+		{
+			std::vector<HostWindow> windows;
+			for (auto& window : Inkeys::Window::GetService().ManagedWindows())
+				windows.push_back({ std::move(window.id), std::move(window.title), window.hwnd, window.owner, window.bounds,
+					(window.visible ? INKEYS_WINDOW_VISIBLE : 0u) | (window.topmost ? INKEYS_WINDOW_TOPMOST : 0u)
+						| (window.minimized ? INKEYS_WINDOW_MINIMIZED : 0u) });
+			return windows;
+		};
+		functions.attach = [](std::string_view pluginId, HWND window, HostWindowAnchor anchor, std::uint64_t* token) noexcept -> HRESULT
+		{
+			try { return WindowResult(Inkeys::Window::GetService().AttachExternalWindow(pluginId, window, WindowAnchor(anchor), *token)); }
+			catch (...) { return E_OUTOFMEMORY; }
+		};
+		functions.setAnchor = [](std::uint64_t token, HostWindowAnchor anchor) noexcept -> HRESULT
+		{
+			try { return WindowResult(Inkeys::Window::GetService().SetExternalWindowAnchor(token, WindowAnchor(anchor))); }
+			catch (...) { return E_FAIL; }
+		};
+		functions.state = [](std::uint64_t token) noexcept -> std::uint32_t
+		{
+			try { return static_cast<std::uint32_t>(Inkeys::Window::GetService().ExternalWindowState(token)); }
+			catch (...) { return INKEYS_ATTACH_ENDED; }
+		};
+		functions.detach = [](std::uint64_t token) noexcept { Inkeys::Window::GetService().DetachExternalWindow(token); };
+		functions.detachPlugin = [](std::string_view pluginId) noexcept { Inkeys::Window::GetService().DetachExternalWindows(pluginId); };
+		functions.setFreezeExcluded = [](std::string_view pluginId, HWND window, bool excluded) noexcept -> HRESULT
+		{
+			try { return WindowResult(Inkeys::Window::GetService().SetFreezeExcluded(pluginId, window, excluded)); }
+			catch (...) { return E_OUTOFMEMORY; }
+		};
+		functions.removeFreezeExcluded = [](std::string_view pluginId) noexcept { Inkeys::Window::GetService().RemoveFreezeExcluded(pluginId); };
+		return functions;
 	}
 
 	std::shared_ptr<const View> Snapshot()

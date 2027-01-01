@@ -38,6 +38,8 @@ export namespace Inkeys::Plugin::Host
 	void NotifyReady() noexcept;
 	// 宿主退出：限时通知各插件。
 	void Shutdown() noexcept;
+	// 插件窗口层级服务（inkeys.windows）接到窗口服务的那一组函数。
+	[[nodiscard]] HostWindowFunctions WindowFunctions() noexcept;
 
 	// ---- 给设置页的只读视图 ----
 	enum class ItemState : std::uint8_t
