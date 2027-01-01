@@ -1,0 +1,5 @@
+{"file":".trellis/spec/native-desktop/whiteboard.md","reason":"白板切换阶段、桌面组显隐与回滚合同"}
+{"file":".trellis/spec/native-desktop/rendering-and-ui.md","reason":"设置窗口归属与层级合同"}
+{"file":".trellis/spec/native-desktop/canvas-freeze-boundaries.md","reason":"只对根调用的层级规则与受控例外"}
+{"file":".trellis/spec/native-desktop/testing.md","reason":"测试入口、标准流程与看板地址要求"}
+{"file":".trellis/tasks/01-01-setting-behind-whiteboard/research/z-order.md","reason":"层级实测与有效调用"}

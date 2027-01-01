@@ -1,0 +1,6 @@
+{"file":".trellis/spec/native-desktop/whiteboard.md","reason":"白板切换阶段、桌面组显隐与回滚合同"}
+{"file":".trellis/spec/native-desktop/rendering-and-ui.md","reason":"设置窗口归属与层级合同"}
+{"file":".trellis/spec/native-desktop/canvas-freeze-boundaries.md","reason":"只对根调用的层级规则与受控例外"}
+{"file":".trellis/spec/native-desktop/testing.md","reason":"测试入口、标准流程与看板地址要求"}
+{"file":".trellis/spec/native-desktop/single-instance-and-startup-handoff.md","reason":"白板启动请求的消费时机"}
+{"file":".trellis/tasks/12-27-issue-302-whiteboard-shortcut-exit/research/issue-302-investigation.md","reason":"复现证据与独立根因"}

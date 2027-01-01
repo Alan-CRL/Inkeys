@@ -1,8 +1,8 @@
 {
   "id": "issue-302-whiteboard-shortcut-exit",
   "name": "issue-302-whiteboard-shortcut-exit",
-  "title": "调查 issue #302 白板快捷方式退出后主界面不显示",
-  "description": "调查通过白板快捷方式启动后退出导致 Inkeys 主界面不显示、实例残留的问题，形成修复计划。",
+  "title": "修复 issue #302 白板快捷方式启动后关闭白板主栏不显示",
+  "description": "白板快捷方式冷启动时主栏尚未首次显示，离开白板按旧快照恢复导致主栏一直隐藏。离开时固定显示主栏。",
   "status": "planning",
   "dev_type": null,
   "scope": null,

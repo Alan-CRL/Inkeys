@@ -85,4 +85,7 @@ python Tests/run.py app/whiteboard-command app/setting-owner-whiteboard-desktop-
 - 关闭白板的日志为 `shown=[DrawpadPresentation]`。离开事务按进入时的 T0 快照恢复桌面组，快照里的主栏不可见，因此主栏不再出现。
 - 代码位置：`IdtMain.cpp` 的 `TakeReadyPending` 分支，`IdtState.cpp` 的 `End()` 保存 `desktop = before`，以及 `WindowSteps` 的 `ShowDesktop`。
 
-待选方向，尚未批准：离开白板时按主栏应有的显隐恢复，不照搬进入时尚未就绪的快照；或者等主栏首次显示后再处理白板启动请求。
+- 迟到的首次显示也救不回来：`TopWindow()` 只调用一次 `Show(Bar)`，此时桌面组已隐藏，请求被拒绝且没有重试。
+- 补充验证：复现后从外部只对主栏窗口执行一次显示，主栏立即完整显示。截图确认按钮与图标正常。
+
+方案见 [design.md](../design.md)。上文“高可能根因”和“合并处理”的判断已被本节取代。
