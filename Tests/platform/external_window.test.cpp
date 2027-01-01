@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 import Inkeys.Window;
@@ -31,6 +32,8 @@ namespace
 		struct Item { std::uintptr_t tag = 0; HWND owner = nullptr; DWORD thread = 1; bool topmost = false, refuseOwner = false; };
 		std::map<HWND, Item> items;
 		std::uintptr_t nextTag = 0;
+		int splits = 0;
+		DWORD splitError = 0;
 	};
 	struct FakeOps
 	{
@@ -56,6 +59,7 @@ namespace
 			windows->items[hwnd].owner = owner;
 			return true;
 		}
+		[[nodiscard]] DWORD SplitInput(HWND, HWND) { ++windows->splits; return windows->splitError; }
 	};
 
 	// 模拟插件自己的界面线程：创建窗口、处理消息，也能按要求停住。
@@ -212,6 +216,36 @@ TEST_CASE("external-window-registry", "[pure][platform][window-service][plugin]"
 		items[Fake(4)] = {};
 		registry.PublishBar(Fake(4));
 		CHECK(items[first].owner == Fake(4));
+	}
+	SECTION("每次挂上都拆开输入队列，没有变化时不重复")
+	{
+		const auto splits = [&] { return std::exchange(ops.windows->splits, 0); };
+		registry.PublishBar(bar);
+		items[second].owner = bar; // 插件事先自己挂到了主栏上
+		std::uint64_t other = 0;
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		CHECK(splits() == 1);
+		REQUIRE(registry.Attach("p", second, ExternalAnchor::Bar, other) == ExternalResult::Ok);
+		CHECK(splits() == 1);
+		(void)registry.Refresh();
+		CHECK(splits() == 0);
+		(void)registry.SetResponsive(token, false);
+		CHECK(splits() == 0);
+		(void)registry.SetResponsive(token, true);
+		CHECK(splits() == 1);
+		items[first].owner = parent; // 归属被外部改过，重新挂好时也要拆
+		(void)registry.Refresh();
+		CHECK(splits() == 1);
+		registry.Retire(bar);
+		CHECK(splits() == 0);
+		items[Fake(4)] = {};
+		ops.windows->splitError = 5;
+		registry.PublishBar(Fake(4));
+		CHECK(splits() == 2);
+		// 拆不开不影响挂接，错误码只交出一次。
+		CHECK(registry.State(token) == ExternalState::Active);
+		CHECK(registry.TakeSplitError() == 5);
+		CHECK(registry.TakeSplitError() == 0);
 	}
 	SECTION("绘制点位只跟随设置窗口的实际 owner")
 	{
@@ -583,6 +617,23 @@ TEST_CASE("external-window-lifetime", "[window][platform][window-service][plugin
 		CHECK(WaitUntil("恢复后挂回", [&] { return Owner(window) == service.Handle(WindowRole::Bar) && Topmost(window); }));
 		CHECK(service.ExternalWindowState(token) == ExternalState::Active);
 	}
+	SECTION("插件窗口停住时，其他会动归属组的命令同样很快返回")
+	{
+		// 显示主栏、建白板窗口都不抬根，靠命令默认的保护脱身。
+		const auto quick = [&](const char* name, const std::function<bool()>& command)
+		{
+			CAPTURE(name);
+			REQUIRE(WaitUntil("已挂回", [&] { return Owner(window) != nullptr; }));
+			plugin.Stall();
+			const auto started = std::chrono::steady_clock::now();
+			CHECK(command());
+			CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(400));
+			plugin.Resume();
+		};
+		quick("show", [&] { return service.Show(WindowRole::Bar); });
+		quick("create", [&] { return service.EnsureWhiteboardWindow().has_value(); });
+		quick("destroy", [&] { return service.Destroy(WindowRole::PptBottomLeft); });
+	}
 	SECTION("没有任何刷新时，维护线程也会发现停住的窗口")
 	{
 		plugin.Stall();
@@ -592,6 +643,77 @@ TEST_CASE("external-window-lifetime", "[window][platform][window-service][plugin
 		service.DetachExternalWindow(token);
 		service.StopAndJoin();
 		CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(2));
+	}
+}
+
+TEST_CASE("external-window-input-queue", "[window][platform][window-service][plugin]")
+{
+	Overlay overlay;
+	auto& service = overlay.service;
+	PluginThread plugin;
+	const HWND window = plugin.Create(), sibling = plugin.Create();
+	const DWORD pluginThread = GetWindowThreadProcessId(window, nullptr);
+	const DWORD overlayThread = service.OwnerThreadId(WindowRole::Bar), settingThread = service.OwnerThreadId(WindowRole::Setting);
+	// 能拆开说明原来连着。检查本身会把它拆开，所以每条路径之后各查一次。
+	const auto shared = [](DWORD left, DWORD right) { return AttachThreadInput(left, right, FALSE) != FALSE; };
+	{
+		// 先确认这个检查有效：直接改 owner 时系统确实会连上。
+		(void)SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(service.Handle(WindowRole::Bar)));
+		REQUIRE(shared(pluginThread, overlayThread));
+		(void)SetWindowLongPtrW(window, GWLP_HWNDPARENT, 0);
+	}
+	const auto token = overlay.Attach(window, ExternalAnchor::Bar);
+	CHECK_FALSE(shared(pluginThread, overlayThread));
+
+	SECTION("换点位、解除后再挂、同线程的第二个窗口")
+	{
+		REQUIRE(service.SetExternalWindowAnchor(token, ExternalAnchor::Canvas) == ExternalResult::Ok);
+		CHECK_FALSE(shared(pluginThread, overlayThread));
+		const auto other = overlay.Attach(sibling, ExternalAnchor::Bar);
+		CHECK_FALSE(shared(pluginThread, overlayThread));
+		service.DetachExternalWindow(token);
+		service.DetachExternalWindow(other);
+		(void)overlay.Attach(window, ExternalAnchor::Bar);
+		CHECK_FALSE(shared(pluginThread, overlayThread));
+	}
+	SECTION("恢复响应、主栏重建")
+	{
+		plugin.Stall();
+		CHECK(WaitUntil("自动解除", [&] { return Owner(window) == nullptr; }, std::chrono::seconds(3)));
+		plugin.Resume();
+		CHECK(WaitUntil("自动挂回", [&] { return Owner(window) != nullptr; }));
+		CHECK_FALSE(shared(pluginThread, overlayThread));
+		REQUIRE(service.Destroy(WindowRole::Bar));
+		REQUIRE(service.Create(Overlay::Spec(WindowRole::Bar)));
+		CHECK(Owner(window) == service.Handle(WindowRole::Bar));
+		CHECK_FALSE(shared(pluginThread, overlayThread));
+	}
+	SECTION("绘制点位切换时拆开，设置窗口原有的连接不动")
+	{
+		REQUIRE(service.SetExternalWindowAnchor(token, ExternalAnchor::Drawing) == ExternalResult::Ok);
+		REQUIRE(service.SetSettingOwnedByDrawpad(true));
+		CHECK(Owner(window) == service.Handle(WindowRole::Drawpad));
+		CHECK_FALSE(shared(pluginThread, overlayThread));
+		CHECK_FALSE(shared(pluginThread, settingThread));
+		CHECK(shared(settingThread, overlayThread));
+	}
+	SECTION("焦点、激活与捕获不受影响")
+	{
+		service.DetachExternalWindow(token);
+		const auto holds = [&]
+		{
+			bool result = false;
+			plugin.Run([&] { result = GetFocus() == window && GetActiveWindow() == window && GetCapture() == window; });
+			return result;
+		};
+		plugin.Run([&] { (void)SetActiveWindow(window); (void)SetFocus(window); (void)SetCapture(window); });
+		REQUIRE(holds());
+		const auto again = overlay.Attach(window, ExternalAnchor::Bar);
+		CHECK(holds());
+		REQUIRE(service.SetExternalWindowAnchor(again, ExternalAnchor::Canvas) == ExternalResult::Ok);
+		CHECK(holds());
+		service.DetachExternalWindow(again);
+		CHECK(holds());
 	}
 }
 

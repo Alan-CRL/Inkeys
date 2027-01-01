@@ -200,8 +200,8 @@
 
 源任务：`.trellis/tasks/01-01-plugin2-a-windows`，实测依据在它的 `research/cross-thread-owner.md`。
 
-- **分层**：登记表是 `Window/Window.External.h` 的 `ExternalWindowRegistry`（纯逻辑）；窗口服务持有它，负责探测与层级；运行时经 `RuntimeOptions::windows` 访问，不依赖 `Inkeys.Window`；接线在 `Host::WindowFunctions()`。
-- **服务方法不等待任何窗口线程**：owner 在调用方线程当场改好，层级由维护线程异步调整。新增方法也要遵守，否则会与“窗口线程正向调用方的窗口发消息”互相等死。
+- **分层**：登记表是 `Window/Window.External.h` 的 `ExternalWindowRegistry`（纯逻辑）；窗口服务经 `Window.ExternalHost.h` 的 `ExternalWindowHost` 持有它，负责探测与层级；运行时经 `RuntimeOptions::windows` 访问，不依赖 `Inkeys.Window`；接线在 `Host::WindowFunctions()`。
+- **服务方法不等待任何窗口线程**：owner 在调用方线程当场改好，层级随后由窗口线程调整。新增方法也要遵守，否则会与“窗口线程正向调用方的窗口发消息”互相等死。
 - **点位**：`bar`、`canvas` 的 owner 恒为当前主栏、画布，进出白板不变；`drawing` 跟随设置窗口的实际 owner，在 `SetSettingOwnedByDrawpad` 命令回报之前同步，不另写场景判断。
 - **拒绝工作线程上的窗口**：插件工作线程不处理窗口消息，挂上会拖住窗口线程。`CreatedOnPluginWorker` 检查全部插件的工作线程，返回 `ERROR_INVALID_THREAD_ID`。
 - **停止与退出**：登记后再看一次停止标志，写法同 `PolicyService::Deny`。`RevokeHostRegistrations` 收回挂接与定格排除；`ShutdownRuntime` 在投递退出回调之前先解除全部挂接，退出期间 `Attach` 返回 `ERROR_INVALID_STATE`。插件的窗口从不由宿主销毁。

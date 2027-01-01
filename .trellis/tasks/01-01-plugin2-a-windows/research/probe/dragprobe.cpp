@@ -15,7 +15,7 @@ int main(int,char** v)
 	SetProcessDPIAware(); SetConsoleOutputCP(65001); setvbuf(stdout,0,_IONBF,0); const double begin=Now(),limit=40000; const DWORD pid=atoi(v[1]); HWND demo=FindWindowW(L"InkeysSampleHelloWindowDemo",0),bar=0; DWORD p=0; if(demo) GetWindowThreadProcessId(demo,&p); if(!demo||p!=pid) return puts("没有示例窗口"),1;
 	for(HWND h=0;(h=FindWindowExW(0,h,0,0));){ GetWindowThreadProcessId(h,&p); if(p==pid&&h!=demo&&IsWindowVisible(h)&&(GetWindowLongW(h,GWL_EXSTYLE)&WS_EX_TOPMOST)){ bar=h; break; } }
 	POINT home; GetCursorPos(&home); SetWindowPos(demo,0,600,250,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS); Sleep(200);
-	struct S{ int cmd; const char* n; bool split=false; } states[]={{1,"挂到主栏"},{1,"挂到主栏，拆开输入队列",true},{2,"挂到画布"},{2,"挂到画布，拆开输入队列",true},{4,"不挂接"}};
+	struct S{ int cmd; const char* n; bool split=false; } states[]={{4,"不挂接"},{1,"挂到主栏"},{2,"挂到画布"},{4,"不挂接"},{1,"挂到主栏"},{2,"挂到画布"}};
 	for(auto& s:states){ if(Now()-begin>=limit) break; PostMessageW(demo,WM_COMMAND,s.cmd,0); Sleep(800); RECT r; GetWindowRect(demo,&r); int x=(r.left+r.right)/2,y=r.top+14; printf("[%s] owner=%p\n",s.n,GetWindow(demo,GW_OWNER)); if(s.split){ const DWORD a=GetWindowThreadProcessId(demo,0),b=GetWindowThreadProcessId(bar,0); const BOOL k1=AttachThreadInput(a,b,FALSE),k2=k1?FALSE:AttachThreadInput(b,a,FALSE); printf("  拆开结果 %d/%d\n",k1,k2); }
 		Move(x,y); Sleep(60); if(GetAncestor(WindowFromPoint({x,y}),GA_ROOT)!=demo){ puts("  标题栏被挡住，跳过"); continue; }
 		std::vector<double> follow,ping; int lost=0; Button(true); Sleep(30); Move(x+12,y); Sleep(60);

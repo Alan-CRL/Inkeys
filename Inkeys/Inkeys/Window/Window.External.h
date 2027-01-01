@@ -59,6 +59,7 @@ namespace Inkeys::Window::Detail
 	//   std::uintptr_t Tag(HWND)         窗口不存在或没有标记时返回 0
 	//   DWORD Thread(HWND)、HWND Owner(HWND)、bool Topmost(HWND)
 	//   bool SetOwner(HWND, HWND)        改 owner 并确认生效；不得等待窗口所在线程
+	//   DWORD SplitInput(HWND, HWND)     拆开两个窗口所在线程的输入队列，归属不变；本来就没连着也算成功，返回 0
 	template <class Ops>
 	class ExternalWindowRegistry
 	{
@@ -209,6 +210,9 @@ namespace Inkeys::Window::Detail
 			if (Entry* entry = Find(token); entry && entry->owner == owner) entry->settled = true;
 		}
 
+		// 最近一次拆输入队列失败的错误码，取出后清零。锁内不写日志，由持有者取走再写。
+		[[nodiscard]] DWORD TakeSplitError() { std::scoped_lock lock(mutex_); return std::exchange(splitError_, DWORD{ 0 }); }
+
 		// 掉出了该在的位置，需要重新整理。
 		void MarkUnsettled(std::uint64_t token)
 		{
@@ -301,12 +305,17 @@ namespace Inkeys::Window::Detail
 			const HWND target = Target(entry);
 			const HWND wanted = target ? target : entry.originalOwner;
 			if (entry.owner != target) entry.settled = false;
-			if (ops_.Owner(entry.hwnd) != wanted && !ops_.SetOwner(entry.hwnd, wanted))
+			const bool relink = ops_.Owner(entry.hwnd) != wanted;
+			if (relink && !ops_.SetOwner(entry.hwnd, wanted))
 			{
 				// 原 owner 可能已经不在了：解除必须成功，退到没有 owner。
 				if (target || !ops_.SetOwner(entry.hwnd, nullptr)) { entry.owner = nullptr; entry.settled = false; return; }
 				entry.originalOwner = nullptr;
 			}
+			// 系统会把 owner 与 owned 窗口的线程连到同一条输入队列，鼠标消息互相等待，拖动明显卡顿，所以每次挂上都要拆开。
+			// 首次挂接、恢复响应、目标重建、场景切换都经过这里。
+			if (target && (relink || entry.owner != target))
+				if (const DWORD error = ops_.SplitInput(entry.hwnd, target)) splitError_ = error;
 			entry.owner = target;
 			if (target) entry.touched = true;
 		}
@@ -335,6 +344,7 @@ namespace Inkeys::Window::Detail
 		HWND canvas_ = nullptr;
 		HWND settingOwner_ = nullptr;
 		std::uint64_t nextToken_ = 0;
+		DWORD splitError_ = 0;
 		std::vector<Entry> entries_;
 		std::vector<Freeze> freeze_;
 	};
