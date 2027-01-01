@@ -423,6 +423,67 @@ int RunPptSessionTests()
 		&& !Inkeys::Drawing::Draw3::ResolveEndScreenTarget(parsedBasicEnd.snapshot->descriptor),
 		"fresh windowless Done wire keeps basic end controls while refusing all ink targets");
 
+	// 文稿与页码来自 COM。窗口缺失、失效或进程不符只影响焦点等窗口功能，不得关闭画布或翻页。
+	{
+		const auto normal = ResolvePptShowAdmission(true, true, false);
+		check(normal.control && normal.ink && normal.window, "a matching show window keeps every ability");
+		const auto missing = ResolvePptShowAdmission(true, false, false);
+		check(missing.control && missing.ink && !missing.window,
+			"a missing, stale or mismatched show window does not disable ink");
+		const auto unproven = ResolvePptShowAdmission(false, false, false);
+		check(!unproven.control && !unproven.ink && !unproven.window,
+			"no COM session and no window proves no show");
+		const auto ended = ResolvePptShowAdmission(true, true, true);
+		check(!ended.control && !ended.ink && !ended.window,
+			"a late active snapshot cannot reopen an ended show");
+		PptSessionToken windowless{ .localSession = 1, .serviceGeneration = 5, .active = true };
+		auto anchored = windowless;
+		anchored.showWindow = 34;
+		check(IsWindowlessPptServiceEnded(windowless, 6) && !IsWindowlessPptServiceEnded(windowless, 5)
+			&& !IsWindowlessPptServiceEnded(anchored, 6) && !IsWindowlessPptServiceEnded({}, 6),
+			"only a show without a window ends with its service");
+		const auto reason = [](const PptSessionSnapshot* state, int page, int total)
+			{ return std::string_view(PptInkBlockReason(state, page, total)); };
+		auto state = *valid.snapshot;
+		check(reason(nullptr, 2, 3) == "state-unavailable" && reason(&state, 2, 3) == "target-pending"
+			&& reason(&state, 1, 3) == "page-mismatch" && reason(&state, 2, 4) == "page-mismatch",
+			"ink block reason separates missing state from page disagreement");
+		state.descriptor.status = Inkeys::Drawing::Draw3::PresentationDescriptorStatus::Unavailable;
+		check(reason(&state, 2, 3) == "page-data", "ink block reason reports unreadable page data");
+		state.descriptor.fullName.clear(); state.descriptor.presentationName.clear();
+		check(reason(&state, 2, 3) == "document-identity", "ink block reason reports a missing document identity");
+		state.descriptor.status = Inkeys::Drawing::Draw3::PresentationDescriptorStatus::TransientBusy;
+		check(reason(&state, 2, 3) == "busy", "ink block reason reports a busy provider first");
+		state.lifecycle = PptLifecycle::Unknown;
+		check(reason(&state, 2, 3) == "show-unconfirmed", "ink block reason reports an unconfirmed show");
+	}
+	// 同一场放映里句柄时有时无，不得换掉文稿身份，也不得触发重新发布。
+	for (const bool saved : { true, false })
+	{
+		namespace D3 = Inkeys::Drawing::Draw3;
+		auto desc = valid.snapshot->descriptor;
+		if (!saved) desc.fullName = desc.presentationName = "Presentation1";
+		PptTargetCache cache;
+		D3::Bridge::StateBridge bridge;
+		const auto publish = [&](std::int64_t window, std::int32_t process, std::uint64_t session)
+		{
+			desc.slideShowHwnd = window;
+			desc.applicationProcessId = process;
+			check(cache.Update(true, &desc, true, false, session), "handle change still resolves the page");
+			const auto revision = bridge.PublishPresentationTarget(*cache.target);
+			check(revision.has_value(), "handle change still publishes the page");
+			return revision;
+		};
+		const auto first = publish(34, 12, 1);
+		const auto key = cache.target->key;
+		check(cache.target->processLocalIdentity != saved, "only an unsaved deck uses a show-local identity");
+		check(publish(0, 0, 1) == first && publish(34, 12, 1) == first && publish(56, 12, 1) == first
+			&& cache.target->key == key, saved ? "saved deck ignores handle changes" : "unsaved deck ignores handle changes");
+		const auto next = publish(0, 0, 2);
+		check(next != first && (cache.target->key == key) == saved,
+			saved ? "saved deck keeps its ink in the next show" : "unsaved deck does not reuse another show's ink");
+	}
+
 	// 执行生产缓存/Bridge/回执谓词；不创建 HWND，也不模拟 Office 已经呈现。
 	{
 		namespace D3 = Inkeys::Drawing::Draw3;

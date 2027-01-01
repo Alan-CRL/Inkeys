@@ -21,8 +21,10 @@
 - COM getter只取owner发布的纯值缓存；相同revision返回空字符串。事件只作轻量代次/唤醒提示（换页事件另发布纯值同场待定，见下条），owner负责常规dynamic读取和除Next/Previous外的命令（翻页直连见 [com-contract.md](com-contract.md)），不能在getter/事件handler跨线程扫描长期root。descriptor恢复优先于慢维护，busy重试不受稳定3秒复核deadline挡住。
 - （2026-12-15）**换页事件即同场待定，防墨迹错页**：`SlideShowNextSlide`（DISPID 2013）在 PowerPoint 切到新幻灯片之前触发，上一页同样触发（用户实机确认），只推进动画不触发。事件处理调用 `SlideShowSessionCache.MarkPagePending()`：推进 generation；仅当场次 Active、本场已有 owner 发布过的页且 binding 未变时，发布同场 TransientBusy 形状——lifecycle 不变、`pageStatus=Unknown`、descriptor 为上次发布值的副本且 `status=TransientBusy/currentSlideId=null/slideIds=[]`，其余字段（页码、身份、HWND/PID、bindingRevision）保留；否则只推进 generation。待定内容在 owner 发布时预先序列化，事件回调不序列化、不访问 Office。换页前开始的观察因 generation 屏障不能覆盖待定，owner 新鲜观察发布新页 Valid 后才解除。
 - native 无需新逻辑：`ResolvePptControlPage` 对 TransientBusy 返回未知页，不构成基础控制，于是走同场同 binding 分支，只 `SetProductPresentationInputSuspended(true)`，保留墨迹 target、画布与已显示页码（Pending）；raw 页码未被改写，Next 照常派发；新页 Valid 后按原 target→Present→UI ack 开放输入。待定形状不得保留基础控制（如 `Unavailable` 且 currentPage 仍等于 raw 页）：那会让 native 撤销墨迹 target、`PptInfoStateBuffer={-1,-1}`，页码显示与目标都要重建。无事件的轮询模式仍只靠 owner 观察发现换页，旧页墨迹窗口不在本合同覆盖范围。
-- 可信COM活动场次与可信窗口/墨迹target分开：HWND=0不取消已证实的COM场次，不用IsWindow(0)推断退出。基础页码和对象定向上/下页、同场退出沿用现有控件；没有可信窗口时不抢焦点、不猜测OS目标。
-- HWND保留用户已确认dynamic读不到的包装标量例外；Win32后备必须有关联文稿/提供方进程/放映窗口的证据，标题或候选唯一不是独立身份。页级墨迹和OS焦点仍验证非零窗口及当前场次，不能只用固定HWND/PID的FakeAccessor宣称真实兼容。
+- **绘制与 HWND 无关**（2027-01-01 用户确认）：文稿与页只认 COM（`ActivePresentation`、`SlideShowWindow.View.Slide`）。`ResolvePptShowAdmission` 分别给出翻页、墨迹、窗口三项：前两项只要场次有效；窗口项只管焦点、主栏定位和窗口关闭检测。句柄为 0、失效或 PID 不符都按“没有可用窗口”处理，不得关闭画布或翻页。descriptor 的 PID 由同一个 HWND 反查得来，比较它不能证明文稿归属。没有可用窗口时不抢焦点、不猜测OS目标。
+- 没有窗口锚点的场次靠两处结束：托管侧确认断开（见 [com-contract.md](com-contract.md)）发布 Inactive；绑定服务代次变化（`IsWindowlessPptServiceEnded`）。不用 IsWindow(0) 推断退出。已结束场次的迟到 Active 缓存不能重开。
+- 画布未开放的原因写普通日志：新场次一条 `[PptShow] … window=ready/unverified/missing`；目标持续缺失 1 秒写 `[PptInk] state=blocked reason=…`，同因不重复，恢复时写 `state=ready`。不含路径和标题。
+- HWND保留用户已确认dynamic读不到的包装标量例外；Win32后备必须有关联文稿/提供方进程/放映窗口的证据，标题或候选唯一不是独立身份。OS焦点仍验证非零窗口及当前场次；页级墨迹不验证窗口。不能只用固定HWND/PID的FakeAccessor宣称真实兼容。
 - 基础控制页码不代表画布已加载，不写PptInfoStateBuffer、不发送pagePresented/Draw3 UI-ready；以PageStateMode的Pending/BasicControl/InkReady显式区分发布模式，不能凭targetRevision=0假装ready。提升为可信墨迹目标仍走完整target→Present→UI ack，旧Presentation目标必须隔离。
 - UI内部pageAckEpoch随页码、target或mode变化推进，相同publication幂等；该代次必须来自实际PageControl渲染快照，经commit tracker传至五参内部回执。Ppt在同一stateMutex内校验代次并转发原四参native纯值回执，防止同数字同target的Pending→InkReady恢复接收旧帧。它不改变COM/Draw3 wire schema。
 - 无事件时比较本次成功取得show的COM identity；旧对象的Active属性仍能读取不代表仍是当前show。更换时明确转移窗口所有权并推进场次，明确showCount=0后废弃旧show。Count缺成员可由fresh show文稿identity与View/页证据判断，属性失败本身不证明结束。
@@ -126,7 +128,7 @@ CommitVersionedPairPosition(); // 始终；仅 toggle/end/reset 冻结保存请�
 
 ### 3. Contracts
 
-- `PptComService` owner 每次维护时读取 `SlideShowWindow.View`，释放本次获取的 View；跨线程 getter 只读按 session/binding/window 配对的纯值缓存。WPS 可有活动会话但 typed HWND 为 0，managed仍维护基础控制与工具缓存；native自动接管须另外取得当前可靠窗口和已呈现的可信墨迹目标，避免退出Office笔后没有可用画布。
+- `PptComService` owner 每次维护时读取 `SlideShowWindow.View`，释放本次获取的 View；跨线程 getter 只读按 session/binding/window 配对的纯值缓存。WPS 可有活动会话但 typed HWND 为 0，managed仍维护基础控制与工具缓存；native自动接管须取得已呈现的可信墨迹目标，避免退出Office笔后没有可用画布；不要求窗口。
 - 标准 `PointerType=Pen` 映射画笔；可用的 `LaserPointerEnabled=true` 优先映射激光笔。当前 PIA 无此属性，激光状态按名称 late-bound；荧光笔仅在提供方明确返回其名称时映射，不猜测未知整数，也不把标准 Pen 推断成荧光笔。
 - 退出原生工具请求走同一 owner 邮箱，超时请求不能稍后执行；owner 重读工具、关激光/复位指针并确认已退出。native 仅在同一 service/session 且原生退出成功、用户工具 revision 未变化后接管，成功才消耗 `AutoTakeOverOnce`。
 - 旧 PPT 加载页的实现（`kPptLoadingPageEnabled` 开关、`FreezePPT` 触发与加载画面显示）已于 2026-12-03 随 Freeze 窗口作为死代码删除；设置页保留停用说明卡但不提供 toggle。读取时忽略本地 ShowLoadingScreen 并固定内存 false；完整设置快照与 WriteJournal 公共序列化边界（含仅位置写回）均固定输出布尔 false。
@@ -137,7 +139,7 @@ CommitVersionedPairPosition(); // 始终；仅 toggle/end/reset 冻结保存请�
 | --- | --- |
 | Office 忙碌、未知工具或 native 原生退出失败 | 不切换 Draw3，不消耗一次性接管；下一次维护可重试 |
 | 退出请求等待时换场或用户换工具 | 拒绝迟到接管，不覆盖新场次/新工具 |
-| WPS Active 但 typed HWND 为 0 | 依靠 session/binding 缓存保留基础控制；窗口与墨迹目标未获证实时不自动接管 Office 笔、不抢焦点 |
+| WPS Active 但 typed HWND 为 0 | 页面可信时画布、按页保存和自动接管照常可用，只是不抢焦点；页面或文稿身份不可信时仅保留基础控制 |
 | `ShowLoadingScreen=true` 的旧文件 | 说明块可见但无编辑器、本场不触发加载页；下次任意设置/位置写回规范为 false |
 
 ### 5. Good / Base / Bad Cases

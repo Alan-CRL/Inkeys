@@ -147,7 +147,8 @@ namespace PptCOM
                 error == unchecked((int)0x80010108) || // RPC_E_DISCONNECTED
                 error == unchecked((int)0x800401FD) || // CO_E_OBJNOTCONNECTED
                 error == unchecked((int)0x80010007) || // RPC_E_SERVER_DIED
-                error == unchecked((int)0x80010012);   // RPC_E_SERVER_DIED_DNE
+                error == unchecked((int)0x80010012) || // RPC_E_SERVER_DIED_DNE
+                error == unchecked((int)0x800706BA);   // RPC_S_SERVER_UNAVAILABLE
         }
 
         public bool TryDisconnect()

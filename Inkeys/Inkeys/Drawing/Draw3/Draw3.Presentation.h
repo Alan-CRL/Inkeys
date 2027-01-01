@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "Draw3.Bridge.h"
 
@@ -159,10 +159,11 @@ namespace Inkeys::Drawing::Draw3
 
 	PresentationDescriptorParseResult ParsePresentationDescriptorJson(
 		std::wstring_view json) noexcept;
+	// showSession 只用于区分未保存文稿的各场放映；身份不含窗口句柄与进程号。
 	std::optional<Bridge::PresentationTarget> ResolvePresentationTarget(
-		const PresentationDescriptor& descriptor) noexcept;
+		const PresentationDescriptor& descriptor, std::uint64_t showSession = 0) noexcept;
 	std::optional<Bridge::PresentationTarget> ResolveEndScreenTarget(
-		const PresentationDescriptor& descriptor) noexcept;
+		const PresentationDescriptor& descriptor, std::uint64_t showSession = 0) noexcept;
 	bool CanUpgradePresentationBindingByOrdinal(
 		const Bridge::PresentationTarget& previous,
 		const Bridge::PresentationTarget& next,

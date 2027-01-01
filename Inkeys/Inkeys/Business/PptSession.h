@@ -46,6 +46,40 @@ namespace Inkeys::Business
 	[[nodiscard]] PptControlPage ResolvePptControlPage(
 		const PptSessionSnapshot& state, int rawPage, int rawTotal) noexcept;
 
+	struct PptShowAdmission
+	{
+		bool control = false; // 翻页与退出。
+		bool ink = false;     // 画布与按页保存。
+		bool window = false;  // 焦点、主栏定位与窗口关闭检测。
+	};
+	// ownerActive：COM 场次有效；windowMatches：放映窗口存在且进程相符。
+	// 文稿与页码由 COM 证实，句柄缺失或失效只撤掉窗口能力，不影响翻页和书写。
+	[[nodiscard]] constexpr PptShowAdmission ResolvePptShowAdmission(bool ownerActive,
+		bool windowMatches, bool endedSession) noexcept
+	{
+		if (endedSession) return {};
+		const bool show = ownerActive || windowMatches;
+		return { show, show, windowMatches };
+	}
+	// 放映中画布没有目标的原因，只用于日志；不含路径和标题。
+	[[nodiscard]] constexpr const char* PptInkBlockReason(const PptSessionSnapshot* state,
+		int rawPage, int rawTotal) noexcept
+	{
+		using Status = Drawing::Draw3::PresentationDescriptorStatus;
+		if (!state) return "state-unavailable";
+		if (state->lifecycle != PptLifecycle::Active) return "show-unconfirmed";
+		const auto& descriptor = state->descriptor;
+		if (descriptor.status == Status::TransientBusy) return "busy";
+		if (descriptor.fullName.empty() && descriptor.presentationName.empty()) return "document-identity";
+		if (descriptor.status == Status::Unavailable) return "page-data";
+		const bool end = state->pageStatus == PptPageStatus::EndScreen;
+		if (!end && state->pageStatus != PptPageStatus::Valid) return "page-status";
+		if (rawTotal <= 0 || descriptor.totalPage != static_cast<std::uint32_t>(rawTotal)
+			|| (end ? rawPage != -1 : rawPage <= 0
+				|| descriptor.currentPage != static_cast<std::uint32_t>(rawPage))) return "page-mismatch";
+		return "target-pending";
+	}
+
 	// 描述符已观察不等于目标已应用；raw 暂时落后时保留待解析状态。
 	class PptTargetCache
 	{
@@ -60,8 +94,8 @@ namespace Inkeys::Business
 			if (!pending_ || !descriptor || session == 0 || (!trustedPage && !trustedEndScreen))
 				return false;
 			auto resolved = trustedEndScreen
-				? Drawing::Draw3::ResolveEndScreenTarget(*descriptor)
-				: Drawing::Draw3::ResolvePresentationTarget(*descriptor);
+				? Drawing::Draw3::ResolveEndScreenTarget(*descriptor, session)
+				: Drawing::Draw3::ResolvePresentationTarget(*descriptor, session);
 			if (!resolved) return false;
 			resolved->sessionRevision = session;
 			target = std::move(resolved);
@@ -127,6 +161,13 @@ namespace Inkeys::Business
 			|| (processId != 0 && processId != session.processId)
 			|| (session.processStartTime != 0 && processStartTime != 0
 				&& session.processStartTime != processStartTime));
+	}
+
+	// 没有窗口锚点时，绑定服务结束就是本场结束；新服务即使接回同一放映也会另开一场。
+	[[nodiscard]] constexpr bool IsWindowlessPptServiceEnded(const PptSessionToken& session,
+		std::uint64_t serviceGeneration) noexcept
+	{
+		return session.active && session.showWindow == 0 && session.serviceGeneration != serviceGeneration;
 	}
 
 	[[nodiscard]] constexpr bool IsFirstPptWindowAcquisition(const PptSessionToken& previous,

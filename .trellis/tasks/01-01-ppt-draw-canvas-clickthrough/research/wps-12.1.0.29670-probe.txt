@@ -1,0 +1,44 @@
+17:57:28.684 app.Name=Microsoft PowerPoint version=12.0 build=12.1.0.29670 caption=WPS 演示 existing=0 pia=True
+17:57:31.809 fullName=%TEMP%\inkeys-wps0101\deck\InkeysProbe.pptx name=InkeysProbe.pptx slides=3
+17:57:31.876 app.HWND(late)=ERR 0x80020003 COMException: 找不到成员。 (异常来自 HRESULT:0x80020003 (DISP_E_MEMBERNOTFOUND))
+17:57:31.912 app.HWND(typed)=72052
+17:57:34.702 --- page1
+17:57:34.718 count=1
+17:57:34.731 ssw.HWND(late)=ERR 0x80020003 COMException: 找不到成员。 (异常来自 HRESULT:0x80020003 (DISP_E_MEMBERNOTFOUND))
+17:57:34.747 ssw.HWND(typed)=72250
+17:57:34.787 view.State=1
+17:57:34.810 page=1
+17:57:34.831 slideId=256
+17:57:34.845 foreground hwnd=0x10D34 pid=30892 proc=T3 Code (Beta) class="Chrome_WidgetWin_1" title="(省略)" rect=(-8,-8,1928,1040) full=False owner=0x0 ex=0x200100
+17:57:34.968 win hwnd=0x11A3A pid=23944 proc=wpp class="Qt5QWindowIcon" title="WPS Presentation Slide Show - [InkeysProbe.pptx]" rect=(0,0,1920,1080) full=True owner=0x0 ex=0x0
+17:57:34.969 win hwnd=0x11970 pid=31628 proc=wps class="PP12FrameClass" title="InkeysProbe.pptx - WPS Office" rect=(632,245,1188,551) full=False owner=0x0 ex=0x100
+17:57:34.969 win hwnd=0x11988 pid=31628 proc=wps class="KLiteMainWindowShadowBorder" title="" rect=(624,237,1196,559) full=False owner=0x11970 ex=0x80080
+17:57:38.308 HWND 30 samples: ERR x30
+17:57:38.326 samePresentation.FullName=%TEMP%\inkeys-wps0101\deck\InkeysProbe.pptx
+17:57:38.366 slideIds=256,257,258
+17:57:39.225 --- page2
+17:57:39.228 count=1
+17:57:39.229 ssw.HWND(late)=ERR 0x80020003 COMException: 找不到成员。 (异常来自 HRESULT:0x80020003 (DISP_E_MEMBERNOTFOUND))
+17:57:39.230 ssw.HWND(typed)=72250
+17:57:39.230 view.State=1
+17:57:39.232 page=2
+17:57:39.235 slideId=257
+17:57:39.237 foreground hwnd=0x10D34 pid=30892 proc=T3 Code (Beta) class="Chrome_WidgetWin_1" title="(省略)" rect=(-8,-8,1928,1040) full=False owner=0x0 ex=0x200100
+17:57:39.333 win hwnd=0x11A3A pid=23944 proc=wpp class="Qt5QWindowIcon" title="WPS Presentation Slide Show - [InkeysProbe.pptx]" rect=(0,0,1920,1080) full=True owner=0x0 ex=0x0
+17:57:39.334 win hwnd=0x11970 pid=31628 proc=wps class="PP12FrameClass" title="InkeysProbe.pptx - WPS Office" rect=(632,245,1188,551) full=False owner=0x0 ex=0x100
+17:57:39.334 win hwnd=0x11988 pid=31628 proc=wps class="KLiteMainWindowShadowBorder" title="" rect=(624,237,1196,559) full=False owner=0x11970 ex=0x80080
+17:57:40.778 --- end
+17:57:40.780 count=1
+17:57:40.782 ssw.HWND(late)=ERR 0x80020003 COMException: 找不到成员。 (异常来自 HRESULT:0x80020003 (DISP_E_MEMBERNOTFOUND))
+17:57:40.783 ssw.HWND(typed)=72250
+17:57:40.785 view.State=5
+17:57:40.792 page=
+17:57:40.795 slideId=
+17:57:40.799 foreground hwnd=0x10D34 pid=30892 proc=T3 Code (Beta) class="Chrome_WidgetWin_1" title="(省略)" rect=(-8,-8,1928,1040) full=False owner=0x0 ex=0x200100
+17:57:40.911 win hwnd=0x11A3A pid=23944 proc=wpp class="Qt5QWindowIcon" title="WPS Presentation Slide Show - [InkeysProbe.pptx]" rect=(0,0,1920,1080) full=True owner=0x0 ex=0x0
+17:57:40.911 win hwnd=0x11970 pid=31628 proc=wps class="PP12FrameClass" title="InkeysProbe.pptx - WPS Office" rect=(632,245,1188,551) full=False owner=0x0 ex=0x100
+17:57:40.911 win hwnd=0x11988 pid=31628 proc=wps class="KLiteMainWindowShadowBorder" title="" rect=(624,237,1196,559) full=False owner=0x11970 ex=0x80080
+17:57:41.737 count after exit=0
+17:57:41.816 win-after hwnd=0x11970 pid=31628 proc=wps class="PP12FrameClass" title="InkeysProbe.pptx - WPS Office" rect=(632,245,1188,551) full=False owner=0x0 ex=0x100
+17:57:41.816 win-after hwnd=0x11988 pid=31628 proc=wps class="KLiteMainWindowShadowBorder" title="" rect=(624,237,1196,559) full=False owner=0x11970 ex=0x80080
+17:57:41.893 quit ok
