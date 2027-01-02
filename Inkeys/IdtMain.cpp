@@ -127,7 +127,7 @@ import Inkeys.UI.Bar.PresentationSource;
 
 wstring buildTime = __DATE__ L" " __TIME__;		// 构建时间
 wstring editionVersion = L"3.1.3";				// 程序发布版本
-wstring editionDate = L"3.1.3-20261224a";		// 程序发布日期
+wstring editionDate = L"3.1.3-20270102a";		// 程序发布日期
 
 namespace
 {
