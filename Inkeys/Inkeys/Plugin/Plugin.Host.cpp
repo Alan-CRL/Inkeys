@@ -129,8 +129,7 @@ namespace Inkeys::Plugin::Host
 		HostEnvironment Environment()
 		{
 			HostEnvironment environment;
-			// 宿主版本串形如 3.0.0-20261109a，取数字部分。解析失败时按 0.0.0 处理，
-			// 这样声明了最低宿主版本的插件都不会被加载，而不是被误放行。
+			// 宿主版本串形如 3.0.0-20261109a，取数字部分，供 inkeys.hostinfo 报告；不参与能否加载的判断。
 			environment.hostVersion = ParseVersion(Narrow(editionDate), true).value_or(Version{});
 			environment.abiVersion = HostAbiVersion();
 			environment.architecture = HostArchitecture();
@@ -221,7 +220,6 @@ namespace Inkeys::Plugin::Host
 					if (manifest.url.size() <= 300) item.url = manifest.url;
 					item.version = FormatVersion(manifest.version);
 					item.sdk = FormatVersion(manifest.sdk);
-					if (manifest.minHostVersion) item.minHostVersion = FormatVersion(*manifest.minHostVersion);
 					for (const std::string& capability : manifest.capabilities)
 					{
 						if (item.capabilities.size() >= 32) break;

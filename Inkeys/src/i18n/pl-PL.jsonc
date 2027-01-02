@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "Nie znaleziono pliku plugin.json lub nie można go odczytać",
           "ManifestInvalid": "Zawartość pliku plugin.json jest nieprawidłowa",
           "IdMismatch": "ID w pliku plugin.json nie zgadza się z nazwą folderu",
-          "HostTooOld": "Wymaga nowszej wersji Inkeys",
           "ArchitectureUnsupported": "Nie obsługuje architektury tego programu",
           "EntryMissing": "Nie znaleziono pliku programu wtyczki",
           "AbiIncompatible": "Wersja SDK użyta przez wtyczkę jest niezgodna z tą wersją Inkeys",
@@ -1523,7 +1522,6 @@
           "Author": "Autor",
           "Website": "Strona internetowa",
           "Sdk": "Wersja SDK",
-          "MinHost": "Minimalna wersja Inkeys",
           "Capabilities": "Żądane możliwości",
           "Folder": "Lokalizacja",
           "LogFolder":

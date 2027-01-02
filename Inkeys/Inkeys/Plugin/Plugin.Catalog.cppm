@@ -19,7 +19,7 @@ export namespace Inkeys::Plugin
 	// 判定所需的宿主环境，由调用方给出，便于测试。
 	struct HostEnvironment
 	{
-		Version hostVersion;                         // 宿主版本的数字部分
+		Version hostVersion;                         // 宿主版本的数字部分，只用于报告，不参与判定
 		Version abiVersion;                          // 宿主实现的接口版本
 		Architecture architecture = Architecture::X64;
 		bool managedSupported = false;               // 能否加载托管入口：宿主在 Windows 10 及以上为真（.NET 10 不支持更早的系统）
@@ -32,7 +32,6 @@ export namespace Inkeys::Plugin
 		ManifestUnreadable,      // plugin.json 不存在、读不出或过大
 		ManifestInvalid,         // 清单非法，detail 为出错的字段
 		IdMismatch,              // 清单里的 id 与目录名不一致
-		HostTooOld,              // 最低宿主版本高于当前宿主，detail 为所需版本
 		ArchitectureUnsupported, // 清单没有当前架构的入口，或 DLL 的机器类型不符
 		EntryMissing,            // 入口文件不存在
 		AbiIncompatible,         // 接口版本不兼容，detail 为插件所用的版本
@@ -81,7 +80,7 @@ export namespace Inkeys::Plugin
 	[[nodiscard]] std::optional<Architecture> ReadPeArchitecture(const std::filesystem::path& file);
 
 	// 只凭清单文本判定（不碰文件系统）：解析、清单 ID 与 expectedId 一致（不区分大小写，采用清单里的写法）、
-	// 最低宿主版本、托管入口、声明的接口版本。不查入口文件：目录里的插件由 InspectPluginDirectory 接着查入口 DLL，
+	// 托管入口、声明的接口版本。不查入口文件：目录里的插件由 InspectPluginDirectory 接着查入口 DLL，
 	// 内置插件的代码编在宿主里，清单的 entry 照常校验但不使用。
 	[[nodiscard]] CatalogEntry InspectManifestText(std::string expectedId, std::filesystem::path directory,
 		std::string_view manifestText, const HostEnvironment& environment);

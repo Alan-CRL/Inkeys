@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "找不到或无法读取 plugin.json",
           "ManifestInvalid": "plugin.json 的内容不合法",
           "IdMismatch": "plugin.json 里的 ID 与目录名不一致",
-          "HostTooOld": "需要更新版本的 Inkeys",
           "ArchitectureUnsupported": "不支持当前程序的架构",
           "EntryMissing": "找不到插件的程序文件",
           "AbiIncompatible": "插件所用的 SDK 版本与当前 Inkeys 不兼容",
@@ -1523,7 +1522,6 @@
           "Author": "作者",
           "Website": "网址",
           "Sdk": "SDK 版本",
-          "MinHost": "最低 Inkeys 版本",
           "Capabilities": "申请的能力",
           "Folder": "所在目录",
           "LogFolder":

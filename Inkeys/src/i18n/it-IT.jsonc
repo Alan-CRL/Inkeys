@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "plugin.json non trovato o illeggibile",
           "ManifestInvalid": "Contenuto di plugin.json non valido",
           "IdMismatch": "L'ID in plugin.json non corrisponde al nome della cartella",
-          "HostTooOld": "Richiede una versione più recente di Inkeys",
           "ArchitectureUnsupported": "Architettura di questa versione di Inkeys non supportata",
           "EntryMissing": "File di programma del plugin non trovato",
           "AbiIncompatible": "Versione dell'SDK del plugin non compatibile con questa versione di Inkeys",
@@ -1523,7 +1522,6 @@
           "Author": "Autore",
           "Website": "Sito web",
           "Sdk": "Versione SDK",
-          "MinHost": "Versione minima di Inkeys",
           "Capabilities": "Funzionalità richieste",
           "Folder": "Posizione",
           "LogFolder":

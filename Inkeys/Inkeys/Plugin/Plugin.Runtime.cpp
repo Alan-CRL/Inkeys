@@ -3096,7 +3096,7 @@ namespace Inkeys::Plugin
 		};
 
 		HostEnvironment environment;
-		environment.hostVersion = { 999, 0, 0 }; // 自检不关心最低宿主版本
+		environment.hostVersion = { 999, 0, 0 };
 		environment.abiVersion = HostAbiVersion();
 #if defined(_M_ARM64)
 		environment.architecture = Architecture::Arm64;

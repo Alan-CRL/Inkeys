@@ -3,15 +3,15 @@
 ## 前提
 
 - [x] 用户确认规划（2027-01-02）。用户要求先做 SDK 与官网；宿主部分等用户通知 `dev` 准备完成后再做，合并与切换也由那时决定。
-- [ ] `feature/plugin2` 合入 `dev`（核对时 `dev` 是它的祖先，可以快进），再切换到 `dev`。本任务的文件目前只在工作区，切换前先提交，否则父任务的改动会阻止切换。
+- [x] `feature/plugin2` 合入 `dev`（2027-01-02，`a85b9917a`；`dev` 已有新提交，不是快进）（核对时 `dev` 是它的祖先，可以快进），再切换到 `dev`。本任务的文件目前只在工作区，切换前先提交，否则父任务的改动会阻止切换。
 - [x] `task.py start`。
 
 ## 步骤
 
 1. **宿主**
-   - [ ] 把 SDK 的 `abi.h`（已是 0.2.1）原样复制到主仓库，核对逐字节相同。
-   - [ ] 删除 `minHostVersion` 全链路与两个 i18n 键，运行 i18n 的 `sync` 与 `check`。
-   - [ ] 改 `Tests/platform/plugin.test.cpp`：覆盖 AC2、AC3。
+   - [x] 把 SDK 的 `abi.h`（已是 0.2.1）原样复制到主仓库，核对逐字节相同。
+   - [x] 删除 `minHostVersion` 全链路与两个 i18n 键，运行 i18n 的 `sync` 与 `check`。
+   - [x] 改 `Tests/platform/plugin.test.cpp`：覆盖 AC2、AC3。
 2. **SDK 仓库**
    - [x] 按 `design.md` 第 3 节改版本号与注释、schema、README、模板。
    - [x] 打包 C# 两个包，重新构建两份 Hello 与两个模板。
@@ -21,10 +21,10 @@
    - [x] 示例代码放进临时插件编译。
    - [x] 用脚本核对方法与常量的覆盖、两份按钮清单、站内链接、残留的 `minHostVersion` 与 `0.2.0`。
 4. **规范**
-   - [ ] 更新 `plugin-host.md`。
+   - [x] 更新 `plugin-host.md`。
 5. **复审与收尾**
    - [x] SDK 与文档的独立复审（2027-01-02，见 `research/review.md`）。
-   - [ ] 宿主部分的独立复审，连同上一轮修改（`codex/ccs-xxy-api/gpt-6.3-astra`，沿用父任务约定），宿主与 SDK 一份、文档一份，同时进行。
+   - [x] 宿主部分的独立复审，连同上一轮修改（`codex/ccs-xxy-api/gpt-6.3-astra`，沿用父任务约定），宿主与 SDK 一份、文档一份，同时进行。
    - [ ] 按仓库分别提交。不推送。
 
 ## 验证

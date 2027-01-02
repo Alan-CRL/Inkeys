@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "plugin.json bulunamadı veya okunamadı",
           "ManifestInvalid": "plugin.json içeriği geçersiz",
           "IdMismatch": "plugin.json içindeki ID klasör adıyla eşleşmiyor",
-          "HostTooOld": "Daha yeni bir Inkeys sürümü gerekiyor",
           "ArchitectureUnsupported": "Geçerli programın mimarisi desteklenmiyor",
           "EntryMissing": "Eklentinin program dosyası bulunamadı",
           "AbiIncompatible": "Eklentinin kullandığı SDK sürümü bu Inkeys sürümüyle uyumlu değil",
@@ -1523,7 +1522,6 @@
           "Author": "Yazar",
           "Website": "Web sitesi",
           "Sdk": "SDK sürümü",
-          "MinHost": "En düşük Inkeys sürümü",
           "Capabilities": "İstenen yetenekler",
           "Folder": "Konum",
           "LogFolder":

@@ -1490,7 +1490,6 @@ inline constexpr struct I18nKeyRoot
                     const char* ManifestUnreadable = "SettingsUI/PlugIn/ThirdParty/Reason/ManifestUnreadable";
                     const char* ManifestInvalid = "SettingsUI/PlugIn/ThirdParty/Reason/ManifestInvalid";
                     const char* IdMismatch = "SettingsUI/PlugIn/ThirdParty/Reason/IdMismatch";
-                    const char* HostTooOld = "SettingsUI/PlugIn/ThirdParty/Reason/HostTooOld";
                     const char* ArchitectureUnsupported = "SettingsUI/PlugIn/ThirdParty/Reason/ArchitectureUnsupported";
                     const char* EntryMissing = "SettingsUI/PlugIn/ThirdParty/Reason/EntryMissing";
                     const char* AbiIncompatible = "SettingsUI/PlugIn/ThirdParty/Reason/AbiIncompatible";
@@ -1526,7 +1525,6 @@ inline constexpr struct I18nKeyRoot
                     const char* Author = "SettingsUI/PlugIn/ThirdParty/Detail/Author";
                     const char* Website = "SettingsUI/PlugIn/ThirdParty/Detail/Website";
                     const char* Sdk = "SettingsUI/PlugIn/ThirdParty/Detail/Sdk";
-                    const char* MinHost = "SettingsUI/PlugIn/ThirdParty/Detail/MinHost";
                     const char* Capabilities = "SettingsUI/PlugIn/ThirdParty/Detail/Capabilities";
                     const char* Folder = "SettingsUI/PlugIn/ThirdParty/Detail/Folder";
                     struct Node__SettingsUI__PlugIn__ThirdParty__Detail__LogFolder

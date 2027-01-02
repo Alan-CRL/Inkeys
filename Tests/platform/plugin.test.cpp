@@ -103,7 +103,12 @@ namespace
 			Check(!threw, "untrusted json never throws out of the parsers");
 		}
 
-		Check(CheckAbi({ 0, 1, 0 }, { 0, 1, 5 }) == AbiCompatibility::Compatible, "unfrozen abi: same minor is compatible");
+		Check(CheckAbi({ 0, 1, 0 }, { 0, 1, 5 }) == AbiCompatibility::Compatible
+			&& CheckAbi({ 0, 1, 5 }, { 0, 1, 0 }) == AbiCompatibility::Compatible, "unfrozen abi: same minor is compatible in both directions");
+		// 已发布的接口版本：0.2.0 与 0.2.1 互相兼容，与 0.1、0.3 都不兼容。
+		Check(CheckAbi({ 0, 2, 0 }, { 0, 2, 1 }) == AbiCompatibility::Compatible && CheckAbi({ 0, 2, 1 }, { 0, 2, 0 }) == AbiCompatibility::Compatible
+			&& CheckAbi({ 0, 1, 0 }, { 0, 2, 1 }) == AbiCompatibility::UnfrozenMinorMismatch
+			&& CheckAbi({ 0, 3, 0 }, { 0, 2, 1 }) == AbiCompatibility::UnfrozenMinorMismatch, "0.2.0 and 0.2.1 are compatible, 0.1 and 0.3 are not");
 		Check(CheckAbi({ 0, 1, 0 }, { 0, 2, 0 }) == AbiCompatibility::UnfrozenMinorMismatch
 			&& CheckAbi({ 0, 2, 0 }, { 0, 1, 0 }) == AbiCompatibility::UnfrozenMinorMismatch, "unfrozen abi: minor must match exactly");
 		Check(CheckAbi({ 1, 2, 9 }, { 1, 3, 0 }) == AbiCompatibility::Compatible
@@ -120,7 +125,7 @@ namespace
 		{
 			const Manifest& m = *valid.manifest;
 			Check(m.id == "example.hello" && m.name == "Hello" && m.version == Version{ 1, 2, 3 } && m.sdk == Version{ 0, 1, 0 }
-				&& m.minHostVersion == Version{ 3, 0, 0 } && m.entryType == EntryType::Native, "manifest identity fields");
+				&& m.entryType == EntryType::Native, "manifest identity fields");
 			Check(EntryPathFor(m, Architecture::X86) == "bin/x86/Hello.dll" && EntryPathFor(m, Architecture::Arm64) == "bin\\arm64\\Hello.dll",
 				"entry path per architecture");
 			Check(m.dependencies.size() == 2 && m.dependencies[0].required && m.dependencies[0].minimumVersion == Version{ 1, 0, 0 }
@@ -166,8 +171,9 @@ namespace
 		expect(Replaced("\"name\": \"Hello\",", ""), ManifestError::MissingField, "name", "missing name is rejected");
 		expect(Replaced("\"version\": \"1.2.3\"", "\"version\": \"1.2\""), ManifestError::InvalidVersion, "version", "two-part version is rejected");
 		expect(Replaced("\"sdk\": \"0.1.0\",", ""), ManifestError::MissingField, "sdk", "missing sdk is rejected");
-		expect(Replaced("\"minHostVersion\": \"3.0.0\"", "\"minHostVersion\": \"3\""), ManifestError::InvalidVersion, "minHostVersion",
-			"malformed min host version is rejected");
+		// 清单已没有“最低宿主版本”。旧清单里留着它时，格式不对、类型不对也照常解析。
+		for (const char* legacy : { "\"minHostVersion\": \"999.0.0\"", "\"minHostVersion\": \"3\"", "\"minHostVersion\": 3", "\"minHostVersion\": null" })
+			Check(ParseManifest(Replaced("\"minHostVersion\": \"3.0.0\"", legacy)).manifest.has_value(), "a leftover min host version is ignored");
 		expect(Replaced("\"type\": \"native\"", "\"type\": \"script\""), ManifestError::InvalidEntry, "entry.type", "unknown entry type is rejected");
 		{
 			// 托管入口：assembly 必填，且必须是插件目录内的安全相对路径。
@@ -303,7 +309,7 @@ namespace
 		plugin("t.case", ManifestFor("T.Case"));
 		plugin("t.broken", "{ not json");
 		plugin("t.mismatch", ManifestFor("t.other"));
-		plugin("t.newhost", ManifestFor("t.newhost", R"(, "minHostVersion": "3.1.0")"));
+		plugin("t.newhost", ManifestFor("t.newhost", R"(, "minHostVersion": "999.0.0")"));
 		plugin("t.x86", ManifestFor("t.x86"), 0x014C);
 		plugin("t.dep", ManifestFor("t.dep", R"(, "dependencies": [ { "id": "t.absent" } ])"));
 		WriteFile(root / "t.nodll" / "plugin.json", ManifestFor("t.nodll"));
@@ -332,7 +338,7 @@ namespace
 		Check(blocked("T.Case", Blocker::None), "directory name matches the id case-insensitively and the manifest spelling wins");
 		Check(blocked("t.broken", Blocker::ManifestInvalid) && find("t.broken")->manifestError == ManifestError::NotJson, "broken manifest is reported");
 		Check(blocked("t.mismatch", Blocker::IdMismatch), "id differing from the directory name is reported");
-		Check(blocked("t.newhost", Blocker::HostTooOld) && find("t.newhost")->detail == "3.1.0", "newer min host version is reported");
+		Check(blocked("t.newhost", Blocker::None), "a leftover min host version does not block loading");
 		Check(blocked("t.x86", Blocker::ArchitectureUnsupported), "dll of another machine type is reported");
 		Check(blocked("t.arm", Blocker::ArchitectureUnsupported), "missing entry for this architecture is reported");
 		Check(blocked("t.nodll", Blocker::EntryMissing), "missing entry file is reported");
@@ -1397,9 +1403,8 @@ namespace
 			"the manifest spelling of the id wins");
 		Check(InspectManifestText("t.builtin", {}, ManifestFor("t.other"), environment).blocker == Blocker::IdMismatch
 			&& InspectManifestText("t.builtin", {}, "{ not json", environment).blocker == Blocker::ManifestInvalid
-			&& InspectManifestText("t.builtin", {}, ManifestFor("t.builtin", R"(, "minHostVersion": "3.1.0")"), environment).blocker == Blocker::HostTooOld
 			&& InspectManifestText("t.builtin", {}, R"({ "manifestVersion": 1, "id": "t.builtin", "name": "N", "version": "1.0.0", "sdk": "1.0.0", "entry": { "type": "native", "x64": "p.dll" } })", environment).blocker == Blocker::AbiIncompatible,
-			"a manifest text is checked for id, host version and interface version");
+			"a manifest text is checked for id and interface version");
 
 		// 同名：第三方目录里与内置插件同 ID（不区分大小写）的条目不加载；已有别的原因的保持原样。
 		const auto thirdParty = [&](std::string_view id, Blocker blocker = Blocker::None)

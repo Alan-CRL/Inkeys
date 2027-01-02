@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "plugin.json tidak ditemukan atau tidak dapat dibaca",
           "ManifestInvalid": "Isi plugin.json tidak valid",
           "IdMismatch": "ID di plugin.json tidak sama dengan nama folder",
-          "HostTooOld": "Memerlukan versi Inkeys yang lebih baru",
           "ArchitectureUnsupported": "Arsitektur program saat ini tidak didukung",
           "EntryMissing": "File program plugin tidak ditemukan",
           "AbiIncompatible": "Versi SDK yang digunakan plugin tidak kompatibel dengan Inkeys versi ini",
@@ -1523,7 +1522,6 @@
           "Author": "Pembuat",
           "Website": "Situs web",
           "Sdk": "Versi SDK",
-          "MinHost": "Versi Inkeys minimum",
           "Capabilities": "Kemampuan yang diminta",
           "Folder": "Lokasi",
           "LogFolder":

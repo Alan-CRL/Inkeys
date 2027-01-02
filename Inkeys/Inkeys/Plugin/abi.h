@@ -40,10 +40,11 @@
 // 接口版本
 // ---------------------------------------------------------------------------
 // 兼容判断：主版本必须相等；插件的次版本不得高于宿主的次版本；修订号不参与判断。
-// 主版本为 0 期间接口尚未冻结，次版本也必须完全相等。
+// 主版本为 0 期间（0.y.z）次版本 y 必须相等：y 相同就兼容，z 只增加新的服务或服务版本，不改动已有内容；
+// 只有改动或删除已有内容时才提高 y，插件须重新构建。用到较新的服务时先查询，宿主没有就降级。
 #define INKEYS_PLUGIN_ABI_MAJOR 0
 #define INKEYS_PLUGIN_ABI_MINOR 2
-#define INKEYS_PLUGIN_ABI_PATCH 0
+#define INKEYS_PLUGIN_ABI_PATCH 1
 
 // 版本结构的布局永久冻结，不再追加字段（不受第 3 条“按 size 扩展”的约定）：
 // 新旧宿主与插件都要能读懂对方的版本号，扩展它会让旧的一方读不到版本。需要更多握手信息时另加新的入口。
@@ -109,7 +110,7 @@ static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVe
 #define INKEYS_SERVICE_SETTINGS_VERSION 1u
 #define INKEYS_SERVICE_POLICY_VERSION   1u
 
-// 0.3.0 新增的服务
+// 0.2.1 新增的服务
 #define INKEYS_SERVICE_LOG_VERSION_2   2u // inkeys.log 的第 2 版
 #define INKEYS_SERVICE_WINDOWS         L"inkeys.windows"
 #define INKEYS_SERVICE_WINDOWS_VERSION 1u
@@ -272,7 +273,7 @@ IInkeysPlugin : public IUnknown
 
 // inkeys.log v1：写插件自己的日志文件，位于插件目录下的 Logs\，每次运行一个，文件名是建立它的时间。
 // 第一次写日志时才建立，从不写日志的插件没有日志文件。
-// 0.3.0 起如此；更早的宿主写进 Inkeys 自己的日志文件，并自动附上插件 ID。
+// 0.2.1 起如此；更早的宿主写进 Inkeys 自己的日志文件，并自动附上插件 ID。
 struct __declspec(uuid("22BFBBF9-1F59-4476-BA63-56F2C094524E")) __declspec(novtable)
 IInkeysLog : public IUnknown
 {
@@ -529,7 +530,7 @@ IInkeysWindows : public IUnknown
 	// 把插件自己的顶层窗口挂到一个点位，anchor 取 INKEYS_WINDOW_ANCHOR_*。
 	//  - 挂接后窗口成为 Inkeys 窗口的 owned 窗口：层级由宿主维护，没有任务栏按钮；插件不要再自己改 owner 或置顶。
 	//  - 窗口必须创建在插件自己的、会处理窗口消息的线程上。插件工作线程不处理窗口消息，在回调里直接创建的窗口
-	//    会被拒绝（HRESULT_FROM_WIN32(ERROR_INVALID_THREAD_ID)）。C# 用 WinForms 或 WPF 时同理，要另开界面线程。
+	//    会被拒绝（HRESULT_FROM_WIN32(ERROR_INVALID_THREAD_ID)）。C# 插件同理；宿主只启动基础的 .NET 运行时，用不了 WinForms 与 WPF，窗口要经系统接口创建。
 	//  - 窗口的线程停止响应时宿主会暂时解除挂接，恢复响应后自动挂回，避免拖住主栏。
 	//  - 目标窗口还不存在时（例如在启动回调里）不算失败，状态为 INKEYS_ATTACH_SUSPENDED，建好后自动挂上。
 	//  - 插件停止或宿主退出时自动解除，不会销毁插件的窗口。
@@ -574,7 +575,8 @@ IInkeysUiElementList : public IUnknown
 	virtual HRESULT STDMETHODCALLTYPE Find(const wchar_t* id, InkeysUiElementInfo* info) = 0;
 };
 
-// 由插件实现：接收一次操作的结果。在插件工作线程上调用一次。
+// 由插件实现：接收一次操作的结果。在插件工作线程上调用一次；
+// 插件停止、被隔离或宿主退出期间，还没送达的结果可能被丢弃，不保证收到。
 struct __declspec(uuid("45380DBF-A8AC-42D3-BFBF-2AA0F1428712")) __declspec(novtable)
 IInkeysUiResultSink : public IUnknown
 {
@@ -722,7 +724,7 @@ IInkeysIndicator : public IUnknown
 {
 	// 显示，或更新正在显示的文字与颜色。text 必填，最多 64 个字符；color 是强调色 0xRRGGBB，宿主会按深浅色调整明度。
 	// 用户关闭了这个指示器（或整个功能）时返回 S_FALSE：内容已记下，用户重新打开后显示。
-	// 所有插件同时显示的指示器最多 16 个，超过时返回 HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)。
+	// 所有插件同时显示的指示器最多 16 个（已 Show 而没有 Hide 的都算，包括被用户关闭的），超过时返回 HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)。
 	virtual HRESULT STDMETHODCALLTYPE Show(const wchar_t* text, uint32_t color) = 0;
 
 	// 主按钮上的进度环，progress 为 0 到 1；负数表示不显示进度。没有在显示时返回 ERROR_INVALID_STATE。

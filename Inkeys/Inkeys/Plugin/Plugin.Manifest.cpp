@@ -253,13 +253,7 @@ namespace Inkeys::Plugin
 		if (const auto parsed = ParseVersion(root["sdk"].asString())) manifest.sdk = *parsed;
 		else return Fail(ManifestError::InvalidVersion, "sdk");
 
-		if (root.isMember("minHostVersion") && !root["minHostVersion"].isNull())
-		{
-			if (!root["minHostVersion"].isString()) return Fail(ManifestError::InvalidVersion, "minHostVersion");
-			const auto parsed = ParseVersion(root["minHostVersion"].asString());
-			if (!parsed) return Fail(ManifestError::InvalidVersion, "minHostVersion");
-			manifest.minHostVersion = *parsed;
-		}
+		// 版本要求只由 sdk 表示。旧清单里的 minHostVersion 按未知字段忽略，任何取值都不影响加载。
 
 		if (!ReadOptionalString(root, "description", manifest.description)) return Fail(ManifestError::InvalidField, "description");
 		// 作者：数组，1–8 项，每项必有 name，email 选填。旧写法的 author（字符串）按未知字段忽略。

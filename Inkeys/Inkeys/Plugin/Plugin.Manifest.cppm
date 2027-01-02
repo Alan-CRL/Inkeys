@@ -71,7 +71,6 @@ export namespace Inkeys::Plugin
 		std::string icon;                      // 相对路径，可空
 		std::string settings;                  // 设置项声明文件的相对路径，可空（没有设置项）
 		Version sdk;                           // 插件构建所用的接口版本
-		std::optional<Version> minHostVersion; // 缺省表示不限
 		EntryType entryType = EntryType::Native;
 		std::string entryWin32;                // 以下三项为相对路径，缺省为空
 		std::string entryX64;
@@ -89,7 +88,7 @@ export namespace Inkeys::Plugin
 		UnsupportedManifestVersion, // manifestVersion 缺失、非整数或高于宿主认识的版本
 		MissingField,               // 缺必填字段，或类型不对
 		InvalidId,
-		InvalidVersion,             // version / sdk / minHostVersion 不是 x.y.z
+		InvalidVersion,             // version / sdk 不是 x.y.z
 		InvalidEntry,               // entry 的 type 不认识、路径不安全，native 没有给出任何架构，或 dotnet 没有给出 assembly
 		InvalidDependency,
 		InvalidField,               // 其余字段类型不对
@@ -118,7 +117,7 @@ export namespace Inkeys::Plugin
 	[[nodiscard]] LocalizedText LocalizedTextFor(const Manifest& manifest, std::string_view languageTag);
 
 	// 接口版本兼容判断：主版本必须相等；插件次版本不得高于宿主；修订号不参与。
-	// 主版本为 0 期间接口未冻结，次版本也必须完全相等。
+	// 主版本为 0 期间（0.y.z）次版本 y 必须相等：y 相同就兼容，不论 z 谁高谁低；z 只增加服务，y 只在改动已有内容时提高。
 	enum class AbiCompatibility : std::uint8_t { Compatible, MajorMismatch, MinorTooNew, UnfrozenMinorMismatch };
 	[[nodiscard]] AbiCompatibility CheckAbi(Version pluginSdk, Version hostAbi) noexcept;
 

@@ -98,7 +98,6 @@ namespace Inkeys::UI::Setting::Plugins
 				case Blocker::ManifestUnreadable: reason = IA(text.ManifestUnreadable); break;
 				case Blocker::ManifestInvalid: reason = IA(text.ManifestInvalid); break;
 				case Blocker::IdMismatch: reason = IA(text.IdMismatch); break;
-				case Blocker::HostTooOld: reason = IA(text.HostTooOld); break;
 				case Blocker::ArchitectureUnsupported: reason = IA(text.ArchitectureUnsupported); break;
 				case Blocker::EntryMissing: reason = IA(text.EntryMissing); break;
 				case Blocker::AbiIncompatible: reason = IA(text.AbiIncompatible); break;
@@ -757,8 +756,6 @@ namespace Inkeys::UI::Setting::Plugins
 			else copyRow("##third-party-info-url", IA(detail.Website), item->url);
 		}
 		if (!item->sdk.empty()) copyRow("##third-party-info-sdk", IA(detail.Sdk), item->sdk);
-		if (!item->minHostVersion.empty())
-			copyRow("##third-party-info-min-host", IA(detail.MinHost), item->minHostVersion);
 		if (!item->capabilities.empty())
 		{
 			std::string joined;

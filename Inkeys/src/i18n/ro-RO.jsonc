@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "plugin.json lipsește sau nu poate fi citit",
           "ManifestInvalid": "Conținutul plugin.json nu este valid",
           "IdMismatch": "ID-ul din plugin.json nu corespunde numelui folderului",
-          "HostTooOld": "Necesită o versiune mai nouă de Inkeys",
           "ArchitectureUnsupported": "Nu este compatibilă cu arhitectura programului",
           "EntryMissing": "Fișierul de program al extensiei nu a fost găsit",
           "AbiIncompatible": "Versiunea SDK folosită de extensie nu este compatibilă cu această versiune Inkeys",
@@ -1523,7 +1522,6 @@
           "Author": "Autor",
           "Website": "Site web",
           "Sdk": "Versiune SDK",
-          "MinHost": "Versiune minimă Inkeys",
           "Capabilities": "Capabilități solicitate",
           "Folder": "Locație",
           "LogFolder":

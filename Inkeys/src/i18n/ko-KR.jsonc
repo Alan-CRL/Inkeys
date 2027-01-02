@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "plugin.json을 찾을 수 없거나 읽을 수 없음",
           "ManifestInvalid": "plugin.json의 내용이 올바르지 않음",
           "IdMismatch": "plugin.json의 ID가 폴더 이름과 일치하지 않음",
-          "HostTooOld": "더 새로운 버전의 Inkeys가 필요함",
           "ArchitectureUnsupported": "현재 프로그램의 아키텍처를 지원하지 않음",
           "EntryMissing": "플러그인의 프로그램 파일을 찾을 수 없음",
           "AbiIncompatible": "플러그인이 사용하는 SDK 버전이 현재 Inkeys와 호환되지 않음",
@@ -1523,7 +1522,6 @@
           "Author": "제작자",
           "Website": "웹사이트",
           "Sdk": "SDK 버전",
-          "MinHost": "최소 Inkeys 버전",
           "Capabilities": "요청한 기능",
           "Folder": "폴더 위치",
           "LogFolder":

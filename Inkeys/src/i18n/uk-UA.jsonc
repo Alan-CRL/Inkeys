@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "Не вдалося знайти або прочитати plugin.json",
           "ManifestInvalid": "Неприпустимий вміст plugin.json",
           "IdMismatch": "ID у plugin.json не збігається з назвою теки",
-          "HostTooOld": "Потрібна новіша версія Inkeys",
           "ArchitectureUnsupported": "Архітектура поточної програми не підтримується",
           "EntryMissing": "Не знайдено програмний файл плагіна",
           "AbiIncompatible": "Версія SDK плагіна несумісна з цією версією Inkeys",
@@ -1523,7 +1522,6 @@
           "Author": "Автор",
           "Website": "Вебсайт",
           "Sdk": "Версія SDK",
-          "MinHost": "Мінімальна версія Inkeys",
           "Capabilities": "Запитані можливості",
           "Folder": "Розташування",
           "LogFolder":

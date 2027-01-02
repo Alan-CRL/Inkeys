@@ -209,9 +209,6 @@ namespace Inkeys::Plugin
 		entry.manifest = std::move(parsed.manifest);
 		const Manifest& manifest = *entry.manifest;
 
-		if (manifest.minHostVersion && *manifest.minHostVersion > environment.hostVersion)
-			return block(Blocker::HostTooOld, FormatVersion(*manifest.minHostVersion));
-
 		if (manifest.entryType == EntryType::None) return entry; // 纯声明式插件，没有代码要加载
 		entry.hasCode = true;
 		if (manifest.entryType == EntryType::Dotnet && !environment.managedSupported)

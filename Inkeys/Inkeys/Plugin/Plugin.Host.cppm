@@ -63,7 +63,6 @@ export namespace Inkeys::Plugin::Host
 		std::string url;
 		std::string version;      // 清单不可读时为空
 		std::string sdk;
-		std::string minHostVersion;
 		std::vector<std::string> capabilities;
 		std::optional<BarIcon> icon; // 清单 icon 指向的图标（SVG 或 PNG，校验规则同主栏组件图标）；没写或读不出时为空
 		std::wstring directory;

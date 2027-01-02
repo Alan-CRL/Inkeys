@@ -38,7 +38,7 @@
 - 任一仓库修改 `abi.h` 时，同步更新另一仓库，核对两份文件内容一致，并确认主仓库无需检出插件 SDK 即可构建。首次同步自 `InkeysPlugin/InkeysPlugin-SDK@f3b7ec9e733a4078b429962b0e59eabea7b05ca7`。待 SDK 成熟后再评估用 Git 子模块等方式统一来源。
 - 接口都派生自 `IUnknown`，`__stdcall`，返回 `HRESULT`；字符串 UTF-16；需要返回字符串时用 `IInkeysString`。
 - **已发布的接口不得修改**（方法顺序、签名、IID 都不能动）。新能力以新的服务名或新的服务版本加入；插件经 `IInkeysHost::QueryService(名称, 版本, IID)` 取服务，取不到即该能力不存在。
-- 接口版本在 `abi.h` 的 `INKEYS_PLUGIN_ABI_*`。兼容判断（`CheckAbi`）：主版本必须相等；插件次版本不得高于宿主；修订号不参与。**主版本为 0 期间次版本也必须完全相等**——改动 `abi.h` 的任何已有内容都要提升次版本（只改注释、不改声明不算）。
+- 接口版本在 `abi.h` 的 `INKEYS_PLUGIN_ABI_*`。兼容判断（`CheckAbi`）：主版本必须相等；插件次版本不得高于宿主；修订号不参与。**主版本为 0 期间（0.y.z）`y` 相同就兼容，不论 `z` 谁高谁低**（用户 2027-01-02）：`z` 可以增加服务、服务版本，改进封装与文档；改动或删除 `abi.h` 的任何已有内容才提高 `y`（只改注释不算），此时插件须重新构建并重新安装。插件比宿主新时不拦截、不提示，由插件按服务查询降级。发版前用去掉注释的 `abi.h` 与上一个发布标签逐行比较，只应有新增和版本号变化。当前 0.2.1；0.2.0 对应 Inkeys 3.1.0 至 3.1.2。
 - 版本结构 `InkeysPluginAbiVersion` 的布局永久冻结（12 字节，`size/major/minor/patch/reserved` 偏移 0/4/6/8/10），不按“带 size 的结构可追加字段”的规则扩展：新旧双方都要能读懂对方的版本号。`abi.h` 与宿主 `Plugin.Runtime.cpp` 各有一组 `static_assert` 钉住尺寸与偏移；需要更多握手信息时另加入口。
 - 设置服务的 `Set*`：值一经接受就在内存里生效并返回 `S_OK`；写盘失败只写 Warn（不改返回值，避免 SDK 封装把它当成“值被拒绝”）。取值表脏着时，之后任何一次 `Set*`（包括同值）都会再试写盘。
 - 宿主实现的服务对象随插件实例存活到进程结束。宿主服务的每个入口都要先校验指针参数，并且**不得在持有宿主锁的情况下调用插件的代码**（包括插件对象的 `AddRef` / `Release`）。
@@ -47,7 +47,7 @@
 ### 3.2 清单与目录
 
 - 清单文件名 `plugin.json`，UTF-8，上限 1 MiB。必填：`manifestVersion`（当前只认 1）、`id`、`name`、`version`、`sdk`、`entry`。未知字段忽略；`manifestVersion` 高于宿主认识的版本则不加载。
-- 版本号一律 `x.y.z`。`minHostVersion` 与宿主版本串的数字部分比较。
+- 版本号一律 `x.y.z`。插件对宿主的版本要求只由 `sdk` 表示，不按 Inkeys 自身的版本号判断。旧清单里的 `minHostVersion` 自接口 0.2.1 起按未知字段忽略（任何取值都不影响加载）；不要再加回“最低 Inkeys 版本”，也不要为它提高 `manifestVersion`——旧宿主会因此拒绝新清单。
 - 插件 ID：点分、至少两段、每段只含字母数字与 `-` `_`，不得以 `Inkeys.` 开头（不区分大小写），首段不得是 Windows 保留设备名。与主栏扩展按钮 ID 规则一致。
 - 目录：`<程序目录>\Inkeys\Plugin\<插件ID>\`，目录名必须等于清单里的 ID（按不区分大小写比较，采用清单里的写法）。目录名不是合法插件 ID 的子目录直接跳过——现有内置功能的 `DesktopDrawpadBlocker` 目录就属于这一类。
 - 目录内的约定：`Data\` 是用户数据，宿主保证它存在，更新时不碰；`.staged\` 是新版本暂存，宿主在加载该插件之前整体覆盖进插件目录（`Data\` 除外），要求其中有一份 ID 相同的合法清单，否则原样保留。
@@ -128,7 +128,7 @@
 - 打开目录与网址经设置页已有的 `QueueShellExecute` 后台队列，渲染线程不直接调用 `ShellExecute`。网址只接受 `http` / `https` 且不含空白、引号与控制字符；过长的网址不显示，不做截断。
 - 每个插件的启用开关在它的详情子页里；列表行只显示状态并可点进详情。改动后沿用其他设置项的“下次启动时生效”提示，不另设重启按钮。
 - 详情子页共用一个子页编号 `tabThirdParty`，具体插件由 `settingThirdPartyPlugin` 指定；插件已不在列表里时回到概览页。
-- 详情子页的版式（2026-12-13 夜）：需要注意的状态提示在最上面；插件介绍放在占满宽度的 Filled 卡片里（`Design::TextCard`，纯文本，以后支持 Markdown 时只换 `Setting.Plugins.cpp` 的 `DrawIntroduction`），没有介绍不画；下面是“插件设置 / 插件属性”两个页签，进入详情页或换了插件时回到“插件设置”。“插件设置”按声明画行，没有声明时显示“此插件没有设置项”；“插件属性”最上面是第三方插件的启用开关，其后是状态、ID、版本、作者、网址、SDK、最低宿主版本、权限、插件目录。
+- 详情子页的版式（2026-12-13 夜）：需要注意的状态提示在最上面；插件介绍放在占满宽度的 Filled 卡片里（`Design::TextCard`，纯文本，以后支持 Markdown 时只换 `Setting.Plugins.cpp` 的 `DrawIntroduction`），没有介绍不画；下面是“插件设置 / 插件属性”两个页签，进入详情页或换了插件时回到“插件设置”。“插件设置”按声明画行，没有声明时显示“此插件没有设置项”；“插件属性”依次是状态、ID、版本、作者、网址、SDK、能力、插件目录、打开日志文件夹；启用开关在页签之前的控制块里。
 - **页面版式（2026-12-14 改版，源任务 `.trellis/tasks/12-14-plugin-page-ui-refresh`）**：
   - 概览页先是“内置插件”块：三张内置卡片，之后是 `Plugins::DrawBuiltinRows`（内置插件与内置第三方插件，不受服务开关影响）。
   - 然后是“第三方插件”块（`DrawOverview`）。服务关闭时不列任何第三方条目，只有居中大图标（侧栏“插件”同款字形 `\ue74c`，以后可能换填充款）、居中的介绍卡片、等宽的风险警告块与居中的“启用第三方插件”按钮。服务开启时最上面是蓝色服务块（`ButtonGroupRow` 加信息块底色：“第三方插件服务”、支持的 SDK 版本即 `HostAbiVersion`、导入插件（禁用）/插件目录/禁用第三方插件），然后是分割线（`Design::Divider`，与组件页同款）和条目。“导入插件”保持置灰：当前阶段的插件只有内置插件与内置第三方插件，导入等 SDK 进入 1.0.0 后再做（用户 2026-12-14）。
@@ -136,7 +136,7 @@
   - 本次运行里改过服务开关、某个插件的开关或做过安装类操作后，第三方块上方一直显示“重启后生效”，带“立即重启”（与侧栏“重启软件”相同，直接重启）。
   - 条目（`ToggleNavigationRow`）标题后是状态胶囊，说明两行：作者（英文逗号加空格分隔）、纯版本号；右侧是启用开关与箭头。
   - 状态胶囊（`DrawStatusChip`，与性能看板同画法）：灰为未安装、未启用；蓝为已启用待重启；绿为已加载；黄为已加载但自带版本更新；红为无法加载、加载失败、被自动禁用、运行中出错。
-  - 详情页：页头是名称加胶囊加版本；有错误时紧接一个严重信息块和复制按钮；然后是控制块（启用开关 → 内置第三方插件的版本说明 → 安装按钮行），分割线、介绍卡片、分割线，最后是页签。“插件属性”里 ID、版本、作者、SDK、最低版本、能力都带复制按钮。
+  - 详情页：页头是名称加胶囊加版本；有错误时紧接一个严重信息块和复制按钮；然后是控制块（启用开关 → 内置第三方插件的版本说明 → 安装按钮行），分割线、介绍卡片、分割线，最后是页签。“插件属性”里 ID、版本、作者、SDK、能力都带复制按钮。
   - 组件页每个有组件的插件一个页签，页签名是插件名称（`Plugins::DisplayNameOf`）。
 - 清单的名称与说明按“完全相同的语言 → 同主语言 → 清单顶层”逐项回落（`LocalizedTextFor`，主语言判断 `PrimaryLanguage` 与设置声明共用）。
 
@@ -145,7 +145,7 @@
 源任务：`.trellis/tasks/12-12-plugin-b-components`（`design.md` 第 12 节）。**现在内置插件表为空**（2026-12-14）：首个内置插件 IslandCaller 已改为内置第三方插件（见 3.11）；机制保留，留给以后迁移进来的内置功能。表为空时 `BuiltinPlugins()` 直接返回空的 `std::span`（C++ 不允许零长度数组），“内置插件”一节不画。
 
 - **装载方式**：源码在 `Inkeys/Inkeys/Plugin/Builtin/<名称>/`，与第三方插件一样只用 SDK 的 `plugin.hpp`，编进 `Inkeys.exe`。入口不写 `INKEYS_PLUGIN_ENTRY`（exe 不导出这两个名字），而是一个 `inkeys::plugin::CreatePlugin<类>` 的普通函数，声明在 `Builtin/BuiltinEntries.h`。`plugin.json`、设置声明与图标以 `RCDATA` 资源登记在 `Inkeys.rc`，工程与筛选器同步登记。内置插件表（`Plugin.Builtin.cpp`）每项是插件 ID、清单资源名、“清单里的相对路径 → 资源名”表、取 ABI 版本与创建两个函数指针。
-- **清单**：与第三方插件同一套判定（`InspectManifestText`：解析、ID、最低宿主版本、声明的接口版本），`entry` 照常校验但不使用。插件类与宿主同在一个 exe，放在匿名命名空间里。
+- **清单**：与第三方插件同一套判定（`InspectManifestText`：解析、ID、声明的接口版本），`entry` 照常校验但不使用。插件类与宿主同在一个 exe，放在匿名命名空间里。
 - **运行时**：`LoadRequest::builtin` 与 `entryPath` 二选一。内置项不调用 `LoadLibraryExW`，其余流程（ABI 握手、创建、启动、工作线程、出错隔离、退出时限、停止通知）不变。注册主栏组件时图标经 `ReadBuiltinFile` 从资源取，再走与文件相同的 `ParseBarIconData` 校验，不读磁盘。插件目录为 `Inkeys\Plugin\<ID>\`，启动时**不创建**；路径服务被调用、设置取值写盘时才建。
 - **启动**：`Host::Initialize` 在总开关、启用列表、安全模式与崩溃后跳过之前就组装内置插件（`PlanStartupLoad`），排在第三方插件前面；只要有内置插件就启动运行时。总开关关闭时第三方插件仍然不扫描、不加载，行为不变。设置声明经 `LoadFromText` 从资源读入，取值仍存 `Data\settings.json`，先于第三方插件登记并固定。
 - **不自动禁用**：内置插件没有启用开关。运行期出错（C++ 异常，SEH 见下一条）照常在本次会话内隔离、写日志，但不调用 `autoDisable`；下次启动时故障守卫的判定结果里剔除内置插件并写一条警告（剔除在判定之后：崩溃已归因到内置插件时，第三方插件本次照常加载）。
@@ -297,7 +297,7 @@
 
 源任务：`.trellis/tasks/12-14-bundled-plugin-islandcaller`。宿主随身带一份插件的安装版，用户在插件页点“安装”后它就是一个普通的第三方插件。现在有两个：IslandCaller（`hickorytrail.islandcaller`，C++）与 SecRandom 闪抽（`sectl.secrandom`，C#，2026-12-14 加入）。
 
-- **来源与打包**：源码只在外部仓库（`D:\Project\Inkeys\PlugIn\IslandCaller`、`D:\Project\Inkeys\PlugIn\SecRandom`）。Release 的打包产物（原生插件三种架构）（`out\Release\<ID>\`）原样复制到主仓库 `Inkeys/src/plugin/builtin/<ID>/` 并提交，主仓库构建不编译外部工程。`Inkeys.rc` 登记清单、设置声明、图标与**本架构**的 DLL：`Inkeys.vcxproj` 给 ResourceCompile 定义 `INKEYS_RC_PLATFORM_$(Platform)`，rc 按它选 `bin\x86|x64|arm64`，三者都没定义时 `#error`。内置第三方插件表（`Plugin.Builtin.cpp`）每项是插件 ID、清单资源名、“相对路径 → 资源名”表，原生 DLL 的相对路径按 `_M_ARM64` / `_M_X64` / 其他取与清单 `entry` 一致的那一项。托管插件的程序集是 AnyCPU，`bin\dotnet\` 下的文件（入口程序集、`deps.json`、`runtimeconfig.json`、`Inkeys.Plugin.dll` 与依赖程序集，不带 `pdb`）三种架构共用同一份资源，不进平台宏；Win7 上照常可以安装，装好后按 `ManagedUnsupported` 拦下。插件改动后要重新打包、复制、提交；外部仓库与主仓库的 SDK 版本必须一致。
+- **来源与打包**：源码只在外部仓库（`D:\Project\Inkeys\PlugIn\IslandCaller`、`D:\Project\Inkeys\PlugIn\SecRandom`）。Release 的打包产物（原生插件三种架构）（`out\Release\<ID>\`）原样复制到主仓库 `Inkeys/src/plugin/builtin/<ID>/` 并提交，主仓库构建不编译外部工程。`Inkeys.rc` 登记清单、设置声明、图标与**本架构**的 DLL：`Inkeys.vcxproj` 给 ResourceCompile 定义 `INKEYS_RC_PLATFORM_$(Platform)`，rc 按它选 `bin\x86|x64|arm64`，三者都没定义时 `#error`。内置第三方插件表（`Plugin.Builtin.cpp`）每项是插件 ID、清单资源名、“相对路径 → 资源名”表，原生 DLL 的相对路径按 `_M_ARM64` / `_M_X64` / 其他取与清单 `entry` 一致的那一项。托管插件的程序集是 AnyCPU，`bin\dotnet\` 下的文件（入口程序集、`deps.json`、`runtimeconfig.json`、`Inkeys.Plugin.dll` 与依赖程序集，不带 `pdb`）三种架构共用同一份资源，不进平台宏；Win7 上照常可以安装，装好后按 `ManagedUnsupported` 拦下。插件改动后要重新打包、复制、提交；外部仓库与主仓库的 `0.y` 必须一致；只有 `z` 变化时不必重新构建（0.2.1 时两个插件仍是 0.2.0 构建的 1.0.1）。
 - **不自动释放**：启动时不写任何文件、不运行。运行的始终是本地版本，宿主不会用自带版本覆盖（插件可能经自身更新变得更新）。
 - **属于内置插件，不受总开关影响**（用户 2026-12-14 裁定）：装好并启用后，第三方插件服务关闭时也加载；总开关关闭时 `Initialize` 只看内置第三方插件的目录（本次没有整体跳过时先应用它们的暂存更新），按启用列表规划。仍有自己的启用开关，仍受安全模式、崩溃后跳过与自动禁用约束；设置项照第三方插件处理。插件页里它们在“内置插件”块，不进第三方列表。
 - **视图**：扫描时 `InspectBundled` 求出每项的自带清单判定、`.staged` 与卸载标记。`Inkeys\Plugin\<ID>\` 有 `plugin.json` 时它是普通第三方条目，另带 `bundled`、`bundledVersion`、`bundledComparison`（自带比本地新为正）、`pendingUpdate`、`pendingUninstall`、`packageBusy`；目录不存在或只有 `Data` 时（扫描结果里 `manifestMissing` 的同 ID 条目被去掉）补一个占位条目：`installed = false`、`ItemState::NotInstalled`、信息取自自带清单、不看自带清单的 blocker。启动时总会读一遍内置第三方插件的目录，所以占位条目不必等插件页扫描。
@@ -315,7 +315,7 @@
 | 条件 | 必须行为 |
 | --- | --- |
 | 清单读不出、非法、ID 与目录名不一致 | 不加载，插件页显示原因（非法时带出错字段） |
-| `minHostVersion` 高于宿主 | 不加载，显示所需版本 |
+| 清单里留有 `minHostVersion` | 忽略，照常加载 |
 | 清单没有当前架构的入口，或 DLL 机器类型不符 | 不加载，不调用 `LoadLibrary` |
 | 清单声明的 `sdk` 或 DLL 报告的接口版本不兼容 | 不加载；DLL 已加载的情况下不调用入口函数 |
 | 托管入口（`dotnet`）在 Windows 10 以前的系统上 | 不加载，显示“此插件需要 Windows 10 或更高版本” |

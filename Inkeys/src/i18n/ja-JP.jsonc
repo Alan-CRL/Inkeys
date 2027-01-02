@@ -1487,7 +1487,6 @@
           "ManifestUnreadable": "plugin.jsonが見つからないか、読み取れません",
           "ManifestInvalid": "plugin.jsonの内容が正しくありません",
           "IdMismatch": "plugin.jsonのIDがフォルダー名と一致しません",
-          "HostTooOld": "より新しいバージョンのInkeysが必要です",
           "ArchitectureUnsupported": "現在のアプリのアーキテクチャに対応していません",
           "EntryMissing": "プラグインのプログラムファイルが見つかりません",
           "AbiIncompatible": "プラグインが使用するSDKのバージョンが、現在のInkeysと互換性がありません",
@@ -1523,7 +1522,6 @@
           "Author": "作成者",
           "Website": "ウェブサイト",
           "Sdk": "SDKバージョン",
-          "MinHost": "Inkeysの最低バージョン",
           "Capabilities": "要求する機能",
           "Folder": "フォルダーの場所",
           "LogFolder":
