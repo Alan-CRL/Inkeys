@@ -1557,3 +1557,25 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 ### Status
 
 [OK] **Completed**
+
+
+## Session 231: 插件界面读取与操控（第 2 阶段）
+<!-- trellis-session: v=2 fp=875a3047f18e441b -->
+
+**Date**: 2027-01-02
+**Task**: 插件界面读取与操控（第 2 阶段）
+**Branch**: `feature/plugin2`
+
+### Summary
+
+新增 inkeys.ui、inkeys.state、inkeys.indicators 三项服务：插件可列出并点击按钮、移动主栏、接收状态变化、显示状态指示器。独立复审四轮后无待修问题，用户确认后提交；SDK 仓库提交 507234f，均未推送。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6d27592ea` | feat(plugin): let plugins read and operate the Inkeys interface |
+
+### Status
+
+[OK] **Completed**
