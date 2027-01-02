@@ -11,8 +11,7 @@
 #include "../../Inkeys/SuperTop/IdtSuperTop.h"
 #include "../../Inkeys/Inkeys/Drawing/Draw3/Draw3.HiddenWindowTest.h"
 #include "../../Inkeys/Inkeys/Drawing/Draw3/Draw3.Product.h"
-#include "../support/Artifacts.h"
-#include "../support/Record.h"
+#include "../support/Fixture.h"
 
 #include <array>
 #include <csignal>
@@ -901,3 +900,15 @@ INKEYS_SUITE("config-boundary", "[pure][config][alone]", RunConfigBoundaryTest);
 INKEYS_SUITE("ddb-disabled-preserve", "[pure][config][alone]", RunDdbDisabledPreservationTest);
 INKEYS_SUITE("pptcom-resource", "[pure][ppt][alone]", RunPptComResourceVerificationTest);
 INKEYS_SUITE("supertop-token-failure", "[pure][startup][alone]", RunSuperTopTokenFailureTest);
+
+TEST_CASE("超级置顶只接力一次，接力后仍无权限时记为失败", "[pure][startup]")
+{
+	constexpr bool enabled = true, tokenReady = true, uiAccess = true, relayed = true;
+	CHECK(DecideSuperTopStartup(enabled, tokenReady, !uiAccess, !relayed) == SuperTopStartup::Relay);
+	CHECK(DecideSuperTopStartup(enabled, tokenReady, !uiAccess, relayed) == SuperTopStartup::Failed);
+	CHECK(DecideSuperTopStartup(enabled, tokenReady, uiAccess, relayed) == SuperTopStartup::Skip);
+	CHECK(DecideSuperTopStartup(enabled, tokenReady, uiAccess, !relayed) == SuperTopStartup::Skip);
+	// 用户没有开启时，即使带着接力参数也不能改动设置。
+	CHECK(DecideSuperTopStartup(!enabled, tokenReady, !uiAccess, relayed) == SuperTopStartup::Skip);
+	CHECK(DecideSuperTopStartup(enabled, !tokenReady, !uiAccess, relayed) == SuperTopStartup::Skip);
+}

@@ -20,6 +20,7 @@
 - Ready成功后交接父才允许退出。v1 child等精确父HANDLE signaled后才进入业务；v2 child完成全部验真并Ready后可直接进入业务，不等仍在监督旧进程的helper。main已Adopt成功则不再二次准入，避免Ready后再次否决。失败只终止本次精确child，不清理未知文件或已有实例。
 - 普通Restart由监督器按精确旧父句柄与PID枚举顶层窗口，确认全部不再可见后仅拉起一次；枚举失败不提前放行。新child走v2接任，监督器继续监督旧进程至原绝对deadline。待更新状态通过`IdtAtomic<AutomaticUpdateStateEnum>`发布；已知`UpdateRestart`选择`Intent::UpdateRestart`，与CrashTry一样等精确旧父退出后才拉起，仍用v1交接。各路径都显式接力原lease，关闭多开后仍允许合法替换已有的一份实例。
 - SuperTop区分两个Ready：final先恢复仅做Adopt预检并等helper；helper收到新handoffReady后才发布原RootReady/等Accepted/等原root真正退出；helper退出才放行final业务。不能在final尚未验真时让原root先退。
+- SuperTop接力只做一次，由 `DecideSuperTopStartup` 判定：设置已启用、成功打开令牌，且凭据验真后的 `-SuperTopComplete` 进程仍无UIAccess时，直接置 `SuperTopFailSignal`，启动时据此关闭 `PlugIn.SuperTop.Enable`。不能再次接力，也不能当作未启用而跳过，否则设置不会关闭，以后每次启动都要重新提权并失败。`superTop_try.signal` 的30秒判断只服务于未确认完成接力的路径。
 - update/rollback保留原路径、哈希、指令原子写、备份和回滚校验。Current目标走Ready协议；明确无标记的旧目标用暂停创建+显式复制lease+恢复兼容，不在新协议失败后自动降级。旧目标自身后续SuperTop不理解新协议，不能宣称新lease覆盖其后续所有进程；兼容桥只确认OS创建/注入/恢复，不等于旧应用完整初始化。
 - legacy直接启动installer仍走原验真/兼容等待；逻辑根准入拒绝直接退出，不进入删除有效update.json的fail清理。installer物理guard在根重新绑定期间也保持。
 
@@ -37,6 +38,7 @@
 | 同目录别名 | fileID归属一致，不能仅路径字符串比较 |
 | 未知协议标记 | 明确不兼容，不降级普通启动 |
 | helper超时/取消/创建失败 | 原实例继续/降级，不能迟到启动第二份 |
+| 接力完成但仍无UIAccess | 不再接力，本次继续运行并关闭SuperTop设置 |
 
 ## 5. Good / Base / Bad Cases
 Good：parent→relay→child一直持同一lease；v1等精确父退出，普通重启v2在旧界面隐藏后接任，旧清理仍受原截止监督；允许模式也持presence。
@@ -47,7 +49,7 @@ Bad：SuperTopComplete永久豁免；等固定2秒当精确退出；先Ready再�
 - `app/single-instance`：私有copy真实两跳、并发barrier、不同目录、allow/deny、坏包、最后引用释放、私有VERSIONINFO三态。
 - `launch/shutdown-supervisor-*` 中的 `restart-continuous-lease`：真实监督链接力，driver另持SYNCHRONIZE-only引用，替换不被误拦。
 - `launch/shutdown-restart`：隐藏屏障前不拉起、旧父/helper仍存活时新child已Adopt、自然/强制退场只拉起一次、握手阻塞不延长外部监督截止；已知更新与崩溃均等旧父死亡。隐藏屏障为私有无窗口测试条件，不能代替GUI显隐顺序验收。
-- `app/config-boundary`：严格默认、bool往返、readOnly Mini旧布局字节不变；`app/supertop-token-failure`：原无UAC token/握手失败合同。
+- `app/config-boundary`：严格默认、bool往返、readOnly Mini旧布局字节不变；`app/supertop-token-failure`：原无UAC token/握手失败合同；`app/超级置顶只接力一次，接力后仍无权限时记为失败`：接力判定的各种组合。
 - `setting/design --no-window`：真实三语General安全条目位置和键盘开关事件。
 - GUI subsystem CLI必须显式进程等待并取真实ExitCode（例如Start-Process -Wait -PassThru -WindowStyle Hidden），不能用PowerShell直接&后旧LASTEXITCODE冒充成功。
 - 未实际测试的GUI/UAC/UIAccess、Win7、跨架构更新替换、旧版本后续内部重启需单列，不以同架构无窗口PASS替代。

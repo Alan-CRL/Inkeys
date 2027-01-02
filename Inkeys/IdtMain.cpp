@@ -936,6 +936,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	{
 		~CommandPipeLifetime() { Inkeys::Launch::CommandPipe::server.Stop(); }
 	} commandPipeLifetime;
+	// 本进程由超级置顶接力启动，且接力凭据已验真。
+	bool superTopRelayed = false;
 	// 防止重复启动
 	{
 		// 相关标识
@@ -984,6 +986,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 				ShowStartupMessage(L"Inkeys could not validate the startup handoff. The existing instance has been preserved.");
 				return 0;
 			}
+			superTopRelayed = superTopComplete && handoff > 0;
 			Inkeys::Config startupPolicy;
 			const auto ownRoot = GetCurrentExeDirectory();
 			const auto savedPath = globalPath;
@@ -1563,7 +1566,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 		HANDLE tok_self = nullptr;
 		const bool tokenReady = OpenProcessToken(proc_self, TOKEN_ALL_ACCESS, &tok_self) != FALSE;
 
-		if (superTopEnabled && tokenReady && !hasUiAccess(tok_self))
+		const SuperTopStartup superTopStartup = DecideSuperTopStartup(
+			superTopEnabled, tokenReady, tokenReady && hasUiAccess(tok_self), superTopRelayed);
+		if (superTopStartup == SuperTopStartup::Failed) SuperTopFailSignal = true;
+		else if (superTopStartup == SuperTopStartup::Relay)
 		{
 			while (true)
 			{
