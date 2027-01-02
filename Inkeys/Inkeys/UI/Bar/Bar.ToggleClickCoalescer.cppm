@@ -113,6 +113,14 @@ export namespace Inkeys::UI::Bar
 			return true;
 		}
 
+		[[nodiscard]] bool CanBegin(BarToggleChannel channel, Clock::time_point now = Clock::now()) const noexcept
+		{
+			const auto index = static_cast<std::size_t>(channel);
+			if (index >= entries_.size()) return false;
+			const auto& entry = entries_[index];
+			return !entry.active || now < entry.lastToggle || now - entry.lastToggle >= mergeWindow_;
+		}
+
 	private:
 		struct Entry
 		{

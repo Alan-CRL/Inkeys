@@ -47,7 +47,7 @@ export namespace Inkeys::Plugin
 	};
 
 	// 点击处理函数，参数为所在环境（BarEnvironment*）。在触发点击的线程上、目录的锁之外被调用，必须尽快返回。
-	using BarClickHandler = std::function<void(std::uint32_t environment)>;
+	using BarClickHandler = std::function<bool(std::uint32_t environment)>; // 返回是否受理
 
 	struct BarRegistration
 	{

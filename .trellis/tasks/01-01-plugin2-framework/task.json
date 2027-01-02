@@ -20,7 +20,8 @@
   "subtasks": [],
   "children": [
     "01-01-plugin2-a-windows",
-    "01-01-plugin2-a2-log"
+    "01-01-plugin2-a2-log",
+    "01-01-plugin2-b-ui"
   ],
   "parent": null,
   "relatedFiles": [],

@@ -87,12 +87,12 @@ bool BarButtonClass::TransitionContent(
 	return changed;
 }
 
-void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
+bool BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 {
 	using Inkeys::Drawing::Draw3::Bridge::SceneActionScope;
-	if (!owner_.CanExecuteInputAction("clear", doubleClickContinuation ? SceneActionScope::Page : SceneActionScope::Revision)) return;
+	if (!owner_.CanExecuteInputAction("clear", doubleClickContinuation ? SceneActionScope::Page : SceneActionScope::Revision)) return false;
 	// 清空按钮不经过 DispatchButtonAction，按它自己的组件 ID 在这里查插件策略开关（“进入批注”不影响清空）。
-	if (Inkeys::Plugin::GlobalPolicyCenter().DeniedBarButtons()->contains(Inkeys::BarButtonId::Clean)) return;
+	if (Inkeys::Plugin::GlobalPolicyCenter().DeniedBarButtons()->contains(Inkeys::BarButtonId::Clean)) return false;
 	if (!doubleClickContinuation)
 	{
 		clearAttemptedForDoubleClick = false;
@@ -110,13 +110,13 @@ void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 		clearAttemptedForDoubleClick = false;
 		clearAcceptedForDoubleClick = false;
 		if (!selectionMode) ChangeStateModeToSelection();
-		return;
+		return true;
 	}
 	if (action != BarClearClickAction::PublishClear)
 	{
 		clearAttemptedForDoubleClick = false;
 		clearAcceptedForDoubleClick = false;
-		return;
+		return false; // 没有墨迹可清（例如只剩激光轨迹），什么也没做
 	}
 
 	const auto result = Inkeys::Drawing::Draw3::PublishProductCommand(
@@ -125,6 +125,7 @@ void BarButtonSetClass::ExecuteClearClick(bool doubleClickContinuation)
 	clearAttemptedForDoubleClick = true;
 	clearAcceptedForDoubleClick =
 		result == Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted;
+	return clearAcceptedForDoubleClick;
 }
 
 bool BarButtonSetClass::RegisterButton(
@@ -306,9 +307,9 @@ namespace
 
 		// 点击只转给目录：目录在自己的锁之外调用处理函数，处理函数只把事件投递到插件的工作线程。
 		// 这里是界面交互线程，不运行插件代码，也不持有主栏的锁。
-		obj->clickFunc = [id = component.id, environment](BarUISetClass&)
+		obj->clickFunc = [id = component.id, environment](BarUISetClass& barOwner)
 		{
-			(void)Inkeys::Plugin::GlobalBarCatalog().Click(id, environment);
+			if (!Inkeys::Plugin::GlobalBarCatalog().Click(id, environment)) barOwner.RefuseClick();
 		};
 		return obj;
 	}
@@ -587,9 +588,9 @@ void BarButtonSetClass::PresetInitialization()
 		}
 
 		{
-			obj->clickFunc = [](BarUISetClass&) -> void
+			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
-					ChangeStateModeToSelectionFromButton();
+					if (!ChangeStateModeToSelectionFromButton()) barOwner.RefuseClick();
 				};
 		}
 
@@ -635,6 +636,7 @@ void BarButtonSetClass::PresetInitialization()
 							barOwner.barState.drawAttribute = false;
 							barOwner.barState.geometryAttribute = false;
 						}
+						else barOwner.RefuseClick();
 					}
 					else
 					{
@@ -642,6 +644,7 @@ void BarButtonSetClass::PresetInitialization()
 							BarToggleChannel::DrawAttribute))
 						{
 							Inkeys::UI::UI3::RejectCurrentUi3FiniteBusiness(Inkeys::UI::UI3::Ui3FiniteStatus::RejectedByBusiness);
+							barOwner.RefuseClick();
 							return;
 						}
 						// 只在真实toggle接受点标记，之后仍走原决策与StateUpdate规范化。
@@ -692,7 +695,7 @@ void BarButtonSetClass::PresetInitialization()
 						barOwner.eraserAttribute.RememberEntryFromSelection(
 							selectedMode == StateModeSelectEnum::IdtSelection &&
 							Inkeys::Drawing::Draw3::Bridge::ControlFactsFor(barOwner.ReadSceneFacts()).hasContent);
-						ChangeStateModeToEraser();
+						if (!ChangeStateModeToEraser()) barOwner.RefuseClick();
 					}
 					else if (barOwner.TryBeginToggle(BarToggleChannel::EraserAttribute))
 					{
@@ -701,6 +704,7 @@ void BarButtonSetClass::PresetInitialization()
 						else barOwner.CollapseAuxiliaryPanels();
 						barOwner.barState.eraserAttribute = open;
 					}
+					else barOwner.RefuseClick();
 				};
 		}
 
@@ -745,11 +749,12 @@ void BarButtonSetClass::PresetInitialization()
 							barOwner.barState.drawAttribute = false;
 							barOwner.barState.geometryAttribute = false;
 						}
+						else barOwner.RefuseClick();
 					}
 					else
 					{
 						if (!barOwner.TryBeginToggle(
-							BarToggleChannel::GeometryAttribute)) return;
+							BarToggleChannel::GeometryAttribute)) { barOwner.RefuseClick(); return; }
 						bool open = !static_cast<bool>(barOwner.barState.geometryAttribute);
 						if (open) barOwner.PanelOpening();
 						barOwner.barState.geometryAttribute = open;
@@ -789,7 +794,7 @@ void BarButtonSetClass::PresetInitialization()
 			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
 					// 灰色不可用时不发命令，但连点会延长已有的 3 秒保护。
-					barOwner.OpenRecallFromUndo();
+					if (!barOwner.OpenRecallFromUndo()) barOwner.RefuseClick();
 				};
 		}
 
@@ -814,7 +819,7 @@ void BarButtonSetClass::PresetInitialization()
 		obj->clickFunc = [](BarUISetClass& barOwner) -> void
 			{
 				// 点中后 Redo 变成 2×2，Undo 进入浮窗；灰色时不发命令。
-				barOwner.OpenRecallFromRedo();
+				if (!barOwner.OpenRecallFromRedo()) barOwner.RefuseClick();
 			};
 		obj->state = &barButtonState[(int)BarButtonPresetEnum::Redo];
 		preset[(int)BarButtonPresetEnum::Redo] = obj;
@@ -846,7 +851,7 @@ void BarButtonSetClass::PresetInitialization()
 		{
 			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
-					barOwner.barButtonSet.ExecuteClearClick(false);
+					if (!barOwner.barButtonSet.ExecuteClearClick(false)) barOwner.RefuseClick();
 				};
 		}
 
@@ -900,13 +905,13 @@ void BarButtonSetClass::PresetInitialization()
 						(void)GetCursorPos(&cursor);
 						if (action == Inkeys::UI::Bar::BarWhiteboardButtonAction::None
 							|| !Inkeys::UI::Bar::WhiteboardRequestGuard().TryBegin(whiteboardInstance, cursor.x, cursor.y,
-								Inkeys::UI::Bar::WhiteboardDoubleClickWindow(GetDoubleClickTime()))) return;
+								Inkeys::UI::Bar::WhiteboardDoubleClickWindow(GetDoubleClickTime()))) { owner.RefuseClick(); return; }
 					}
 					Inkeys::UI::Bar::DispatchBarWhiteboardButtonAction(whiteboardInstance, requested,
 						minimized, failure,
-						[] { (void)RequestWhiteboardWindowView(false); },
+						[&owner] { if (!RequestWhiteboardWindowView(false)) owner.RefuseClick(); },
 						[](bool active) { RequestWhiteboardActive(active); },
-						[](std::uint64_t failure) { (void)CancelFailedWhiteboardTransitionIfRevision(failure); });
+						[&owner](std::uint64_t failure) { if (!CancelFailedWhiteboardTransitionIfRevision(failure)) owner.RefuseClick(); });
 				};
 		}
 
@@ -929,7 +934,7 @@ void BarButtonSetClass::PresetInitialization()
 		obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
 		obj->icon.InitializationFromResource(L"UI", L"barPierce");
 		obj->icon.enable.Initialization(true);
-		obj->clickFunc = [](BarUISetClass&) { ToggleClickThroughFromButton(); };
+		obj->clickFunc = [](BarUISetClass& barOwner) { if (!ToggleClickThroughFromButton()) barOwner.RefuseClick(); };
 		obj->state = &barButtonState[(int)BarButtonPresetEnum::Pierce];
 		preset[(int)BarButtonPresetEnum::Pierce] = obj;
 	}
@@ -950,9 +955,9 @@ void BarButtonSetClass::PresetInitialization()
 		obj->icon.Initialization(0.0, 0.0, defaultIconColor, nullopt);
 		obj->icon.InitializationFromResource(L"UI", L"barCanvasDebug");
 		obj->icon.enable.Initialization(true);
-		obj->clickFunc = [](BarUISetClass&)
+		obj->clickFunc = [](BarUISetClass& barOwner)
 			{
-				(void)ToggleCanvasDebugVisualFromButton();
+				if (!ToggleCanvasDebugVisualFromButton()) barOwner.RefuseClick();
 			};
 		obj->state = &barButtonState[(int)BarButtonPresetEnum::CanvasDebug];
 		preset[(int)BarButtonPresetEnum::CanvasDebug] = obj;
@@ -983,9 +988,9 @@ void BarButtonSetClass::PresetInitialization()
 		}
 
 		{
-			obj->clickFunc = [](BarUISetClass&) -> void
+			obj->clickFunc = [](BarUISetClass& barOwner) -> void
 				{
-					(void)ToggleFreezeFromButton();
+					if (!ToggleFreezeFromButton()) barOwner.RefuseClick();
 				};
 		}
 
@@ -1018,7 +1023,7 @@ void BarButtonSetClass::PresetInitialization()
 			obj->icon.enable.Initialization(true);
 		}
 
-		obj->clickFunc = [](BarUISetClass&) { Inkeys::UI::Bar::RequestEndShow(); };
+		obj->clickFunc = [](BarUISetClass& barOwner) { if (!Inkeys::UI::Bar::RequestEndShow()) barOwner.RefuseClick(); };
 		obj->state = &barButtonState[(int)obj->preset.load()];
 		preset[(int)obj->preset.load()] = obj;
 	}
@@ -1158,7 +1163,7 @@ void BarButtonSetClass::RegisterBuiltInComponents()
 				break;
 			default:
 				// 组件 Shell/COM/URI 交给有序业务队列，不阻塞 UI3 worker。
-				(void)owner.QueueComponentAction([action] { ExecuteBuiltInComponentAction(action); });
+				if (!owner.QueueComponentAction([action] { ExecuteBuiltInComponentAction(action); })) owner.RefuseClick();
 				break;
 			}
 		};
@@ -1352,6 +1357,8 @@ void BarButtonSetClass::ApplyMainPresentationLocked(const StateModeClass& stateM
 	UpdateWhiteboardButtonStyle(whiteboard, env.whiteboardMinimized, immediateLabel);
 	UpdateEraserButtonStyle(stateMode, immediateLabel);
 	UpdateGeometryButtonStyle(stateMode, immediateLabel);
+	// 按钮的显隐与状态到这里才算定下来，插件界面服务据此重新采样；没有插件使用时只有一次原子读。
+	if (owner_.policy.actionsLive) Inkeys::Plugin::GlobalUiCenter().MarkDirty();
 }
 void BarButtonSetClass::RefreshLocalizedText()
 {
@@ -2082,19 +2089,19 @@ void BarUISetClass::ArmRecallChromeIdleDeadline()
 	recallChromeIdleArmed = true;
 }
 
-void BarUISetClass::OpenRecallFromUndo()
+bool BarUISetClass::OpenRecallFromUndo()
 {
-	(void)EngageRecallCommand(*this, false);
+	return EngageRecallCommand(*this, false);
 }
 
-void BarUISetClass::OpenRecallFromRedo()
+bool BarUISetClass::OpenRecallFromRedo()
 {
-	(void)EngageRecallCommand(*this, true);
+	return EngageRecallCommand(*this, true);
 }
 
 void BarUISetClass::NoteRecallPopupRedo()
 {
-	OpenRecallFromRedo();
+	(void)OpenRecallFromRedo();
 }
 
 bool BarUISetClass::ActivateRecallPopupCommand()

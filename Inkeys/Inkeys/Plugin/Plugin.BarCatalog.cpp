@@ -334,8 +334,7 @@ namespace Inkeys::Plugin
 			handler = entry->click;
 		}
 		// 处理函数在锁外调用。
-		if (handler && *handler) (*handler)(environment);
-		return true;
+		return !handler || !*handler || (*handler)(environment);
 	}
 
 	void BarComponentCatalog::SetChangeListener(std::function<void()> listener)

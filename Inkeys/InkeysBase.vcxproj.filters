@@ -188,6 +188,18 @@
     <ClCompile Include="Inkeys\Plugin\Plugin.Policy.cpp">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.UiCenter.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.UiCenter.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Indicators.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Indicators.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm">
       <Filter>Modules\Inkeys\UI\StartupPreview</Filter>
     </ClCompile>

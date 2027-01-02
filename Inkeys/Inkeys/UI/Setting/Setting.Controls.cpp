@@ -2175,7 +2175,7 @@ namespace Inkeys::UI::Setting::Design
 	}
 
 	void CheckboxGroup(const char* id, const char* title, const char* glyph,
-		std::initializer_list<CheckboxSpec> items)
+		std::span<const CheckboxSpec> items)
 	{
 		const float width = ImGui::GetContentRegionAvail().x;
 		const float padding = Pixels(ImFluent::GetStyle().CardPadding);

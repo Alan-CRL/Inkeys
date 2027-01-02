@@ -18,17 +18,18 @@
 //  9. 交给宿主的回调对象（IInkeysCallback）：宿主在受理时 AddRef（发生在调用方线程上，受理失败会当场 Release），
 //     用完后在插件工作线程上 Release。退出回调（或返回失败的阶段回调）返回之后，宿主停止受理新的工作，
 //     并在同一工作线程上释放此前交还给宿主待释放的对象（取消的定时器、注销的组件、被替换的接收对象）
-//     以及尚未执行的回调与定时器的回调对象（只 Release，不调用）；这是宿主最后一次调用插件的代码。
+//     以及尚未执行的回调、定时器的回调对象与尚未回报的界面操作结果对象（只 Release，不调用）；这是宿主最后一次调用插件的代码。
 //     插件因出错被宿主停用之后、退出回调超时被放弃之后，宿主不再调用插件的任何代码，
 //     包括尚未释放的对象的 Release——这些对象随进程结束而消失。
 // 10. 阶段回调（OnStage）返回失败的 HRESULT 表示插件无法继续工作：宿主把它标为出错，不再向它派发任何回调。
 //     遇到不认识的阶段编号必须返回 S_OK。
 // 11. 本头文件用 __declspec(uuid) 与 __uuidof，要求 MSVC 或兼容它的编译器（如 clang-cl）。
-// 12. 由插件实现并交给宿主的事件接收对象（IInkeysBarComponentSink、IInkeysSettingsSink）与回调对象一样，
+// 12. 由插件实现并交给宿主的事件接收对象（IInkeysBarComponentSink、IInkeysSettingsSink、IInkeysStateSink、
+//     IInkeysUiResultSink）与回调对象一样，
 //     只在插件工作线程上被调用，引用计数规则同第 9 条。事件是排队送达的：收到时宿主一侧的状态可能已经又变了，
 //     需要当前值时应重新读取。
-// 13. 宿主交给插件的句柄对象（IInkeysBarComponent、IInkeysPolicyToken、IInkeysWindowAttachment）：最后一次 Release
-//     等同于调用它的 Remove / Revoke / Detach。插件停止后这些对象的方法返回失败，宿主会自动撤掉它们代表的东西。
+// 13. 宿主交给插件的句柄对象（IInkeysBarComponent、IInkeysPolicyToken、IInkeysWindowAttachment、IInkeysIndicator）：
+//     最后一次 Release 等同于调用它的 Remove / Revoke / Detach。插件停止后这些对象的方法返回失败，宿主会自动撤掉它们代表的东西。
 #pragma once
 
 #include <stddef.h>
@@ -112,6 +113,12 @@ static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVe
 #define INKEYS_SERVICE_LOG_VERSION_2   2u // inkeys.log 的第 2 版
 #define INKEYS_SERVICE_WINDOWS         L"inkeys.windows"
 #define INKEYS_SERVICE_WINDOWS_VERSION 1u
+#define INKEYS_SERVICE_UI                 L"inkeys.ui"
+#define INKEYS_SERVICE_UI_VERSION         1u
+#define INKEYS_SERVICE_STATE              L"inkeys.state"
+#define INKEYS_SERVICE_STATE_VERSION      1u
+#define INKEYS_SERVICE_INDICATORS         L"inkeys.indicators"
+#define INKEYS_SERVICE_INDICATORS_VERSION 1u
 
 // 主栏所在环境（InkeysBarClick::environment）
 #define INKEYS_BAR_ENVIRONMENT_DESKTOP    1u // 桌面主栏（含放映时）
@@ -137,6 +144,64 @@ static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVe
 #define INKEYS_ATTACH_FREE      2u // drawing 点位当前不需要挂接（选择状态），窗口按普通窗口显示
 #define INKEYS_ATTACH_SUSPENDED 3u // 暂时解除：目标窗口还不存在，或本窗口没有响应。会自动恢复
 #define INKEYS_ATTACH_ENDED     4u // 已结束：主动解除，或窗口已销毁
+
+// 按钮的状态与性质（InkeysUiElementInfo::flags）
+#define INKEYS_UI_VISIBLE    0x01u // 正显示在界面上。没有显示的按钮不一定不能点，看 INKEYS_UI_ENABLED
+#define INKEYS_UI_ENABLED    0x02u // 现在点击会生效
+#define INKEYS_UI_SELECTED   0x04u // 显示为选中
+#define INKEYS_UI_LONG_PRESS 0x08u // 支持长按
+#define INKEYS_UI_FIXED      0x10u // 用户不能在界面上删除它。以后的 Inkeys 版本仍可能去掉，使用前先查询
+
+// 对按钮的操作（IInkeysUi::Invoke 的 action）
+#define INKEYS_UI_ACTION_CLICK      1u
+#define INKEYS_UI_ACTION_LONG_PRESS 2u
+
+// 展开着的面板（IInkeysUi::GetOpenPanels）
+#define INKEYS_PANEL_MORE            0x01u // “更多”
+#define INKEYS_PANEL_DRAW            0x02u // 绘制属性
+#define INKEYS_PANEL_GEOMETRY        0x04u // 图形
+#define INKEYS_PANEL_ERASER          0x08u // 橡皮
+#define INKEYS_PANEL_RECALL          0x10u // 撤回与重做
+#define INKEYS_PANEL_COLOR_PICKER    0x20u // 取色器
+#define INKEYS_PANEL_WHITEBOARD_MENU 0x40u // 白板翻页旁的“更多”菜单
+
+// 主栏的点位（InkeysBarPlacement::placement、InkeysBarState::placement）
+#define INKEYS_BAR_FLOATING        1u // 浮动：指定 x 与 y
+#define INKEYS_BAR_BOTTOM_DOCKED   2u // 底栏吸附：只指定 x
+#define INKEYS_BAR_BOTTOM_CENTERED 3u // 居中底栏：不指定坐标，只在主栏展开时可用
+
+// 状态类别（IInkeysState::Subscribe 与 IInkeysStateSink::OnChanged）
+#define INKEYS_STATE_SCENE        0x01u // 场景
+#define INKEYS_STATE_TOOL         0x02u // 工具、颜色、粗细
+#define INKEYS_STATE_PRESENTATION 0x04u // 放映与页码
+#define INKEYS_STATE_BAR          0x08u // 主栏的收起、点位与位置。停稳之后才通知
+#define INKEYS_STATE_UI           0x10u // 按钮的增减与状态、面板的开合
+#define INKEYS_STATE_APPEARANCE   0x20u // 深浅色、界面缩放、动画开关、界面语言
+#define INKEYS_STATE_ALL          0x3Fu
+
+// 场景（InkeysSceneState::scene）
+#define INKEYS_SCENE_DESKTOP      1u
+#define INKEYS_SCENE_PRESENTATION 2u
+#define INKEYS_SCENE_WHITEBOARD   3u
+
+// 工具（InkeysToolState::tool）。遇到不认识的值按“其他工具”处理。
+#define INKEYS_TOOL_SELECTION     1u // 选择
+#define INKEYS_TOOL_CLICK_THROUGH 2u // 穿透
+#define INKEYS_TOOL_HARD_PEN      3u
+#define INKEYS_TOOL_SOFT_PEN      4u
+#define INKEYS_TOOL_HIGHLIGHTER   5u
+#define INKEYS_TOOL_LASER         6u
+#define INKEYS_TOOL_SHAPE         7u
+#define INKEYS_TOOL_ERASER        8u
+
+// 状态指示器的图标（InkeysIndicatorDesc::icon）
+#define INKEYS_INDICATOR_ICON_SLIDESHOW 0u
+#define INKEYS_INDICATOR_ICON_PIN       1u
+#define INKEYS_INDICATOR_ICON_UPDATE    2u
+#define INKEYS_INDICATOR_ICON_STAR      3u
+#define INKEYS_INDICATOR_ICON_BELL      4u
+#define INKEYS_INDICATOR_ICON_INFO      5u
+#define INKEYS_INDICATOR_ICON_BOLT      6u
 
 // 插件自定义错误之外，宿主服务常用的失败码（都是标准 HRESULT）：
 //   E_INVALIDARG                                  参数不合法（空指针、越界、格式不对；图标路径不合规、扩展名不对、
@@ -475,6 +540,211 @@ IInkeysWindows : public IUnknown
 	// 让插件自己的顶层窗口不出现在定格画面里（与设置窗口相同），或取消。与挂接无关：挂接不会自动登记，
 	// 没挂接的窗口也能登记。从下一次定格起生效。每个插件最多 16 个；窗口销毁或插件停止后自动失效。重复设置无害。
 	virtual HRESULT STDMETHODCALLTYPE SetFreezeExcluded(HWND window, BOOL excluded) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 界面按钮与主栏位置（inkeys.ui v1）
+// ---------------------------------------------------------------------------
+// 按钮以稳定的 ID 标识，随环境（INKEYS_BAR_ENVIRONMENT_*）分开。完整清单见 SDK 的 README；例如：
+//   Inkeys.Bar.Main 主按钮；Inkeys.Bar.Draw、Inkeys.Bar.Clean 等主栏按钮；插件与内置组件用它们的组件 ID；
+//   draw.colors/Color1、draw.pens/HardPen、geometry.regular/circle、eraser.sizes/Small 等二级面板里的按钮；
+//   pager.presentation/Next 放映翻页；pager.whiteboard/Next、pager.whiteboard.menu/Close 白板翻页与它的菜单。
+// 以后的版本可能增减按钮，使用前先查询。状态由宿主采样得到，读到的可能比界面晚几十毫秒；
+// 宿主启动完成之前还没有采样，列表为空。
+
+struct InkeysUiElementInfo
+{
+	uint32_t size;       // 调用方填 sizeof(InkeysUiElementInfo)
+	uint32_t flags;      // INKEYS_UI_* 的组合
+	const wchar_t* id;   // 稳定 ID。三个字符串都在列表对象存活期间有效
+	const wchar_t* list; // 所属列表，例如 bar、more、draw.colors
+	const wchar_t* name; // 给用户看的名称，随界面语言变化，可能为空串
+};
+
+// 某一时刻的按钮列表，同一列表里的按钮按界面上的顺序排列。取得之后不再变化。
+struct __declspec(uuid("C31AE513-185D-4ECF-B643-88D1C12566BC")) __declspec(novtable)
+IInkeysUiElementList : public IUnknown
+{
+	virtual HRESULT STDMETHODCALLTYPE GetCount(uint32_t* count) = 0;
+
+	// index 越界时返回 E_INVALIDARG。
+	virtual HRESULT STDMETHODCALLTYPE GetAt(uint32_t index, InkeysUiElementInfo* info) = 0;
+
+	// 按 ID 查找，没有时返回 HRESULT_FROM_WIN32(ERROR_NOT_FOUND)。
+	virtual HRESULT STDMETHODCALLTYPE Find(const wchar_t* id, InkeysUiElementInfo* info) = 0;
+};
+
+// 由插件实现：接收一次操作的结果。在插件工作线程上调用一次。
+struct __declspec(uuid("45380DBF-A8AC-42D3-BFBF-2AA0F1428712")) __declspec(novtable)
+IInkeysUiResultSink : public IUnknown
+{
+	// result 的取值（除 S_OK 与 E_BOUNDS 外均为 HRESULT_FROM_WIN32）：
+	//   S_OK                 已执行
+	//   ERROR_NOT_FOUND      没有这个按钮
+	//   ERROR_NOT_SUPPORTED  按钮不支持长按；或者现在不能移动主栏（在白板里，或主栏收起时请求居中底栏）
+	//   ERROR_INVALID_STATE  现在不能点：灰显、被其他插件禁用、与当前工具不符、不是正在使用的环境、场景正在切换
+	//   ERROR_BUSY           用户正在操作，或界面暂时不受理：同一开关点得太快、主栏正随屏幕或界面尺寸变化。可以稍后再试
+	//   E_BOUNDS             坐标超出屏幕，且没有要求自动移回
+	//   ERROR_OPERATION_ABORTED 白板或 Inkeys 正在关闭
+	virtual HRESULT STDMETHODCALLTYPE OnResult(HRESULT result) = 0;
+};
+
+// 主栏的目标点位。
+struct InkeysBarPlacement
+{
+	uint32_t size;      // 调用方填 sizeof(InkeysBarPlacement)
+	uint32_t placement; // INKEYS_BAR_*
+	int32_t x;          // 主按钮中心的屏幕坐标（像素）。底栏吸附只用 x，居中底栏都不用
+	int32_t y;
+	BOOL moveInside;    // 坐标超出主栏所在的屏幕时：TRUE 自动移回屏幕内，FALSE 失败且主栏不动
+};
+
+// 本服务的方法都不等待界面线程，可以在持有自己的锁时调用。
+struct __declspec(uuid("FF02EAAD-740E-4185-B53A-2383C569297B")) __declspec(novtable)
+IInkeysUi : public IUnknown
+{
+	// 列出某个环境里的全部按钮，包括没有展开的面板里的。environment 取 INKEYS_BAR_ENVIRONMENT_*；
+	// 桌面环境含放映。白板没有打开时，白板环境的列表为空。
+	virtual HRESULT STDMETHODCALLTYPE GetElements(uint32_t environment, IInkeysUiElementList** list) = 0;
+
+	// 当前展开着的面板，INKEYS_PANEL_* 的组合。
+	virtual HRESULT STDMETHODCALLTYPE GetOpenPanels(uint32_t environment, uint32_t* panels) = 0;
+
+	// 点击或长按一个按钮，效果与用户操作相同，不显示按下动画。action 取 INKEYS_UI_ACTION_*。
+	//  - 面板没有展开、主栏收起时，当前工具下能用的按钮可以直接点，不会弹出面板；工具不符时失败。
+	//    只用来展开下一层的按钮（例如自定义颜色、橡皮灵敏度菜单）要求所在面板已经展开。
+	//  - 长按只用于带 INKEYS_UI_LONG_PRESS 的按钮，瞬间完成。
+	//  - 用户正按住或拖动主栏时等用户松手，最多 2 秒，之后以 ERROR_BUSY 结束。
+	// 能当场判定的失败直接返回，此时不会再调用 sink，失败码同 IInkeysUiResultSink::OnResult。
+	// 返回 S_OK 表示已受理，结果稍后经 sink 送达；sink 可为空，表示不关心结果。
+	// 每个插件最多有 32 个操作排队，超过时返回 HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)。
+	virtual HRESULT STDMETHODCALLTYPE Invoke(uint32_t environment, const wchar_t* id, uint32_t action, IInkeysUiResultSink* sink) = 0;
+
+	// 移动桌面主栏，效果等同用户拖动：不写入配置，也不会自动恢复；切换场景时按用户的设置恢复。
+	// 用户正在拖动主栏时直接返回 HRESULT_FROM_WIN32(ERROR_BUSY)，不等待。其余同 Invoke。
+	virtual HRESULT STDMETHODCALLTYPE PlaceBar(const InkeysBarPlacement* placement, IInkeysUiResultSink* sink) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 状态与变化通知（inkeys.state v1）
+// ---------------------------------------------------------------------------
+
+struct InkeysSceneState
+{
+	uint32_t size;            // 调用方填 sizeof；以下各结构相同
+	uint32_t scene;           // INKEYS_SCENE_*；切换期间仍是切换前的场景
+	BOOL switching;           // 正在切换场景
+	BOOL whiteboardMinimized; // 白板已打开但最小化，此时使用的是桌面主栏
+};
+
+struct InkeysToolState
+{
+	uint32_t size;
+	uint32_t tool;  // INKEYS_TOOL_*
+	uint32_t color; // 0xAARRGGBB；没有颜色的工具为 0
+	uint32_t reserved;
+	double width;   // 粗细，单位 DIP（1/96 英寸）；没有粗细的工具为 0
+};
+
+struct InkeysPresentationState
+{
+	uint32_t size;
+	BOOL active;         // 正在放映
+	BOOL endPage;        // 已到结束页，此时“下一页”会结束放映
+	int32_t currentPage; // 从 1 开始，还不知道时为 -1
+	int32_t totalPage;
+};
+
+// 桌面主栏。白板主栏固定在底部居中，没有主按钮。
+struct InkeysBarState
+{
+	uint32_t size;
+	uint32_t placement; // INKEYS_BAR_*
+	BOOL folded;        // 已收起，只显示主按钮
+	int32_t x;          // 主按钮中心的屏幕坐标（像素）
+	int32_t y;
+	RECT monitor;       // 主栏所在屏幕的范围
+};
+
+struct InkeysAppearanceState
+{
+	uint32_t size;
+	BOOL dark;       // 深色外观
+	BOOL animations; // 界面动画已打开
+	uint32_t reserved;
+	double scale;    // 界面的实际倍率：1 DIP 对应多少像素
+};
+
+// 由插件实现：状态变化时在插件工作线程上调用。
+struct __declspec(uuid("798B931C-31ED-448C-B4B5-B0B9AA362F2F")) __declspec(novtable)
+IInkeysStateSink : public IUnknown
+{
+	// changes 是变化了的类别，INKEYS_STATE_* 的组合，只含订阅了的。只说明“变了”，当前值要重新读取。
+	// 插件来不及处理时，期间的多次变化合并成一次。
+	virtual HRESULT STDMETHODCALLTYPE OnChanged(uint32_t changes) = 0;
+};
+
+// 宿主启动完成之前还没有采样，各个读取方法返回 S_FALSE 并给出默认值；采样后以全部类别通知一次。
+// 主栏第一次停稳可能更晚，在那之前 GetBar 仍返回 S_FALSE，停稳后另有一次 INKEYS_STATE_BAR 通知。
+struct __declspec(uuid("701BB60E-DCE5-4200-8296-3BFC42DEAD15")) __declspec(novtable)
+IInkeysState : public IUnknown
+{
+	virtual HRESULT STDMETHODCALLTYPE GetScene(InkeysSceneState* value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE GetTool(InkeysToolState* value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE GetPresentation(InkeysPresentationState* value) = 0;
+	virtual HRESULT STDMETHODCALLTYPE GetBar(InkeysBarState* value) = 0;
+	// 界面语言用 IInkeysHostInfo::GetLanguage 读取，变化时以 INKEYS_STATE_APPEARANCE 通知。
+	virtual HRESULT STDMETHODCALLTYPE GetAppearance(InkeysAppearanceState* value) = 0;
+
+	// 订阅变化，categories 是 INKEYS_STATE_* 的组合。每个插件只有一个接收对象，再次调用即替换；
+	// 传空指针或 0 取消订阅。订阅之前的变化不补发，所以应先订阅、再读取初值。
+	virtual HRESULT STDMETHODCALLTYPE Subscribe(uint32_t categories, IInkeysStateSink* sink) = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 状态指示器（inkeys.indicators v1）
+// ---------------------------------------------------------------------------
+// 显示在桌面主栏主按钮旁的小胶囊：出现时展开显示文字，几秒后收成小方块停靠，直到撤下。白板里不显示。
+// 用户可以在设置的“状态指示器”里逐个关闭。
+
+// 字符串只在调用期间有效。title 最多 64 个字符，超出部分截断。
+struct InkeysIndicatorDesc
+{
+	uint32_t size;          // 调用方填 sizeof(InkeysIndicatorDesc)
+	uint32_t icon;          // INKEYS_INDICATOR_ICON_*
+	const wchar_t* localId; // 本地 ID：1–64 个字符，只含字母、数字、'-'、'_'。用户的开关按它保存
+	const wchar_t* title;   // 设置里显示的名称，必填
+};
+
+// 已注册的指示器。可从任意线程调用。
+struct __declspec(uuid("7001D0D5-82DC-488E-9AC5-BD452EACABEB")) __declspec(novtable)
+IInkeysIndicator : public IUnknown
+{
+	// 显示，或更新正在显示的文字与颜色。text 必填，最多 64 个字符；color 是强调色 0xRRGGBB，宿主会按深浅色调整明度。
+	// 用户关闭了这个指示器（或整个功能）时返回 S_FALSE：内容已记下，用户重新打开后显示。
+	// 所有插件同时显示的指示器最多 16 个，超过时返回 HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)。
+	virtual HRESULT STDMETHODCALLTYPE Show(const wchar_t* text, uint32_t color) = 0;
+
+	// 主按钮上的进度环，progress 为 0 到 1；负数表示不显示进度。没有在显示时返回 ERROR_INVALID_STATE。
+	// 同一轮进度只增不减；要从头开始，先传负数。到 1 后显示片刻再消失。
+	virtual HRESULT STDMETHODCALLTYPE SetProgress(double progress) = 0;
+
+	// 撤下。没有显示时返回 S_FALSE。
+	virtual HRESULT STDMETHODCALLTYPE Hide() = 0;
+
+	// 用户是否允许它显示（功能总开关与这一项都打开）。
+	virtual HRESULT STDMETHODCALLTYPE GetAllowed(BOOL* allowed) = 0;
+
+	// 注销并撤下。最后一次 Release 等同于调用它。用户的开关会保留。
+	virtual HRESULT STDMETHODCALLTYPE Remove() = 0;
+};
+
+struct __declspec(uuid("7FCC6C39-2C98-419E-9E3B-9EF879E12FD3")) __declspec(novtable)
+IInkeysIndicators : public IUnknown
+{
+	// 注册一个指示器，不会立刻显示。每个插件最多 4 个，超过时返回 HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA)；
+	// 本地 ID 已注册时返回 HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)。
+	virtual HRESULT STDMETHODCALLTYPE Register(const InkeysIndicatorDesc* desc, IInkeysIndicator** indicator) = 0;
 };
 
 // ---------------------------------------------------------------------------

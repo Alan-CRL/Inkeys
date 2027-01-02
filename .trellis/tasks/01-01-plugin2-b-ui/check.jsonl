@@ -1,0 +1,12 @@
+{"file": ".trellis/tasks/01-01-plugin2-framework/prd.md", "reason": "父任务需求、裁定与分期"}
+{"file": ".trellis/tasks/01-01-plugin2-framework/research/stage-notes.md", "reason": "前几个阶段的遗留与经验"}
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "插件服务、线程、停止与退出约定"}
+{"file": ".trellis/spec/native-desktop/rendering-and-ui.md", "reason": "主栏渲染与界面约定"}
+{"file": ".trellis/spec/native-desktop/ui3-layers.md", "reason": "UI3 分层与输入"}
+{"file": ".trellis/spec/native-desktop/ui-pointer-session.md", "reason": "指针会话与手势身份"}
+{"file": ".trellis/spec/native-desktop/whiteboard.md", "reason": "白板主栏、翻页与菜单"}
+{"file": ".trellis/spec/native-desktop/eraser-attributes.md", "reason": "橡皮面板动作"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "图形工具与固定"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "配置与文案"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "C++ 模块、编码与换行约定"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口与标准流程"}

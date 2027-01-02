@@ -78,6 +78,7 @@ import Inkeys.UI.UI3.LoadingIndicator;
 import Inkeys.UI.Bar.BottomDock;
 import Inkeys.UI.Bar.PresentDecision;
 import Inkeys.UI.Bar.Haptics;
+import Inkeys.Plugin.UiCenter;
 
 using namespace Inkeys::UI::UI3;
 
@@ -1081,17 +1082,18 @@ namespace Inkeys::UI::PageControl
 			else callback(token, workspace);
 		}
 
-		void InvokePptPreview(PptRecovery::State pressedRecovery = {})
+		// 返回是否已交给业务。
+		bool InvokePptPreview(PptRecovery::State pressedRecovery = {})
 		{
 			const auto ppt = Snapshot();
-			if (!ppt.presentationVisible || ppt.whiteboardCovered) return;
+			if (!ppt.presentationVisible || ppt.whiteboardCovered) return false;
 			if (pressedRecovery.revision || ppt.recovery.revision)
 			{
-				if (!ppt.recovery.CanRetry(pressedRecovery)) return;
+				if (!ppt.recovery.CanRetry(pressedRecovery)) return false;
 				std::function<void(PptRecovery::State)> retry;
 				{ std::scoped_lock lock(callbackMutex); retry = pptCallbacks.retryCanvas; }
 				if (retry) retry(pressedRecovery);
-				return;
+				return static_cast<bool>(retry);
 			}
 			std::function<void()> callback;
 			{
@@ -1099,6 +1101,18 @@ namespace Inkeys::UI::PageControl
 				callback = pptCallbacks.viewShow;
 			}
 			if (callback) callback();
+			return static_cast<bool>(callback);
+		}
+
+		// 画布恢复的各个阶段里上一页、页码、下一页能不能按。界面灰显与插件查询共用这一份。
+		[[nodiscard]] std::array<bool,3> ResolvePptRecoveryInteractive(const PptRecovery::State& recovery) noexcept
+		{
+			if(recovery.kind==PptRecovery::Kind::None)return {true,true,true};
+			// 例行准备期间页码仍不可点；自动重试中全部锁定。
+			if(recovery.kind==PptRecovery::Kind::Recovering)
+				return recovery.ordinaryPreparation?std::array<bool,3>{true,false,true}:std::array<bool,3>{};
+			// 失败：能重试时页码变成“重试”；上/下一页被画布恢复拦截，保持不可点。
+			return {false,recovery.retryAvailable,false};
 		}
 
 		// 白板没有PPT场次，固定一个非零身份供加载指示器按“一次等待”门控。
@@ -1111,18 +1125,20 @@ namespace Inkeys::UI::PageControl
 			using Inkeys::UI::Bar::BarPageLoadState;
 			const auto& labels=I18nKey.UI.Bar.CanvasRecovery;
 			const auto kind=ppt.recovery.kind;
+			if(!content.whiteboard){
+				const auto allowed=ResolvePptRecoveryInteractive(ppt.recovery);
+				for(std::size_t index=0;index<allowed.size();++index)content.interactive[index]=content.interactive[index]&&allowed[index];
+			}
 			if(content.whiteboard){
 				if(content.switching){content.loadState=BarPageLoadState::Loading;content.statusSecondary=IW(labels.Wait);}
 			}else if(kind==PptRecovery::Kind::Recovering&&ppt.recovery.ordinaryPreparation){
-				// 例行准备期间页码仍不可点，长按连续翻页时沿用上游的等待提示开关。
-				content.interactive[1]=false;
+				// 例行准备期间长按连续翻页时沿用上游的等待提示开关。
 				if(content.navigationWaitingPrevious||content.navigationWaitingNext){
 					content.loadState=BarPageLoadState::Loading;content.statusSecondary=IW(labels.Wait);
 				}
 			}else if(kind==PptRecovery::Kind::Recovering){
 				// 自动重试中：页码不变、全部锁定，右槽显示“恢复中”。
 				content.loadState=BarPageLoadState::Loading;content.statusSecondary=IW(labels.Recovering);
-				content.interactive={false,false,false};
 			}else if(kind!=PptRecovery::Kind::None){
 				const char* key=labels.Failed;
 				switch(kind){
@@ -1132,14 +1148,12 @@ namespace Inkeys::UI::PageControl
 				default:break;
 				}
 				if(ppt.recovery.retryAvailable){
-					// 可重试：左槽原因词、右槽“重试”，页码按钮可点；上/下一页被画布恢复拦截，保持不可点。
+					// 可重试：左槽原因词、右槽“重试”。
 					content.loadState=BarPageLoadState::RetryableFailed;
 					content.statusPrimary=IW(key);content.statusSecondary=IW(labels.Retry);
-					content.interactive={false,true,false};
 				}else{
 					// 终态失败：页码不变、右槽原因词，整体保持灰色不可点（环退场）。
 					content.loadState=BarPageLoadState::FinalFailed;content.statusSecondary=IW(key);
-					content.interactive={false,false,false};
 				}
 			}else if(content.navigationWaitingPrevious||content.navigationWaitingNext){
 				content.loadState=BarPageLoadState::Loading;content.statusSecondary=IW(labels.Wait);
@@ -4326,6 +4340,74 @@ namespace Inkeys::UI::PageControl
 		}
 	}
 
+	namespace
+	{
+		struct WhiteboardPluginItem { const char* list; const char* key; std::uint32_t button; };
+		constexpr std::array<WhiteboardPluginItem, 15> WhiteboardPluginItems{{
+			{ "pager.whiteboard", "Previous", PreviousWidget }, { "pager.whiteboard", "Next", NextWidget }, { "pager.whiteboard", "More", MoreWidget },
+			{ "pager.whiteboard.menu", "Close", 6 }, { "pager.whiteboard.menu", "Minimize", 7 }, { "pager.whiteboard.menu", "Background", 8 },
+			{ "pager.whiteboard.background", "Color1", 9 }, { "pager.whiteboard.background", "Color2", 10 }, { "pager.whiteboard.background", "Color3", 11 },
+			{ "pager.whiteboard.background", "Color4", 12 }, { "pager.whiteboard.background", "Color5", 13 }, { "pager.whiteboard.background", "Color6", 14 },
+			{ "pager.whiteboard.background", "Pattern1", 15 }, { "pager.whiteboard.background", "Pattern2", 16 }, { "pager.whiteboard.background", "Pattern3", 17 },
+		}};
+	}
+
+	Inkeys::Plugin::UiElementSet WhiteboardPages::PluginElements(bool usable) const
+	{
+		using namespace Inkeys::Plugin;
+		UiElementSet set;
+		const auto& state = impl_->state;
+		if (!state.active) return set;
+		usable = usable && !state.switching && !impl_->delay.Pending();
+		if (state.menu) set.openPanels |= UiPanelWhiteboardMenu;
+		for (const auto& entry : WhiteboardPluginItems)
+		{
+			bool visible = true, enabled = usable, selected = false;
+			switch (entry.button)
+			{
+			case PreviousWidget: enabled &= state.previousInteractive; break;
+			case NextWidget: enabled &= state.nextInteractive; break;
+			case MoreWidget: selected = state.menu != 0; break;
+			case 6: case 7: visible = state.menu != 0; break;
+			// “背景”只用来展开下一层，要求菜单已经展开；具体的颜色与纹理可以直接选。
+			case 8: visible = state.menu != 0; enabled &= visible; selected = state.menu == 2; break;
+			default:
+				visible = state.menu == 2;
+				selected = entry.button < 15 ? state.backgroundRgb == WhiteboardVisual::ThemeColors[entry.button - 9]
+					: state.pattern == static_cast<int>(entry.button - 15);
+				break;
+			}
+			UiElement element;
+			element.list = entry.list;
+			element.id = element.list + "/" + entry.key;
+			element.flags = UiElementFixed | (visible ? UiElementVisible : 0) | (enabled ? UiElementEnabled : 0) | (selected ? UiElementSelected : 0);
+			set.elements.push_back(std::move(element));
+		}
+		return set;
+	}
+
+	bool WhiteboardPages::InvokePlugin(std::string_view id, const WhiteboardCallbacks& callbacks)
+	{
+		const auto& state = impl_->state;
+		for (const auto& entry : WhiteboardPluginItems)
+		{
+			if (id != std::string(entry.list) + "/" + entry.key) continue;
+			// 菜单里的项目不要求菜单先展开，其余与指针按下走同一个入口。
+			if (entry.button == 6) NotifyWhiteboardWindowCloseRequested();
+			else if (entry.button == 7) NotifyWhiteboardWindowViewRequested(true);
+			else if (entry.button >= 9)
+			{
+				if (!callbacks.changeTheme) return false;
+				const bool color = entry.button < 15;
+				callbacks.changeTheme(color ? WhiteboardVisual::ThemeColors[entry.button - 9] : state.backgroundRgb,
+					color ? state.pattern : static_cast<int>(entry.button - 15), state.generation, state.currentPage);
+			}
+			else Invoke(0, entry.button, callbacks);
+			return true;
+		}
+		return false;
+	}
+
 	void RegisterNativeTouchInput(std::size_t index,HWND hwnd)
 	{
 		if(index>=pointerClients.size())return;
@@ -4660,6 +4742,84 @@ namespace Inkeys::UI::PageControl
 			board.Update(3, 4, false, 0, 0, false, 8);
 			(void)board.Prepare(0, body, 1, BarSizeMode::Large, future+std::chrono::seconds(11));
 			Check(calls==3,"whiteboard re-entry retires old observation");
+			// 插件界面服务：不经指针按下放映翻页与白板翻页。
+			{
+				Inkeys::config.Experimental.Inkeys3.UI3.Debug.DelayWaitingOperations=false;
+				int previous=0,views=0;
+				pptCallbacks.previousPage=[&](const auto&,auto){++previous;};
+				pptCallbacks.viewShow=[&]{++views;};
+				publishedPpt.presentationActive=publishedPpt.presentationVisible=true;publishedPpt.whiteboardCovered=false;
+				publishedPpt.recovery={};publishedPpt.currentPage=2;publishedPpt.totalPage=5;publishedPpt.endScreen=false;
+				const auto shown=ReadPresentationButtons();
+				Check(shown.active&&shown.previous&&shown.page&&shown.next&&!shown.endPage&&shown.currentPage==2&&shown.totalPage==5,"presentation buttons report the slide show");
+				Check(PressPresentationButton(PresentationButton::Next)&&calls==4&&PressPresentationButton(PresentationButton::Previous)&&previous==1
+					&&PressPresentationButton(PresentationButton::Page)&&views==1,"each presentation button reaches its own business callback once");
+				publishedPpt.endScreen=true;
+				Check(ReadPresentationButtons().endPage,"the end page is reported");
+				// 画布恢复的各个阶段：插件读到的与界面灰显逐个一致，不能点的按下也不生效，页码在可重试时变成重试。
+				{
+					int retries=0;
+					pptCallbacks.retryCanvas=[&](const auto&){++retries;};
+					const auto expect=[&](PptRecovery::Kind kind,bool ordinary,bool retry,std::array<bool,3> allowed,const char* name)
+					{
+						publishedPpt.recovery={};
+						publishedPpt.recovery.kind=kind;publishedPpt.recovery.ordinaryPreparation=ordinary;
+						publishedPpt.recovery.retryAvailable=retry;publishedPpt.recovery.revision=7;
+						publishedPpt.recovery.session=publishedPpt.recovery.targetRevision=1; // 重试要核对完整身份
+						const auto read=ReadPresentationButtons();
+						const auto shown=BuildPageContent(0,WorkspaceMode::PptCompact,publishedPpt,{}).interactive;
+						const int beforeNext=calls,beforePrevious=previous,beforeRetry=retries;
+						const bool next=PressPresentationButton(PresentationButton::Next),back=PressPresentationButton(PresentationButton::Previous);
+						const bool page=PressPresentationButton(PresentationButton::Page);
+						Check(read.previous==allowed[0]&&read.page==allowed[1]&&read.next==allowed[2]
+							&&shown[0]==allowed[0]&&shown[1]==allowed[1]&&shown[2]==allowed[2]
+							&&next==allowed[2]&&back==allowed[0]&&calls-beforeNext==int(allowed[2])&&previous-beforePrevious==int(allowed[0])
+							&&page==allowed[1]&&retries-beforeRetry==int(allowed[1])&&views==1,name);
+					};
+					expect(PptRecovery::Kind::Recovering,true,false,{true,false,true},"ordinary preparation keeps page turning only");
+					expect(PptRecovery::Kind::Recovering,false,false,{},"automatic recovery locks every button");
+					expect(PptRecovery::Kind::ReadFailed,false,true,{false,true,false},"a retryable failure leaves the retry button");
+					expect(PptRecovery::Kind::ReadFailed,false,false,{},"a final failure locks every button");
+					publishedPpt.recovery={};
+					pptCallbacks.viewShow={};
+					Check(!PressPresentationButton(PresentationButton::Page),"a page button without a handler is not reported as pressed");
+					pptCallbacks.viewShow=[&]{++views;};
+					calls=4;
+				}
+				publishedPpt.whiteboardCovered=true;
+				Check(!ReadPresentationButtons().next&&!PressPresentationButton(PresentationButton::Next)&&calls==4,"a covered slide show cannot be turned");
+				publishedPpt.presentationActive=publishedPpt.presentationVisible=false;
+				Check(!ReadPresentationButtons().active&&!PressPresentationButton(PresentationButton::Next)&&calls==4,"no slide show, no buttons");
+
+				using namespace Inkeys::Plugin;
+				WhiteboardPages pages;
+				const auto flags=[&](const char* id,bool usable=true)->std::uint32_t
+				{
+					for(const auto& element:pages.PluginElements(usable).elements)if(element.id==id)return element.flags;
+					return 0;
+				};
+				Check(pages.PluginElements(true).elements.empty(),"a closed whiteboard has no pager buttons");
+				pages.Update(1,4,false,WhiteboardVisual::ThemeColors[1],2,false,9);
+				Check(pages.PluginElements(true).elements.size()==15&&!(flags("pager.whiteboard/Previous")&UiElementEnabled)
+					&&(flags("pager.whiteboard/Next")&UiElementEnabled)&&!(flags("pager.whiteboard/Next",false)&UiElementEnabled),"whiteboard pager follows the page and the scene");
+				Check((flags("pager.whiteboard.background/Color2")&UiElementSelected)&&(flags("pager.whiteboard.background/Pattern3")&UiElementSelected)
+					&&!(flags("pager.whiteboard.background/Color2")&UiElementVisible),"the current background is marked without opening the menu");
+				WhiteboardCallbacks board;
+				int next=0;std::uint32_t rgb=0;int pattern=-1;std::uint64_t themeGeneration=0;
+				board.nextPage=[&]{++next;};
+				board.changeTheme=[&](std::uint32_t color,int value,std::uint64_t generation,int){rgb=color;pattern=value;themeGeneration=generation;};
+				Check(pages.InvokePlugin("pager.whiteboard/Next",board)&&next==1,"whiteboard next page");
+				Check(pages.InvokePlugin("pager.whiteboard.background/Color5",board)&&rgb==WhiteboardVisual::ThemeColors[4]&&pattern==2&&themeGeneration==9,
+					"a background colour keeps the pattern");
+				Check(pages.InvokePlugin("pager.whiteboard.background/Pattern1",board)&&rgb==WhiteboardVisual::ThemeColors[1]&&pattern==0,"a pattern keeps the colour");
+				Check(!(flags("pager.whiteboard.menu/Background")&UiElementEnabled)&&(flags("pager.whiteboard.menu/Close")&UiElementEnabled),"menu entries except the sub-menu work while it is closed");
+				Check(pages.InvokePlugin("pager.whiteboard/More",board)&&pages.State().menu==1&&(flags("pager.whiteboard.menu/Close")&UiElementVisible)
+					&&pages.InvokePlugin("pager.whiteboard.menu/Background",board)&&pages.State().menu==2&&(flags("pager.whiteboard.background/Color1")&UiElementVisible)
+					&&pages.InvokePlugin("pager.whiteboard/More",board)&&pages.State().menu==0,"the menu opens, shows backgrounds and closes");
+				pages.Update(1,4,true,0,0,false,9);
+				Check(!(flags("pager.whiteboard/Next")&UiElementEnabled)&&!(flags("pager.whiteboard.menu/Close")&UiElementEnabled),"nothing is usable while pages switch");
+				Check(!pages.InvokePlugin("pager.whiteboard/None",board),"unknown whiteboard button");
+			}
 			publishedPpt=savedPpt;debugNavigationDelay=savedDelay;
 			pptCallbacks=savedCallbacks;publishedRevision.store(savedRevision);
 			initialized.store(savedInitialized);
@@ -7949,9 +8109,75 @@ Check(loading.loadState==Inkeys::UI::Bar::BarPageLoadState::Loading&&loading.sta
 			WaitTrace::Capture(WaitTrace::Stage::Model,waitFields,changed?WaitTrace::Result::Accepted:WaitTrace::Result::Unchanged);
 		}
 		AcknowledgePage(merged, 0);
-		if (changed) RequestAll();
+		if (changed) { RequestAll(); Inkeys::Plugin::GlobalUiCenter().MarkDirty(); }
 		// 页码变化不唤醒/重置主栏闲置策略，只有相关配置或场景载荷变化才通知。
 		if (mainIdleChanged) Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+	}
+
+	static PresentationButtons ResolvePresentationButtons(const PptState& ppt, bool delayed) noexcept;
+	PresentationButtons ReadPresentationButtons() noexcept
+	{
+		if (!initialized.load(std::memory_order_acquire)) return {};
+		PptState ppt;
+		bool delayed = false;
+		{
+			std::scoped_lock lock(snapshotMutex);
+			ppt = publishedPpt;
+			delayed = debugNavigationDelay.Matches(ppt, {}); // 调试用的延迟翻页等待期间，三个按钮都灰显
+		}
+		return ResolvePresentationButtons(ppt, delayed);
+	}
+
+	PresentationButtons ResolvePresentationButtons(const PptState& ppt, bool delayed) noexcept
+	{
+		PresentationButtons result;
+		result.active = ppt.presentationActive;
+		if (!ppt.presentationActive) return result;
+		result.endPage = IsPptEndPage(ppt);
+		result.currentPage = ppt.currentPage;
+		result.totalPage = ppt.totalPage;
+		for (std::size_t index = 0; index < surfaces.size(); ++index)
+		{
+			const auto input = InputSnapshot(index);
+			result.visible |= input.visible && input.mode == WorkspaceMode::PptCompact;
+		}
+		// 用户可以在设置里隐藏翻页控件，放映本身仍可翻页。
+		if (!ppt.presentationVisible || ppt.whiteboardCovered || ::WhiteboardSwitching() || delayed) return result;
+		const auto interactive = ResolvePptRecoveryInteractive(ppt.recovery);
+		result.previous = interactive[0];
+		result.page = interactive[1];
+		result.next = interactive[2];
+		return result;
+	}
+
+	bool PressPresentationButton(PresentationButton button)
+	{
+		if (!initialized.load(std::memory_order_acquire)) return false;
+		PptState ppt;
+		bool delayed = false;
+		{
+			std::scoped_lock lock(snapshotMutex);
+			ppt = publishedPpt;
+			delayed = debugNavigationDelay.Matches(ppt, {});
+		}
+		// 能不能按与下面核对的场次取自同一份快照。
+		const auto state = ResolvePresentationButtons(ppt, delayed);
+		if (!(button == PresentationButton::Page ? state.page : button == PresentationButton::Next ? state.next : state.previous)) return false;
+		if (button == PresentationButton::Page) return InvokePptPreview(ppt.recovery);
+		// 与按下时相同：把这次操作钉在当前放映场次与工作区上，换场后不能生效。
+		const auto token = Business::CapturePptInputSession();
+		const auto workspace = PptNavigationWorkspaceEpoch();
+		if (token.active && (token.localSession != ppt.layout.session || !Business::IsCurrentPptInputSession(token))) return false;
+		decltype(PptCallbacks::nextPage) callback;
+		{
+			std::scoped_lock lock(callbackMutex);
+			callback = button == PresentationButton::Next ? pptCallbacks.nextPage : pptCallbacks.previousPage;
+		}
+		if (!callback) return false;
+		// 先登记控件发起的翻页，随后的页码发布不会被当成翻页笔或键盘翻页。
+		lastControlNavigation.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_release);
+		callback(token, workspace);
+		return true;
 	}
 
 	bool CanAcceptPptWheel(const Business::PptSessionToken& session) noexcept

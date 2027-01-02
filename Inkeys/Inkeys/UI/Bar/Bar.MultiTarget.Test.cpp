@@ -2033,6 +2033,183 @@ namespace Inkeys::UI::Bar
 				return failures_;
 			}
 
+			// 插件界面服务：移动主栏的三种点位，以及点击（点击部分只借用这里完整初始化的主栏）。
+			int RunPluginUi(bool clicks)
+			{
+				namespace Plugin = Inkeys::Plugin;
+				using Result = Plugin::UiActionResult;
+				using Placement = Plugin::UiBarPlacement;
+				if (!Initialize()) return failures_;
+				caseName_ += clicks ? "-plugin-clicks" : UiAnimationEnabled ? "-plugin-placement" : "-plugin-placement-no-animation";
+				if (clicks) return failures_ + owner_->RunPluginUiForTest();
+				auto& center = Plugin::GlobalUiCenter();
+				center.Activate();
+				center.OpenOwner(Plugin::UiActionOwner::BarPlacement, {});
+				struct Close { ~Close() { Inkeys::Plugin::GlobalUiCenter().CloseOwner(Inkeys::Plugin::UiActionOwner::BarPlacement); } } close;
+				const auto place = [&](Placement placement, double x = 0, double y = 0, bool moveInside = false)
+				{
+					std::optional<Result> result;
+					Plugin::UiAction action;
+					action.pluginId = "test";
+					action.kind = Plugin::UiActionKind::PlaceBar;
+					action.placement = placement;
+					action.x = static_cast<std::int32_t>(x);
+					action.y = static_cast<std::int32_t>(y);
+					action.moveInside = moveInside;
+					action.complete = [&](Result value) { result = value; };
+					(void)center.Submit(Plugin::UiActionOwner::BarPlacement, std::move(action));
+					owner_->UpdateRendering(false);
+					(void)Settle();
+					return result.value_or(Result::Ended);
+				};
+				const auto at = [&] { return owner_->BottomDockPresentedSnapshot(); };
+				const auto sameSpot = [](double a, double b) { return std::abs(a - b) <= 1.5; };
+				const RECT screen = at().monitorBounds;
+				const double width = screen.right - screen.left, height = screen.bottom - screen.top;
+				const auto expect = [&](bool passed, const char* reason) { if (!passed) Fail(reason); };
+
+				double x = screen.left + width * 0.3, y = screen.top + height * 0.4;
+				expect(place(Placement::Floating, x, y) == Result::Ok && at().mode == BarBottomDockMode::Floating
+					&& sameSpot(at().mainCenterScreenX, std::floor(x)) && sameSpot(at().mainCenterScreenY, std::floor(y)), "plugin floating placement");
+				x = screen.left + width * 0.6;
+				expect(place(Placement::BottomDocked, x) == Result::Ok && at().mode == BarBottomDockMode::BottomDocked
+					&& at().centerMode == BarBottomDockCenterMode::Free && sameSpot(at().mainCenterScreenX, std::floor(x))
+					&& at().mainCenterScreenY > screen.top + height * 0.5, "plugin docked placement");
+				const double dockedY = at().mainCenterScreenY;
+				expect(place(Placement::BottomCentered) == Result::Ok && at().centerMode == BarBottomDockCenterMode::Centered
+					&& sameSpot(at().visualBodyCenterScreenX, screen.left + width / 2), "plugin centered placement");
+				expect(sameSpot(at().mainCenterScreenY, dockedY), "docked and centered share the dock line");
+				// 超出屏幕：不允许移回时原地不动，允许时落在屏幕内。
+				const auto before = at();
+				expect(place(Placement::Floating, screen.right + 50.0, y) == Result::OutOfScreen && at().mode == before.mode
+					&& sameSpot(at().mainCenterScreenX, before.mainCenterScreenX), "plugin placement outside the screen is refused");
+				expect(place(Placement::Floating, screen.right + 50.0, screen.top - 500.0, true) == Result::Ok
+					&& at().mainCenterScreenX < screen.right && at().mainCenterScreenX > screen.right - width * 0.2
+					&& at().mainCenterScreenY > screen.top && at().mainCenterScreenY < screen.top + height * 0.2, "plugin placement is moved inside");
+				expect(place(Placement::BottomDocked, screen.left - 500.0) == Result::OutOfScreen
+					&& place(Placement::BottomDocked, screen.left - 500.0, 0, true) == Result::Ok && at().mainCenterScreenX > screen.left, "plugin docked placement is moved inside");
+				// 收起时没有居中形态，吸附与浮动照常。
+				owner_->barState.fold = true;
+				owner_->ClearBottomDockCenterForFold();
+				owner_->UpdateRendering(false);
+				(void)Settle();
+				expect(place(Placement::BottomCentered) == Result::NotSupported, "folded bar cannot be centered");
+				x = screen.left + width * 0.45;
+				expect(place(Placement::BottomDocked, x) == Result::Ok && sameSpot(at().mainCenterScreenX, std::floor(x)) && owner_->barState.fold, "folded bar can be docked");
+				owner_->barState.fold = false;
+				owner_->UpdateRendering(false);
+				(void)Settle();
+				// 用户正在拖动：立刻失败，不留在队列里。
+				expect(Access::PlaceWhileDragging(*owner_, [&]
+				{
+					std::optional<Result> result;
+					Plugin::UiAction action;
+					action.pluginId = "test";
+					action.kind = Plugin::UiActionKind::PlaceBar;
+					action.complete = [&](Result value) { result = value; };
+					(void)center.Submit(Plugin::UiActionOwner::BarPlacement, std::move(action));
+					(void)Step("PlaceWhileDragging", nullptr, 0, false);
+					return result == Result::Busy && !center.HasActions(Plugin::UiActionOwner::BarPlacement);
+				}), "placement while dragging is refused");
+				(void)Settle();
+				expect(place(Placement::BottomCentered) == Result::Ok && at().centerMode == BarBottomDockCenterMode::Centered, "placement works after the drag");
+
+				// 连续提交两次：依次生效，最后停在后一个位置。
+				std::vector<Result> results;
+				const auto queue = [&](Placement placement, double px, double py)
+				{
+					Plugin::UiAction action;
+					action.pluginId = "test";
+					action.kind = Plugin::UiActionKind::PlaceBar;
+					action.placement = placement;
+					action.x = static_cast<std::int32_t>(px);
+					action.y = static_cast<std::int32_t>(py);
+					action.complete = [&](Result value) { results.push_back(value); };
+					(void)center.Submit(Plugin::UiActionOwner::BarPlacement, std::move(action));
+					owner_->UpdateRendering(false);
+				};
+				x = screen.left + width * 0.35;
+				queue(Placement::BottomDocked, screen.left + width * 0.7, 0);
+				queue(Placement::Floating, x, y);
+				(void)Settle();
+				expect(results == std::vector{ Result::Ok, Result::Ok } && at().mode == BarBottomDockMode::Floating
+					&& sameSpot(at().mainCenterScreenX, std::floor(x)) && sameSpot(at().mainCenterScreenY, std::floor(y)), "consecutive placements run in order");
+
+				// 移动动画还没播完就进入放映：插件的目标是新的桌面位置，离开放映后回到那里。
+				for (const bool docked : { false, true })
+				{
+					results.clear();
+					x = screen.left + width * (docked ? 0.4 : 0.65);
+					queue(docked ? Placement::BottomDocked : Placement::Floating, x, y);
+					for (unsigned frame = 0; frame < 3; ++frame) (void)Step("PluginMove", nullptr, frame, true);
+					workspaceScope_->Set(WorkspaceScene::Presentation);
+					PublishPptSession(1, true, nullptr);
+					for (unsigned frame = 0; frame < 5; ++frame) (void)Step("PluginMoveEnterPpt", nullptr, frame, true);
+					workspaceScope_->Set(WorkspaceScene::Desktop);
+					PublishPptSession(1, false, nullptr);
+					(void)Settle();
+					expect(results == std::vector{ Result::Ok } && sameSpot(at().mainCenterScreenX, std::floor(x))
+						&& (docked ? at().mode == BarBottomDockMode::BottomDocked : at().mode == BarBottomDockMode::Floating && sameSpot(at().mainCenterScreenY, std::floor(y))),
+						docked ? "docked target survives a slide show" : "floating target survives a slide show");
+				}
+
+				// 离开放映的返回动画途中插件又移动，随即再次进入放映：记住的仍是插件的目标。
+				results.clear();
+				workspaceScope_->Set(WorkspaceScene::Presentation);
+				PublishPptSession(1, true, nullptr);
+				(void)Settle();
+				workspaceScope_->Set(WorkspaceScene::Desktop);
+				PublishPptSession(1, false, nullptr);
+				for (unsigned frame = 0; frame < 3; ++frame) (void)Step("PluginMoveReturning", nullptr, frame, true);
+				x = screen.left + width * 0.55;
+				queue(Placement::Floating, x, y);
+				for (unsigned frame = 0; frame < 3; ++frame) (void)Step("PluginMoveWhileReturning", nullptr, frame, true);
+				workspaceScope_->Set(WorkspaceScene::Presentation);
+				PublishPptSession(1, true, nullptr);
+				for (unsigned frame = 0; frame < 5; ++frame) (void)Step("PluginMoveReenterPpt", nullptr, frame, true);
+				workspaceScope_->Set(WorkspaceScene::Desktop);
+				PublishPptSession(1, false, nullptr);
+				(void)Settle();
+				expect(results == std::vector{ Result::Ok } && at().mode == BarBottomDockMode::Floating
+					&& sameSpot(at().mainCenterScreenX, std::floor(x)) && sameSpot(at().mainCenterScreenY, std::floor(y)), "a move during the return animation becomes the desktop position");
+
+				// 屏幕缩放改变后倍率还在变化：这期间返回“忙”，稳定后正常。没有动画时当帧就稳定。
+				const auto publishDpi = [&](double factor)
+				{
+					auto monitor = monitor_;
+					monitor.effectiveDpiX = monitor.effectiveDpiY = static_cast<UINT>(std::lround(monitor_.effectiveDpiX * factor));
+					auto display = std::make_shared<Inkeys::Display::Snapshot>();
+					display->generation = 100 + static_cast<unsigned>(factor * 10);
+					display->monitors = { monitor };
+					display->primaryIndex = 0;
+					display->virtualBounds = monitor.bounds;
+					display->topology = Inkeys::Display::DisplayTopology::Unknown;
+					display->fallback = true;
+					owner_->PublishDisplaySnapshot(display);
+					owner_->UpdateRendering(false);
+				};
+				results.clear();
+				publishDpi(1.5);
+				for (unsigned frame = 0; frame < 3; ++frame) (void)Step("PluginMoveDpi", nullptr, frame, true);
+				queue(Placement::Floating, x, y);
+				(void)Settle();
+				expect(results == std::vector{ UiAnimationEnabled ? Result::Busy : Result::Ok }, "placement while the scale is still changing is refused");
+				expect(place(Placement::Floating, x, y) == Result::Ok && sameSpot(at().mainCenterScreenX, std::floor(x)), "placement works after the scale change");
+				publishDpi(1.0);
+				(void)Settle();
+				expect(place(Placement::BottomDocked, x) == Result::Ok, "back to the dock");
+
+				// 同一帧里界面尺寸要变：坐标按旧尺寸算会错，回报“忙”，主栏不动；变完之后正常。
+				const auto size = owner_->barStyle.requestedSizeMode.load();
+				owner_->barStyle.requestedSizeMode = static_cast<int>(size == static_cast<int>(BarSizeMode::Compact) ? BarSizeMode::Large : BarSizeMode::Compact);
+				expect(place(Placement::Floating, x, y) == Result::Busy && at().mode == BarBottomDockMode::BottomDocked, "placement during a size change is refused");
+				expect(place(Placement::Floating, x, y) == Result::Ok && sameSpot(at().mainCenterScreenX, std::floor(x)), "placement works after the size change");
+				owner_->barStyle.requestedSizeMode = size;
+				owner_->UpdateRendering(false);
+				(void)Settle();
+				return failures_;
+			}
+
 			int RunFoldedClickRelease()
 			{
 				if (!Initialize()) return failures_;
@@ -2650,6 +2827,14 @@ namespace Inkeys::UI::Bar
 						(indicatorFraction > 0 ? indicatorFraction : (right ? 0.12 : 0.88)) * bar.barWindow.w - root->x.val * bar.barStyle.zoom));
 					(bar.*&Access::directWindowDragTranslationY) = static_cast<LONG>(std::lround(
 						(below ? 0.32 : 0.64) * bar.barWindow.h - root->y.val * bar.barStyle.zoom));
+				}
+				// 只占住拖动所有权，不推进手势：渲染帧据此判断用户正在拖动。
+				static bool PlaceWhileDragging(BarUISetClass& bar, const std::function<bool()>& place)
+				{
+					(bar.*&Access::directWindowDragPhase).store(BarDirectWindowDragPhase::Dragging);
+					const bool passed = place();
+					(bar.*&Access::directWindowDragPhase).store(BarDirectWindowDragPhase::Idle);
+					return passed;
 				}
 				static BarToggleClickCoalescer& Toggles(BarUISetClass& bar)
 				{
@@ -3770,6 +3955,18 @@ namespace Inkeys::UI::Bar
 			}
 			WorkspaceCenteringFixture rapid(2.0, false, presetsInitialized, samples);
 			failures += rapid.RunInterruptedExpand();
+		}
+		if (bottomDock && !failures && Inkeys::Testing::TakeShard())
+		{
+			for (const bool animated : { true, false })
+			{
+				UiAnimationEnabled = animated;
+				WorkspaceCenteringFixture placement(animated ? 1.5 : 1.0, false, presetsInitialized, samples);
+				failures += placement.RunPluginUi(false);
+			}
+			UiAnimationEnabled = true;
+			WorkspaceCenteringFixture clicks(1.0, false, presetsInitialized, samples);
+			failures += clicks.RunPluginUi(true);
 		}
 		if (panelCapacity && !failures)
 		{

@@ -977,11 +977,11 @@ void BarEraserAttributePanel::Close(BarUISetClass& owner)
 {
 	owner.barState.eraserAttribute=false;owner.barState.eraserSensitivityOpen=false;pressed_=-1;hovered_=-1;
 }
-bool BarEraserAttributePanel::Execute(BarUISetClass& owner,int item,std::uint64_t generation)
+bool BarEraserAttributePanel::Execute(BarUISetClass& owner,int item,std::uint64_t generation,bool direct)
 {
 	if (!owner.CanExecuteInputAction("eraser-attribute")) return false;
 	std::unique_lock lock(presentationMutex_);
-	if(reorderBlocksItems_ || generation!=reorderGeneration_ || !owner.barState.eraserAttribute)return false;
+	if(!direct && (reorderBlocksItems_ || generation!=reorderGeneration_ || !owner.barState.eraserAttribute))return false;
 	bool performed=item>=1 && item<=10;
 	if(item==0)
 	{
@@ -1015,6 +1015,47 @@ bool BarEraserAttributePanel::Execute(BarUISetClass& owner,int item,std::uint64_
 	if(lock.owns_lock())lock.unlock();
 	owner.UpdateRendering(false);
 	return performed;
+}
+namespace
+{
+	// 插件看到的按钮：列表、键与面板内的按钮编号。
+	struct EraserPluginItem { const char* list; const char* key; int item; };
+	constexpr std::array<EraserPluginItem,11> EraserPluginItems{{
+		{"eraser.sizes","Small",1},{"eraser.sizes","Medium",2},{"eraser.sizes","Large",3},
+		{"eraser.actions","Clear",0},{"eraser.actions","Automatic",4},{"eraser.actions","Palm",10},{"eraser.actions","SensitivityMenu",5},
+		{"eraser.sensitivity","Low",6},{"eraser.sensitivity","Medium",7},{"eraser.sensitivity","High",8},{"eraser.sensitivity","Settings",9},
+	}};
+}
+void BarEraserAttributePanel::AppendPluginElements(BarUISetClass& owner,bool eraserTool,bool usable,Inkeys::Plugin::UiElementSet& set) const
+{
+	const bool open=owner.barState.eraserAttribute && eraserTool && !owner.barState.fold;
+	const bool menuOpen=open && owner.barState.eraserSensitivityOpen;
+	if(open)set.openPanels|=Inkeys::Plugin::UiPanelEraser;
+	const auto preferences=EraserPreferencesSnapshot();
+	const bool automatic=GetAutomaticState(preferences)==AutomaticState::On;
+	for(const auto& entry:EraserPluginItems)
+	{
+		const int item=entry.item;
+		const bool menu=item>=6 && item<=9;
+		bool selected=false;
+		if(IsSize(item))selected=preferences.baseSize==BaseSizePresets[item-1];
+		else if(item==4)selected=automatic;
+		else if(item==5)selected=menuOpen;
+		else if(item==10)selected=PalmEraserPreferencesSnapshot().enabled;
+		else if(item>=6 && item<=8)selected=static_cast<int>(preferences.sensitivity)==item-6;
+		// 灵敏度菜单的入口只用来展开下一层，要求面板已经展开。
+		AddPluginElement(set,entry.list,entry.key,ButtonLabel(item),menu?menuOpen:open,usable && eraserTool && (item!=5 || open),selected);
+	}
+}
+bool BarEraserAttributePanel::ExecutePlugin(BarUISetClass& owner,std::string_view id)
+{
+	for(const auto& entry:EraserPluginItems)
+		if(id==std::string(entry.list)+"/"+entry.key)
+		{
+			if(entry.item==5 && !owner.CanBeginToggle(BarToggleChannel::EraserSensitivity))return false;
+			return Execute(owner,entry.item,0,true);
+		}
+	return false;
 }
 bool BarEraserAttributePanel::ResetPointerFeedback()
 {

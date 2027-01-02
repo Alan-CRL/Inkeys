@@ -35,6 +35,7 @@ import Inkeys.Plugin.Settings;
 import Inkeys.Plugin.Policy;
 import Inkeys.Plugin.Builtin;
 import Inkeys.Plugin.LogFile;
+import Inkeys.Plugin.Indicators;
 import Inkeys.Window;
 
 namespace Inkeys::Plugin::Host
@@ -1040,6 +1041,11 @@ namespace Inkeys::Plugin::Host
 		options.autoDisable = AutoDisable;
 		options.pluginStopped = PluginStopped;
 		options.windows = WindowFunctions();
+		// 用户关掉的状态指示器：插件在启动回调里就可能发布，必须先于运行时启动读入。
+		{
+			const auto disabled = Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator.DisabledPlugins.Snapshot();
+			GlobalIndicators().SetDisabledIds({ disabled.begin(), disabled.end() });
+		}
 
 		// 五、读入设置项的声明与取值。要加载的插件在启动回调里就会读设置，所以必须先于运行时启动。
 		// 启动路径上只读本次要加载的那些；其余插件等用户打开插件页时由后台扫描读入。

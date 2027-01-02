@@ -252,7 +252,8 @@ bool RegisterButton(
 		void PrepareMainPanels(const StateModeClass& stateMode);
 		void UpdateMainPresentation(const StateModeClass& stateMode);
 		vector<BarMainButtonLayoutEntry> MainLayoutSnapshot();
-		void ExecuteClearClick(bool doubleClickContinuation);
+		// 返回是否受理；清空命令没能交给绘制一侧时为假。
+		bool ExecuteClearClick(bool doubleClickContinuation);
 
 		static ButtonSizeEnum ToRuntimeSize(Inkeys::BarButtonSizeKind size);
 	void Load();

@@ -2566,6 +2566,13 @@ namespace Inkeys::UI::Setting::Design
 				{ IA(keys.TypeSuperTop), &draft.statusIndicatorTypes[1], &events.statusIndicatorTypesChanged[1] },
 				{ IA(keys.TypeNewVersion), &draft.statusIndicatorTypes[2], &events.statusIndicatorTypesChanged[2] } });
 			SearchRows::LocateCard(SearchRows::IndicatorTypes);
+			if (!draft.pluginIndicators.empty())
+			{
+				std::vector<CheckboxSpec> items;
+				items.reserve(draft.pluginIndicators.size());
+				for (auto& item : draft.pluginIndicators) items.push_back({ item.label, &item.enabled, &item.changed });
+				CheckboxGroup("##status-indicator-plugins", IA(I18nKey.SettingsUI.Component.PluginSection).c_str(), "\uf378", items);
+			}
 		}
 	}
 

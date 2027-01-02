@@ -41,6 +41,7 @@ import Inkeys.UI.StartupPlacement;
 import Inkeys.UI.Bar.LogoAppearance;
 import Inkeys.Plugin.BarCatalog;
 import Inkeys.Plugin.Policy;
+import Inkeys.Plugin.Indicators;
 
 using namespace Inkeys::UI::UI3;
 
@@ -200,6 +201,19 @@ namespace Inkeys::UI::Bar
 			~PluginPolicyListener() { Clear(); }
 			void Clear() { Inkeys::Plugin::GlobalPolicyCenter().SetChangeListener({}); }
 		} pluginPolicyListener;
+		// 插件的状态指示器：登记表经这三个函数显示，都只入队。
+		struct PluginIndicatorDisplay
+		{
+			PluginIndicatorDisplay()
+			{
+				Inkeys::Plugin::GlobalIndicators().SetDisplay({
+					[](std::uint64_t key, std::uint32_t icon, std::uint32_t color, const std::wstring& text) { PublishPluginStatusIndicator(key, icon, color, text); },
+					[](std::uint64_t key) { RetireStatusIndicator(key); },
+					[](std::uint64_t key, double progress) { PublishStatusIndicatorProgress(key, static_cast<float>(progress), progress >= 1.0); } });
+			}
+			~PluginIndicatorDisplay() { Clear(); }
+			void Clear() { Inkeys::Plugin::GlobalIndicators().SetDisplay({}); }
+		} pluginIndicatorDisplay;
 		barUISet.barButtonSet.InitializeBarLayout();
 		{
 			barUISet.barButtonSet.Load();
@@ -270,6 +284,7 @@ namespace Inkeys::UI::Bar
 		// 退出阶段插件陆续撤掉组件，不再为它们唤醒正在收尾的界面线程。
 		pluginCatalogListener.Clear();
 		pluginPolicyListener.Clear();
+		pluginIndicatorDisplay.Clear();
 		// 先停止输入生产者，再由窗口线程撤销计时器、Raw Input 与 capture。
 		Keyboard::Stop();
 		Inkeys::Input::MouseHook::Stop();

@@ -24,6 +24,7 @@ export module Inkeys.UI.PageControl;
 import Inkeys.UI.RenderPipeline;
 import Inkeys.UI.Whiteboard;
 import Inkeys.UI.Bar.Metrics;
+export import Inkeys.Plugin.UiCenter;
 import Inkeys.UI.UI3.DirtyRegion;
 
 using namespace Inkeys::UI::UI3;
@@ -1102,6 +1103,9 @@ export namespace Inkeys::UI::PageControl
 		[[nodiscard]] const WhiteboardState& State() const;
 		void Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks&);
 		void Invoke(unsigned side, std::uint32_t button, const WhiteboardCallbacks&, std::uint64_t generation, int currentPage);
+		// 插件界面服务：列出翻页与菜单的按钮，以及不经指针按下其中一个。usable 表示白板正在使用。
+		[[nodiscard]] Inkeys::Plugin::UiElementSet PluginElements(bool usable) const;
+		bool InvokePlugin(std::string_view id, const WhiteboardCallbacks&);
 	private:
 		struct Impl;
 		std::unique_ptr<Impl> impl_;
@@ -1738,6 +1742,19 @@ export namespace Inkeys::UI::PageControl
 	void SetPptCallbacks(PptCallbacks callbacks);
 	void FlushPositionCommits();
 	void PublishPptState(const PptState& state) noexcept;
+	// 插件界面服务：放映翻页的当前状态，以及不经指针按下其中一个按钮。
+	struct PresentationButtons
+	{
+		bool active = false;    // 正在放映
+		bool visible = false;   // 翻页控件正显示在屏幕上
+		bool previous = false, page = false, next = false; // 现在按下会生效，与界面上的灰显一致
+		bool endPage = false;
+		int currentPage = -1, totalPage = -1;
+	};
+	[[nodiscard]] PresentationButtons ReadPresentationButtons() noexcept;
+	enum class PresentationButton { Previous, Page, Next };
+	// 只在交互线程上调用，与指针按下走同一个业务回调。返回是否已交给业务。
+	bool PressPresentationButton(PresentationButton button);
 	[[nodiscard]] bool CanAcceptPptWheel(const Business::PptSessionToken& session) noexcept;
 	void ConsumePptWheel(const Business::PptSessionToken& session,
 		std::uint64_t routeGeneration, short delta) noexcept;

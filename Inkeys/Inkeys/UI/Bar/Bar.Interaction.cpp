@@ -43,6 +43,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <set>
 #include "../../Drawing/Draw3/Draw3.HapticDiagnostics.h"
 
 #ifdef MessageBox
@@ -88,6 +89,8 @@ import :KeyboardShortcuts;
 import Inkeys.UI.UI3.Interaction;
 import Inkeys.UI.UI3.Progress;
 import Inkeys.Plugin.Policy;
+import Inkeys.Plugin.UiCenter;
+import Inkeys.UI.Bar.PanelLayoutModel;
 
 using namespace Inkeys::UI::UI3;
 
@@ -286,6 +289,8 @@ namespace
 		std::uint64_t currentCaptureTicket = 0, gestureCaptureTicket = 0;
 		Pointer::Touch::Identity currentTouchRoute, gestureTouchRoute;
 		std::atomic_uint64_t* menuSequence = nullptr;
+		// 正停在顶层等待下一条消息，没有进行中的手势：此时可以执行插件请求的点击。
+		bool idle = false;
 
 		void ResetWait()
 		{
@@ -315,6 +320,8 @@ struct BarInteractionState
 	std::atomic<std::shared_ptr<RoutedBarMailbox>> routed;
 	std::atomic_uint64_t actionEpoch{1};
 	std::atomic_uint64_t discardedActions{0};
+	// 白板主栏：已登记为插件点击的执行者。桌面主栏固定是，不看这一位。
+	std::atomic_bool pluginOwner{false};
 	std::mutex actionMutex;
 	std::optional<BarActionIdentity> consumedAction;
 	std::mutex pptIdleInputMutex;
@@ -501,6 +508,7 @@ bool BarUISetClass::DispatchButtonAction(const BarButtonClass& button)
 	// 插件策略开关 bar.button:<组件ID>：被禁用的按钮不执行。按钮已显示为禁用、命中时就被跳过，
 	// 这里再查一次，挡住“禁用刚生效、按下发生在之前”的点击。没有组件 ID 的按钮（穿透、画布调试）不属于功能点。
 	if (!button.id.empty() && Inkeys::Plugin::GlobalPolicyCenter().DeniedBarButtons()->contains(button.id)) return false;
+	clickRefused = false;
 	button.clickFunc(*this);
 	return true;
 }
@@ -1948,12 +1956,29 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 		return { CurrentWorkerContext(owner), InteractionClock::now() + delay };
 	}
 
+	// 插件请求的点击由哪个执行者队列交给这个主栏实例。预览与测试实例没有。
+	std::optional<Inkeys::Plugin::UiActionOwner> PluginActionOwner(const BarUISetClass& barOwner) noexcept
+	{
+		if (&barOwner == &DesktopBarInstance()) return Inkeys::Plugin::UiActionOwner::Desktop;
+		if (barOwner.interaction->pluginOwner.load(std::memory_order_acquire)) return Inkeys::Plugin::UiActionOwner::Whiteboard;
+		return std::nullopt;
+	}
+	bool PluginActionsPending(const BarUISetClass& barOwner) noexcept
+	{
+		const auto owner = PluginActionOwner(barOwner);
+		// 图形、橡皮、撤回、指示器等面板的手势逐条消息处理，按住期间协程也会回到顶层等待，
+		// 所以另看接触是否还在；松手的那条消息处理完后自然轮到排队的点击。
+		return owner && !BarPointerSessionActive(const_cast<BarUISetClass&>(barOwner)) && Inkeys::Plugin::GlobalUiCenter().HasActions(*owner);
+	}
+
 	bool ResumeMainInteraction(BarUISetClass& barOwner, MainInteractionAwaitContext& context, InteractionClock::time_point now,
 		bool* consumedInput = nullptr)
 	{
 		if (!context.continuation) return false;
 		const bool interrupted = context.action && context.action->cancelled && context.action->cancelled->load();
-		bool ready = offSignal || context.cancelled || interrupted || now >= context.deadline;
+		// 插件的点击在顶层循环里执行（与快捷键同一处），这里只负责把停在顶层的协程叫醒。
+		const bool pluginWork = context.idle && PluginActionsPending(barOwner);
+		bool ready = offSignal || context.cancelled || interrupted || pluginWork || now >= context.deadline;
 		bool received = false;
 		if (!offSignal && !context.cancelled && context.output)
 		{
@@ -1982,6 +2007,7 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 	}
 
 
+	std::shared_ptr<BarUISetClass> HostedWhiteboardBar();
 	void ProcessBarTooltipTimer(BarUISetClass& barOwner, HWND hWnd, WPARAM wParam);
 	void ProcessBarPointerLeave(BarUISetClass& barOwner);
 	void PublishBarHoverHintSource(BarUISetClass& barOwner, bool mouse, POINT screen, std::shared_ptr<BarButtonClass> main, bool more = false);
@@ -2032,6 +2058,27 @@ bool TryReadBarPointerMessage(BarUISetClass& barOwner, ExMessage& message, BYTE 
 	InteractionClock::time_point TickMainInteractionInput(BarUISetClass& barOwner, InteractionClock::time_point now)
 	{
 		auto deadline = Inkeys::UI::UI3::UiNoDeadline;
+		// 插件界面服务：手势进行中也要让等待过久的点击到期；采样只由桌面主栏的这一处负责。
+		if (const auto owner = PluginActionOwner(barOwner))
+		{
+			auto& center = Inkeys::Plugin::GlobalUiCenter();
+			if (center.Active())
+			{
+				deadline = center.Expire(*owner, now);
+				if (*owner == Inkeys::Plugin::UiActionOwner::Desktop && InteractionWorkerRunning())
+				{
+					deadline = (std::min)(deadline, center.Expire(Inkeys::Plugin::UiActionOwner::BarPlacement, now));
+					// 白板翻页由绘制线程执行；用户按着不放时那边可能没有新的一轮，到期统一在这里处理。
+					deadline = (std::min)(deadline, center.Expire(Inkeys::Plugin::UiActionOwner::WhiteboardPager, now));
+					const auto whiteboard = HostedWhiteboardBar();
+					// 白板翻页由绘制线程发布。白板可能早已静止休眠，对每个白板实例第一次采样时叫醒它一次。
+					static const void* wokenWhiteboard = nullptr;
+					if (std::exchange(wokenWhiteboard, whiteboard.get()) != whiteboard.get() && whiteboard)
+						if (const auto mailbox = whiteboard->interaction->routed.load()) mailbox->wakeHost();
+					deadline = (std::min)(deadline, Inkeys::UI::Bar::SamplePluginUi(barOwner, whiteboard.get(), now));
+				}
+			}
+		}
 		const auto wake = [&] {
 			if (const auto mailbox = barOwner.interaction->routed.load()) mailbox->wakeHost();
 			else Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
@@ -4691,6 +4738,295 @@ public:
 		return press.Done();
 	}
 
+	// 插件请求的点击：从提交到执行走生产路径，只省去交互线程本身。
+	static int RunPluginUiTest(BarUISetClass& owner, BarInteractionMemberAccess access)
+	{
+		namespace Plugin = Inkeys::Plugin;
+		using Result = Plugin::UiActionResult;
+		using Kind = Plugin::UiActionKind;
+		if (boundWorkerContext || InteractionWorkerRunning()) return 1;
+		int failures = 0;
+		const auto check = [&](bool passed, const char* name, std::source_location where = std::source_location::current())
+		{
+			(void)Inkeys::Testing::Record(passed, name, where);
+			if (!passed) { ++failures; std::fprintf(stderr, "[PluginUi] failed: %s\n", name); }
+		};
+		Inkeys::UI::Bar::MainInteractionHandlerScope mainInput(owner);
+		std::atomic<unsigned long long> pulse{0};
+		BarInteractionSession session(owner, pulse, access);
+		MainInteractionAwaitContext context{&owner};
+		boundWorkerContext = &context;
+		auto& center = Plugin::GlobalUiCenter();
+		center.Activate();
+		center.OpenOwner(Plugin::UiActionOwner::Desktop, {});
+		struct Restore
+		{
+			~Restore()
+			{
+				boundWorkerContext = nullptr;
+				Inkeys::Plugin::GlobalUiCenter().CloseOwner(Inkeys::Plugin::UiActionOwner::Desktop);
+				ChangeStateModeToSelection();
+			}
+		} restore;
+		const auto act = [&](const char* id, Kind kind = Kind::Click)
+		{
+			std::optional<Result> result;
+			Plugin::UiAction action;
+			action.pluginId = "test";
+			action.element = id;
+			action.kind = kind;
+			action.complete = [&](Result value) { result = value; };
+			if (center.Submit(Plugin::UiActionOwner::Desktop, std::move(action)) != Result::Ok) return Result::Ended;
+			session.RunPluginActions();
+			return result.value_or(Result::Ended);
+		};
+		const auto flags = [&](const char* id) -> std::uint32_t
+		{
+			for (const auto& element : owner.PluginElements().elements) if (element.id == id) return element.flags;
+			return 0;
+		};
+		const auto enabled = [&](const char* id) { return (flags(id) & Plugin::UiElementEnabled) != 0; };
+		const auto visible = [&](const char* id) { return (flags(id) & Plugin::UiElementVisible) != 0; };
+		const auto selected = [&](const char* id) { return (flags(id) & Plugin::UiElementSelected) != 0; };
+		// 开合类按钮受双击保护，两次之间隔开合并窗口。
+		const auto settle = [] { std::this_thread::sleep_for(Inkeys::UI::Bar::BarToggleMergeWindow + std::chrono::milliseconds(20)); };
+		auto& bar = owner.barState;
+		bar.fold = false;
+		owner.CollapseAuxiliaryPanels(true);
+		ChangeStateModeToSelection();
+		owner.UpdateRendering();
+
+		// 清单：ID 不重复，不含分割线，每个都属于某个列表。
+		{
+			const auto set = owner.PluginElements();
+			std::set<std::string> ids;
+			bool valid = true;
+			unsigned longPress = 0;
+			for (const auto& element : set.elements)
+			{
+				valid &= ids.insert(element.id).second && !element.list.empty() && element.id.find("Divider") == std::string::npos;
+				if (!(element.flags & Plugin::UiElementLongPress)) continue;
+				++longPress;
+				valid &= element.list == "geometry.regular" || element.list == "geometry.solid" || element.list == "geometry.coordinateFunction";
+			}
+			check(valid, "element-ids-are-unique-and-classified");
+			check(longPress > 0 && !(flags("geometry.regular/line") & Plugin::UiElementLongPress)
+				&& (flags("geometry.regular/circle") & Plugin::UiElementLongPress), "only-pinnable-shapes-support-long-press");
+			for (const char* id : { "Inkeys.Bar.Main", "Inkeys.Bar.Select", "Inkeys.Bar.Draw", "Inkeys.Bar.Eraser", "Inkeys.Bar.Geometry", "Inkeys.Bar.Clean",
+				"more/Close", "draw.colors/Color1", "draw.colors/Custom", "draw.pens/HardPen", "draw.thickness/Fine", "picker/Close", "geometry/Close",
+				"geometry.pages/Solid", "geometry.options/Sides3", "geometry.styles/Fill", "geometry.patterns/Dashed", "geometry.thickness/Medium",
+				"geometry.palette/Color11", "eraser.sizes/Small", "eraser.actions/Palm", "eraser.sensitivity/High", "recall/Redo", "pager.presentation/Next" })
+				check(ids.contains(id), id);
+			check((flags("Inkeys.Bar.Draw") & Plugin::UiElementFixed) && (flags("draw.pens/Laser") & Plugin::UiElementFixed), "fixed-buttons-are-marked");
+		}
+
+		check(act("nothing/Here") == Result::NotFound, "unknown-button");
+		check(act("Inkeys.Bar.Draw", Kind::LongPress) == Result::NotSupported, "main-button-has-no-long-press");
+		check(act("pager.presentation/Next", Kind::LongPress) == Result::NotSupported, "pager-has-no-long-press");
+		check(act("pager.presentation/Next") == Result::Unavailable, "pager-needs-a-presentation");
+
+		// 工具不符：什么都不变。
+		const COLORREF before = GetPenColor();
+		check(!enabled("draw.colors/Color3") && act("draw.colors/Color3") == Result::Unavailable && GetPenColor() == before, "wrong-tool-is-refused");
+		// 切到笔，不展开面板也能选颜色、笔型与粗细。
+		check(act("Inkeys.Bar.Draw") == Result::Ok && GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtPen && !bar.drawAttribute, "draw-selects-the-pen");
+		check(selected("Inkeys.Bar.Draw") && enabled("draw.colors/Color3") && !visible("draw.colors/Color3"), "closed-panel-buttons-are-usable");
+		check(act("draw.pens/HardPen") == Result::Ok && selected("draw.pens/HardPen") && !selected("draw.pens/SoftPen"), "pen-type");
+		check(act("draw.colors/Color3") == Result::Ok
+			&& (GetPenColor() & 0xFFFFFF) == (GetPresetColor(BarThemePresetColorEnum::ColorSelect3) & 0xFFFFFF) && selected("draw.colors/Color3"), "pen-color");
+		check(act("draw.thickness/Coarse") == Result::Ok && selected("draw.thickness/Coarse") && !selected("draw.thickness/Fine"), "pen-thickness");
+		check(act("draw.thickness/Fine") == Result::Ok && selected("draw.thickness/Fine"), "pen-thickness-again");
+		check(!bar.drawAttribute && !bar.drawAttributeBar.colorPickerOpen, "panel-stays-closed");
+		check(act("draw.colors/Custom") == Result::Unavailable && act("draw.thickness/Adjust") == Result::Unavailable
+			&& act("draw.penMenu/Open") == Result::Unavailable && act("draw.pens/Brush") == Result::Unavailable, "sub-panel-entries-need-the-panel");
+		// 再点一次当前工具即展开面板，紧接着的一次落在双击保护内。
+		settle();
+		check(act("Inkeys.Bar.Draw") == Result::Ok && bar.drawAttribute && visible("draw.colors/Color3"), "draw-opens-its-panel");
+		check(act("Inkeys.Bar.Draw") == Result::Busy && bar.drawAttribute, "merged-toggle-is-reported-as-busy");
+		check(act("draw.colors/Custom") == Result::Ok && bar.drawAttributeBar.colorPickerOpen && visible("picker/Close"), "custom-color-opens-the-picker");
+		check(act("picker/Close") == Result::Ok && !bar.drawAttributeBar.colorPickerOpen, "picker-close");
+		check(act("draw.penMenu/Open") == Result::Ok && bar.drawAttributeBar.penTypeMenuOpen && act("draw.penMenu/FreeLine") == Result::Ok
+			&& !bar.drawAttributeBar.penTypeMenuOpen, "pen-menu");
+		check(act("draw.thickness/Adjust") == Result::Ok && bar.drawAttributeBar.thicknessViewMode == ThicknessViewMode::Slider, "thickness-adjust");
+		check(act("draw.pens/Laser") == Result::Ok && GetStateModeSnapshot().laserActive && selected("draw.pens/Laser")
+			&& bar.drawAttributeBar.thicknessViewMode == ThicknessViewMode::Preview, "laser-pen");
+		check(act("draw.pens/Highlighter") == Result::Ok && selected("draw.pens/Highlighter") && !GetStateModeSnapshot().laserActive, "highlighter");
+		check(act("draw.pens/SoftPen") == Result::Ok, "soft-pen");
+
+		// 图形。
+		check(act("Inkeys.Bar.Geometry") == Result::Ok && GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtShape && !bar.geometryAttribute, "geometry-tool");
+		check(act("geometry.solid/cube") == Result::Ok && selected("geometry.solid/cube"), "shape-on-another-page");
+		check(act("geometry.regular/circle") == Result::Ok && selected("geometry.regular/circle") && !IsShapeToolPinned(GetStateModeSnapshot()), "shape");
+		check(act("geometry.regular/circle", Kind::LongPress) == Result::Ok && IsShapeToolPinned(GetStateModeSnapshot()), "long-press-pins");
+		check(act("geometry.regular/circle", Kind::LongPress) == Result::Ok && !IsShapeToolPinned(GetStateModeSnapshot()), "second-long-press-unpins");
+		check(act("geometry.regular/line", Kind::LongPress) == Result::NotSupported, "line-has-no-long-press");
+		check(act("geometry.regular/angle") == Result::Unavailable, "unimplemented-shape");
+		check(act("geometry.options/Sides5") == Result::Unavailable && act("geometry.options/CircleBounds") == Result::Ok
+			&& selected("geometry.options/CircleBounds") && act("geometry.options/CircleCenter") == Result::Ok, "options-follow-the-shape");
+		check(act("geometry.regular/regularPolygon") == Result::Ok && act("geometry.options/Sides5") == Result::Ok && selected("geometry.options/Sides5"), "polygon-sides");
+		check(act("geometry.patterns/Dashed") == Result::Ok && selected("geometry.patterns/Dashed") && act("geometry.patterns/Solid") == Result::Ok, "line-pattern");
+		check(act("geometry.thickness/Medium") == Result::Ok && selected("geometry.thickness/Medium"), "shape-thickness");
+		check(act("geometry.palette/Color6") == Result::Ok
+			&& (GetPenColor() & 0xFFFFFF) == (GetPresetColor(BarThemePresetColorEnum::ColorSelect6) & 0xFFFFFF), "shape-color");
+		check(act("geometry/Close") == Result::Unavailable && act("geometry.palette/Open") == Result::Unavailable, "shape-panel-entries-need-the-panel");
+		settle();
+		check(act("Inkeys.Bar.Geometry") == Result::Ok && bar.geometryAttribute, "geometry-panel");
+		check(act("geometry.pages/Solid") == Result::Ok && selected("geometry.pages/Solid") && act("geometry.pages/Regular") == Result::Ok, "geometry-pages");
+		check(act("geometry.palette/Open") == Result::Ok && visible("geometry.palette/Color1") && act("geometry.palette/Close") == Result::Ok
+			&& !visible("geometry.palette/Color1"), "geometry-palette");
+		check(act("geometry/Close") == Result::Ok && !bar.geometryAttribute, "geometry-close");
+
+		// 橡皮。
+		check(act("Inkeys.Bar.Eraser") == Result::Ok && GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtEraser && !bar.eraserAttribute, "eraser-tool");
+		check(act("eraser.sizes/Large") == Result::Ok && selected("eraser.sizes/Large") && act("eraser.sizes/Small") == Result::Ok
+			&& selected("eraser.sizes/Small") && !selected("eraser.sizes/Large"), "eraser-size");
+		const bool automatic = selected("eraser.actions/Automatic");
+		check(act("eraser.actions/Automatic") == Result::Ok && selected("eraser.actions/Automatic") != automatic, "eraser-automatic");
+		const bool palm = selected("eraser.actions/Palm");
+		check(act("eraser.actions/Palm") == Result::Ok && selected("eraser.actions/Palm") != palm && act("eraser.actions/Palm") == Result::Ok, "eraser-palm");
+		check(act("eraser.sensitivity/High") == Result::Ok && selected("eraser.sensitivity/High") && act("eraser.sensitivity/Medium") == Result::Ok, "eraser-sensitivity");
+		check(act("eraser.actions/SensitivityMenu") == Result::Unavailable, "sensitivity-menu-needs-the-panel");
+		settle();
+		check(act("Inkeys.Bar.Eraser") == Result::Ok && bar.eraserAttribute && act("eraser.actions/SensitivityMenu") == Result::Ok
+			&& bar.eraserSensitivityOpen && visible("eraser.sensitivity/High"), "eraser-panel");
+
+		// 收起主栏：按钮不显示，但仍可以点；因场景隐藏的按钮不行。
+		check(act("Inkeys.Bar.Main") == Result::Ok && bar.fold && act("Inkeys.Bar.Main") == Result::Busy, "main-button-folds");
+		check(!visible("Inkeys.Bar.Draw") && act("Inkeys.Bar.Draw") == Result::Ok && GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtPen && bar.fold, "folded-bar-buttons-work");
+		check(!enabled("Inkeys.Bar.EndShow"), "hidden-button-is-not-usable");
+		settle();
+		check(act("Inkeys.Bar.Main") == Result::Ok && !bar.fold, "main-button-unfolds");
+
+		// 插件的策略禁用对插件自己的点击同样有效。
+		{
+			auto& policy = Plugin::GlobalPolicyCenter();
+			std::uint64_t token = 0;
+			(void)policy.Deny("other", "bar.button:Inkeys.Bar.Geometry", L"test", &token);
+			owner.UpdateRendering();
+			check(act("Inkeys.Bar.Geometry") == Result::Unavailable, "denied-button");
+			(void)policy.Revoke(token);
+			ChangeStateModeToSelection();
+			(void)policy.Deny("other", "annotation.enter", L"test", &token);
+			owner.UpdateRendering();
+			check(act("Inkeys.Bar.Draw") == Result::Unavailable && act("Inkeys.Bar.Eraser") == Result::Unavailable
+				&& GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection, "annotation-denied");
+			(void)policy.Revoke(token);
+			owner.UpdateRendering();
+			check(act("Inkeys.Bar.Draw") == Result::Ok, "denial-revoked");
+		}
+
+		// 真实的顶层循环：接触还在时，即使协程已经回到顶层等待，点击也不执行；松手后才执行，一直不松则到期。
+		{
+			std::optional<Result> result;
+			const auto submit = [&](const char* id)
+			{
+				result.reset();
+				Plugin::UiAction action;
+				action.pluginId = "test";
+				action.element = id;
+				action.complete = [&](Result value) { result = value; };
+				return center.Submit(Plugin::UiActionOwner::Desktop, std::move(action)) == Result::Ok;
+			};
+			const auto hold = [&]
+			{
+				POINT cursor{ -30000, -30000 };
+				Pointer::Sample down{ Pointer::Kind::Down, Pointer::Source::Touch, cursor, GetTickCount64(), GetTickCount(), 1, 1, 1 };
+				(void)owner.interaction->barPointerSession.Begin(down);
+				// 与真实按下一样记住当时的工具与开合，否则会被当成按住期间换了工具而取消。
+				owner.interaction->barPointerModeRevision = GetStateModeVersionedSnapshot().revision;
+				owner.interaction->barPointerFoldAtDown = owner.barState.fold;
+				return BarPointerSessionActive(owner);
+			};
+			ChangeStateModeToSelection();
+			owner.UpdateRendering();
+			auto loop = session.Run();
+			loop.Start();
+			check(!loop.Done() && context.idle && context.continuation, "loop-waits-for-input");
+			check(hold() && submit("Inkeys.Bar.Draw"), "contact-held");
+			(void)PumpSharedInteraction(context, InteractionClock::now());
+			check(!result && context.idle && center.HasActions(Plugin::UiActionOwner::Desktop)
+				&& GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtSelection, "click-waits-while-the-bar-is-held");
+			FinishBarPointerSession(owner);
+			(void)PumpSharedInteraction(context, InteractionClock::now());
+			check(result == Result::Ok && GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtPen, "click-runs-after-release");
+			check(hold() && submit("Inkeys.Bar.Select"), "contact-held-again");
+			(void)PumpSharedInteraction(context, InteractionClock::now() + Plugin::UiActionTimeout * 2);
+			check(result == Result::Busy && GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtPen, "click-expires-while-held");
+			// 到期与松手在同一轮里处理：消息泵先续接协程、后处理到期，过期的点击仍不能执行。
+			check(submit("Inkeys.Bar.Select"), "contact-still-held");
+			std::this_thread::sleep_for(Plugin::UiActionTimeout + std::chrono::milliseconds(50));
+			FinishBarPointerSession(owner);
+			check(ResumeMainInteraction(owner, context, InteractionClock::now()), "release-resumes-before-expiry"); // 不经过消息泵，到期处理还没机会运行
+			check(result == Result::Busy && GetStateModeSnapshot().StateModeSelect == StateModeSelectEnum::IdtPen, "late-release-does-not-run-an-expired-click");
+			context.cancelled = true;
+			(void)PumpSharedInteraction(context, InteractionClock::now());
+			check(loop.Done(), "loop-ends");
+			context.ResetWait();
+			ChangeStateModeToSelection();
+			owner.UpdateRendering();
+		}
+
+		// 业务不受理时如实回报：绘制一侧没有运行，清空命令送不出去。
+		{
+			owner.SetTestSceneContent(true, false);
+			owner.UpdateRendering();
+			check(enabled("Inkeys.Bar.Clean") && act("Inkeys.Bar.Clean") == Result::Busy, "refused-clear-is-not-success");
+			owner.SetTestSceneContent(false, true); // 只剩激光轨迹：没有墨迹可清
+			owner.UpdateRendering();
+			check(act("Inkeys.Bar.Clean") != Result::Ok, "clear-without-ink-is-not-success");
+			owner.SetTestSceneContent(false, false);
+			owner.UpdateRendering();
+		}
+
+		// 场景：白板最小化后已提交的工作区是桌面或放映。
+		{
+			using Inkeys::UI::Bar::ResolvePluginScene;
+			const auto scene = [](WorkspaceScene committed, bool minimized) { return WorkspaceSceneSnapshot{ committed, committed, 2, false, minimized, minimized }; };
+			check(ResolvePluginScene(scene(WorkspaceScene::Whiteboard, false), false, false) == Plugin::UiSceneState{ Plugin::UiScene::Whiteboard, false, false }, "scene-whiteboard");
+			check(ResolvePluginScene(scene(WorkspaceScene::Desktop, true), false, false) == Plugin::UiSceneState{ Plugin::UiScene::Desktop, false, true }, "scene-minimized-to-desktop");
+			check(ResolvePluginScene(scene(WorkspaceScene::Presentation, true), true, false) == Plugin::UiSceneState{ Plugin::UiScene::Presentation, false, true }, "scene-minimized-to-presentation");
+			check(ResolvePluginScene(scene(WorkspaceScene::Desktop, false), false, true) == Plugin::UiSceneState{ Plugin::UiScene::Desktop, true, false }, "scene-closed");
+		}
+
+		// 列一次全部按钮的耗时：有插件使用时最快每 40 毫秒一次，必须远小于一帧。
+		{
+			const auto begin = InteractionClock::now();
+			constexpr int rounds = 200;
+			for (int i = 0; i < rounds; ++i) (void)owner.PluginElements();
+			const double ms = std::chrono::duration<double, std::milli>(InteractionClock::now() - begin).count() / rounds;
+			std::fprintf(stderr, "[PluginUi] listing %zu buttons takes %.3f ms\n", owner.PluginElements().elements.size(), ms);
+			check(ms < 4.0, "listing-buttons-is-cheap");
+		}
+
+		// 采样：变化只报告对应的类别。
+		{
+			std::uint32_t seen = 0;
+			center.SetChangeListener([&](std::uint32_t changes) { seen |= changes; });
+			auto now = InteractionClock::now();
+			const auto sample = [&] { seen = 0; for (int i = 0; i < 6; ++i) (void)Inkeys::UI::Bar::SamplePluginUi(owner, nullptr, now += std::chrono::milliseconds(300)); return seen; };
+			(void)sample();
+			check(center.Snapshot().ready && center.Snapshot().tool.tool == Plugin::UiTool::Selection, "sampled-state");
+			check(sample() == 0, "quiet-state-reports-nothing");
+			// 选择且没有笔迹时主栏只留少数按钮，橡皮此时隐藏、不能点。
+			check(act("Inkeys.Bar.Eraser") == Result::Unavailable && sample() == 0, "button-hidden-by-the-scene");
+			check(act("Inkeys.Bar.Draw") == Result::Ok && sample() == (Plugin::UiChangeTool | Plugin::UiChangeElements)
+				&& center.Snapshot().tool.tool == Plugin::UiTool::SoftPen && center.Snapshot().tool.widthDip > 0, "tool-change");
+			settle();
+			(void)act("Inkeys.Bar.Main");
+			const auto fold = sample();
+			check((fold & Plugin::UiChangeBar) && (fold & Plugin::UiChangeElements) && !(fold & Plugin::UiChangeTool) && center.Snapshot().bar.folded, "fold-change");
+			settle();
+			(void)act("Inkeys.Bar.Main");
+			center.SetChangeListener({});
+		}
+		// 白板正在使用时，桌面主栏的按钮都不能点。
+		{
+			Inkeys::Testing::WorkspaceSceneScope scene(WorkspaceScene::Whiteboard);
+			check(!scene || (act("Inkeys.Bar.Select") == Result::Unavailable && !enabled("Inkeys.Bar.Main")), "desktop-is-inactive-in-whiteboard");
+		}
+		return failures;
+	}
+
 	// 离屏夹具复用真实 Down/Up 协程与命中快照，不启动窗口或交互线程。
 	static bool ReplayDrawAttributeClick(BarUISetClass& owner, short x, short y, BarInteractionMemberAccess access)
 	{
@@ -6048,12 +6384,16 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 				|| thicknessFineDialPhase == ThicknessFineDialPhase::Settling);
 		const auto deadline = physics ? InteractionClock::now() + BarThicknessFineDialPhysicsPollInterval
 			: InteractionClock::time_point::max();
+		auto* const waiting = CurrentWorkerContext(barUISet);
+		if (waiting) waiting->idle = !physics;
 		const bool received = co_await NextBarInteractionMessage(barUISet, msg, EM_MOUSE,
 			floating_window, false, &currentTouchScreenSample, deadline);
+		if (waiting) waiting->idle = false;
 		if (offSignal || InteractionCancelled(barUISet)) co_return BarInteractionStageResult::Shutdown;
 		if (!received)
 		{
-			AdvanceThicknessFineDialPhysics();
+			// 也可能是插件的点击把协程叫醒，那时没有惯性要推进。
+			if (physics) AdvanceThicknessFineDialPhysics();
 			co_return BarInteractionStageResult::Consumed;
 		}
 		if (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONDBLCLK) BeginMainGestureCapture(barUISet);
@@ -6517,6 +6857,21 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 		return BarInteractionStageResult::PassThrough;
 	}
 
+	void ToggleDrawColorPicker()
+	{
+		if (barState.drawAttributeBar.colorPickerOpen)
+			CloseColorPicker(false);
+		else
+		{
+			ClosePenTypeMenu();
+			CloseDrawAttributeTooltips();
+			CloseThicknessSlider(true);
+			barState.drawAttributeBar.colorPickerForGeometry = false;
+			barState.drawAttributeBar.colorPickerOpen = true;
+			ProjectCurrentColorPickerPoint();
+		}
+	}
+
 	InteractionTask<BarInteractionStageResult> HandleColorPickerPointerStage()
 	{
 			bool continueFlag = true;
@@ -6611,17 +6966,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							if (!result.pressed && !result.activate) break;
 							if (result.activate)
 							{
-								if (barState.drawAttributeBar.colorPickerOpen)
-									CloseColorPicker(false);
-								else
-								{
-									ClosePenTypeMenu();
-									CloseDrawAttributeTooltips();
-									CloseThicknessSlider(true);
-									barState.drawAttributeBar.colorPickerForGeometry = false;
-									barState.drawAttributeBar.colorPickerOpen = true;
-									ProjectCurrentColorPickerPoint();
-								}
+								ToggleDrawColorPicker();
 								UpdateRendering(false);
 								break;
 							}
@@ -6992,6 +7337,36 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 				: BarInteractionStageResult::Consumed;
 	}
 
+	// 展开/收起主栏。双击保护由调用方先占用。
+	void ToggleMainFold()
+	{
+		if (barState.fold)
+		{
+			barState.fold = false;
+			// 展开完成后由渲染线程按最终联合外框无提示判定自动居中。
+			barUISet.RequestBottomDockCenterAfterExpand();
+		}
+		else
+		{
+			barState.fold = true;
+			barUISet.ClearBottomDockCenterForFold();
+			barState.moreExpanded = false;
+			CloseThicknessSlider(true);
+			CloseColorPicker(true);
+		}
+		UpdateRendering();
+	}
+
+	// 开合“更多”，双击保护内返回假。
+	bool ToggleMore()
+	{
+		if (!barUISet.TryBeginToggle(BarToggleChannel::More)) return false;
+		const bool opening = !static_cast<bool>(barState.moreExpanded);
+		if (opening) barUISet.PanelOpening();
+		barState.moreExpanded = opening;
+		return true;
+	}
+
 	InteractionTask<BarInteractionStageResult> HandleMainButtonAndBarPointerStage()
 	{
 			bool continueFlag = true;
@@ -7053,22 +7428,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 							mainButtonClickPulseSerial.fetch_add(
 								1, std::memory_order_relaxed);
 							finiteMutation.ObserveBusinessWrite();
-							// 展开/收起主栏
-							if (barState.fold)
-							{
-								barState.fold = false;
-								// 展开完成后由渲染线程按最终联合外框无提示判定自动居中。
-								barUISet.RequestBottomDockCenterAfterExpand();
-							}
-							else
-							{
-								barState.fold = true;
-								barUISet.ClearBottomDockCenterForFold();
-								barState.moreExpanded = false;
-								CloseThicknessSlider(true);
-								CloseColorPicker(true);
-							}
-							UpdateRendering();
+							ToggleMainFold();
 						}
 						else finiteMutation.FinishRejected(Inkeys::UI::UI3::Ui3FiniteStatus::RejectedByBusiness,
 							Inkeys::UI::UI3::Ui3BusinessWriteWitness::NoBusinessWrite);
@@ -7189,16 +7549,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 										// ClosePenTypeMenu确有写入，后续拒绝不能假称NoBusinessWrite。
 										finiteMutation.ObserveBusinessWrite();
 										if (temp->preset == BarButtonPresetEnum::More)
-										{
-											if (barUISet.TryBeginToggle(
-												BarToggleChannel::More))
-											{
-												bool opening = !static_cast<bool>(
-													barState.moreExpanded);
-												if (opening) barUISet.PanelOpening();
-												barState.moreExpanded = opening;
-											}
-										}
+											(void)ToggleMore();
 										else if (temp->preset == BarButtonPresetEnum::Clean)
 											barButtonSet.ExecuteClearClick(doubleClick);
 										else if (temp->clickFunc)
@@ -8642,34 +8993,254 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 				: BarInteractionStageResult::Consumed;
 	}
 
+	// 下面几个是绘制面板按钮的动作本身，鼠标、触摸与插件共用；判定点击与按压外观在各自的调用方。
+	void ApplyPenTool(PenToolSelectionEnum tool)
+	{
+		if (!barUISet.CanExecuteInputAction("pen-tool")) return;
+		const bool expectedChange = PenToolSelectionWouldChange(tool);
+		if (expectedChange)
+		{
+			// 先撤销 Fine Dial 候选，再发布新笔型，避免渲染线程吞掉量程过渡。
+			ClosePenTypeMenu();
+			if (barState.drawAttributeBar.thicknessViewMode == ThicknessViewMode::FineDial)
+				CancelThicknessFineDialSelection();
+		}
+		const bool changed = ChangeStateModeToPenTool(tool);
+		if (changed && !expectedChange)
+		{
+			// PPT 在预检与提交间接管时，仍收尾旧面板；最终工具由锁内事务决定。
+			ClosePenTypeMenu();
+			if (barState.drawAttributeBar.thicknessViewMode == ThicknessViewMode::FineDial)
+				CancelThicknessFineDialSelection();
+		}
+		if (changed || expectedChange)
+		{
+			// 工具样式由统一状态刷新投影，避免在此前单独读取另一代状态。
+			UpdateRendering();
+		}
+	}
+
+	bool SelectLaserPen()
+	{
+		ClosePenTypeMenu();
+		CloseThicknessSlider(true);
+		if (!barUISet.CanExecuteInputAction("laser")) return false;
+		ChangeStateModeToPenTool(PenToolSelectionEnum::Laser);
+		UpdateRendering();
+		return true;
+	}
+
+	// 开合笔型菜单。双击保护内，或旧菜单还没收完而方向已变时返回假。
+	bool TogglePenTypeMenu()
+	{
+		auto& attribute = barState.drawAttributeBar;
+		if (attribute.penTypeMenuOpen)
+		{
+			if (!barUISet.TryBeginToggle(BarToggleChannel::PenTypeMenu)) return false;
+			ClosePenTypeMenu();
+			return true;
+		}
+		const bool directionLocked = attribute.penTypeMenuDirectionLocked;
+		const bool canResumeClosingMenu = directionLocked
+			&& static_cast<bool>(attribute.penTypeMenuOpenBelow) == static_cast<bool>(barState.widgetPosition.primaryBar)
+			&& attribute.penTypeMenuAnchorMode == static_cast<int>(stateMode.Pen.ModeSelect);
+		if ((directionLocked && !canResumeClosingMenu) || !barUISet.TryBeginToggle(BarToggleChannel::PenTypeMenu)) return false;
+		// FineDial 在笔型菜单期间保持；实际切换时再取消旧候选。
+		if (attribute.thicknessViewMode != ThicknessViewMode::FineDial) CloseThicknessSlider(true);
+		CloseThicknessOverflowTooltip();
+		if (!directionLocked)
+		{
+			attribute.penTypeMenuOpenBelow = barState.widgetPosition.primaryBar;
+			attribute.penTypeMenuAnchorMode = static_cast<int>(stateMode.Pen.ModeSelect);
+			attribute.penTypeMenuDirectionLocked = true;
+		}
+		// 同方向快速反向时从当前进度续接。
+		attribute.penTypeMenuOpen = true;
+		return true;
+	}
+
+	// 粗细“调节”按钮：精调时确认当前值，否则固定或收起滑块。
+	bool ActivateThicknessAdjust(bool fineDialAtPress, bool sliderPinnedAtPress, const StateModeClass& pressState)
+	{
+		auto& attribute = barState.drawAttributeBar;
+		if (fineDialAtPress)
+		{
+			const bool confirm = stateMode.StateModeSelect == StateModeSelectEnum::IdtPen
+				&& GetBarThicknessSliderRange(pressState.Pen.ModeSelect, barStyle.dpiZoom, pressState).supported
+				&& barState.drawAttribute && !barState.fold && attribute.thicknessViewMode == ThicknessViewMode::FineDial;
+			if (confirm)
+			{
+				// 抬手时仍是有效 FineDial，才提交并允许 Popup 原地收尾。
+				CommitThicknessFineDialSelection();
+				CloseThicknessSlider(false);
+			}
+			// 生命周期收起可能先于合成抬手，避免请求残留到后续会话。
+			attribute.thicknessFineDialPopupExitLatchRequested = confirm;
+			return confirm;
+		}
+		if (!barUISet.TryBeginToggle(BarToggleChannel::ThicknessAdjust)) return false;
+		attribute.thicknessSliderPinned = !sliderPinnedAtPress;
+		attribute.thicknessViewMode = sliderPinnedAtPress ? ThicknessViewMode::Preview : ThicknessViewMode::Slider;
+		attribute.thicknessSliderHover = false;
+		return true;
+	}
+
+	// ---- 插件请求的点击（inkeys.ui）----
+	// 在 Run 的顶层执行；用户仍按着主栏时不取，留在队列里等松手或到期。是否可点只看 PluginElements 现算的结果，与插件读到的是同一套判断。
+	void RunPluginActions()
+	{
+		const auto owner = PluginActionOwner(barUISet);
+		if (!owner) return;
+		auto& center = Inkeys::Plugin::GlobalUiCenter();
+		for (unsigned budget = 0; budget != 16 && !InteractionCancelled(barUISet) && PluginActionsPending(barUISet); ++budget)
+		{
+			auto action = center.Take(*owner);
+			if (!action) return;
+			auto result = Inkeys::Plugin::UiActionResult::Unavailable;
+			try { result = ExecutePluginAction(*action); }
+			catch (...) {}
+			Inkeys::Plugin::CompleteUiAction(*action, result);
+			center.MarkDirty();
+		}
+	}
+
+	Inkeys::Plugin::UiActionResult ExecutePluginAction(const Inkeys::Plugin::UiAction& action)
+	{
+		using Result = Inkeys::Plugin::UiActionResult;
+		namespace Plugin = Inkeys::Plugin;
+		const auto set = barUISet.PluginElements();
+		const auto found = std::find_if(set.elements.begin(), set.elements.end(), [&](const auto& element) { return element.id == action.element; });
+		if (found == set.elements.end()) return Result::NotFound;
+		const bool longPress = action.kind == Plugin::UiActionKind::LongPress;
+		if (longPress && !(found->flags & Plugin::UiElementLongPress)) return Result::NotSupported;
+		if (!(found->flags & Plugin::UiElementEnabled)) return Result::Unavailable;
+
+		auto* const context = CurrentWorkerContext(barUISet);
+		if (!context) return Result::Unavailable;
+		stateMode = GetStateModeSnapshot();
+		// 把这次操作钉在当前场景上，执行时仍走与指针相同的场景核对；没有指针接触，也不触发笔的震动。
+		struct Identity
+		{
+			MainInteractionAwaitContext& context;
+			std::optional<BarActionIdentity> previous;
+			~Identity() { context.action = std::move(previous); }
+		} identity{ *context, std::exchange(context->action, CaptureBarAction(barUISet, {})) };
+		Inkeys::UI::UI3::ActivationFeedbackScope silent({});
+		const bool performed = PerformPluginAction(found->id, found->list, longPress);
+		UpdateRendering();
+		if (performed) return Result::Ok;
+		// 没有执行：如实报告，不当作成功。状态恰好变了、现在不能点的算“不可用”；
+		// 其余是开合合并窗口内的重复点击，或业务暂时不受理，可以稍后再试。
+		const auto now = barUISet.PluginElements();
+		const auto still = std::find_if(now.elements.begin(), now.elements.end(), [&](const auto& element) { return element.id == action.element; });
+		return still != now.elements.end() && (still->flags & Plugin::UiElementEnabled) ? Result::Busy : Result::Unavailable;
+	}
+
+	bool PerformPluginAction(const std::string& id, const std::string& list, bool longPress)
+	{
+		if (list.starts_with("geometry")) return barUISet.geometryAttribute.ExecutePlugin(barUISet, id, longPress);
+		if (list.starts_with("eraser.")) return barUISet.eraserAttribute.ExecutePlugin(barUISet, id);
+		if (list == "recall") return barUISet.ActivateRecallPopupCommand();
+		if (list == "bar" || list == "more") return PerformPluginBarAction(id, list == "more");
+		if (list == "picker")
+		{
+			const auto part = id == "picker/Close" ? ColorPickerPart::Close : ColorPickerPart::Tone;
+			barUISet.colorPicker.Activate(part);
+			if (part == ColorPickerPart::Tone) ProjectCurrentColorPickerPoint();
+			return true;
+		}
+		if (list == "pager.presentation")
+		{
+			using Inkeys::UI::PageControl::PresentationButton;
+			return Inkeys::UI::PageControl::PressPresentationButton(id.ends_with("/Next") ? PresentationButton::Next
+				: id.ends_with("/Previous") ? PresentationButton::Previous : PresentationButton::Page);
+		}
+		const auto key = std::string_view(id).substr(list.size() + 1);
+		auto& attribute = barState.drawAttributeBar;
+		if (list == "draw.colors")
+		{
+			const auto& keys = Inkeys::UI::Bar::DrawColorKeys();
+			const auto index = static_cast<std::size_t>(std::find(keys.begin(), keys.end(), key) - keys.begin());
+			if (index + 1 >= keys.size()) { ToggleDrawColorPicker(); return true; }
+			const auto color = GetPresetColor(static_cast<BarThemePresetColorEnum>(index));
+			if (!SetInteractionPenColor(barUISet, Inkeys::Color::SetAlphaR(color, 255), true, StateModeTransitionRevision())) return false;
+			if (attribute.colorPickerOpen) ProjectCurrentColorPickerPoint();
+			return true;
+		}
+		if (list == "draw.pens")
+		{
+			if (key == "Laser") return SelectLaserPen();
+			const auto tool = key == "Highlighter" ? PenToolSelectionEnum::Highlighter
+				: key == "HardPen" ? PenToolSelectionEnum::HardPen : PenToolSelectionEnum::SoftPen;
+			if (!barUISet.CanExecuteInputAction("pen-tool")) return false;
+			ApplyPenTool(tool);
+			return true;
+		}
+		if (list == "draw.penMenu")
+		{
+			if (key == "Open") return TogglePenTypeMenu();
+			ClosePenTypeMenu();
+			return true;
+		}
+		if (list == "draw.thickness")
+		{
+			const bool fineDial = attribute.thicknessViewMode == ThicknessViewMode::FineDial;
+			const int index = key == "Fine" ? 0 : key == "Medium" ? 1 : key == "Coarse" ? 2 : -1;
+			if (index < 0) return ActivateThicknessAdjust(fineDial, attribute.thicknessSliderPinned, stateMode);
+			if (fineDial) CancelThicknessFineDialSelection();
+			return SetInteractionPenWidthPresetIfRevision(barUISet, index, StateModeTransitionRevision());
+		}
+		return false;
+	}
+
+	bool PerformPluginBarAction(const std::string& id, bool inMore)
+	{
+		if (id == Inkeys::Plugin::BarElementMain)
+		{
+			if (!barUISet.TryBeginToggle(BarToggleChannel::Main)) return false;
+			ToggleMainFold();
+			return true;
+		}
+		if (id == Inkeys::Plugin::BarElementMore) { ClosePenTypeMenu(); return ToggleMore(); }
+		if (id == "more/Close") { barState.moreExpanded = false; return true; }
+		if (id == Inkeys::BarButtonId::Clean)
+		{
+			ClosePenTypeMenu();
+			return barButtonSet.ExecuteClearClick(false);
+		}
+		const auto preset = id == Inkeys::Plugin::BarElementClickThrough ? BarButtonPresetEnum::Pierce
+			: id == Inkeys::Plugin::BarElementCanvasDebug ? BarButtonPresetEnum::CanvasDebug : BarButtonPresetEnum::None;
+		vector<shared_ptr<BarButtonClass>> buttons;
+		if (inMore)
+		{
+			auto more = barButtonSet.GetMoreButtonSnapshot();
+			buttons = std::move(more.explicitMore);
+			buttons.insert(buttons.end(), more.forcedOverflow.begin(), more.forcedOverflow.end());
+		}
+		else buttons = barButtonSet.buttonList.Snapshot();
+		for (const auto& button : buttons)
+		{
+			if (!button || !button->IsVisible()) continue;
+			if (preset != BarButtonPresetEnum::None ? button->preset.load() != preset : button->id != id) continue;
+			// 当前工具的按钮再点一次是开合面板，双击保护内会被静默合并；先问一声，不把它报告成成功。
+			const auto channel = button->preset.load() == BarButtonPresetEnum::Draw ? std::optional(BarToggleChannel::DrawAttribute)
+				: button->preset.load() == BarButtonPresetEnum::Geometry ? std::optional(BarToggleChannel::GeometryAttribute)
+				: button->preset.load() == BarButtonPresetEnum::Eraser ? std::optional(BarToggleChannel::EraserAttribute) : std::nullopt;
+			if (channel && button->state->state == WidgetState::Selected && !barUISet.CanBeginToggle(*channel)) return false;
+			ClosePenTypeMenu();
+			if (inMore && button->closeMoreAfterAction) barState.moreExpanded = false;
+			return barUISet.DispatchButtonAction(*button) && !barUISet.ClickRefused();
+		}
+		return false;
+	}
+
 	InteractionTask<BarInteractionStageResult> HandleDrawAttributePointerStage()
 	{
 		auto SelectPenTool = [&](PenToolSelectionEnum tool)
 			{
 				// 硬笔 / 软笔 / 荧光笔按钮自行判定抬起点击后进入此处，认定即激活反馈。
 				Inkeys::UI::UI3::NotifyActivation();
-				if (!barUISet.CanExecuteInputAction("pen-tool")) return;
-				const bool expectedChange = PenToolSelectionWouldChange(tool);
-				if (expectedChange)
-				{
-					// 先撤销 Fine Dial 候选，再发布新笔型，避免渲染线程吞掉量程过渡。
-					ClosePenTypeMenu();
-					if (barState.drawAttributeBar.thicknessViewMode == ThicknessViewMode::FineDial)
-						CancelThicknessFineDialSelection();
-				}
-				const bool changed = ChangeStateModeToPenTool(tool);
-				if (changed && !expectedChange)
-				{
-					// PPT 在预检与提交间接管时，仍收尾旧面板；最终工具由锁内事务决定。
-					ClosePenTypeMenu();
-					if (barState.drawAttributeBar.thicknessViewMode == ThicknessViewMode::FineDial)
-						CancelThicknessFineDialSelection();
-				}
-				if (changed || expectedChange)
-				{
-					// 工具样式由统一状态刷新投影，避免在此前单独读取另一代状态。
-					UpdateRendering();
-				}
+				ApplyPenTool(tool);
 			};
 			bool continueFlag = true;
 			{
@@ -8843,46 +9414,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 													CancelThicknessFineDialSelection();
 												(void)SetInteractionPenWidthPresetIfRevision(barUISet, button.presetIndex, toolRevisionAtPress);
 											}
-											else
-											{
-												if (fineDialAtPress)
-												{
-													auto thicknessSliderRange = GetBarThicknessSliderRange(
-														pressState.state.Pen.ModeSelect, barStyle.dpiZoom, pressState.state);
-													bool fineDialConfirmationAllowed =
-														stateMode.StateModeSelect == StateModeSelectEnum::IdtPen
-														&& thicknessSliderRange.supported
-														&& barState.drawAttribute && !barState.fold
-														&& barState.drawAttributeBar.thicknessViewMode
-															== ThicknessViewMode::FineDial;
-													if (fineDialConfirmationAllowed)
-													{
-														// 抬手时仍是有效 FineDial，才提交并允许 Popup 原地收尾。
-														CommitThicknessFineDialSelection();
-														CloseThicknessSlider(false);
-														barState.drawAttributeBar
-															.thicknessFineDialPopupExitLatchRequested = true;
-													}
-													else
-													{
-														// 生命周期收起可能先于合成抬手，避免请求残留到后续会话。
-														barState.drawAttributeBar
-															.thicknessFineDialPopupExitLatchRequested = false;
-													}
-												}
-												else if (barUISet.TryBeginToggle(
-													BarToggleChannel::ThicknessAdjust))
-												{
-													barState.drawAttributeBar
-														.thicknessSliderPinned = !sliderPinnedAtPress;
-													barState.drawAttributeBar.thicknessViewMode =
-														sliderPinnedAtPress
-															? ThicknessViewMode::Preview
-															: ThicknessViewMode::Slider;
-													barState.drawAttributeBar
-														.thicknessSliderHover = false;
-												}
-											}
+											else (void)ActivateThicknessAdjust(fineDialAtPress, sliderPinnedAtPress, pressState.state);
 											clickCompleted = true;
 											break;
 										}
@@ -8939,47 +9471,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 								if (result.activate)
 								{
 									clickCompleted = true;
-									if (barState.drawAttributeBar.penTypeMenuOpen)
-									{
-										if (barUISet.TryBeginToggle(
-											BarToggleChannel::PenTypeMenu))
-											ClosePenTypeMenu();
-									}
-									else
-									{
-										bool directionLocked = barState.drawAttributeBar
-											.penTypeMenuDirectionLocked;
-										bool canResumeClosingMenu = directionLocked
-											&& static_cast<bool>(barState.drawAttributeBar
-												.penTypeMenuOpenBelow)
-												== static_cast<bool>(
-													barState.widgetPosition.primaryBar)
-											&& barState.drawAttributeBar.penTypeMenuAnchorMode
-												== static_cast<int>(stateMode.Pen.ModeSelect);
-										if ((!directionLocked || canResumeClosingMenu)
-											&& barUISet.TryBeginToggle(
-												BarToggleChannel::PenTypeMenu))
-										{
-											// FineDial 在笔型菜单期间保持；实际切换时再取消旧候选。
-											if (barState.drawAttributeBar.thicknessViewMode
-												!= ThicknessViewMode::FineDial)
-												CloseThicknessSlider(true);
-											CloseThicknessOverflowTooltip();
-											if (!directionLocked)
-											{
-												barState.drawAttributeBar
-													.penTypeMenuOpenBelow =
-														barState.widgetPosition.primaryBar;
-												barState.drawAttributeBar
-													.penTypeMenuAnchorMode = static_cast<int>(
-														stateMode.Pen.ModeSelect);
-												barState.drawAttributeBar
-													.penTypeMenuDirectionLocked = true;
-											}
-											// 同方向快速反向时从当前进度续接。
-											barState.drawAttributeBar.penTypeMenuOpen = true;
-										}
-									}
+									(void)TogglePenTypeMenu();
 									break;
 								}
 							}
@@ -9013,11 +9505,7 @@ case IndependentHoverTargetEnum::DrawAttributeThicknessFine:
 								clickCompleted = true;
 								// 激光按钮自行判定抬起点击，认定即激活反馈，不因随后动作被拒取消。
 								Inkeys::UI::UI3::NotifyActivation();
-								ClosePenTypeMenu();
-								CloseThicknessSlider(true);
-								if (!barUISet.CanExecuteInputAction("laser")) break;
-								ChangeStateModeToPenTool(PenToolSelectionEnum::Laser);
-								UpdateRendering();
+								(void)SelectLaserPen();
 								break;
 							}
 							if (!IsPresentedBarVisualHit(barUISet, obj, msg.x, msg.y)) break;
@@ -9181,6 +9669,7 @@ public:
 			// 旧控件手势已退栈后，才分发快捷键的工具/画布事务。
 			if (desktop && barKeyboardShortcuts.Poll(true))
 				co_await InteractionDelay(barUISet, std::chrono::milliseconds(1));
+			RunPluginActions();
 			const auto pollResult = co_await PollInteractionMessage();
 			stateMode = GetStateModeSnapshot();
 			if (pollResult == BarInteractionStageResult::Shutdown) break;
@@ -9375,6 +9864,18 @@ namespace Inkeys::UI::Bar
 	}
 }
 
+int BarUISetClass::RunPluginUiForTest()
+{
+	return BarInteractionSession::RunPluginUiTest(*this, {
+		&BarUISetClass::Seek,
+		&BarUISetClass::CloseThicknessOverflowTooltip,
+		&BarUISetClass::CloseDrawAttributeTooltips,
+		&BarUISetClass::ClosePenTypeMenu,
+		&BarUISetClass::CloseThicknessSlider,
+		&BarUISetClass::CloseColorPicker,
+	});
+}
+
 bool BarUISetClass::ReplayDrawAttributeClickForTest(short x, short y)
 {
 	return BarInteractionSession::ReplayDrawAttributeClick(*this, x, y, {
@@ -9413,11 +9914,18 @@ namespace
 		}
 		void Freeze() override
 		{
+			if (publishFrames_ && owner_->interaction->pluginOwner.exchange(false))
+				Inkeys::Plugin::GlobalUiCenter().CloseOwner(Inkeys::Plugin::UiActionOwner::Whiteboard);
 			if (mailbox_->CancelContacts(true))
 			{
 				owner_->interaction->actionEpoch.fetch_add(1);
 				WakeInteractionWorker();
 			}
+		}
+		// 已登记、没有开始注销的白板主栏；供状态采样使用。
+		std::shared_ptr<BarUISetClass> PluginBar() const
+		{
+			return owner_->interaction->pluginOwner.load(std::memory_order_acquire) ? owner_ : nullptr;
 		}
 		bool Unregister() override
 		{
@@ -9639,6 +10147,15 @@ namespace
 	};
 	std::mutex hostedRegistrationMutex;
 	std::vector<std::weak_ptr<RoutedBarRegistration>> hostedRegistrations;
+
+	std::shared_ptr<BarUISetClass> HostedWhiteboardBar()
+	{
+		std::lock_guard lock(hostedRegistrationMutex);
+		for (const auto& item : hostedRegistrations)
+			if (const auto registration = item.lock())
+				if (auto bar = registration->PluginBar()) return bar;
+		return nullptr;
+	}
 }
 
 std::shared_ptr<Inkeys::UI::Bar::BarInputRegistration> BarUISetClass::RegisterRoutedInput(
@@ -9671,6 +10188,8 @@ std::shared_ptr<Inkeys::UI::Bar::BarInputRegistration> BarUISetClass::RegisterRo
 	{
 		std::erase_if(hostedRegistrations, [](const auto& registration) { return registration.expired(); });
 		hostedRegistrations.emplace_back(input);
+		if (owner->policy.TrimForWhiteboard() && !owner->interaction->pluginOwner.exchange(true))
+			Inkeys::Plugin::GlobalUiCenter().OpenOwner(Inkeys::Plugin::UiActionOwner::Whiteboard, [] { WakeInteractionWorker(); });
 	}
 	return input;
 }
@@ -9695,6 +10214,15 @@ void BarUISetClass::Interact()
 	auto& context = interaction->workerContext;
 	context = { this };
 	boundWorkerContext = &context;
+	auto& pluginUi = Inkeys::Plugin::GlobalUiCenter();
+	pluginUi.SetSampleWake([] { WakeInteractionWorker(); });
+	pluginUi.OpenOwner(Inkeys::Plugin::UiActionOwner::Desktop, [] { WakeInteractionWorker(); });
+	// 移动主栏由渲染线程在帧首执行，只请求一帧。
+	pluginUi.OpenOwner(Inkeys::Plugin::UiActionOwner::BarPlacement, [this]
+	{
+		frameSignals.wait.Notify();
+		Inkeys::UI::RenderPipeline::Request(Inkeys::UI::RenderPipeline::Client::Bar);
+	});
 	{
 		std::unique_ptr<BarInteractionSession> session;
 		InteractionTask<bool> routine;
@@ -9727,6 +10255,9 @@ void BarUISetClass::Interact()
 			WaitInteractionInput(deadline, observed);
 		}
 		CancelInteractionBusiness(*this);
+		pluginUi.SetSampleWake({});
+		pluginUi.CloseOwner(Inkeys::Plugin::UiActionOwner::BarPlacement);
+		pluginUi.CloseOwner(Inkeys::Plugin::UiActionOwner::Desktop);
 		context.cancelled = true;
 		for (unsigned budget = 0; budget != 64 && !routine.Done(); ++budget)
 			if (!ResumeMainInteraction(*this, context, InteractionClock::now())) break;
@@ -10478,8 +11009,10 @@ InteractionTask<BarSeekResult> BarUISetClass::Seek(const ExMessage& msg)
 		co_await InteractionDelay(*this, std::chrono::milliseconds(1));
 		if (offSignal || InteractionCancelled(*this)) co_return result;
 	}
+	Inkeys::Plugin::GlobalUiCenter().SetBarDragging(true);
 	auto FinishDirectWindowDrag = [&]()
 		{
+			Inkeys::Plugin::GlobalUiCenter().SetBarDragging(false);
 			directWindowDragPhase.store(
 				BarDirectWindowDragPhase::Idle, memory_order_release);
 		};

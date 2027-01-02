@@ -461,7 +461,7 @@ namespace Inkeys::UI::Bar
 		registration.description = L"主栏自检用的 SVG 图标组件";
 		registration.icon.kind = BarIconKind::Svg;
 		registration.icon.svg = std::make_shared<const std::string>(PluginTestSvg);
-		registration.click = [&clicks](std::uint32_t environment) { ++clicks.vector; clicks.environment = environment; };
+		registration.click = [&clicks](std::uint32_t environment) { ++clicks.vector; clicks.environment = environment; return true; };
 		return GlobalBarCatalog().Register(std::move(registration)) == BarCatalogResult::Ok;
 	}
 	static bool RegisterPluginTestBitmap(PluginTestClicks& clicks)
@@ -475,7 +475,7 @@ namespace Inkeys::UI::Bar
 		registration.icon.kind = BarIconKind::Png;
 		registration.icon.png = std::make_shared<const std::vector<std::uint8_t>>(std::begin(PluginTestPng), std::end(PluginTestPng));
 		registration.icon.width = registration.icon.height = 16;
-		registration.click = [&clicks](std::uint32_t environment) { ++clicks.bitmap; clicks.environment = environment; };
+		registration.click = [&clicks](std::uint32_t environment) { ++clicks.bitmap; clicks.environment = environment; return true; };
 		return GlobalBarCatalog().Register(std::move(registration)) == BarCatalogResult::Ok;
 	}
 	struct PluginTestCleanup

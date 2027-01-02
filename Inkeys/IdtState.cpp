@@ -38,6 +38,7 @@ import Inkeys.UI.Freeze;
 import Inkeys.Window;
 import Inkeys.UI.Bar.A2;
 import Inkeys.Plugin.Policy;
+import Inkeys.Plugin.UiCenter;
 
 StateModeClass stateMode;
 
@@ -315,6 +316,13 @@ namespace
 	std::atomic_uint64_t whiteboardInputEpoch = 2;
 	std::atomic_bool whiteboardPreviousRequested = false;
 	std::atomic_bool whiteboardNextRequested = false;
+	std::atomic_bool whiteboardPageTurning = false; // 翻页请求已取走、页面还没换完
+	// 翻页结束（或不再需要）：插件排队中的白板翻页可以继续。
+	void FinishWhiteboardPageTurn() noexcept
+	{
+		if (whiteboardPageTurning.exchange(false, std::memory_order_acq_rel))
+			Inkeys::Plugin::GlobalUiCenter().WakeOwner(Inkeys::Plugin::UiActionOwner::WhiteboardPager);
+	}
 	std::atomic<WhiteboardPhase> whiteboardPhase = WhiteboardPhase::Inactive;
 	// 进入白板的环境事务从开始到结束一直置位。期间即使新请求已把意图改回 PPT（phase=Exiting），
 	// 场景仍归 Draw3 事务所有，PPT 轮询不得直接发布场景或工具，否则 T2 永远等不到白板帧。
@@ -1991,6 +1999,13 @@ void RequestWhiteboardNextPage() noexcept
 		whiteboardNextRequested.store(true, std::memory_order_release);
 		Inkeys::Drawing::Draw3::NotifyProductWorkspaceProgress();
 	}
+}
+
+bool WhiteboardPageTurnPending() noexcept
+{
+	// 先看请求、后看进行中：取走请求的一方先置“进行中”再清请求，按这个顺序读不会两个都错过。
+	return whiteboardPreviousRequested.load(std::memory_order_acquire) || whiteboardNextRequested.load(std::memory_order_acquire)
+		|| whiteboardPageTurning.load(std::memory_order_acquire);
 }
 
 namespace
@@ -5701,6 +5716,7 @@ void StateMonitoring()
 			Inkeys::UI::Bar::CollapseAuxiliaryPanels(true);
 			SetProductActivationAllowed(false);
 			pageSwitching = false;
+			FinishWhiteboardPageTurn();
 			sentPage = switchRequest.presentation;
 			pptEnded = false;
 			// 先于事务开始置位，避免 Begin 之后、置位之前被 PPT 发布插入。
@@ -5741,9 +5757,12 @@ void StateMonitoring()
 			}
 			if (!pageSwitching && !snapshot.commandScenePending && snapshot.workspace == Workspace::Whiteboard)
 			{
-				const bool previous = whiteboardPreviousRequested.exchange(
+				// 先置“进行中”再取走请求；没有看到请求就不取，此刻才到的留给下一轮，不会被悄悄取走。
+				const bool requested = whiteboardPreviousRequested.load(std::memory_order_acquire) || whiteboardNextRequested.load(std::memory_order_acquire);
+				if (requested) whiteboardPageTurning.store(true, std::memory_order_release);
+				const bool previous = requested && whiteboardPreviousRequested.exchange(
 					false, std::memory_order_acq_rel);
-				const bool next = whiteboardNextRequested.exchange(
+				const bool next = requested && whiteboardNextRequested.exchange(
 					false, std::memory_order_acq_rel);
 				if (previous && snapshot.currentPageIndex > 0)
 				{
@@ -5764,6 +5783,7 @@ void StateMonitoring()
 						Inkeys::Drawing::Draw3::Bridge::CommandResult::Accepted;
 				}
 			}
+			if (!pageSwitching) FinishWhiteboardPageTurn();
 			AcceptWhiteboardStyle(snapshot);
 			continue;
 		}
@@ -5801,6 +5821,7 @@ void StateMonitoring()
 			Inkeys::UI::Bar::CollapseAuxiliaryPanels(true);
 			SetProductActivationAllowed(false);
 			pageSwitching = false;
+			FinishWhiteboardPageTurn();
 			uiPreparedRevision = request.revision;
 		}
 		if (!stoppedOrFatalSafetyExit)

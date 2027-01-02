@@ -66,6 +66,7 @@ export import Inkeys.UI.Bar.BottomDock;
 export import Inkeys.UI.StartupPlacement;
 export import Inkeys.UI.Bar.StatusIndicatorModel;
 import Inkeys.UI.Bar.LogoAppearance;
+export import Inkeys.Plugin.UiCenter;
 export import Inkeys.UI.UI3.Interaction;
 import Inkeys.UI.UI3.Progress;
 
@@ -363,8 +364,12 @@ public:
 	std::wstring HoverHintText() const;
 	// 面板/菜单开合动画进行中：期间记录的悬停命中基于中间几何，提示来源须作废。
 	bool HoverHintMotionActive() const noexcept { return motion_.panelMotion_.Active() || motion_.menuMotion_.Active(); }
+	// 插件界面服务：列出本面板的按钮，以及不经指针执行其中一个。只在交互线程上调用。
+	void AppendPluginElements(BarUISetClass& owner, bool eraserTool, bool usable, Inkeys::Plugin::UiElementSet& set) const;
+	bool ExecutePlugin(BarUISetClass& owner, std::string_view id);
 private:
-	bool Execute(BarUISetClass& owner, int item, std::uint64_t generation);
+	// direct：不经指针执行，面板不必展开，也没有按下时的呈现代次可核对。
+	bool Execute(BarUISetClass& owner, int item, std::uint64_t generation, bool direct = false);
 	void UpdatePanelFrame();
 	Inkeys::UI::Bar::EraserVisualParts parts_;
 	RECT capacityBounds_{}, motionBounds_{};
@@ -744,6 +749,9 @@ public:
 	bool HoverHintMotionActive() const noexcept { return motion_.Active(); }
 	bool Changed() const noexcept { return changed_; }
 	bool Active() const noexcept { return active_; }
+	// 插件界面服务：列出本面板的按钮，以及不经指针执行其中一个（longPress 为固定图形）。只在交互线程上调用。
+	void AppendPluginElements(BarUISetClass& owner, const StateModeClass& state, bool shapeTool, bool usable, Inkeys::Plugin::UiElementSet& set) const;
+	bool ExecutePlugin(BarUISetClass& owner, std::string_view id, bool longPress);
 private:
 	friend class BarUISetClass;
 	friend class BarGeometryAttributeTestAccess;
@@ -1257,7 +1265,12 @@ public:
 	std::atomic<std::uint64_t> presentationAlphaRevision{1};
 	std::atomic<std::uint32_t> presentationAlphaCommitMask{0};
 	std::function<void(const Inkeys::UI::Bar::BarVisualShadowFrame&)> visualShadowObserver;
+	// 返回是否执行了按钮的处理函数。处理函数可能因业务不受理而什么也没做，那时它会调用 RefuseClick；
+	// 指针路径不关心，插件的点击据此如实回报。只在交互线程上使用。
 	bool DispatchButtonAction(const BarButtonClass& button);
+	void RefuseClick() noexcept { clickRefused = true; }
+	[[nodiscard]] bool ClickRefused() const noexcept { return clickRefused; }
+	bool clickRefused = false;
 	bool CanExecuteInputAction(std::string_view actionKind,
 		Inkeys::Drawing::Draw3::Bridge::SceneActionScope scope = Inkeys::Drawing::Draw3::Bridge::SceneActionScope::Environment);
 	std::function<bool(BarUISetClass&)> CaptureInputActionCheck(std::string_view actionKind);
@@ -1266,6 +1279,8 @@ public:
 	void RefreshSceneFacts(bool updateState);
 	void SetTestSceneContent(bool hasContent, bool laserHoldsBar) noexcept;
 	bool QueueComponentAction(std::function<void()> action);
+	// 插件界面服务：本实例现在的全部按钮与展开的面板。只在交互线程上调用（读的都是它拥有或带锁的状态）。
+	[[nodiscard]] Inkeys::Plugin::UiElementSet PluginElements();
 	void CancelRoutedInput(Inkeys::Input::UiPointer::CancelReason reason);
 	~BarUISetClass();
 	std::unique_ptr<BarInteractionState> interaction;
@@ -1323,6 +1338,11 @@ public:
 	{
 		return toggleClickCoalescer.TryBegin(channel);
 	}
+	// 只问现在能否开合，不占用合并窗口。
+	bool CanBeginToggle(Inkeys::UI::Bar::BarToggleChannel channel) const noexcept
+	{
+		return toggleClickCoalescer.CanBegin(channel);
+	}
 	void RequestBottomDockCenterAfterExpand() noexcept
 	{
 		bottomDockCenterAutoCaptureRequested.store(true, memory_order_release);
@@ -1372,6 +1392,8 @@ public:
 		penPreviewRendering.ResetTypographyCaches(); return true;
 	}
 	bool ReplayDrawAttributeClickForTest(short x, short y);
+	// 在已初始化的离屏主栏上，按插件请求的路径逐个点击并核对结果；返回失败项数。
+	int RunPluginUiForTest();
 	bool HitTestPresentedButton(const BarButtonClass& button,
 		double layoutXDip, double layoutYDip) const;
 	bool HitTestPresentedShape(const UiShapeClass& shape,
@@ -1536,8 +1558,8 @@ public:
 	// 笔型菜单当帧直接清阶段）；白板由交互 worker 在换档时调用（写清理请求，经快照到达渲染树）。
 	void CollapseAuxiliaryPanelsForSizeSwitch(bool renderThreadOwnsTree);
 	// 主栏点击展开对应 2×2；关闭只收面板，布局等 3 秒空闲后调整。
-	void OpenRecallFromUndo();
-	void OpenRecallFromRedo();
+	bool OpenRecallFromUndo();
+	bool OpenRecallFromRedo();
 	void NoteRecallPopupRedo();
 	bool ActivateRecallPopupCommand();
 	void NoteRecallPopupDismissed();
@@ -2320,6 +2342,16 @@ namespace Inkeys::UI::Bar
 	void NotifyPluginBarComponentsChanged() noexcept;
 	// 插件策略开关有变化时由任意线程调用：只唤醒各主栏实例，按钮的禁用外观在它们自己的线程上重新投影。
 	void NotifyPluginPolicyChanged() noexcept;
+	// 插件界面服务（inkeys.ui、inkeys.state）的界面一侧，见 Bar.PluginUi.cpp。
+	// 往列表里加一个按钮，ID 为“列表/键”。
+	void AddPluginElement(Inkeys::Plugin::UiElementSet& set, std::string_view list, std::string_view key, std::wstring name,
+		bool visible, bool enabled, bool selected = false, std::uint32_t extra = Inkeys::Plugin::UiElementFixed);
+	// 主栏实例所属环境现在是否可以操作：不在切换中，且正在使用这一套主栏。
+	export [[nodiscard]] bool PluginUiUsable(bool whiteboard) noexcept;
+	// 交互线程每轮调用：状态有变化时采样并发布。返回下一次需要再来的时刻。whiteboard 为空表示没有白板主栏。
+	[[nodiscard]] Inkeys::Plugin::UiSceneState ResolvePluginScene(const WorkspaceSceneSnapshot& scene, bool presentation, bool switching) noexcept;
+	std::chrono::steady_clock::time_point SamplePluginUi(BarUISetClass& desktop, BarUISetClass* whiteboard,
+		std::chrono::steady_clock::time_point now);
 	// 已在主栏落地的尺寸档位，翻页控件等外部表面据此解析几何。
 	export BarSizeMode AppliedSizeMode() noexcept;
 	// 背景百分比 0 表示跟随主题默认；调用方负责先按配置规则归一。
@@ -2340,6 +2372,8 @@ namespace Inkeys::UI::Bar
 	export void SetStatusIndicatorOptions(bool enable,bool ppt,bool superTop,bool newVersion);
 	export void DebugAddRandomStatusIndicator();
 	export void DebugRemoveStatusIndicator();
+	// 插件注册的指示器（inkeys.indicators）：常驻，逐个开关由登记表处理，这里只受总开关影响。
+	void PublishPluginStatusIndicator(std::uint64_t key, std::uint32_t icon, std::uint32_t accentArgb, const std::wstring& text);
 	export std::size_t StatusIndicatorCount() noexcept;
 	export std::size_t DebugStatusIndicatorCount() noexcept;
 	export void SetDebugOptions(bool enable, bool showFrameRate);
@@ -2375,7 +2409,7 @@ namespace Inkeys::UI::Bar
 	export void SetEndShowRequestCallback(std::function<void(std::uint64_t)> callback);
 	export void CompleteEndShowRequest(std::uint64_t request) noexcept;
 	export void SetEndShowCallback(std::function<void()> callback);
-	export void RequestEndShow();
+	export bool RequestEndShow();
 	export void CompleteEndShowRequest() noexcept;
 	export void SetWhiteboardActive(bool active) noexcept;
 	export void CollapseAuxiliaryPanels(bool cancelCapture = true) noexcept;
