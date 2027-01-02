@@ -17,6 +17,7 @@
 #include <optional>
 #include <thread>
 #include <vector>
+#include <chrono>
 #include <windows.h>
 
 import Inkeys.Drawing.Draw3.contact_input;
@@ -1325,6 +1326,14 @@ namespace
 			resolve(mouseOwner, highlighter, Bridge::Tool::Highlighter, false).visible,
 			"defaults: system mouse, plain screen-pen dot, highlighted tablet dot, highlighter preview unchanged")) ++failures;
 
+		// 系统可能暂时读不到箭头图像，产品此时先自绘、隔 1 秒重读。下面检查的是取到之后的外观，先等各档就绪。
+		settings = {};
+		settings.screenPen = CursorStyle::Arrow;
+		setScreen();
+		const auto arrowDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		for (const float scale : { 1.0f, 1.25f, 1.5f, 2.0f })
+			while (!resolve(penOwner, penAppearance, Bridge::Tool::Pen, true, scale).appearance.systemArrow &&
+				std::chrono::steady_clock::now() < arrowDeadline) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		// 五种样式 × 屏幕笔/数位板/Unknown/Conflict：形状、尺寸与描边只由样式和设备行决定。
 		struct StyleCase { CursorStyle style; DrawingCursorShape shape; float width; bool highlight; };
 		const StyleCase styles[] = {

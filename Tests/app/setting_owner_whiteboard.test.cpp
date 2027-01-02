@@ -146,7 +146,12 @@ namespace
 		const SettingOwnerScene whiteboard{ Environment::Whiteboard, board->generation };
 		const auto transition = [&](std::uint64_t id, Action action)
 		{
-			return Committed(service.RequestWhiteboardTransition(*board, id, action));
+			const auto request = [&] { return service.RequestWhiteboardTransition(*board, id, action); };
+			const auto receipt = request();
+			if (Committed(receipt)) return true;
+			// 隐藏桌面没有前台窗口，SetForegroundWindow 可能卡约 2 秒，超过命令的 1.5 秒时限；动作本身已生效。
+			// 只对 Apply 过期重发一次：已生效的会直接确认，没生效的仍会失败。与 platform/window 的处理相同。
+			return action == Action::Apply && receipt.Phase() == CommandPhase::Expired && Committed(request());
 		};
 
 		// 仅模拟绘制端的阶段推进，窗口顺序、实际归属与显隐都由产品服务执行。
