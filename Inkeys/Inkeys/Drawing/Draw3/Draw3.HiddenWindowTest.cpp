@@ -8757,7 +8757,13 @@ namespace Inkeys::Drawing::Draw3
 				step = Step::QuietHover;
 				break;
 			case Step::QuietHover:
-				if (!resumeHover.load(std::memory_order_acquire)) break;
+				if (!resumeHover.load(std::memory_order_acquire))
+				{
+					// 机器繁忙时末帧之前可能多出一次普通提交，下一次末帧要再等一个周期；时钟冻结，须由这里继续推进。
+					const auto& cursor = presenter.SceneTarget().upperLayers.layers[static_cast<std::size_t>(LayerKind::Cursor)];
+					if (cursor && cursor->sleep.finalFramePending) probe.clockMs += 1000.0;
+					break;
+				}
 				Check(idleEntered.load(std::memory_order_acquire) && unsolicitedWakes == 0,
 					"stationary visible cursor has zero wakes before external input", failures);
 				previousRevision = layer.revision;
