@@ -1333,7 +1333,9 @@
         "EmptyHint": "畫幾筆後，這裡會顯示這台裝置繪製畫布的輕鬆程度。",
         "PreviousTag": "設定變更前",
         "PausedTag": "記錄已暫停",
-        "NoDimensionData": "尚無資料",
+        "SampleDeficitFormat": "未測量（還差 {0} 次）",
+        "GeometryCorrection": "幾何修正",
+        "GeometryLatencyFormat": "{0}s",
         "DimensionFpsFormat": "約 {0} FPS",
         "Level":
         {

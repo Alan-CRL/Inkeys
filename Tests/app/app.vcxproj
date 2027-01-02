@@ -37,5 +37,16 @@
       <AdditionalIncludeDirectories>$(InkeysSource);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
   </ItemGroup>
+  <ItemGroup Label="TestFiles">
+    <ClCompile Include="bar.test.cpp" />
+    <ClCompile Include="draw3.test.cpp" />
+    <ClCompile Include="launch.test.cpp" />
+    <ClCompile Include="setting.test.cpp" />
+    <ClCompile Include="setting_owner_whiteboard.test.cpp" />
+    <ClCompile Include="startup.test.cpp" />
+    <ClCompile Include="visual.test.cpp" />
+    <ClCompile Include="whiteboard_window.test.cpp" />
+    <ClInclude Include="Draw3SelfTest.h" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>

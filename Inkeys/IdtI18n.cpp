@@ -379,11 +379,14 @@ int IdtTest::RunI18nLocaleTests()
 		{
 			// 设备性能看板：与 Setting.PerformanceDashboard.cpp 的实参类型一致（帧率文本为 std::string，可为“--”）。
 			int compute = 120, unlimited = 240;
-			std::string fps = "118", range = "60-120";
+			std::string fps = "118", range = "60-120", latency = "0.3";
+			std::uint64_t remaining = 17;
 			formatted(I18nKey.SettingsUI.Performance.Dashboard.RenderFpsFormat, "118", fps);
 			formatted(I18nKey.SettingsUI.Performance.Dashboard.SecondaryFpsFormat, "240", compute, unlimited);
 			formatted(I18nKey.SettingsUI.Performance.Dashboard.DisplayLimitFormat, "120", range);
 			formatted(I18nKey.SettingsUI.Performance.Dashboard.DimensionFpsFormat, "118", fps);
+			formatted(I18nKey.SettingsUI.Performance.Dashboard.SampleDeficitFormat, "17", remaining);
+			formatted(I18nKey.SettingsUI.Performance.Dashboard.GeometryLatencyFormat, "0.3", latency);
 		}
 		try
 		{

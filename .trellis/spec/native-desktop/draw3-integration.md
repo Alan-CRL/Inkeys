@@ -574,7 +574,7 @@ Correct：`Present1 -> DwmFlush(仅交接全帧) -> observer.presented(success)`
 - **只在可能失效时熔断**：`Count` 策略下连续超时 ≥ 8 且连续区间 ≥ 1000 ms，或句柄等待本身失败（`WaitFailed`），或 GPU 忙期间欠账溢出（`QueueOverflow`）。任何一次成功获取都清零连续计数：GPU 慢（信号迟到）不熔断；GPU 被抢占的饥饿只在连续 5 s 仍无信号或欠账溢出 32 时作为兜底熔断。窗口隐藏/最小化、交接屏障 pending、`recoveryPending`、非主画布输出（SelectionUlw/ULW）、工作区交接/加载未决时为 `Exclude` 或直接不等待。
 - **熔断后**：本会话不再尝试 waitable，经现有 `RecoverFromRuntimeFailure` 重建为同模式、不带 waitable 标志的 FLIP，仍由设备级 `SetMaximumFrameLatency(1)` 限流；新会话复位。
 - **开关关闭（2026-11-20 阶段 A，R6）** = DComp 直接创建普通 FLIP 交换链（不带 `FRAME_LATENCY_WAITABLE_OBJECT`），由设备级 `SetMaximumFrameLatency(1)` 在 Present 内限流，创建时输出 `waitable disabled by setting; using ordinary swapchain`。**禁止**保留 waitable 标志而不等待：该标志下 Present 不受设备级上限约束，提交无界堆积（实测压力下可见延迟 400→1840 ms 随笔画增长；普通链 37–133 ms）。Win8.0（waitable 创建失败）、ULW、Win7 路径不新增任何应用侧等待。
-- **口径**：等待耗时计入帧预算（等得越久帧尾睡得越少），但**不计入工作耗时**——`RecordActiveFrame` 的 `workMs` 扣除；画布调试与设备性能看板的无限制渲染帧率只扣其中的纯显示节拍部分 `FrameLatencyWaitReport::pacingWaitMs`（等待开始时上一次 Present1 之后插入的 `D3D11_QUERY_EVENT` 已完成；未完成说明在等 GPU，整段计入耗时）；运行指标单列 `latencyWaitMs`/`latencyWaitState` 与会话计数 `latencyWait.timeouts/tripped`。
+- **口径**：等待耗时计入帧预算（等得越久帧尾睡得越少），但**不计入工作耗时**——`RecordActiveFrame` 的 `workMs` 扣除；画布调试与设备性能看板的无限制渲染帧率扣除其中等交换链空位的部分 `FrameLatencyWaitReport::pacingWaitMs`（2026-12-31 起整段 waitable 等待都扣，不再按 GPU 是否空闲区分：原先用不提交的事件查询判断，GPU 已完成也可能读成忙，把整段等待算成耗时；真跟不上时帧循环变慢，由计算帧率缺口体现）；运行指标单列 `latencyWaitMs`/`latencyWaitState` 与会话计数 `latencyWait.timeouts/tripped`。
 - **诊断**仅 Debug 级 `[Draw3Diag][latency]`：创建时启用/禁用/跳过原因与 `refreshMs/timeoutMs`，约每秒一行汇总（acquired、timeouts、gpuBusyTimeouts、repaid、repayTimeouts、debt、debtOverflowTotal、平均/最大等待、timeoutMs、signalIntervalMs），熔断一行（reason=signal-lost/wait-failed/queue-overflow，附 gpuBusyTimeoutsTotal）。不逐帧输出。
 - 实测（SyncInterval 0）：句柄约 1 ms 内回补，正常情况几乎零等待（无压力 120 Hz：每秒 120 次获取、0 超时、0 欠账）；waitable 只在 GPU/合成吃紧时把排队压回一帧。`acquired` 每秒计数可直接读作实际出帧率。压力脚本下（GPU 约 35–55 ms/帧）开画布首秒约 2 次超时，之后每秒 1–3 次超时并当秒还清。
 
@@ -770,7 +770,7 @@ Good：关闭产品准入后，合法 Stop 仍到 owner并确认。Base：普通
 - **三个帧率口径**（与画布调试 HUD 共用同一份逐帧测量）：
   - 计算帧率：帧循环推进速度，帧间隔 = 本轮开始到下一轮开始，只在本轮以帧率截止等待结束时有效（`markPendingFramePaced`；空闲、掌触期限、错误退避等分支结束的轮次无效），含无脏区不 Present 的帧。
   - 渲染帧率：有脏区且 Present 成功的帧里，本轮有真正提交且提交完成时刻落进**新 DWM 合成周期**的帧数 / 这些帧的帧间隔之和。合成周期按 `RefreshSlotCounter` 判定：取不早于提交时刻的合成截止（垂直同步 − `kCompositionDeadlineMarginMs`），与上一次计数的截止相差不到半个周期视为同一周期；没有合成时序时每次提交都算。无脏区轮次完成的 ULW 延后提交也推进周期，但不计入上屏帧数。ULW 节流合并跳过的帧照常画进纹理，计入渲染帧与耗时，但不上屏。必须按周期计：DComp 以 `Present1(0, …)`（SyncInterval 0）提交，**waitable 不会把帧循环压到刷新率**——实测画布 240、屏幕 120 Hz 时帧循环与 Present1 都是约 240/s，DWM 每次刷新只显示最新一帧。不能用“min(提交帧率, 刷新率)”封顶：那只是由刷新周期推出的上限，显示值永远是整数刷新率。看不到 DWM 内部丢帧。
-  - 无限制渲染帧率：渲染帧数 / Σ(进入帧率截止等待前的整帧耗时 − `framePacingWaitMs_`)。帧率截止等待与 DWM 对齐相位调整在终点之后自然不计；帧尾 `serviceUlwBeforeFrameWait` 在终点之前，等 GPU 的 Map 计入。
+  - 无限制渲染帧率：渲染帧数 / Σ(进入帧率截止等待前的整帧耗时 − `framePacingWaitMs_` − 剩余时间工作 `performanceSpareWorkMs`)，见 `DevicePerformance::FrameCostMs`。剩余时间工作指屏幕外瓦片预建与停下后的补建缓存：有余量才做，计入会让流畅的漫游显示很高的负载；补画可见瓦片是必要工作，仍计入。帧率截止等待与 DWM 对齐相位调整在终点之后自然不计；帧尾 `serviceUlwBeforeFrameWait` 在终点之前，等 GPU 的 Map 计入。
 - 一轮的测量挂起在 `PendingFrame`，在下一轮 `frameStartMs` 之后结算（那时才知道帧间隔与提交计数）；Run 正常退出前以“帧间隔无效”结算最后一轮。
 - 日桶记录计数期间测得的刷新率范围（四舍五入整数 Hz，只用于显示）。
 - 负载百分比**只看帧循环能否按画布帧率推进**：耗时占比 = 平均无限制渲染耗时 / 画布帧间隔；缺口占比 = 画布帧率 / 计算帧率，> 103% 时取两者较大值（至少超载），否则取耗时占比。掉帧 = 帧间隔 > 1.5 × 画布帧间隔，占比 > 10% 时至少偏紧。GPU 吃紧时 DComp 的 waitable 阻塞、ULW 的 Map 等待都会拖慢帧循环，所以照样能测出。

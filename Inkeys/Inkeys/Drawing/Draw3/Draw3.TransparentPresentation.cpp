@@ -2776,7 +2776,7 @@ namespace Inkeys::Drawing::Draw3
 						return policy;
 					}
 					// 查询在 Present1 之后才插入，可能仍留在未提交的命令缓冲里：这里允许提交，否则可能永远读到“忙”。
-					if (PreviousFrameGpuIdle(true))
+					if (PreviousFrameGpuIdle())
 					{
 						frameLatencyGpuBusySinceMs = 0.0;
 						return FrameLatencyTimeoutPolicy::Count;
@@ -3374,10 +3374,9 @@ namespace Inkeys::Drawing::Draw3
 			// 帧循环外的呈现（清屏、整帧等）没有令牌时先补等一次，不绕过排队上限；超时照常 Present。
 			if (frameLatencyWaitHandle && frameLatencyGate.NeedsWaitBeforePresent())
 			{
-				const bool gpuIdle = PreviousFrameGpuIdle();
 				const FrameLatencyWaitResult waited = WaitFrameLatency(FrameLatencyTimeoutPolicy::Neutral);
 				presentLatencyWait.waitedMs += waited.waitedMs;
-				if (gpuIdle) presentLatencyWait.pacingWaitMs += waited.waitedMs;
+				presentLatencyWait.pacingWaitMs += waited.waitedMs;
 				if (waited.outcome == FrameLatencyWaitOutcome::Signaled)
 					presentLatencyWait.state = FrameLatencyWaitState::Signaled;
 				else if (waited.outcome == FrameLatencyWaitOutcome::TimedOut)
@@ -3409,8 +3408,8 @@ namespace Inkeys::Drawing::Draw3
 			return result;
 		}
 
-		// Present1 之后插入事件查询：下一次 waitable 等待前查询是否已完成，区分“等 GPU”与“等显示节拍”。
-		// 创建失败时不插入，之后的等待按显示节拍处理（与引入查询前的口径一致）。
+		// Present1 之后插入事件查询：waitable 等待超时后据此区分 GPU 忙与信号丢失。
+		// 创建失败时不插入，之后的超时按 GPU 空闲处理（与引入查询前的口径一致）。
 		void IssueGpuIdleQuery() noexcept
 		{
 			if (!graphics || !graphics->device || !graphics->context) return;
@@ -3423,14 +3422,12 @@ namespace Inkeys::Drawing::Draw3
 			gpuIdleQueryIssued = true;
 		}
 
-		// 不等待、不 Flush：上一次 Present1 之前提交的 GPU 工作是否已全部完成。
+		// 上一次 Present1 之前提交的 GPU 工作是否已全部完成，不等待；只在超时后调用（低频）。
 		// 只有 S_FALSE（查询尚未完成）算“忙”；设备移除等错误按空闲处理，避免熔断判据被永久视为 GPU 忙而失效。
-		// allowFlush 仅用于超时后的熔断判定（低频）：允许 GetData 提交仍在命令缓冲中的查询；每帧的节奏统计保持不提交。
-		bool PreviousFrameGpuIdle(bool allowFlush = false) noexcept
+		bool PreviousFrameGpuIdle() noexcept
 		{
 			if (!gpuIdleQueryIssued || !gpuIdleQuery || !graphics || !graphics->context) return true;
-			return graphics->context->GetData(gpuIdleQuery.Get(), nullptr, 0,
-				allowFlush ? 0u : static_cast<UINT>(D3D11_ASYNC_GETDATA_DONOTFLUSH)) != S_FALSE;
+			return graphics->context->GetData(gpuIdleQuery.Get(), nullptr, 0, 0) != S_FALSE;
 		}
 	};
 
@@ -5189,11 +5186,10 @@ namespace Inkeys::Drawing::Draw3
 		const bool countable = countsTowardTrip && impl_->dcompHandoffBarrier.pendingOutputRevision == 0 &&
 			IsWindowVisible(impl_->windowTarget.primary) && !IsIconic(impl_->windowTarget.primary);
 		if (!countable) impl_->frameLatencyGpuBusySinceMs = 0.0; // 5 秒忙计时不跨越排除区间
-		const bool gpuIdle = impl_->PreviousFrameGpuIdle();
 		const FrameLatencyWaitResult result = impl_->WaitFrameLatency(
 			countable ? FrameLatencyTimeoutPolicy::Count : FrameLatencyTimeoutPolicy::Exclude, countable);
 		report.waitedMs = result.waitedMs;
-		if (gpuIdle) report.pacingWaitMs = result.waitedMs;
+		report.pacingWaitMs = result.waitedMs;
 		report.timedOut = result.outcome == FrameLatencyWaitOutcome::TimedOut;
 		report.state = result.outcome == FrameLatencyWaitOutcome::Signaled
 			? FrameLatencyWaitState::Signaled : FrameLatencyWaitState::TimedOut;

@@ -80,7 +80,7 @@
 
 ## 新增用例
 
-只新建一个文件 `Tests/<领域>/<名字>.test.cpp`，不改工程、不登记、不加命令行开关。`--new` 会生成可直接编译的模板。
+只新建一个文件 `Tests/<领域>/<名字>.test.cpp`，不手工改工程、不加命令行开关。VS 不支持条目通配符，所以测试与头文件逐个列在各 `Tests/*/*.vcxproj` 里，由运行器（`Tests/runner/projects.py`）在 `--new` 和每次构建前自动对齐，改动随测试一起提交；只增减列表不会触发全量运行。绕过运行器直接编译时，没有列出的测试文件会报错。`--new` 会生成可直接编译的模板。
 
 ```cpp
 #include "../support/Fixture.h"
@@ -166,6 +166,9 @@ TEST_CASE("主栏展开后宽度等于内容宽度", "[pure][bar]")
 
 - `Inkeys/InkeysBase.vcxproj`：可以脱离主界面独立编译的模块。`Inkeys/InkeysApp.vcxproj`：其余产品代码，以及着色器和插件引导程序集的生成。`Inkeys/Inkeys.vcxproj`：入口、资源和链接设置。编译设置统一在 `Inkeys.Compile.props`。
 - 新增产品源文件只登记一次：被 `InkeysBase` 里的模块用到、或希望快速测试的放 `InkeysBase`，否则放 `InkeysApp`。`InkeysBase` 不得导入 `InkeysApp` 的模块。
+- 头文件、`.inl` 与着色器源文件登记在对应源文件所在的工程（没有同名源文件时：`InkeysBase` 用到的放 `InkeysBase`，否则放 `InkeysApp`；第三方库整库放在一个工程），不要都堆在 `Inkeys.vcxproj`，那里只留入口、`resource.h` 与资源。它们只影响 VS 里的显示，不影响编译。
+- `.vcxproj.filters` 与本地目录一致：`Inkeys/` 对应 `Modules\Inkeys\…`，`additional/` 对应 `头文件\Additional\…`，`src/` 对应 `资源文件\…`，根目录的 `Idt*` 按 `头文件`、`源文件` 分开。新增、移动或删除文件时同步改筛选器。由 `.props` 导入的文件（如 Ink Stroke Modeler）不出现在工程文件里，但要在导入它的工程的筛选器里归类；核对时以 MSBuild `-getItem` 的求值结果为准。
+- `InkeysRepo.sln` 的每个配置与平台必须两两齐全。缺一项时 VS 打开后会自动补全并改写整个文件，连同版本号和条目顺序。`Test|Win32` 只为补齐而存在，映射到 `Test|x64` 且不参与编译。
 - `Draw3.Win7Compat.cpp` 靠链接器指令生效，必须留在主程序工程。
 - 主程序直接链接两个库的目标文件（`UseLibraryDependencyInputs`），不会因为没被引用而漏掉。
 - 测试代码用 `#if INKEYS_TESTING` 包住；发布构建该值为 0。不要再新增其他测试宏。

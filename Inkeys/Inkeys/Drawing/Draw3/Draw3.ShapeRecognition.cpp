@@ -2073,6 +2073,13 @@ namespace Inkeys::Drawing::Draw3
 		}
 	}
 
+	bool CountsAsLiftLatency(const RecognitionProposal& proposal, std::uint64_t currentInteraction,
+		bool hasFollowers) noexcept
+	{
+		return proposal.liftQpc > 0 && proposal.kind != RecognitionProposalKind::DashedLine && !hasFollowers &&
+			!proposal.waitedForUser && proposal.pausedMicroseconds == 0 && proposal.interactionGeneration == currentInteraction;
+	}
+
 	std::optional<RecognitionProposal> RecognizeJob(const RecognitionJob& job,
 		const CV::ShapeRecognitionCancellation* cancellation, bool& cancelled,
 		ShapeRecognitionDatasetDiagnostics* diagnostics) noexcept
@@ -2416,6 +2423,7 @@ namespace Inkeys::Drawing::Draw3
 				if (!newest.record->motion.truncated)
 					for (auto it = newest.record->motion.input.rbegin(); it != newest.record->motion.input.rend(); ++it)
 						if (it->phase == 2 && !it->synthetic) { value.tailLiftQpc = it->qpc; break; }
+				value.liftQpc = newest.record->liftQpc;
 				value.pageGuid = newest.record->pageGuid;
 				value.sceneGeneration = newest.record->sceneGeneration;
 				value.interactionGeneration = newest.record->interactionGeneration;
@@ -2893,9 +2901,15 @@ namespace Inkeys::Drawing::Draw3
 					RecognitionCancelState cancelState{ &cancelledJob, &stop, task.id, &paused, &mutex, &changed, &pausedMicroseconds };
 					const CV::ShapeRecognitionCancellation cancellation{ &PollRecognitionCancel, &cancelState };
 					bool cancelled = false;
+					const std::int64_t computeStartQpc = CurrentQpc();
 					result.proposal = RecognizeJob(task, &cancellation, cancelled,
 						datasetDiagnostics ? &*datasetDiagnostics : nullptr);
-					if (result.proposal) result.proposal->pausedMicroseconds = pausedMicroseconds;
+					if (result.proposal)
+					{
+						result.proposal->pausedMicroseconds = pausedMicroseconds;
+						result.proposal->computeMicroseconds = (std::max)(std::int64_t{ 0 },
+							QpcMicroseconds(computeStartQpc, CurrentQpc()) - pausedMicroseconds);
+					}
 					if (datasetDiagnostics) datasetDiagnostics->pausedMicroseconds = pausedMicroseconds;
 					result.outcome = cancelled ? RecognitionJobOutcome::Cancelled :
 						result.proposal ? RecognitionJobOutcome::Proposal : RecognitionJobOutcome::NoProposal;

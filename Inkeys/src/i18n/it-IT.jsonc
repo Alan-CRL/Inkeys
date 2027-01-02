@@ -1333,7 +1333,9 @@
         "EmptyHint": "Dopo qualche tratto, qui vedrai con quanta facilità questo dispositivo disegna la tela.",
         "PreviousTag": "Prima della modifica",
         "PausedTag": "Registrazione in pausa",
-        "NoDimensionData": "Nessun dato",
+        "SampleDeficitFormat": "Non misurato (ne mancano {0})",
+        "GeometryCorrection": "Correzione geometrica",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Circa {0} FPS",
         "Level":
         {

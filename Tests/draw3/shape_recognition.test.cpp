@@ -2814,6 +2814,24 @@ namespace
 				next->entries.back().record->originId == next->entries.front().record->originId,
 				"after eviction the cursor moves to the oldest stroke still in the window")) ++failures;
 		}
+		{
+			// 抬笔延迟只计由设备决定的等待：虚线暂扣、没有真实抬起、用户又落笔或仍有接触时都不计。
+			RecognitionProposal proposal;
+			proposal.kind = RecognitionProposalKind::Shape;
+			proposal.liftQpc = 100; proposal.interactionGeneration = 7;
+			const auto counts = [](RecognitionProposal value, auto&& change, std::uint64_t interaction = 7, bool followers = false)
+			{ change(value); return CountsAsLiftLatency(value, interaction, followers); };
+			const auto same = [](RecognitionProposal&) {};
+			if (!Expect(counts(proposal, same) &&
+				counts(proposal, [](RecognitionProposal& value) { value.kind = RecognitionProposalKind::Line; }) &&
+				counts(proposal, [](RecognitionProposal& value) { value.kind = RecognitionProposalKind::Arrow; }) &&
+				!counts(proposal, [](RecognitionProposal& value) { value.kind = RecognitionProposalKind::DashedLine; }) &&
+				!counts(proposal, [](RecognitionProposal& value) { value.liftQpc = 0; }) &&
+				!counts(proposal, [](RecognitionProposal& value) { value.waitedForUser = true; }) &&
+				!counts(proposal, [](RecognitionProposal& value) { value.pausedMicroseconds = 5; }) &&
+				!counts(proposal, same, 8) && !counts(proposal, same, 7, true),
+				"lift latency counts only corrections whose wait was decided by the device")) ++failures;
+		}
 		const auto waitResult = [&](ShapeRecognitionWorker& worker) -> std::optional<RecognitionJobResult>
 		{
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -2836,6 +2854,7 @@ namespace
 			const bool refused = !worker.SubmitJob(copy);
 			const std::optional<RecognitionJobResult> miss = waitResult(worker);
 			bool sawProposal = false;
+			bool computeMeasured = true;
 			if (miss) scheduler.Settle(miss->jobId);
 			while (std::optional<RecognitionJob> next = scheduler.NextJob(kShapeOnly, true, 0))
 			{
@@ -2844,8 +2863,10 @@ namespace
 				const std::optional<RecognitionJobResult> result = waitResult(worker);
 				if (!result || result->jobId != id) break;
 				sawProposal = sawProposal || (result->outcome == RecognitionJobOutcome::Proposal && result->proposal);
+				if (result->proposal) computeMeasured = computeMeasured && result->proposal->computeMicroseconds >= 0;
 				scheduler.Settle(id);
 			}
+			if (!Expect(computeMeasured, "every proposal carries its compute time")) ++failures;
 			if (!Expect(accepted && refused && miss && miss->outcome == RecognitionJobOutcome::NoProposal && sawProposal,
 				"the worker returns a terminal result for every job and accepts one job at a time")) ++failures;
 		}

@@ -26,5 +26,17 @@
     <ProjectGuid>{5B1D7C20-9E34-4F6A-8C07-1E2A3B4C5D11}</ProjectGuid>
   </PropertyGroup>
   <Import Project="..\Tests.props" />
+  <ItemGroup Label="TestFiles">
+    <ClCompile Include="animation.test.cpp" />
+    <ClCompile Include="dirty_region.test.cpp" />
+    <ClCompile Include="frame_pacing.test.cpp" />
+    <ClCompile Include="gesture.test.cpp" />
+    <ClCompile Include="harness_disabled.test.cpp" />
+    <ClCompile Include="input.test.cpp" />
+    <ClCompile Include="list_layout.test.cpp" />
+    <ClCompile Include="panel_stack.test.cpp" />
+    <ClCompile Include="progress.test.cpp" />
+    <ClCompile Include="visual_dirty.test.cpp" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>

@@ -148,6 +148,8 @@ export namespace Inkeys::Drawing::Draw3
 		RecognitionMotionBlock motion;
 		RecognitionStrokeEndReason endReason = RecognitionStrokeEndReason::Unknown;
 		std::int64_t commitQpc = 0;
+		// 用户真实抬起的时刻，只用于性能统计；由切页、切工具、手掌等收尾而没有真实抬起时为 0。
+		std::int64_t liftQpc = 0;
 		// 纠正落地时的笔震动：这一笔由笔绘制、笔身份可确认时为它的 tablet cursor id，否则为 0（不震）。
 		std::uint32_t hapticCursorId = 0;
 		RecognitionLineAnchor lineAnchor;
@@ -409,6 +411,8 @@ export namespace Inkeys::Drawing::Draw3
 		std::int64_t enqueueQpc = 0, startQpc = 0, completeQpc = 0;
 		// 计算期间因画布接触暂停的时间（计在 start 到 complete 之内）。
 		std::int64_t pausedMicroseconds = 0;
+		// 性能统计：实际计算时间，不含排队与上面的暂停；-1 表示未知。
+		std::int64_t computeMicroseconds = -1;
 		// 末尾那条记录的笔震动身份（见 RecognitionStroke::hapticCursorId）。
 		std::uint32_t hapticCursorId = 0;
 		// 线形提案：识别给出的两端与线宽（画布 px）。落地前相邻拼接从这两端重新计算，替换图形随之重建。
@@ -420,6 +424,9 @@ export namespace Inkeys::Drawing::Draw3
 		CV::InkPoint lineFinalStart = {}, lineFinalEnd = {};
 		// 末尾那条记录最后一次真实抬起的时刻（没有时取提交时刻）：虚线提案从这里起算暂扣时长。
 		std::int64_t tailLiftQpc = 0;
+		// 性能统计：末尾那条记录的真实抬起时刻（见 RecognitionStroke::liftQpc），与落地是否因用户的其他操作等待过。
+		std::int64_t liftQpc = 0;
+		bool waitedForUser = false;
 		// 箭头提案：lineStart/lineEnd/lineWidth 是识别时的杆；箭尖在哪一端与头部尺寸（线宽单位）。
 		// 杆来自窗口之外的形状直线时 anchorItem 是它的历史项，并排在预期可见末尾的最前面（落地时原地标为条件原稿）。
 		bool arrowTipAtEnd = true;
@@ -431,6 +438,11 @@ export namespace Inkeys::Drawing::Draw3
 				kind == RecognitionProposalKind::Arrow;
 		}
 	};
+
+	// 落地成功的提案是否计入“抬笔到纠正完成”的延迟。只计用户抬笔后没有别的操作、由设备决定快慢的那些：
+	// 虚线按设计暂扣约 1 秒；抬笔后又落笔、平移或执行命令时，等待时间取决于用户而不是设备。
+	bool CountsAsLiftLatency(const RecognitionProposal& proposal, std::uint64_t currentInteraction,
+		bool hasFollowers) noexcept;
 
 	// 识别窗口里的一条：不可变的记录，加上会被纠正落地改写的历史元数据。
 	struct RecognitionWindowEntry

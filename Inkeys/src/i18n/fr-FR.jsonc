@@ -1333,7 +1333,9 @@
         "EmptyHint": "Après quelques traits, cette zone indiquera avec quelle aisance cet appareil dessine le canevas.",
         "PreviousTag": "Avant modification",
         "PausedTag": "Enregistrement en pause",
-        "NoDimensionData": "Aucune donnée",
+        "SampleDeficitFormat": "Non mesuré (encore {0})",
+        "GeometryCorrection": "Correction géométrique",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Env. {0} FPS",
         "Level":
         {

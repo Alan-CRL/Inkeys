@@ -141,7 +141,7 @@ namespace Inkeys::Drawing::Draw3
 	{
 		// 移交发生在进入空闲等待前：绘制已停，写盘线程可以落盘。
 		busy_.store(false, std::memory_order_relaxed);
-		if (tally.counters[0].frames == 0) // 没有渲染帧的段（只有静止接触的计算帧）不入账
+		if (tally.Empty()) // 没有渲染/计算/几何样本的段不入账
 		{
 			// 在锁内通知：写盘线程在“检查忙碌”与“进入等待”之间持锁，锁外通知可能丢失。
 			std::scoped_lock lock(mutex_);
@@ -156,7 +156,7 @@ namespace Inkeys::Drawing::Draw3
 			// 锁内复查：移交途中关闭了记录，或段开始后用户清除了数据，都整段丢弃。
 			if (!recordingEnabled_.load(std::memory_order_relaxed)) return;
 			if (segmentEpoch != kAnyEpoch && segmentEpoch != clearEpoch_) return;
-			if (!MergeTally(store_, signature, date, now, tally.counters, tally.display)) return;
+			if (!MergeTally(store_, signature, date, now, tally.counters, tally.display, tally.geometry)) return;
 			RebuildReportLocked();
 			MarkDirtyLocked();
 		}

@@ -1333,7 +1333,9 @@
         "EmptyHint": "Setelah beberapa goresan, area ini akan menunjukkan seberapa ringan perangkat ini menggambar kanvas.",
         "PreviousTag": "Sebelum perubahan",
         "PausedTag": "Perekaman dijeda",
-        "NoDimensionData": "Belum ada data",
+        "SampleDeficitFormat": "Belum diukur (kurang {0} kali)",
+        "GeometryCorrection": "Koreksi geometri",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Sekitar {0} FPS",
         "Level":
         {
