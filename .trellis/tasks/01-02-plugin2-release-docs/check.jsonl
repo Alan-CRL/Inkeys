@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "插件宿主契约：接口、清单、服务、日志、自检"}
+{"file": ".trellis/tasks/01-02-plugin2-release-docs/research/breaking-change-audit.md", "reason": "破坏性更改核对与版本结论"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、构建与标签"}
+{"file": ".trellis/spec/native/quality-and-validation.md", "reason": "收尾检查要求"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "删除 i18n 键与重新生成键头文件的流程"}
