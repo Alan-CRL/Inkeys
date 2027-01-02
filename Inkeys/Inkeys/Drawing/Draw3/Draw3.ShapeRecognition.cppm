@@ -639,8 +639,11 @@ export namespace Inkeys::Drawing::Draw3
 		// 暂停或恢复计算：暂停时在途计算停在下一个取消检查点，恢复、取消或停止时继续；只由绘制线程调用。
 		// 计算是对任务快照的纯函数，暂停不改变结果。
 		void SetPaused(bool paused) noexcept;
-		// 置停止标志并唤醒；汇合只在析构时做。
+		// 置停止标志、提升线程优先级并唤醒；汇合只在析构时做。与创建、SubmitJob、析构在同一线程调用。
 		void RequestStop() noexcept;
+#if INKEYS_TESTING
+		int ThreadPriorityForTesting() const noexcept;
+#endif
 		std::optional<RecognitionJobResult> TakeResult() noexcept;
 
 	private:
