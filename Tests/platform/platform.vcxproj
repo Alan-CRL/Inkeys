@@ -45,6 +45,7 @@
     <ClCompile Include="plugin.test.cpp" />
     <ClCompile Include="present_decision.test.cpp" />
     <ClCompile Include="render_scheduler.test.cpp" />
+    <ClCompile Include="session_end_guard.test.cpp" />
     <ClCompile Include="startup_preview_state.test.cpp" />
     <ClCompile Include="startup_progress.test.cpp" />
     <ClCompile Include="surface.test.cpp" />

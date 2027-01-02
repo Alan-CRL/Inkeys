@@ -3021,8 +3021,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
 	if (!isolatedStartupFailure && !sessionEndGuard.Start({
 		.end = []
 		{
-			Inkeys::Log::Info(Inkeys::Log::Module::Main, "Windows 会话结束，开始正常退出");
+			// 先建立 15 秒退出保护再写日志，日志等待也要受它约束。
 			SetOffSignal(1);
+			Inkeys::Log::Info(Inkeys::Log::Module::Main, "Windows 会话结束，开始正常退出");
 		},
 		.reason = [] { return IW(I18nKey.Dialogs.SessionEnd.SavingInk); } }))
 		Inkeys::Log::Warn(Inkeys::Log::Module::Main, "关机守护窗口创建失败，错误码={}", GetLastError());

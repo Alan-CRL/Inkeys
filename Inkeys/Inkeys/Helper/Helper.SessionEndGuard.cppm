@@ -38,13 +38,15 @@ export namespace Inkeys::Helper
 			callbacks_ = std::move(callbacks);
 			finished_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 			if (!finished_) return false;
-			std::promise<HWND> ready;
+			std::promise<Created> ready;
 			auto created = ready.get_future();
 			try { thread_ = std::thread([this, &ready] { Run(ready); }); }
 			catch (...) { CloseHandle(finished_); finished_ = nullptr; return false; }
-			window_ = created.get();
+			const auto [window, error] = created.get();
+			window_ = window;
 			if (window_) return true;
 			Finish();
+			SetLastError(error); // 窗口在守护线程创建，错误码要带回调用线程
 			return false;
 		}
 
@@ -63,6 +65,8 @@ export namespace Inkeys::Helper
 		HWND Window() const noexcept { return window_; }
 
 	private:
+		struct Created { HWND window = nullptr; DWORD error = ERROR_SUCCESS; };
+
 		static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) noexcept
 		{
 			if (message == WM_NCCREATE)
@@ -102,7 +106,7 @@ export namespace Inkeys::Helper
 			}
 		}
 
-		void Run(std::promise<HWND>& ready) noexcept
+		void Run(std::promise<Created>& ready) noexcept
 		{
 			constexpr wchar_t className[] = L"Inkeys.SessionEndGuard";
 			const HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -113,7 +117,7 @@ export namespace Inkeys::Helper
 			const bool registered = RegisterClassExW(&windowClass) != 0;
 			const HWND window = registered ? CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, className, L"Inkeys",
 				WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, this) : nullptr;
-			ready.set_value(window);
+			ready.set_value({ window, window ? ERROR_SUCCESS : GetLastError() });
 			MSG message{};
 			while (window && GetMessageW(&message, nullptr, 0, 0) > 0) DispatchMessageW(&message);
 			if (registered) UnregisterClassW(className, instance);
