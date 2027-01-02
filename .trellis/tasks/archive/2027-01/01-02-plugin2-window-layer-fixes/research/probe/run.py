@@ -4,7 +4,8 @@
 import ctypes, json, shutil, subprocess, sys, time
 from pathlib import Path
 source, mode, dll = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
-root = Path(__file__).resolve().parents[5] / "Build" / "LayerProbe" / (source.name + "-" + mode + "-" + time.strftime("%H%M%S"))
+repo = next(folder for folder in Path(__file__).resolve().parents if (folder / "InkeysRepo.sln").exists())
+root = repo / "Build" / "LayerProbe" / (source.name + "-" + mode + "-" + time.strftime("%H%M%S"))
 (root / "Inkeys" / "Config").mkdir(parents=True)
 for name in ("Inkeys.exe", "PptCOM.dll"): shutil.copy2(source / name, root)
 config = json.loads((source / "Inkeys/Config/main.json").read_text(encoding="utf-8-sig"))
