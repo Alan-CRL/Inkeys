@@ -145,6 +145,7 @@ namespace Inkeys::Plugin
 		// 进程级的阶段标志。启动超时的插件可能在这些时刻之后才完成加载，靠它们补上该有的通知。
 		std::atomic<bool> readyNotified{ false }; // 宿主已经发过“就绪”
 		std::atomic<bool> shuttingDown{ false };  // 宿主已经开始退出
+		std::atomic<bool> shutdownOpen{ false };  // 窗口挂接已全部解除，可以投递退出回调
 		std::atomic<bool> closed{ false };        // 退出等待已结束：此后被放弃的插件线程不得再进入宿主
 
 		void Log(LogLevel level, const std::wstring& text) noexcept
@@ -1104,7 +1105,10 @@ namespace Inkeys::Plugin
 			{
 				// 启动超时的插件到这里才算加载完：宿主若已发过就绪或已开始退出，在这里补上。
 				if (readyNotified.load(std::memory_order_acquire)) QueueReady(*instance);
-				if (shuttingDown.load(std::memory_order_acquire)) (void)QueueShutdown(*instance, shutdownDeadlineMs);
+				// 退出回调要等全部窗口解除挂接之后（见 ShutdownRuntime），所以这里不看 shuttingDown。
+				// 两边各自“先写自己的、再读对方的”，中间隔一道全序栅栏，保证至少有一边排入。
+				std::atomic_thread_fence(std::memory_order_seq_cst);
+				if (shutdownOpen.load(std::memory_order_acquire)) (void)QueueShutdown(*instance, shutdownDeadlineMs);
 				RunLoop(*instance);
 			}
 			// 线程号可能被系统复用：线程结束前从归因表里抹掉，免得以后宿主线程的崩溃被算到这个插件头上。
@@ -2832,6 +2836,8 @@ namespace Inkeys::Plugin
 		if (state->options.windows.detachPlugin)
 			try { for (Instance* instance : AllInstances()) state->options.windows.detachPlugin(instance->id); }
 			catch (...) {}
+		shutdownOpen.store(true, std::memory_order_release);
+		std::atomic_thread_fence(std::memory_order_seq_cst);
 
 		// 只等这里亲手排入了退出回调的插件。此刻还没加载完的插件之后会自己补排，但宿主不等它。
 		std::vector<Instance*> waiting;

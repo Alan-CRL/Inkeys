@@ -1448,7 +1448,10 @@ namespace Inkeys::Window
 			if (!running_.exchange(false, std::memory_order_acq_rel) &&
 				!overlayThread_.joinable() && !settingThread_.joinable() &&
 				!overlayEvent_ && !settingEvent_)
+			{
+				external_.Finish();
 				return;
+			}
 
 			overlayThread_.request_stop();
 			settingThread_.request_stop();
@@ -1457,6 +1460,7 @@ namespace Inkeys::Window
 			WakeSettingModalLoop(); // stop 后不再接收命令，但仍须唤醒 USER32 的嵌套移动循环。
 			if (overlayThread_.joinable()) overlayThread_.join();
 			if (settingThread_.joinable()) settingThread_.join();
+			external_.Finish();
 
 			Detail::StopShellFullscreen(shellFullscreen_);
 			shellFullscreen_.reset();

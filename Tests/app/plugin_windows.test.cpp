@@ -30,6 +30,7 @@ namespace
 
 	constexpr const char* MainPlugin = "test.windows";
 	constexpr const char* FaultyPlugin = "test.windows.faulty";
+	constexpr const char* SlowPlugin = "test.windows.slow";
 	const HRESULT InvalidState = HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
 
 	class TestPlugin final : public IInkeysPlugin
@@ -43,7 +44,12 @@ namespace
 		}
 		ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
 		ULONG STDMETHODCALLTYPE Release() override { return 1; }
-		HRESULT STDMETHODCALLTYPE OnStage(std::uint32_t) override { return S_OK; }
+		HRESULT STDMETHODCALLTYPE OnStage(std::uint32_t stage) override
+		{
+			if (stage == INKEYS_STAGE_READY) ready = true;
+			return S_OK;
+		}
+		std::atomic_bool ready = false;
 		HRESULT STDMETHODCALLTYPE OnShutdown(std::uint32_t) override
 		{
 			if (onShutdown) onShutdown();
@@ -58,7 +64,8 @@ namespace
 		IInkeysWindows* windows = nullptr;
 		std::function<void()> onShutdown;
 	};
-	TestPlugin mainPlugin, faultyPlugin;
+	TestPlugin mainPlugin, faultyPlugin, slowPlugin;
+	HANDLE slowGate = nullptr; // 慢插件卡在创建里，直到它被置位
 
 	void __cdecl AbiVersion(InkeysPluginAbiVersion* version)
 	{
@@ -68,6 +75,12 @@ namespace
 	}
 	HRESULT __cdecl CreateMain(IInkeysHost* host, IInkeysPlugin** plugin) { return mainPlugin.Create(host, plugin); }
 	HRESULT __cdecl CreateFaulty(IInkeysHost* host, IInkeysPlugin** plugin) { return faultyPlugin.Create(host, plugin); }
+	HRESULT __cdecl CreateSlow(IInkeysHost* host, IInkeysPlugin** plugin)
+	{
+		(void)WaitForSingleObject(slowGate, 30000);
+		return slowPlugin.Create(host, plugin);
+	}
+	const BuiltinPlugin slowEntry{ SlowPlugin, nullptr, {}, AbiVersion, CreateSlow };
 	const BuiltinPlugin mainEntry{ MainPlugin, nullptr, {}, AbiVersion, CreateMain };
 	const BuiltinPlugin faultyEntry{ FaultyPlugin, nullptr, {}, AbiVersion, CreateFaulty };
 
@@ -75,6 +88,22 @@ namespace
 	{
 		return CreateWindowExW(0, L"Static", L"plugin window", WS_POPUP | WS_VISIBLE, 40, 40, 80, 60,
 			nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+	}
+
+	// 宿主退出时逐个解除挂接。解除第一个插件时放行慢插件并等它加载完，模拟它恰好在这段时间里启动完成。
+	std::atomic_bool hostShutdown = false, allDetached = false, slowStopped = false, slowStoppedEarly = false;
+	decltype(HostWindowFunctions::detachPlugin) realDetachPlugin = nullptr;
+	void DetachWhileSlowStarts(std::string_view id) noexcept
+	{
+		if (hostShutdown && !allDetached && id == MainPlugin)
+		{
+			(void)SetEvent(slowGate);
+			// 就绪回调在工作循环里执行，此时工作线程一定已经过了“要不要补排退出回调”的判断；若补排了，紧接着就会执行。
+			CHECK(WaitUntil("慢插件加载完", [] { return slowPlugin.ready.load(); }));
+			for (int wait = 0; wait < 30 && !slowStopped; ++wait) Sleep(10);
+		}
+		realDetachPlugin(id);
+		if (hostShutdown && id == SlowPlugin) allDetached = true;
 	}
 
 	// 在插件的工作线程上执行一段代码并等它完成。
@@ -139,14 +168,22 @@ TEST_CASE("plugin-windows", "[window][app][plugin][window-service][alone]")
 	RuntimeOptions options;
 	options.root = ArtifactDirectory();
 	options.windows = Host::WindowFunctions();
-	std::vector<LoadRequest> requests(2);
+	options.startupTimeoutMs = 2000; // 慢插件要等满这么久
+	slowGate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	REQUIRE(slowGate);
+	realDetachPlugin = options.windows.detachPlugin;
+	options.windows.detachPlugin = DetachWhileSlowStarts;
+	slowPlugin.onShutdown = [] { slowStoppedEarly = !allDetached; slowStopped = true; };
+	std::vector<LoadRequest> requests(3);
 	requests[0].id = MainPlugin;
 	requests[0].builtin = &mainEntry;
 	requests[1].id = FaultyPlugin;
 	requests[1].builtin = &faultyEntry;
+	requests[2].id = SlowPlugin;
+	requests[2].builtin = &slowEntry;
 	for (auto& request : requests) request.directory = options.root / request.id;
 	StartRuntime(options, requests);
-	for (const auto& status : RuntimeSnapshot()) REQUIRE(status.state == RunState::Loaded);
+	for (const auto& status : RuntimeSnapshot()) REQUIRE((status.state == RunState::Loaded) == (status.id != SlowPlugin));
 	auto* const windows = mainPlugin.windows;
 	auto* const faulty = faultyPlugin.windows;
 	REQUIRE(windows);
@@ -269,7 +306,11 @@ TEST_CASE("plugin-windows", "[window][app][plugin][window-service][alone]")
 		IInkeysWindowAttachment* late = nullptr;
 		attachAtShutdown = windows->Attach(ui.windows[18], INKEYS_WINDOW_ANCHOR_BAR, &late);
 	};
+	NotifyReady(); // 慢插件加载完后会补收就绪回调
+	hostShutdown = true;
 	ShutdownRuntime(3000);
+	CHECK(slowStopped);
+	CHECK_FALSE(slowStoppedEarly); // 启动超时的插件也要等全部解除之后才收到退出回调
 	CHECK(attachedAtShutdown == 0);
 	CHECK(attachAtShutdown == InvalidState);
 	CHECK(service.FreezeExcludedWindows().empty());

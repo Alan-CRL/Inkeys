@@ -29,11 +29,12 @@ namespace
 	// 用表格代替真实窗口，验证登记表自己的规则。
 	struct FakeWindows
 	{
-		struct Item { std::uintptr_t tag = 0; HWND owner = nullptr; DWORD thread = 1; bool topmost = false, refuseOwner = false; };
+		struct Item { std::uintptr_t tag = 0; HWND owner = nullptr; DWORD thread = 1; bool topmost = false, foreign = false; };
 		std::map<HWND, Item> items;
 		std::uintptr_t nextTag = 0;
 		int splits = 0;
 		DWORD splitError = 0;
+		bool layered = false; // 模拟超级置顶：置顶与普通窗口在不同的系统窗口层，跨层改挂报 87
 	};
 	struct FakeOps
 	{
@@ -46,18 +47,19 @@ namespace
 		[[nodiscard]] std::uintptr_t EnsureTag(HWND hwnd)
 		{
 			const auto item = windows->items.find(hwnd);
-			if (item == windows->items.end()) return 0;
+			if (item == windows->items.end() || item->second.foreign) return 0;
 			if (!item->second.tag) item->second.tag = ++windows->nextTag;
 			return item->second.tag;
 		}
 		[[nodiscard]] DWORD Thread(HWND hwnd) const { return windows->items.contains(hwnd) ? windows->items[hwnd].thread : 0; }
 		[[nodiscard]] HWND Owner(HWND hwnd) const { return windows->items.contains(hwnd) ? windows->items[hwnd].owner : nullptr; }
 		[[nodiscard]] bool Topmost(HWND hwnd) const { return windows->items.contains(hwnd) && windows->items[hwnd].topmost; }
-		[[nodiscard]] bool SetOwner(HWND hwnd, HWND owner)
+		[[nodiscard]] DWORD SetOwner(HWND hwnd, HWND owner)
 		{
-			if (!windows->items.contains(hwnd) || (owner && !windows->items.contains(owner)) || windows->items[hwnd].refuseOwner) return false;
+			if (!windows->items.contains(hwnd) || (owner && !windows->items.contains(owner))) return ERROR_INVALID_WINDOW_HANDLE;
+			if (owner && windows->layered && windows->items[hwnd].topmost != windows->items[owner].topmost) return ERROR_INVALID_PARAMETER;
 			windows->items[hwnd].owner = owner;
-			return true;
+			return ERROR_SUCCESS;
 		}
 		[[nodiscard]] DWORD SplitInput(HWND, HWND) { ++windows->splits; return windows->splitError; }
 	};
@@ -202,6 +204,20 @@ TEST_CASE("external-window-registry", "[pure][platform][window-service][plugin]"
 	for (const HWND hwnd : { bar, canvas, whiteboard, first, second, parent }) items[hwnd] = {};
 	Detail::ExternalWindowRegistry<FakeOps> registry(ops);
 	std::uint64_t token = 0;
+	// 换层请求提交之后先放着，执行时才生效，用来模拟迟到的请求。
+	std::vector<Detail::ExternalLayerRequest> queue;
+	const auto submit = [&] { (void)registry.Refresh(); auto taken = registry.TakeLayerRequests(); queue.insert(queue.end(), taken.begin(), taken.end()); return taken.size(); };
+	const auto execute = [&] { for (const auto& request : std::exchange(queue, {})) items[request.hwnd].topmost = request.topmost; (void)registry.Refresh(); };
+	// 维护直到没有待办。
+	const auto finish = [&] { for (int round = 0; round < 8; ++round) { (void)submit(); execute(); } };
+	// 模拟窗口线程的一次排位。
+	const auto place = [&](const Detail::ExternalEntryView& view, bool topmost)
+	{
+		const auto serial = registry.BeginPlace(view);
+		if (!serial) return false;
+		items[view.hwnd].topmost = topmost;
+		return registry.EndPlace(serial, view, true);
+	};
 
 	SECTION("目标建好之前等待，建好后自动挂上，销毁前自动解除")
 	{
@@ -273,33 +289,88 @@ TEST_CASE("external-window-registry", "[pure][platform][window-service][plugin]"
 		std::uint64_t other = 0;
 		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
 		REQUIRE(registry.Attach("p", second, ExternalAnchor::Bar, other) == ExternalResult::Ok);
-		const auto released = registry.Detach(token);
-		REQUIRE(released);
-		CHECK((released->hwnd == first && released->dropTopmost));
-		CHECK(released->tag == items[first].tag); // 调用方凭它确认句柄没有被重新分配
-		CHECK(items[first].owner == parent);
+		for (const auto& view : registry.Refresh()) CHECK(place(view, true));
+		CHECK(registry.Detach(token));
+		CHECK(items[first].owner == parent); // 归属当场恢复
 		CHECK(registry.State(token) == ExternalState::Ended);
 		CHECK_FALSE(registry.Detach(token));
-		const auto rest = registry.DetachPlugin("p");
-		REQUIRE(rest.size() == 1);
-		CHECK_FALSE(rest[0].dropTopmost);
+		registry.DetachPlugin("p");
+		CHECK(submit() == 1); // 第二个本来就是置顶，现在也是，不用动
+		execute();
+		CHECK_FALSE(items[first].topmost);
+		CHECK(items[second].topmost);
 		CHECK(registry.Empty());
 	}
-	SECTION("原 owner 已经销毁时退到没有 owner")
+	SECTION("原本置顶、挂接期间被取消置顶的窗口，解除后恢复置顶")
 	{
+		items[first].topmost = true;
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Drawing, token) == ExternalResult::Ok);
+		CHECK(place(registry.Refresh().front(), false));
+		CHECK(registry.Detach(token));
+		finish();
+		CHECK(items[first].topmost);
+		CHECK(registry.Empty());
+	}
+	SECTION("原 owner 已经销毁或句柄已给了别的窗口时，退到没有 owner")
+	{
+		const bool reused = GENERATE(false, true);
+		CAPTURE(reused);
 		registry.PublishBar(bar);
 		items[first].owner = parent;
 		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
-		items.erase(parent);
-		(void)registry.Detach(token);
+		if (reused) items[parent] = {};
+		else items.erase(parent);
+		CHECK(registry.Detach(token));
 		CHECK(items[first].owner == nullptr);
+		CHECK(registry.Empty());
+	}
+	SECTION("插件事先自己挂在即将销毁的 Inkeys 窗口上，解除时不会挂回去")
+	{
+		registry.PublishBar(bar);
+		items[first].owner = whiteboard;
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		SECTION("先销毁")
+		{
+			registry.Retire(whiteboard);
+			CHECK(registry.Detach(token));
+		}
+		SECTION("先解除：归属已经挂回、置顶还没恢复时销毁")
+		{
+			CHECK(place(registry.Refresh().front(), true));
+			CHECK(registry.Detach(token));
+			REQUIRE(items[first].owner == whiteboard);
+			registry.Retire(whiteboard);
+			CHECK(items[first].owner == nullptr);
+			finish();
+			CHECK_FALSE(items[first].topmost);
+		}
+		CHECK(items[first].owner == nullptr);
+	}
+	SECTION("原 owner 打不上标记（例如属于别的进程）：不挂回，免得挂到别的窗口上")
+	{
+		registry.PublishBar(bar);
+		items[parent].foreign = true;
+		items[first].owner = parent;
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		CHECK(registry.Detach(token));
+		CHECK(items[first].owner == nullptr);
+		CHECK(registry.Empty());
 	}
 	SECTION("没有挂上过的窗口，解除时不动它的置顶标志")
 	{
 		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
-		const auto released = registry.Detach(token);
-		REQUIRE(released);
-		CHECK_FALSE(released->dropTopmost);
+		items[first].topmost = true; // 插件自己改的
+		CHECK(registry.Detach(token));
+		CHECK(submit() == 0);
+		CHECK(registry.Empty());
+	}
+	SECTION("插件停止后不再接受它的挂接，正在进行中的调用也一样；别的插件不受影响")
+	{
+		registry.PublishBar(bar);
+		registry.DetachPlugin("p"); // 插件的另一条线程此时刚通过外层检查，正要登记
+		CHECK(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Stopped);
+		CHECK(items[first].owner == nullptr);
+		CHECK(registry.Attach("q", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
 	}
 	SECTION("无响应时解除，恢复后挂回，状态只在变化时报告")
 	{
@@ -329,9 +400,8 @@ TEST_CASE("external-window-registry", "[pure][platform][window-service][plugin]"
 	{
 		registry.PublishBar(bar);
 		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
-		registry.MarkSettled(token, canvas);
 		CHECK_FALSE(registry.Refresh().front().settled);
-		registry.MarkSettled(token, bar);
+		CHECK(place(registry.Refresh().front(), true));
 		CHECK(registry.Refresh().front().settled);
 		items[first].owner = parent;
 		CHECK(registry.Refresh().front().owner == bar);
@@ -356,6 +426,258 @@ TEST_CASE("external-window-registry", "[pure][platform][window-service][plugin]"
 		items.erase(Fake(100));
 		CHECK(registry.Attach("p", second, ExternalAnchor::Bar, token) == ExternalResult::Ok);
 		CHECK(registry.SetFreezeExcluded("p", second, true) == ExternalResult::Ok);
+	}
+	SECTION("排位期间换了点位：旧的结果不算数，即使归属没变")
+	{
+		// 画布与绘制点位在绘制时都挂在画布上，只看归属分不出新旧。
+		registry.PublishCanvas(canvas);
+		registry.PublishSettingOwner(canvas);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Canvas, token) == ExternalResult::Ok);
+		const auto view = registry.Refresh().front();
+		const auto serial = registry.BeginPlace(view);
+		REQUIRE(serial);
+		REQUIRE(registry.SetAnchor(token, ExternalAnchor::Drawing) == ExternalResult::Ok);
+		CHECK_FALSE(registry.EndPlace(serial, view, true));
+		CHECK_FALSE(registry.Refresh().front().settled);
+		CHECK_FALSE(registry.BeginPlace(view)); // 迟到的旧快照也不能再开始
+		CHECK(place(registry.Refresh().front(), true));
+		// 换走又换回来，同样要重排。
+		const auto again = registry.Refresh().front();
+		for (const auto anchor : { ExternalAnchor::Canvas, ExternalAnchor::Drawing })
+			REQUIRE(registry.SetAnchor(token, anchor) == ExternalResult::Ok);
+		CHECK_FALSE(registry.BeginPlace(again));
+		CHECK_FALSE(registry.Refresh().front().settled);
+	}
+	SECTION("排位期间解除：排完才恢复，不会留在置顶层")
+	{
+		registry.PublishBar(bar);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		const auto view = registry.Refresh().front();
+		const auto serial = registry.BeginPlace(view);
+		REQUIRE(serial);
+		CHECK(registry.Detach(token));
+		CHECK(submit() == 0);
+		CHECK_FALSE(registry.Empty());
+		SECTION("之后没有再挂")
+		{
+			items[first].topmost = true; // 旧的排位这时才落下
+			CHECK_FALSE(registry.EndPlace(serial, view, true));
+			finish();
+			CHECK_FALSE(items[first].topmost);
+			CHECK(registry.Empty());
+		}
+		SECTION("之后又挂上：由新的登记重新排")
+		{
+			REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+			items[first].topmost = true;
+			CHECK_FALSE(registry.EndPlace(serial, view, true));
+			CHECK_FALSE(registry.Refresh().front().settled);
+			CHECK(registry.Detach(token));
+			finish();
+			CHECK_FALSE(items[first].topmost);
+		}
+	}
+	SECTION("排位期间停止服务：旧的排位落下之后仍会恢复")
+	{
+		registry.PublishBar(bar);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		const auto view = registry.Refresh().front();
+		const auto serial = registry.BeginPlace(view);
+		REQUIRE(serial);
+		registry.Close();
+		CHECK(items[first].owner == nullptr);
+		CHECK_FALSE(registry.BeginPlace(view));
+		CHECK(registry.Attach("q", second, ExternalAnchor::Bar, token) == ExternalResult::Stopped);
+		CHECK(registry.Restoring());
+		items[first].topmost = true;
+		CHECK_FALSE(registry.EndPlace(serial, view, true));
+		finish();
+		CHECK_FALSE(items[first].topmost);
+		CHECK(registry.Empty());
+		registry.Reset(); // 服务可以重新启动
+		CHECK(registry.Attach("q", second, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+	}
+	SECTION("维护线程被别的窗口占住很久才轮到：恢复请求照样提交")
+	{
+		registry.PublishBar(bar);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		CHECK(place(registry.Refresh().front(), true));
+		CHECK(registry.Detach(token));
+		Sleep(2100);
+		CHECK(submit() == 1);
+		execute();
+		CHECK_FALSE(items[first].topmost);
+		CHECK(registry.Empty());
+	}
+	SECTION("解除后立即重新挂上：仍记得最初的置顶状态")
+	{
+		registry.PublishBar(bar);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		CHECK(place(registry.Refresh().front(), true));
+		CHECK(registry.Detach(token));
+		CHECK(submit() == 1); // 取消置顶的请求已提交，还没执行
+		const auto old = token;
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		CHECK(registry.State(old) == ExternalState::Ended);
+		CHECK_FALSE(registry.BeginPlace(registry.Refresh().front())); // 请求没执行完不排位
+		execute();
+		CHECK(items[first].owner == bar);
+		CHECK(place(registry.Refresh().front(), true));
+		CHECK(registry.Detach(token));
+		finish();
+		CHECK_FALSE(items[first].topmost);
+		CHECK(registry.Empty());
+	}
+	SECTION("跨层：先换层再挂上，期间算暂时解除，不重复请求")
+	{
+		ops.windows->layered = true;
+		items[bar].topmost = true;
+		registry.PublishBar(bar);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		CHECK(registry.State(token) == ExternalState::Suspended);
+		CHECK(registry.Pending());
+		CHECK(registry.Refresh().front().waiting);
+		CHECK(submit() == 1);
+		CHECK(submit() == 0);
+		CHECK(registry.Refresh().front().waiting);
+		execute();
+		CHECK(items[first].owner == bar);
+		CHECK_FALSE(registry.Refresh().front().waiting);
+		CHECK(registry.State(token) == ExternalState::Active);
+		CHECK_FALSE(registry.Pending());
+		CHECK(registry.TakeLinkReports().empty()); // 很快就挂上了，不算失败
+	}
+	SECTION("跨层：画布与白板之间来回切换，任何时候都不留在旧目标上")
+	{
+		ops.windows->layered = true;
+		items[canvas].topmost = true;
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Drawing, token) == ExternalResult::Ok);
+		for (const HWND owner : { canvas, whiteboard, canvas })
+		{
+			registry.PublishSettingOwner(owner);
+			CHECK(items[first].owner == nullptr);
+			CHECK(registry.State(token) == ExternalState::Suspended);
+			finish();
+			CHECK(items[first].owner == owner);
+			CHECK(items[first].topmost == items[owner].topmost);
+		}
+	}
+	SECTION("跨层：请求还没执行场景又变了，迟到的请求不会留下错误的层")
+	{
+		ops.windows->layered = true;
+		items[canvas].topmost = true;
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Drawing, token) == ExternalResult::Ok);
+		registry.PublishSettingOwner(canvas);
+		CHECK(submit() == 1);
+		SECTION("变成白板")
+		{
+			registry.PublishSettingOwner(whiteboard);
+			CHECK(registry.State(token) == ExternalState::Suspended); // 同层也先等请求执行完
+			execute();
+			finish();
+			CHECK(items[first].owner == whiteboard);
+			CHECK_FALSE(items[first].topmost);
+		}
+		SECTION("变成选择状态")
+		{
+			registry.PublishSettingOwner(nullptr);
+			CHECK(registry.Refresh().front().waiting);
+			execute();
+			const auto view = registry.Refresh().front();
+			CHECK_FALSE((view.waiting || view.settled)); // 接下来按普通窗口排位
+			CHECK(place(view, false));
+			CHECK(registry.State(token) == ExternalState::Free);
+		}
+		SECTION("解除：等没等过一秒，都紧接着提交最初的方向")
+		{
+			if (GENERATE(false, true)) Sleep(1100);
+			CHECK(registry.Detach(token));
+			CHECK_FALSE(items[first].topmost); // 迟到的请求还没执行，看上去已经是原状
+			CHECK(submit() == 1);
+			(void)registry.Refresh();
+			CHECK_FALSE(registry.Restoring()); // 读回相符，但登记多留一会儿
+			CHECK_FALSE(registry.Empty());
+			execute(); // 两个请求按先后执行
+			CHECK_FALSE(items[first].topmost);
+			Sleep(2100);
+			(void)registry.Refresh();
+			CHECK(registry.Empty());
+		}
+		SECTION("解除后马上又挂上：迟到的请求不会被当成最初的状态")
+		{
+			CHECK(registry.Detach(token));
+			CHECK(submit() == 1);
+			items[first].topmost = true; // 第一个请求执行了，第二个还没有
+			queue.erase(queue.begin());
+			REQUIRE(registry.Attach("p", first, ExternalAnchor::Drawing, token) == ExternalResult::Ok);
+			finish();
+			CHECK(items[first].owner == canvas);
+			CHECK(registry.Detach(token));
+			finish();
+			CHECK_FALSE(items[first].topmost);
+		}
+		SECTION("停止服务")
+		{
+			registry.Close();
+			finish();
+			CHECK_FALSE(items[first].topmost);
+			CHECK_FALSE(registry.Restoring());
+		}
+	}
+	SECTION("跨层：解除后换回原来的层，再把原 owner 挂回去")
+	{
+		ops.windows->layered = true;
+		items[bar].topmost = true;
+		items[first].owner = parent;
+		registry.PublishBar(bar);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		finish();
+		REQUIRE(items[first].owner == bar);
+		CHECK(registry.Detach(token));
+		CHECK(items[first].owner == nullptr); // 当场离开 Inkeys 的窗口
+		CHECK(registry.State(token) == ExternalState::Ended);
+		CHECK(registry.Refresh().empty());
+		CHECK(registry.Pending());
+		finish();
+		CHECK(items[first].owner == parent);
+		CHECK_FALSE(items[first].topmost);
+		CHECK(registry.Empty());
+	}
+	SECTION("停住的窗口不算超时，恢复响应后才重新计时")
+	{
+		ops.windows->layered = true;
+		items[bar].topmost = true;
+		registry.PublishBar(bar);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		CHECK(submit() == 1);
+		CHECK(registry.SetResponsive(token, false));
+		CHECK_FALSE(registry.Pending()); // 停住期间不频繁检查
+		Sleep(1100);
+		CHECK(submit() == 0);
+		CHECK(registry.SetResponsive(token, true));
+		CHECK(submit() == 0); // 旧请求即将执行，不再重复
+		execute();
+		CHECK(items[first].owner == bar);
+	}
+	SECTION("一直挂不上：过一秒报告一次并重新请求，恢复时再报告一次")
+	{
+		ops.windows->layered = true;
+		items[bar].topmost = true;
+		registry.PublishBar(bar);
+		REQUIRE(registry.Attach("p", first, ExternalAnchor::Bar, token) == ExternalResult::Ok);
+		CHECK(submit() == 1);
+		CHECK(registry.Pending());
+		Sleep(1100); // 请求一直没有执行
+		CHECK(submit() == 1);
+		CHECK(submit() == 0);
+		CHECK_FALSE(registry.Pending()); // 重新提交之后也不再频繁检查
+		auto reports = registry.TakeLinkReports();
+		REQUIRE(reports.size() == 1);
+		CHECK((reports[0].hwnd == first && reports[0].error == ERROR_INVALID_PARAMETER));
+		execute();
+		reports = registry.TakeLinkReports();
+		REQUIRE(reports.size() == 1);
+		CHECK(reports[0].error == 0);
 	}
 	SECTION("定格排除与挂接互不影响，任意一个插件登记即排除")
 	{
@@ -527,6 +849,40 @@ TEST_CASE("external-window-fixed-anchors", "[window][platform][window-service][p
 		CHECK(WaitUntil("一起取消", [&] { return !Topmost(window) && Above(window, bar); }));
 		REQUIRE(service.SetOverlayTopmost(true));
 		CHECK(WaitUntil("一起恢复", [&] { return Topmost(window) && Above(window, bar); }));
+	}
+	SECTION("原本就置顶的窗口：绘制点位取消过它的置顶，解除后恢复")
+	{
+		const HWND topmost = plugin.Create(WS_EX_TOPMOST);
+		const auto token = overlay.Attach(topmost, ExternalAnchor::Drawing);
+		REQUIRE(WaitUntil("选择状态当普通窗口", [&] { return !Topmost(topmost); }));
+		service.DetachExternalWindow(token);
+		CHECK(WaitUntil("恢复置顶", [&] { return Topmost(topmost); }));
+	}
+	SECTION("在插件自己的窗口线程上挂接，窗口过程里又调用挂接接口，不会卡死")
+	{
+		// 测试进程没有 UIAccess，这里只覆盖同层；跨层由真机探测覆盖（任务 01-02-plugin2-window-layer-fixes）。
+		static Service* current = nullptr;
+		static std::uint64_t held = 0;
+		static std::atomic<WNDPROC> original{ nullptr };
+		static std::atomic_int reentered = 0;
+		current = &service;
+		reentered = 0;
+		plugin.Run([&]
+		{
+			held = overlay.Attach(window, ExternalAnchor::Drawing);
+			original = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(window, GWLP_WNDPROC));
+			(void)SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(static_cast<WNDPROC>(
+				[](HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) -> LRESULT
+				{
+					if (message == WM_WINDOWPOSCHANGING) { (void)current->ExternalWindowState(held); ++reentered; }
+					return CallWindowProcW(original, hwnd, message, wParam, lParam);
+				})));
+			REQUIRE(service.SetExternalWindowAnchor(held, ExternalAnchor::Bar) == ExternalResult::Ok);
+		});
+		CHECK(WaitUntil("到位", [&] { return Topmost(window) && Above(window, bar); }));
+		plugin.Run([&] { service.DetachExternalWindow(held); });
+		CHECK(WaitUntil("恢复", [&] { return !Topmost(window) && !Owner(window); }));
+		CHECK(reentered > 0);
 	}
 	SECTION("不合适的窗口被拒绝")
 	{

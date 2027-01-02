@@ -35,16 +35,20 @@ namespace Inkeys::Window::Detail
 		[[nodiscard]] static std::uintptr_t EnsureTag(HWND hwnd) noexcept
 		{
 			if (const auto tag = Tag(hwnd)) return tag;
+			DWORD process = 0;
+			if (!GetWindowThreadProcessId(hwnd, &process) || process != GetCurrentProcessId()) return 0; // 不改别的进程的窗口
 			static std::atomic<std::uintptr_t> next{ 0 };
 			return SetPropW(hwnd, Property, reinterpret_cast<HANDLE>(++next)) ? Tag(hwnd) : 0;
 		}
 		[[nodiscard]] static DWORD Thread(HWND hwnd) noexcept { return GetWindowThreadProcessId(hwnd, nullptr); }
 		[[nodiscard]] static HWND Owner(HWND hwnd) noexcept { return GetWindow(hwnd, GW_OWNER); }
 		[[nodiscard]] static bool Topmost(HWND hwnd) noexcept { return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
-		[[nodiscard]] static bool SetOwner(HWND hwnd, HWND owner) noexcept
+		[[nodiscard]] static DWORD SetOwner(HWND hwnd, HWND owner) noexcept
 		{
+			SetLastError(ERROR_SUCCESS);
 			(void)SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
-			return Owner(hwnd) == owner;
+			const DWORD error = GetLastError();
+			return Owner(hwnd) == owner ? ERROR_SUCCESS : error ? error : ERROR_GEN_FAILURE;
 		}
 		// 归属、层级与焦点都不受影响。主栏与画布在同一条线程上，在它们之间换归属不会重新连上，
 		// 此时调用会以“没有连着”（ERROR_INVALID_PARAMETER）失败，属于正常情况。
@@ -94,7 +98,7 @@ namespace Inkeys::Window::Detail
 		};
 
 		explicit ExternalWindowHost(Hooks hooks) : hooks_(std::move(hooks)) {}
-		~ExternalWindowHost() { Stop(); }
+		~ExternalWindowHost() { Stop(); Finish(); }
 		ExternalWindowHost(const ExternalWindowHost&) = delete;
 		ExternalWindowHost& operator=(const ExternalWindowHost&) = delete;
 
@@ -116,6 +120,7 @@ namespace Inkeys::Window::Detail
 			if (!IsLocalTopLevel(hwnd)) return ExternalResult::InvalidWindow;
 			{
 				std::scoped_lock lock(threadMutex_);
+				if (stopping_) return ExternalResult::Stopped;
 				if (!thread_.joinable()) thread_ = std::jthread([this](std::stop_token stop) { Run(stop); });
 				const auto result = registry_.Attach(plugin, hwnd, anchor, token);
 				if (result != ExternalResult::Ok) return result;
@@ -134,13 +139,15 @@ namespace Inkeys::Window::Detail
 		[[nodiscard]] ExternalState State(std::uint64_t token) { return registry_.State(token); }
 		void Detach(std::uint64_t token) noexcept
 		{
-			try { if (const auto released = registry_.Detach(token)) Restore({ *released }); }
+			try { if (registry_.Detach(token)) Log::TryFormat(Log::Level::Info, Log::Module::Window, "[ExternalWindow] token={} detached", token); }
 			catch (...) {}
+			Wake();
 		}
 		void DetachPlugin(std::string_view plugin) noexcept
 		{
-			try { Restore(registry_.DetachPlugin(plugin)); }
+			try { registry_.DetachPlugin(plugin); }
 			catch (...) {}
+			Wake();
 		}
 		[[nodiscard]] ExternalResult SetFreezeExcluded(std::string_view plugin, HWND hwnd, bool excluded)
 		{
@@ -149,11 +156,14 @@ namespace Inkeys::Window::Detail
 		void RemoveFreezeExcluded(std::string_view plugin) noexcept { registry_.RemoveFreezePlugin(plugin); }
 		[[nodiscard]] std::vector<HWND> FreezeExcluded() { return registry_.FreezeWindows(); }
 
-		// 收住维护线程并解除全部挂接。窗口服务停止时，先于窗口线程销毁自己的窗口。
+		// 停止分两步。先解除全部挂接并收住维护线程：窗口线程随后销毁自己的窗口，那时不能再有插件窗口挂在上面。
 		void Stop() noexcept
 		{
+			try { registry_.Close(); }
+			catch (...) {}
 			{
 				std::scoped_lock lock(threadMutex_);
+				stopping_ = true;
 				if (thread_.joinable())
 				{
 					thread_.request_stop();
@@ -161,9 +171,26 @@ namespace Inkeys::Window::Detail
 				}
 				thread_ = {};
 			}
-			try { Restore(registry_.DetachAll()); }
-			catch (...) {}
 			registry_.PublishSettingOwner(nullptr);
+		}
+		// 窗口线程都结束之后调用：此时不会再有排位落下，把窗口恢复原状。插件停住时只保证提交过，最多等 200 毫秒。
+		void Finish() noexcept
+		{
+			try
+			{
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+				for (;;)
+				{
+					(void)registry_.Refresh();
+					Submit(registry_.TakeLayerRequests());
+					if (!registry_.Restoring() || std::chrono::steady_clock::now() >= deadline) break;
+					std::this_thread::sleep_for(std::chrono::milliseconds(5));
+				}
+			}
+			catch (...) {}
+			registry_.Reset();
+			std::scoped_lock lock(threadMutex_);
+			stopping_ = false;
 		}
 
 	private:
@@ -184,16 +211,13 @@ namespace Inkeys::Window::Detail
 		{
 			return SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | extra) != FALSE;
 		}
-		// 解除之后取消置顶。此时已不共用输入队列，异步提交不会等待停住的插件。
-		static void Restore(const std::vector<ExternalRelease>& released) noexcept
+		// 异步提交换层，对方停住时不等待；只动这一个窗口，不带动 owner 组。
+		// 只由维护线程调用，或在窗口线程与维护线程都结束之后由 Finish 调用：都不是插件窗口所在的线程，也不持有登记表的锁。
+		static void Submit(const std::vector<ExternalLayerRequest>& requests) noexcept
 		{
-			for (const auto& window : released)
-			{
-				if (!window.hwnd) continue;
-				Log::TryFormat(Log::Level::Info, Log::Module::Window, "[ExternalWindow] hwnd=0x{:X} detached", reinterpret_cast<UINT_PTR>(window.hwnd));
-				if (window.dropTopmost && ExternalWindowOps::Tag(window.hwnd) == window.tag && ExternalWindowOps::Topmost(window.hwnd))
-					(void)Move(window.hwnd, HWND_NOTOPMOST, SWP_ASYNCWINDOWPOS);
-			}
+			for (const auto& request : requests)
+				if (ExternalWindowOps::Tag(request.hwnd) == request.tag)
+					(void)Move(request.hwnd, request.topmost ? HWND_TOPMOST : HWND_NOTOPMOST, SWP_ASYNCWINDOWPOS);
 		}
 
 		// 每条线程只探测一次；budget 用完后余下的按没有响应处理，由维护线程稍后挂回。
@@ -249,6 +273,8 @@ namespace Inkeys::Window::Detail
 				for (const auto& entry : registry_.Refresh())
 				{
 					if (!NeedsPlacing(entry)) continue;
+					const auto placing = registry_.BeginPlace(entry);
+					if (!placing) continue;
 					const bool topmost = entry.inOverlay && overlayTopmost;
 					// “画布”点位与主栏同级，排在主栏之下；“绘制”点位与设置窗口一样：绘制时排到最上，
 					// 挂在白板上时不置顶并排到白板之上，选择状态是普通窗口。
@@ -260,18 +286,18 @@ namespace Inkeys::Window::Detail
 						if (ExternalWindowOps::Topmost(entry.hwnd)) placed = Move(entry.hwnd, HWND_NOTOPMOST);
 						if (entry.owner) placed = Move(entry.hwnd, HWND_TOP) && placed;
 					}
-					if (!placed || ExternalWindowOps::Topmost(entry.hwnd) != topmost) continue; // 没排成，下一轮再来
-					registry_.MarkSettled(entry.token, entry.owner);
+					// 没排成，或期间又有了新的要求，下一轮再来。
+					if (!registry_.EndPlace(placing, entry, placed && ExternalWindowOps::Topmost(entry.hwnd) == topmost)) continue;
 					Log::TryFormat(Log::Level::Info, Log::Module::Window, "[ExternalWindow] plugin={} hwnd=0x{:X} placed anchor={} owner=0x{:X}",
 						entry.plugin, reinterpret_cast<UINT_PTR>(entry.hwnd), Name(entry.anchor), reinterpret_cast<UINT_PTR>(entry.owner));
 				}
 			}
 			catch (...) {}
 		}
-		// 固定点位在目标不存在时保持原样，不去动它。
+		// 固定点位在目标不存在时保持原样，不去动它；有目标但还没挂上的，等挂上再排。
 		[[nodiscard]] static bool NeedsPlacing(const ExternalEntryView& entry) noexcept
 		{
-			return !entry.unresponsive && !entry.settled && (entry.inOverlay || entry.anchor == ExternalAnchor::Drawing);
+			return !entry.unresponsive && !entry.waiting && !entry.settled && (entry.inOverlay || entry.anchor == ExternalAnchor::Drawing);
 		}
 
 		void Wake() noexcept
@@ -281,7 +307,7 @@ namespace Inkeys::Window::Detail
 			condition_.notify_one();
 		}
 
-		// 没有插件窗口时一直睡着；有的时候每 500 毫秒检查一次，挂接或场景变化时立即检查。
+		// 没有插件窗口时一直睡着；有的时候每 500 毫秒检查一次，挂接或场景变化时立即检查，等待换层时每 15 毫秒看一次。
 		void Run(std::stop_token stop) noexcept
 		{
 			while (!stop.stop_requested())
@@ -290,7 +316,7 @@ namespace Inkeys::Window::Detail
 					std::unique_lock lock(wakeMutex_);
 					const auto woken = [this] { return wake_; };
 					if (registry_.Empty()) condition_.wait(lock, stop, woken);
-					else condition_.wait_for(lock, stop, std::chrono::milliseconds(500), woken);
+					else condition_.wait_for(lock, stop, std::chrono::milliseconds(registry_.Pending() ? 15 : 500), woken);
 					wake_ = false;
 				}
 				if (stop.stop_requested()) return;
@@ -300,21 +326,27 @@ namespace Inkeys::Window::Detail
 		}
 		void Maintain(const std::stop_token& stop)
 		{
-			Check(registry_.Refresh(), std::chrono::milliseconds(200), std::nullopt, stop);
+			const auto entries = registry_.Refresh();
+			Submit(registry_.TakeLayerRequests());
+			Check(entries, std::chrono::milliseconds(200), std::nullopt, stop);
 			if (const DWORD error = registry_.TakeSplitError())
 				Log::TryFormat(Log::Level::Warn, Log::Module::Window, "[ExternalWindow] input queue not split error={}, dragging may stutter", error);
+			for (const auto& report : registry_.TakeLinkReports())
+				Log::TryFormat(report.error ? Log::Level::Warn : Log::Level::Info, Log::Module::Window, "[ExternalWindow] plugin={} hwnd=0x{:X} anchor={} owner change {} error={}",
+					report.plugin, reinterpret_cast<UINT_PTR>(report.hwnd), Name(report.anchor), report.error ? "keeps failing" : "recovered", report.error);
 			if (stop.stop_requested() || hooks_.suspended()) return;
 			const bool overlayTopmost = hooks_.overlayTopmost();
 			bool raise = false;
 			for (auto entry : registry_.Refresh())
 			{
-				if (entry.inOverlay && entry.settled && ExternalWindowOps::Topmost(entry.hwnd) != overlayTopmost)
+				if ((entry.inOverlay || entry.mayDrift) && entry.settled && ExternalWindowOps::Topmost(entry.hwnd) != (entry.inOverlay && overlayTopmost))
 				{
 					registry_.MarkUnsettled(entry.token);
 					entry.settled = false;
 				}
 				raise = raise || NeedsPlacing(entry);
 			}
+			Submit(registry_.TakeLayerRequests());
 			if (!raise) return;
 			relinked_.store(true, std::memory_order_release);
 			hooks_.requestRaise();
@@ -329,5 +361,6 @@ namespace Inkeys::Window::Detail
 		bool wake_ = false;
 		std::mutex threadMutex_;                 // 维护线程的启动与停止
 		std::jthread thread_;                    // 第一次挂接时才启动
+		bool stopping_ = false;
 	};
 }

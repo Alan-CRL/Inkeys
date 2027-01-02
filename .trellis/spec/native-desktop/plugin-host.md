@@ -207,11 +207,20 @@
 - **分层**：登记表是 `Window/Window.External.h` 的 `ExternalWindowRegistry`（纯逻辑）；窗口服务经 `Window.ExternalHost.h` 的 `ExternalWindowHost` 持有它，负责探测与层级；运行时经 `RuntimeOptions::windows` 访问，不依赖 `Inkeys.Window`；接线在 `Host::WindowFunctions()`。
 - **服务方法不等待任何窗口线程**：owner 在调用方线程当场改好，层级随后由窗口线程调整。新增方法也要遵守，否则会与“窗口线程正向调用方的窗口发消息”互相等死。
 - **点位**：`bar`、`canvas` 的 owner 恒为当前主栏、画布，进出白板不变；`drawing` 跟随设置窗口的实际 owner，在 `SetSettingOwnedByDrawpad` 命令回报之前同步，不另写场景判断。
+- **跨窗口层**（2027-01-02）：超级置顶（UIAccess）开启时，置顶窗口在更高的系统窗口层，系统拒绝跨层改挂并报 87。先照常直接改挂；失败就先解绑、换层、再挂，期间状态为 `SUSPENDED`。同类规则见设置窗口的 `SetSettingOwnedByDrawpad`。
+  - 不得同步等待换层：插件停住时会拖住窗口线程。换层请求只由维护线程在登记表锁外提交；在插件自己的窗口线程上提交会变成同步调用并重入。
+  - 平时每个窗口最多一个请求，读回确认之前不挂接、不排位、不删登记。不要从别处再发异步的置顶调整。
+  - 超时没确认不等于不会执行：同一线程提交的请求按先后执行，要再提交一次正确的方向，不能清掉记录当作没发生。
+  - 改挂失败时窗口不得留在旧目标上。失败满 1 秒与恢复时各写一条日志。
+- **解除要恢复原状**：当场离开 Inkeys 的窗口，对外立即是 `ENDED`；置顶状态（双向）与原 owner 由维护线程恢复，登记保留到恢复完成（2 秒的时限从提交恢复请求之后算起），期间重新挂接沿用同一份登记。
+- **服务停止分两步**：`Stop` 在窗口线程结束之前解除归属，`Finish` 在窗口线程结束之后恢复原状；中间可能有已经开始的排位落下。
+- **排位结果要核对版本**：画布与绘制点位在绘制时归属相同，只比较 owner 分不出新旧。
+- **插件停止后登记表拒绝它的挂接**（`DetachPlugin`），挡住已通过外层检查的调用；同一次运行里不会重新启动它。
 - **拒绝工作线程上的窗口**：插件工作线程不处理窗口消息，挂上会拖住窗口线程。`CreatedOnPluginWorker` 检查全部插件的工作线程，返回 `ERROR_INVALID_THREAD_ID`。
-- **停止与退出**：登记后再看一次停止标志，写法同 `PolicyService::Deny`。`RevokeHostRegistrations` 收回挂接与定格排除；`ShutdownRuntime` 在投递退出回调之前先解除全部挂接，退出期间 `Attach` 返回 `ERROR_INVALID_STATE`。插件的窗口从不由宿主销毁。
+- **停止与退出**：登记后再看一次停止标志，写法同 `PolicyService::Deny`。`RevokeHostRegistrations` 收回挂接与定格排除；`ShutdownRuntime` 在投递退出回调之前先解除全部挂接，启动超时后才加载完的插件也只在 `shutdownOpen` 置位之后才能补排退出回调，退出期间 `Attach` 返回 `ERROR_INVALID_STATE`。插件的窗口从不由宿主销毁。
 - **定格排除**与挂接是两张互不相关的表，挂接不会自动登记；上限都是每插件 16 个，各自计算。
 - **句柄复用**：登记时给窗口打标记（`Inkeys.ExternalWindow` 属性），之后每次操作都核对，避免误动系统重新分配给别人的句柄。
-- **测试**：`platform/external-window*`（登记表、固定点位、“绘制”点位、生命周期与停住）、`app/plugin-windows`（运行时到窗口服务的完整链路）、`app.exe --tool plugin`（两份 Hello 示例的 `window-demo` 按钮）。隐藏桌面上的插件侧线程要先调用 `ImmDisableIME(0)`，否则系统加载输入法偶尔会永久卡住。
+- **测试**：`platform/external-window*`（登记表、固定点位、“绘制”点位、生命周期与停住）、`app/plugin-windows`（运行时到窗口服务的完整链路）、`app.exe --tool plugin`（两份 Hello 示例的 `window-demo` 按钮）。隐藏桌面上的测试进程没有 UIAccess，跨层只能用登记表的模拟用例；真机用任务 `01-02-plugin2-window-layer-fixes` 的 `research/probe`，它复制测试目录、开关 `PlugIn.SuperTop.Enable` 后自动走完全部场景。隐藏桌面上的插件侧线程要先调用 `ImmDisableIME(0)`，否则系统加载输入法偶尔会永久卡住。
 
 ### 3.9.2 插件日志（`inkeys.log` v1、v2）
 
