@@ -19,7 +19,7 @@ Free & Open Source · Desktop Annotation · Free-form Whiteboard · PPT Presenta
 
 [![QQ Group](https://img.shields.io/badge/-QQ%20Group%20618720802-blue?style=flat&logo=TencentQQ)](https://qm.qq.com/cgi-bin/qm/qr?k=9V2l83dc0yP4UYeDF-NkTX0o7_TcYqlh&jump_from=webapi&authKey=LsLLUhb1KSzHYbc8k5nCQDqTtRcRUCEE3j+DdR9IgHaF/7JF7LLpY191hsiYEBz6) [![Release](https://img.shields.io/github/v/release/Alan-CRL/Inkeys?logo=github)](https://github.com/Alan-CRL/Inkeys/releases/latest) [![Downloads](https://img.shields.io/github/downloads/Alan-CRL/Inkeys/total?logo=github)](https://github.com/Alan-CRL/Inkeys/releases) [![Stars](https://img.shields.io/github/stars/Alan-CRL/Inkeys?logo=github)](https://github.com/Alan-CRL/Inkeys/stargazers)
 
-Copyright © 2023-2026 AlanCRL (Chen Runlin / Chen Yunlam) Studio
+Copyright © 2023-2027 AlanCRL (Chen Runlin / Chen Yunlam) Studio
 
 <br>
 

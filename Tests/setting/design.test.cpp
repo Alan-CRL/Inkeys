@@ -8336,7 +8336,7 @@ namespace
 			const float fullLicenseWidth = Design::TextWidth(label("HomeLicenseName").c_str(),ImFluentTextStyle_Caption);
 			checks.Expect(welcome == (traditional ? "歡迎使用 Inkeys3" : std::strcmp(language,"en-US")==0
 				? "Welcome to Inkeys3" : "欢迎使用 智绘教Inkeys 3"), "home uses the approved localized welcome");
-			checks.Expect(signature.find("2023-2026")!=std::string::npos && (std::strcmp(language,"en-US")!=0
+			checks.Expect(signature.find("2023-2027")!=std::string::npos && (std::strcmp(language,"en-US")!=0
 				|| (signature.find("Chen Runlin")!=std::string::npos && signature.find("Chen Yunlam")!=std::string::npos)),
 				"copyright retains the full year range and both English names");
 			const std::string slogan=label("HeroTitle")+label("HeroJoin")+label("HeroDescription");

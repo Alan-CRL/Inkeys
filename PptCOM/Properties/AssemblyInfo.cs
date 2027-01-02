@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("")]
 [assembly: AssemblyProduct("PptCOM")]
-[assembly: AssemblyCopyright("Copyright ©  AlanCRL 2023-2025")]
+[assembly: AssemblyCopyright("Copyright ©  AlanCRL 2023-2027")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 
