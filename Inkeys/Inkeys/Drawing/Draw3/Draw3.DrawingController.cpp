@@ -25775,6 +25775,14 @@ namespace Inkeys::Drawing::Draw3
 			if (observer_.shortcutContextChanged)
 				observer_.shortcutContextChanged(observer_.context, shortcutContext);
 		};
+		// 快捷键命令在改动画面之前授权。主命令循环与接触期间的构造屏障都会取走命令，必须走同一判断。
+		const auto authorizeShortcut = [&](const Shortcuts::Request& request) noexcept
+		{
+			refreshShortcutContext();
+			return observer_.shortcutCommandAllowed && shortcutContext.available
+				? observer_.shortcutCommandAllowed(observer_.context, request, shortcutContext)
+				: Shortcuts::Result::Stale;
+		};
 		bool publishedWhiteboardUnsaved = false;
 		bool sceneFactsDirty = true;
 		bool publishedCurrentPageHasContent = false;
@@ -33477,6 +33485,29 @@ namespace Inkeys::Drawing::Draw3
 					acceptShapeAction(command.shapeAction,addShapeActionDirty);
 					continue;
 				}
+				// 先授权再改动画面，也早于预览合并。此后每个分支都由同一个对象回执，包括图形构造中提前返回的撤销和重做；
+				// 漏掉回执会让主栏一直等待，后面的快捷键都不再分发。
+				struct ShortcutCompletionGuard
+				{
+					DrawingControllerRuntimeObserver& observer;
+					std::uint64_t id;
+					Shortcuts::Result result = Shortcuts::Result::Failed;
+					~ShortcutCompletionGuard() noexcept
+					{
+						if (id && observer.shortcutCompleted)
+							observer.shortcutCompleted(observer.context, id, result);
+					}
+				} shortcutResult{ observer_, command.shortcut ? command.shortcut->requestId : 0 };
+				if (command.shortcut)
+				{
+					shortcutResult.result = authorizeShortcut(*command.shortcut);
+					if (shortcutResult.result != Shortcuts::Result::Applied)
+					{
+						acknowledgeUnchangedScene(command);
+						continue;
+					}
+					shortcutResult.result = Shortcuts::Result::Failed;
+				}
 				{
 					// Host 为每条命令重复投递的同场景声明不改变编辑上下文，不打断预览合并。
 					const bool sceneDeclaration = (command.type == CanvasCommandType::SetWorkspace ||
@@ -33487,6 +33518,8 @@ namespace Inkeys::Drawing::Draw3
 				if (command.type == CanvasCommandType::Undo && shapeUi.construction && shapeUi.construction->session.Status().active)
 				{
 					RECT dirty = {};
+					shortcutResult.result = shapeUi.construction->session.Status().canBack
+						? Shortcuts::Result::Applied : Shortcuts::Result::NoContent;
 					backShapeConstruction(dirty);
 					frameDirty.Add(dirty);
 					continue;
@@ -33494,6 +33527,8 @@ namespace Inkeys::Drawing::Draw3
 				if (command.type == CanvasCommandType::Redo && shapeUi.construction && shapeUi.construction->session.Status().active)
 				{
 					RECT dirty = {};
+					shortcutResult.result = shapeUi.construction->session.Status().canForward
+						? Shortcuts::Result::Applied : Shortcuts::Result::NoContent;
 					forwardShapeConstruction(dirty);
 					frameDirty.Add(dirty);
 					continue;
@@ -33513,6 +33548,8 @@ namespace Inkeys::Drawing::Draw3
 					frameDirty.Add(focusDirty);
 					++shapeUi.documentGeneration;
 					renderer_.ClearShapeRenderCache();
+					// 结束编辑可能改变本页内容，后面的空页判断和回执须使用新状态。
+					if (command.shortcut) refreshShortcutContext();
 				}
 
 				if (command.type == CanvasCommandType::RePresentWhiteboardPage)
@@ -33520,30 +33557,6 @@ namespace Inkeys::Drawing::Draw3
 					ApplyWhiteboardPageRecoveryCommand(command, activeWorkspace, whiteboardLoadPending(),
 						currentLoadRetry.ExitPrepared(), whiteboardGeneration, currentPageIndex_, acknowledgeUnchangedScene);
 					continue;
-				}
-				struct ShortcutCompletionGuard
-				{
-					DrawingControllerRuntimeObserver& observer;
-					std::uint64_t id;
-					Shortcuts::Result result = Shortcuts::Result::Failed;
-					~ShortcutCompletionGuard() noexcept
-					{
-						if (id && observer.shortcutCompleted)
-							observer.shortcutCompleted(observer.context, id, result);
-					}
-				} shortcutResult{ observer_, command.shortcut ? command.shortcut->requestId : 0 };
-				if (command.shortcut)
-				{
-					refreshShortcutContext();
-					shortcutResult.result = observer_.shortcutCommandAllowed && shortcutContext.available
-						? observer_.shortcutCommandAllowed(observer_.context, *command.shortcut, shortcutContext)
-						: Shortcuts::Result::Stale;
-					if (shortcutResult.result != Shortcuts::Result::Applied)
-					{
-						acknowledgeUnchangedScene(command);
-						continue;
-					}
-					shortcutResult.result = Shortcuts::Result::Failed;
 				}
 				if (metricsState_) metricsState_->frame.reasonFlags |= static_cast<uint32_t>(RuntimeMetricsFrameReason::Command);
 				if (!CanvasCommandAllowedAfterExitBarrier(currentLoadRetry,

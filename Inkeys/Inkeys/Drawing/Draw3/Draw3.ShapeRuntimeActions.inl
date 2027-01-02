@@ -808,28 +808,45 @@ auto drainActiveShapeControlBarrier = [&](RECT& dirty)
 	CanvasCommand pending;
 	while (window_.TryDequeueCanvasCommand(pending))
 	{
+		// 在这里了结的快捷键不再进入主命令循环，必须当场回执。
+		const auto completeShortcut = [&](Shortcuts::Result result) noexcept
+		{
+			if (pending.shortcut && observer_.shortcutCompleted)
+				observer_.shortcutCompleted(observer_.context, pending.shortcut->requestId, result);
+		};
+		// 未获授权的当场拒绝，不改动构造，也不留给主命令循环：条件在抬笔前恢复时，那里会重新放行。
+		if (pending.shortcut)
+			if (const auto result = authorizeShortcut(*pending.shortcut); result != Shortcuts::Result::Applied)
+			{
+				completeShortcut(result);
+				continue;
+			}
 		const bool cancellingAction = pending.type == CanvasCommandType::ShapeInteraction && pending.shapeAction &&
 			(pending.shapeAction->kind == ShapeUiActionKind::ConstructionCancel || pending.shapeAction->kind == ShapeUiActionKind::CloseEditor);
 		const bool sceneBarrier = pending.type == CanvasCommandType::Clear ||
 			ShapeCommandChangesScene(pending,activeWorkspace,currentPageIndex_,activePresentationTarget) || pending.type == CanvasCommandType::PrepareExitAutoSave;
 		if (pending.type == CanvasCommandType::Undo && shapeUi.construction)
 		{
-			if (shapeUi.construction->session.Status().canBack)
+			const bool applied = shapeUi.construction->session.Status().canBack;
+			if (applied)
 			{
 				for (auto* runtime : active) if (runtime && runtime->shape.construction == shapeUi.construction)
 					runtime->shape.constructionStepDiscarded = true;
 				backShapeConstruction(dirty);
 			}
+			completeShortcut(applied ? Shortcuts::Result::Applied : Shortcuts::Result::NoContent);
 		}
 		else if (pending.type == CanvasCommandType::Redo && shapeUi.construction)
 		{
-			if (shapeUi.construction->session.Status().canForward)
+			const bool applied = shapeUi.construction->session.Status().canForward;
+			if (applied)
 			{
 				// 与Undo对称：恢复确认步骤时丢弃本次未结束的物理接触，迟到Up不得重复确认。
 				for (auto* runtime : active) if (runtime && runtime->shape.construction == shapeUi.construction)
 					runtime->shape.constructionStepDiscarded = true;
 				forwardShapeConstruction(dirty);
 			}
+			completeShortcut(applied ? Shortcuts::Result::Applied : Shortcuts::Result::NoContent);
 		}
 		else if (cancellingAction) processShapeUiAction(*pending.shapeAction,dirty);
 		else

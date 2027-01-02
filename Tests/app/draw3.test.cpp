@@ -70,6 +70,7 @@ INKEYS_SUITE("draw3-ulw-pipeline", "[window][draw3][alone]", [] { return Draw3Se
 INKEYS_SHARDED_SUITE("draw3-eraser-hidden", "[window][draw3][eraser][alone]", 2, [] { return Draw3SelfTest([] { return RunHiddenWindowIntegrationTest(true); }); });
 INKEYS_SUITE("draw3-idle-hold-hidden", "[window][draw3][alone]", [] { return Draw3SelfTest([] { return RunIdleHoldReconnectHiddenTest(); }); });
 INKEYS_SUITE("draw3-shape-focus-hidden", "[window][draw3][shape][alone]", [] { return Draw3SelfTest([] { return RunShapeFocusHiddenTest(); }); });
+INKEYS_SUITE("draw3-shortcut-receipt-hidden", "[window][draw3][shape][alone]", [] { return Draw3SelfTest([] { return RunShortcutReceiptHiddenTest(); }); });
 INKEYS_SUITE("draw3-hidden", "[window][draw3][alone]", [] { return Draw3SelfTest([] { return RunHiddenWindowIntegrationTest(); }); });
 INKEYS_SUITE("draw3-haptic-trace", "[present][draw3][alone]", [] { return Draw3SelfTest([] { return RunHapticTraceTest(); }); });
 INKEYS_SUITE("draw3-geometry-benchmark", "[pure][draw3][bench][alone]", [] { return Draw3SelfTest([] { return RunDraw3GeometryBenchmark(); }); });

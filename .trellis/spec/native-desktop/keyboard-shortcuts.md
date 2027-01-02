@@ -50,7 +50,8 @@
 
 - 稳定页作用域包含Host生命周期、页epoch、工作区/PPT完整身份以及Bridge页面意图epoch；内容修订单独记录。Clear→Undo→Redo同页FIFO不应因Clear自身修订而失效，A→B→A仍拒绝旧事件。
 - 条件与入队共锁验证，Controller实际消费再次核验；快捷键不能借普通 captured-scene 重放切回旧页。Accepted仅为入队，不证明Clear成功。
-- 回执预约固定slot后接纳，requestId关联 Applied/NoContent/Stale/Blocked/Failed。只有有效画布实际空页可回NoContent；退休/停止不回调已销毁owner。磁盘durable完成不作为选择切换前提。
+- 回执预约固定slot后接纳，requestId关联 Applied/NoContent/Stale/Blocked/Failed。清空与只读Fence只有在有效画布实际空页时可回NoContent（构造中的撤销、重做另见下条）；退休/停止不回调已销毁owner。磁盘durable完成不作为选择切换前提。
+- 绘制线程取到快捷键命令后先授权再改动画面，回执对象也在这里创建，之后每个提前返回都经过它。接触未抬起时，构造屏障 `drainActiveShapeControlBarrier` 会先于主命令循环取走命令：未获授权的当场按原结果回执并丢弃，不能转给主循环（条件恢复后会被重新放行）；当场执行的撤销、重做当场回执；已授权的清空仍由主循环执行和回执。多步图形构造中的撤销、重做有步骤可走时为 Applied，没有时为 NoContent；授权失败不关闭编辑框、不改历史。主栏等待回执时不分发后续快捷键，也没有超时，漏一次回执就会停住全部快捷键，因此不能用超时代替回执。
 - 分离式退出租约→真实Clear回执→条件Selection；第二Delete则使用第一次Clear的具名后置内容版本，租约→Controller只读Fence确认空态→条件Selection，不再Clear或覆盖恢复点。
 - 租约仅短期阻止新contact；已接纳contact须由Controller active收尾后再验证Fence。Selection已发布但绘制线程尚未应用时保留短期交接门。快捷键门禁与PPT/load/fatal基础门独立组合，释放自己的租约不能打开别人的门。
 - 复合租约期间普通Clear/Undo/Redo在同一发布同步边界拒绝新入队，防止Fence确认空态之后被别的编辑恢复墨迹；先前已接纳命令保持FIFO。外部新工具/页面等意图退休旧快捷键事务。
@@ -68,5 +69,6 @@
 
 - `python Tests/run.py --all`：生产Matcher/Bridge/Scope/回执/门禁、六bool严格读写/ReadMini/冻结快照/NoUpload。
 - `app/bar-state-mode`：初始化前真实IdtState和同一Bar owner Dispatch/Drain，延迟后端测试真实回执策略；不创建窗口、Host或安装Hook。
+- `app/draw3-shortcut-receipt-hidden`：真实绘制线程上，构造中（含笔未抬起时）的撤销与重做都有回执，作废的撤销不关闭图形编辑框。
 - `Scripts/i18n.ps1 sync/check`、完整InkeysRepo.sln Debug|ARM64原生MSBuild、编码/BOM/CRLF及最小diff检查。
 - 真正系统钩子、实际按键手感、PPT/WPS、管理员焦点/UIPI、Win7、布局/AltGr、设置三语缩放另列人工验收；纯策略或桥时延不能代替实机结论。

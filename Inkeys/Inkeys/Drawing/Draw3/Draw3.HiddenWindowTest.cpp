@@ -4,6 +4,7 @@
 #include "Draw3.RecoverySession.h"
 #include "Draw3.WhiteboardPattern.h"
 #include "Draw3.Product.h"
+#include "Draw3.Shortcut.h"
 #include "Draw3.TouchpadNavigation.h"
 #include "Draw3.Presentation.h"
 #include "Draw3.PresentationState.h"
@@ -9236,6 +9237,199 @@ namespace Inkeys::Drawing::Draw3
 		if (failures == 0) Report("PASS", "long hold, resume and reconnect on the real drawing thread");
 		return failures == 0 ? 0 : 1;
 	}
+	int RunShortcutReceiptHiddenTest() noexcept
+	{
+		int failures = 0;
+		try
+		{
+			Inkeys::Window::Service service;
+			StyleContext style{ &service };
+			struct StopBeforeWindowDestruction
+			{
+				Inkeys::Window::Service& service;
+				~StopBeforeWindowDestruction() { StopProduct(); service.StopAndJoin(); }
+			} stopGuard{ service };
+			const std::wstring suffix = std::to_wstring(GetCurrentProcessId()) + L".Shortcut";
+			std::vector<Inkeys::Window::WindowSpec> specs;
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::MagnifierHost,
+				L"Inkeys.Draw3.Hidden.Magnifier." + suffix, DefWindowProcW, 320, 240));
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::DrawpadPresentation,
+				L"Inkeys.Draw3.Hidden.Presentation." + suffix, DefWindowProcW, 320, 240));
+			specs.push_back(MakeHiddenSpec(Inkeys::Window::WindowRole::Drawpad,
+				L"Inkeys.Draw3.Hidden.Drawpad." + suffix, HiddenDrawpadWindowProc, 320, 240));
+			if (!Check(service.Start(specs), "SR00 create invisible windows", failures)) return 1;
+			const HWND drawpad = service.Handle(Inkeys::Window::WindowRole::Drawpad);
+			HostStartOptions options{ HostPresentationMode::UlwDirtyRect };
+			options.allowDirectComposition = false;
+			options.enableHiddenTestContactInjection = true;
+			if (!Check(StartProduct(TestDesktopTarget(service, drawpad,
+				service.Handle(Inkeys::Window::WindowRole::DrawpadPresentation)),
+				HostStyleCallbacks{ &style, &ApplyDrawpadStyle }, options), "SR01 real Host starts", failures)) return 1;
+
+			const auto send = [&](HiddenTestContactPhase phase, int x, int y)
+			{
+				DWORD_PTR accepted = 0;
+				return SendMessageTimeoutW(drawpad, kDraw3HiddenTestContactMessage,
+					static_cast<WPARAM>(phase) | kHiddenTestExternalPenFlag, MAKELPARAM(x, y),
+					SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000, &accepted) != 0 && accepted == 0;
+			};
+			const auto apply = [&](const Bridge::ProductState& state)
+			{
+				PublishProductState(state);
+				const auto desired = ProductHost().ProductBridge().Snapshot().revision;
+				return WaitUntil([desired]
+				{
+					const auto value = ProductHost().RuntimeSnapshot();
+					return value.appliedProductRevision >= desired && !value.selectionMode &&
+						value.readyOutputTarget == HostOutputTarget::PrimaryDrawpad &&
+						value.readyOutputRevision == value.requestedOutputRevision;
+				}, 3s);
+			};
+			const auto request = [](Bridge::CommandType type)
+			{
+				return PublishProductShortcutCommand(type, CaptureProductShortcutContext().scope);
+			};
+			const auto completed = [](std::uint64_t id, Shortcuts::Result expected)
+			{
+				Shortcuts::Completion completion;
+				return id && WaitUntil([&] { return TryTakeProductShortcutCompletion(id, completion); }, 3s) &&
+					completion.result == expected;
+			};
+
+			Bridge::ProductState state;
+			state.tool = Bridge::Tool::Shape;
+			state.shapeStyle.width = 3;
+			state.shapeStyle.strokeOpacity = 1;
+			state.selectionMode = false;
+			state.autoSaveEnabled = false;
+			state.shapeTool.preset = draw3::shapes::PresetKind::Rectangle;
+			state.shapeTool.creationMode = draw3::shapes::DefaultCreationMode(draw3::shapes::PresetKind::Rectangle);
+			if (!Check(apply(state), "SR10 rectangle applied", failures)) return 1;
+			const auto editing = []
+			{
+				const auto shape = ProductShapeUiSnapshot();
+				return shape && shape->object && !shape->construction.active && !shape->drawingPreview;
+			};
+			// 接触期间画布不取命令，借此让请求在执行前作废。随后的栅栏命令排在它后面，栅栏有了结果就说明它已被处理过。
+			Check(send(HiddenTestContactPhase::Down, 60, 60) && send(HiddenTestContactPhase::Move, 130, 110),
+				"SR11 rectangle contact accepted", failures);
+			const auto stale = request(Bridge::CommandType::Undo);
+			Check(stale != 0, "SR12 undo accepted during a contact", failures);
+			RetireProductShortcutRequest(stale);
+			const auto commands = ProductHost().RuntimeSnapshot().undoCommandCount;
+			Check(send(HiddenTestContactPhase::Up, 130, 110) && WaitUntil(editing, 3s), "SR13 shape editor opens", failures);
+			const auto context = CaptureProductShortcutContext();
+			const auto lease = AcquireProductShortcutLease(context);
+			const auto fence = PublishProductShortcutFence(context, lease);
+			Shortcuts::Completion fenced;
+			Check(fence && WaitUntil([&] { return TryTakeProductShortcutCompletion(fence, fenced); }, 3s),
+				"SR13 fence behind the retired undo is processed", failures);
+			ReleaseProductShortcutLease(lease);
+			Check(editing() && ProductHost().RuntimeSnapshot().undoCommandCount == commands &&
+				ProductHost().RuntimeSnapshot().currentPageHasContent, "SR14 retired undo leaves the editor and ink alone", failures);
+			Check(completed(request(Bridge::CommandType::Undo), Shortcuts::Result::Applied) &&
+				WaitUntil([] { const auto shape = ProductShapeUiSnapshot(); return !shape || !shape->object; }, 3s),
+				"SR15 valid undo still removes the edited shape", failures);
+
+			state.shapeTool.preset = draw3::shapes::PresetKind::Polygon;
+			state.shapeTool.creationMode = draw3::shapes::CreationMode::Points;
+			if (!Check(apply(state), "SR20 polygon applied", failures)) return 1;
+			const auto points = [](std::size_t count)
+			{
+				const auto shape = ProductShapeUiSnapshot();
+				return shape && shape->construction.active && !shape->constructionContactActive && shape->handles.size() == count;
+			};
+			std::size_t expected = 0;
+			for (const auto point : { POINT{ 50, 50 }, POINT{ 160, 50 }, POINT{ 160, 160 } })
+			{
+				++expected;
+				Check(send(HiddenTestContactPhase::Down, point.x, point.y) && send(HiddenTestContactPhase::Up, point.x, point.y) &&
+					WaitUntil([&] { return points(expected); }, 3s), "SR21 construction point confirmed", failures);
+			}
+			// 没有回执时主栏会一直等待，后面的快捷键都不再分发。
+			Check(completed(request(Bridge::CommandType::Undo), Shortcuts::Result::Applied), "SR22 construction undo reports completion", failures);
+			Check(WaitUntil([&] { return points(2); }, 3s), "SR23 construction undo removes one point", failures);
+			Check(completed(request(Bridge::CommandType::Redo), Shortcuts::Result::Applied), "SR24 construction redo reports completion", failures);
+			Check(WaitUntil([&] { return points(3); }, 3s), "SR25 construction redo restores the point", failures);
+
+			// 笔还按着时，构造屏障会在主命令循环之前取走命令，同样必须授权并回执。
+			// 一次按住只处理第一条命令，后面的留到抬笔，所以每次按住只发一条。
+			const auto press = [&](int x, int y, const char* name)
+			{
+				return Check(send(HiddenTestContactPhase::Down, x, y) && WaitUntil([]
+				{
+					const auto shape = ProductShapeUiSnapshot();
+					return shape && shape->construction.active && shape->constructionContactActive;
+				}, 3s), name, failures);
+			};
+			const auto lifted = []
+			{
+				const auto shape = ProductShapeUiSnapshot();
+				return !shape || !shape->constructionContactActive;
+			};
+			press(120, 190, "SR30 pressing before undo");
+			Check(completed(request(Bridge::CommandType::Undo), Shortcuts::Result::Applied),
+				"SR31 undo while pressing reports completion before the pen lifts", failures);
+			send(HiddenTestContactPhase::Up, 120, 190);
+			Check(WaitUntil([&] { return points(2); }, 3s), "SR32 undo while pressing discards the press and steps back", failures);
+			press(120, 190, "SR33 pressing before redo");
+			Check(completed(request(Bridge::CommandType::Redo), Shortcuts::Result::Applied),
+				"SR34 redo while pressing reports completion before the pen lifts", failures);
+			send(HiddenTestContactPhase::Up, 120, 190);
+			Check(WaitUntil([&] { return points(3); }, 3s), "SR35 redo while pressing discards the press and restores the point", failures);
+			press(120, 190, "SR36 pressing with nothing to redo");
+			Check(completed(request(Bridge::CommandType::Redo), Shortcuts::Result::NoContent),
+				"SR37 redo with nothing left still reports a result before the pen lifts", failures);
+			send(HiddenTestContactPhase::Up, 120, 190);
+			Check(WaitUntil([&] { return points(4); }, 3s), "SR38 the press itself is kept", failures);
+
+			// 带租约发布后立即归还租约，请求就不再获授权，且仍会回执；抬笔前收到拒绝，证明是按笔期间的屏障处理了它。
+			// 请求若在归还之前就被取走则是合法的，换一个落点再试，最多三次。
+			const auto rejectWhilePressing = [&](Bridge::CommandType type)
+			{
+				const auto current = CaptureProductShortcutContext();
+				const auto held = AcquireProductShortcutLease(current);
+				const auto id = PublishProductShortcutCommand(type, current.scope, held);
+				ReleaseProductShortcutLease(held);
+				Shortcuts::Completion completion;
+				return held && id && WaitUntil([&] { return TryTakeProductShortcutCompletion(id, completion); }, 1s) &&
+					completion.result == Shortcuts::Result::Blocked;
+			};
+			bool rejected = false;
+			for (const auto point : { POINT{ 80, 190 }, POINT{ 50, 160 }, POINT{ 30, 110 } })
+			{
+				if (rejected || !press(point.x, point.y, "SR40 pressing before a rejected undo")) break;
+				rejected = rejectWhilePressing(Bridge::CommandType::Undo);
+				send(HiddenTestContactPhase::Up, point.x, point.y);
+				Check(WaitUntil(lifted, 3s), "SR41 press ends", failures);
+			}
+			// 被拒的撤销若执行过，这里会有步骤可重做。
+			Check(rejected && completed(request(Bridge::CommandType::Redo), Shortcuts::Result::NoContent),
+				"SR42 rejected undo reports at once and never steps the construction back", failures);
+			rejected = false;
+			for (const auto point : { POINT{ 30, 80 }, POINT{ 40, 65 }, POINT{ 45, 58 } })
+			{
+				if (rejected || !press(point.x, point.y, "SR50 pressing before a rejected clear")) break;
+				rejected = rejectWhilePressing(Bridge::CommandType::Clear);
+				send(HiddenTestContactPhase::Up, point.x, point.y);
+				Check(WaitUntil(lifted, 3s), "SR51 press ends", failures);
+			}
+			// 抬笔后再走一条命令，确认主命令循环也没有补执行这次清空。
+			Check(rejected && completed(request(Bridge::CommandType::Redo), Shortcuts::Result::NoContent) && []
+				{
+					const auto shape = ProductShapeUiSnapshot();
+					return shape && shape->construction.active;
+				}(), "SR52 rejected clear reports at once and never cancels the construction", failures);
+		}
+		catch (...)
+		{
+			++failures;
+			Report("FAIL", "SR unexpected exception");
+		}
+		if (failures == 0) Report("PASS", "SR shortcut undo and redo always report a result");
+		return failures == 0 ? 0 : 1;
+	}
+
 	int RunShapeFocusHiddenTest(bool routedInputOnly) noexcept
 	{
 		_CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
