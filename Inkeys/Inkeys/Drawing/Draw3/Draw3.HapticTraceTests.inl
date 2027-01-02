@@ -1132,6 +1132,7 @@ namespace
 			const char* id;
 			ScenarioOptions options;
 			bool (*run)(Fixture&);
+			bool looseLoops = false; // 连续发布的两个输入可能落在同一轮或相邻两轮，只比较事件顺序与结果
 		};
 
 		bool S1(Fixture& f) { return f.Enter(); }
@@ -1933,7 +1934,7 @@ namespace
 			{ "W7a", {}, W7a }, { "W7b", {}, W7b }, { "W7c", {}, W7c }, { "W7d", {}, W7d }, { "W7e", {}, W7e }, { "W7f", {}, W7f },
 			{ "W7g", {}, W7g }, { "W7h", {}, W7h }, { "W8a", {}, W8a }, { "W7i", {}, W7i }, { "W7j", {}, W7j }, { "W7k", {}, W7k }, { "W7l", {}, W7l }, { "W7m", {}, W7m }, { "W7n", {}, W7n }, { "W7o", {}, W7o }, { "W7p", {}, W7p }, { "W7q", {}, W7q },
 			{ "W9a", {}, W9a }, { "W9b", {}, W9b }, { "W10a", {}, W10a },
-			{ "W12a", {}, W12a }, { "W12b", {}, W12b }, { "W12c", {}, W12c }, { "W12d", {}, W12d }, { "W12e", {}, W12e }, { "W12f", {}, W12f }, { "W12g", {}, W12g },
+			{ "W12a", {}, W12a }, { "W12b", {}, W12b }, { "W12c", {}, W12c }, { "W12d", {}, W12d, true }, { "W12e", {}, W12e }, { "W12f", {}, W12f }, { "W12g", {}, W12g },
 		};
 
 		std::filesystem::path BaselineDirectory()
@@ -1961,7 +1962,8 @@ namespace
 		}
 		// 去掉没有任何触觉事件的空循环并重新编号。循环每轮只处理一条唤醒，后台线程（识别、保存等）何时唤醒绘制循环
 		// 没有约定，空循环会偶尔多出一轮。每轮各一次的 b6 与空取计数随空循环一起扣除，漏掉仲裁仍会对不上。
-		std::vector<std::string> WithoutEmptyLoops(const std::vector<std::string>& lines)
+		// looseLoops：同时去掉轮次编号，计数改为与轮数之差，漏掉仲裁同样会对不上。
+		std::vector<std::string> WithoutEmptyLoops(const std::vector<std::string>& lines, bool looseLoops = false)
 		{
 			std::vector<std::string> result;
 			std::size_t begin = 0;
@@ -1975,10 +1977,10 @@ namespace
 					unsigned index = 0;
 					const bool numbered = std::sscanf(lines[i].c_str(), "s%u ", &index) == 1;
 					if (numbered && (used.empty() || used.back() != index)) used.push_back(index);
-					result.push_back(numbered ? "s" + std::to_string(used.size()) + lines[i].substr(lines[i].find(' ')) : lines[i]);
+					result.push_back(numbered ? "s" + (looseLoops ? std::string() : std::to_string(used.size())) + lines[i].substr(lines[i].find(' ')) : lines[i]);
 				}
-				const int empty = static_cast<int>(sections) - static_cast<int>(used.size());
-				result.push_back("  events in " + std::to_string(used.size()) + " loops, b6 " + std::to_string(static_cast<int>(b6) - empty)
+				const int empty = looseLoops ? static_cast<int>(sections) : static_cast<int>(sections) - static_cast<int>(used.size());
+				result.push_back("  events in " + (looseLoops ? std::string("any") : std::to_string(used.size())) + " loops, b6 " + std::to_string(static_cast<int>(b6) - empty)
 					+ " leave0 " + std::to_string(static_cast<int>(leave0) - empty) + " click0 " + std::to_string(static_cast<int>(click0) - empty));
 				begin = end + 1;
 			}
@@ -2051,8 +2053,8 @@ int RunHapticTraceTest() noexcept
 				for (const auto& line : lines) std::fprintf(stderr, "    %s\n", line.c_str());
 				continue;
 			}
-			const auto expected = WithoutEmptyLoops(ReadLines(path));
-			lines = WithoutEmptyLoops(lines);
+			const auto expected = WithoutEmptyLoops(ReadLines(path), scenario.looseLoops);
+			lines = WithoutEmptyLoops(lines, scenario.looseLoops);
 			if (expected != lines)
 			{
 				++failures;
