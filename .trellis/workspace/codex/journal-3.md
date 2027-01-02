@@ -1503,3 +1503,25 @@ Root cause: attaching the settings window to the canvas fails with error 87 on s
 ### Status
 
 [OK] **Completed**
+
+
+## Session 230: issue-304 长按后继续跟随
+<!-- trellis-session: v=2 fp=f01bbdbfa431f3e7 -->
+
+**Date**: 2027-01-02
+**Task**: issue-304 长按后继续跟随
+**Branch**: `bugfix/chore`
+
+### Summary
+
+长按后模型一次补算超过输出上限导致笔迹不再跟随；改为压缩静止空档并还原输出时间。独立复审意见已处理，用户实机长按测试通过。另答复了画布与各图层的提交和同步现状；不按鼠标时的光标跳动原因未查明。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `c8c5ca863` | fix(draw3): keep strokes following after a long stationary hold |
+
+### Status
+
+[OK] **Completed**
