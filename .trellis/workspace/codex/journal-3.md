@@ -1586,3 +1586,34 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 ### Next Steps
 
 - 遗留事项见 01-02-midterm-leftovers；PptCOM 竞态见 12-17-pptcom-exit-generation-races
+
+
+## Session 233: 关机时自动保存墨迹并正常退出（补录）
+<!-- trellis-session: v=2 fp=fdc730e417e2c61d -->
+
+**Date**: 2027-01-02
+**Task**: 关机时自动保存墨迹并正常退出（补录）
+**Branch**: `bugfix/chore`
+
+### Summary
+
+原会话在 2026-12-25 于 feature/flod 完成，日志提交 9102998f5 当时漏摘取，这里补录。带着 Inkeys 关机、注销或重启时走一次正常退出，保存完再放行，下次启动不再恢复旧墨迹。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5aff1a262` | fix(shutdown): save ink and exit normally when Windows ends the session |
+| `870637e73` | docs(trellis): record the shutdown ink saving task and its reviews |
+
+### Testing
+
+- [OK] 当时 Test|ARM64 全量 262 通过，仅 modeler/contact 既有失败
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 真实重启与放映中注销由 01-02-release-313-fixes 的 AC7、AC8 跟进
