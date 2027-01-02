@@ -306,7 +306,7 @@ Wrong：为让设置支持触摸把 `TargetCount` 改成 6 并登记设置 HWND�
 
 ### 1. Scope / Trigger
 
-白板窗口统一接收触摸、笔与鼠标，主栏、弹出面板与左右翻页没有自己的 HWND，接触在 Draw3 绘制线程按已受理的控件层命中分派。任务依据：`.trellis/tasks/12-02-step3-s5-whiteboard-controls/`（S5e）。修改 `Draw3.WhiteboardControlsHost.cpp` 的 `IInputHitProvider` 实现、`Bar.RoutedInput.h` 的已路由邮箱、白板窗口的鼠标捕获与取消消息（`Draw3.WindowControl.cpp`），或控件悬停分发时适用。控件层本身与命中受理见 [whiteboard.md](whiteboard.md)“白板控件层、D10 布局与外观”，层树路由见 [draw3-integration.md](draw3-integration.md)“分层合成”。
+白板窗口统一接收触摸、笔与鼠标，主栏、弹出面板与左右翻页没有自己的 HWND，接触在 Draw3 绘制线程按已受理的控件层命中分派。任务依据：`.trellis/tasks/archive/2027-01/12-02-step3-s5-whiteboard-controls/`（S5e）。修改 `Draw3.WhiteboardControlsHost.cpp` 的 `IInputHitProvider` 实现、`Bar.RoutedInput.h` 的已路由邮箱、白板窗口的鼠标捕获与取消消息（`Draw3.WindowControl.cpp`），或控件悬停分发时适用。控件层本身与命中受理见 [whiteboard.md](whiteboard.md)“白板控件层、D10 布局与外观”，层树路由见 [draw3-integration.md](draw3-integration.md)“分层合成”。
 
 ### 2. Signatures
 
