@@ -22,6 +22,7 @@ namespace
 
 	// 超级置顶下跨窗口层改挂会报 87，普通权限测不到系统限制，只能锁定顺序：切换置顶时设置窗口必须没有 owner。
 	std::atomic_int layerChanges = 0, layerChangesWhileOwned = 0;
+	std::atomic_bool stallNextLayerChange = false; // 让下一次换层拖过命令的 1.5 秒时限
 
 	bool Topmost(HWND hwnd)
 	{
@@ -46,6 +47,7 @@ namespace
 				previous = current;
 				++layerChanges;
 				if (GetWindow(hwnd, GW_OWNER)) ++layerChangesWhileOwned;
+				if (stallNextLayerChange.exchange(false)) Sleep(1700);
 			}
 		}
 		return DefWindowProcW(hwnd, message, wParam, lParam);
@@ -337,4 +339,48 @@ TEST_CASE("setting-owner-whiteboard-cycle", "[window][whiteboard][ppt][alone]")
 	const auto failed = log.find("[SettingOwner] result=failed error=87");
 	REQUIRE(failed != std::string::npos);
 	CHECK(log.find("cycle=true", failed) != std::string::npos);
+}
+
+// 命令在原生写入之后才发现已过期：由通用回滚撤回，归属与置顶都要复原，并且不挡住后面的命令。
+// 超级置顶下直接跨层改归属会一直报 87；普通权限测不到系统限制，只能锁定换层顺序与最终状态。
+TEST_CASE("setting-owner-expired-rollback", "[window][whiteboard][alone]")
+{
+	using Role = WindowRole;
+	Service service;
+	StartWindows(service);
+	const HWND setting = service.Handle(Role::Setting), canvas = service.Handle(Role::Drawpad);
+	REQUIRE(service.Show(Role::Drawpad));
+	REQUIRE(Topmost(canvas));
+	const auto board = service.EnsureWhiteboardWindow({ true });
+	REQUIRE(board.has_value());
+	const SettingOwnerIntent none{}, drawpad{ SettingOwnerTarget::Drawpad, service.WindowGeneration(Role::Drawpad) },
+		whiteboard{ SettingOwnerTarget::Whiteboard, board->generation };
+	struct Case { const char* name; SettingOwnerIntent from, to; HWND fromOwner, toOwner; };
+	const Case cases[] = {
+		{ "选择到绘制", none, drawpad, nullptr, canvas },
+		{ "绘制到选择", drawpad, none, canvas, nullptr },
+		{ "绘制到白板", drawpad, whiteboard, canvas, board->hwnd },
+		{ "白板到绘制", whiteboard, drawpad, board->hwnd, canvas },
+	};
+	for (const auto& item : cases)
+	{
+		CAPTURE(item.name);
+		REQUIRE(Committed(service.RequestSettingOwner(item.from)));
+		REQUIRE(GetWindow(setting, GW_OWNER) == item.fromOwner);
+		const bool topmost = Topmost(setting);
+		REQUIRE(topmost == (item.fromOwner && Topmost(item.fromOwner)));
+		layerChangesWhileOwned = 0;
+		stallNextLayerChange = true;
+		const auto expired = service.RequestSettingOwner(item.to);
+		CHECK_FALSE(Committed(expired));
+		CHECK(expired.Phase() == CommandPhase::Expired);
+		CHECK_FALSE(stallNextLayerChange);
+		CHECK(Inkeys::Testing::PumpUntil("归属与置顶复原", [&]
+			{ return GetWindow(setting, GW_OWNER) == item.fromOwner && Topmost(setting) == topmost; }));
+		CHECK(layerChangesWhileOwned == 0);
+		// 回滚已经了结，不再挡住后面的改挂。
+		CHECK(Committed(service.RequestSettingOwner(item.to)));
+		CHECK(GetWindow(setting, GW_OWNER) == item.toOwner);
+		CHECK(Topmost(setting) == (item.toOwner && Topmost(item.toOwner)));
+	}
 }
