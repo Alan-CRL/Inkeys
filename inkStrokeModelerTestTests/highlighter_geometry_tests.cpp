@@ -649,8 +649,10 @@ HIGHLIGHTER_CHECK(NearlyEqual(
 		.opacity = 1.0f,
 		.texture = 0u
 	};
+	// 保存函数把最后一个参数当作工作缓冲区并写入整笔，不能传入还要用来对照的 completedTail。
+	std::vector<draw3::InkPoint> finalizeScratch;
 	const std::optional<draw3::InkStroke> storedPen = draw3::FinalizeStoredStroke(
-		completedPen, penStyle, 0.055, completedTail);
+		completedPen, penStyle, 0.055, finalizeScratch);
 	HIGHLIGHTER_CHECK(storedPen.has_value());
 	HIGHLIGHTER_CHECK(storedPen && storedPen->Points().size() == 4);
 	if (storedPen && storedPen->Points().size() == 4)

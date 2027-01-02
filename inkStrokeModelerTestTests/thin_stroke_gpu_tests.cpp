@@ -498,12 +498,14 @@ int RunThinStrokeGpuTests()
 			if (std::max(pair[0].radius, pair[1].radius) <= 0.5f)
 			{
 				bool referenceMatches = true;
+				// 8 位量化半阶，加显卡单精度求距离的舍入余量；RTX 2060 实测有一个像素总误差为 0.5552/255。
+				constexpr float kTolerance = 0.5f / 255.0f + 0.0005f;
 				for (UINT y = 0; y < kSize; ++y)
 				for (UINT x = 0; x < kSize; ++x)
 				{
 					const float expected = ThinReference(pair[0], pair[1], x + 0.5, y + 0.5);
 					referenceMatches &= std::abs(red.add[y * kSize + x][3] / 255.0f - expected) <=
-						0.5f / 255.0f + 0.0002f;
+						kTolerance;
 				}
 				Check(referenceMatches, "Nearest generating-circle numerical oracle", failures);
 			}
