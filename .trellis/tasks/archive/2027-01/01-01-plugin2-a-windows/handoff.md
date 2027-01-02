@@ -6,7 +6,7 @@
 
 ## 1. 现在到哪了
 
-- 分支 `feature/plugin2`，基于 dev 的 `e7cdea1a7`。dev 比 origin/dev 多 8 个提交，都未推送。
+- 分支 `feature/plugin2`，基于 dev 的 `0eb8fb5f3`。dev 比 origin/dev 多 8 个提交，都未推送。
 - 只写了规划文档，**没有改产品代码，没有提交**。两个任务目录是未跟踪文件，切换分支或清理时注意别丢。
 - 任务状态 `planning`。第 1 阶段的计划已完整发给用户，用户补充了“定格排除要单独登记”，已写进文档；用户明确说过现在不开始。
 - 相关仓库（`E:\Project\Inkeys\PlugIn\SDK`、`IslandCaller`、`SecRandom`，`E:\Project\Inkeys\website`）都在 `main`，写本文时工作区干净。
@@ -58,7 +58,7 @@
 
 ## 4. 关键代码位置
 
-路径相对 `Inkeys/Inkeys/`，行号对应 `e7cdea1a7`。
+路径相对 `Inkeys/Inkeys/`，行号对应 `0eb8fb5f3`。
 
 | 要改的事 | 位置 |
 | --- | --- |

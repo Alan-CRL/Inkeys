@@ -31,10 +31,10 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
-| 231 | 2027-01-02 | 插件界面读取与操控（第 2 阶段） | `6d27592ea` | `feature/plugin2` |
-| 228 | 2027-01-01 | 插件自己的日志文件（第 1.5 阶段） | `376b72328` | `feature/plugin2` |
-| 227 | 2027-01-01 | 插件第 1 阶段：窗口层级服务 | `b574cef89`, `a36aed413` | `feature/plugin2` |
-| 226 | 2026-12-31 | Performance dashboard geometry row, counting and pan load | `dee1b17af`, `346e4ceca` | `dev` |
+| 231 | 2027-01-02 | 插件界面读取与操控（第 2 阶段） | `26fcb75ec` | `feature/plugin2` |
+| 228 | 2027-01-01 | 插件自己的日志文件（第 1.5 阶段） | `444f0c877` | `feature/plugin2` |
+| 227 | 2027-01-01 | 插件第 1 阶段：窗口层级服务 | `84232b55c`, `3a12fc449` | `feature/plugin2` |
+| 226 | 2026-12-31 | Performance dashboard geometry row, counting and pan load | `4184d07e7`, `357ef36ba` | `dev` |
 | 224 | 2026-12-24 | Fix dead PPT page controls in draw mode | `e4c6d74de`, `779d67a33` | `feature/test` |
 | 223 | 2026-12-23 | 测试架构重建：验收、收尾与归档 | `877d9f5a`, `17ef1283`, `f7fdd8dc`, `357ffbc7` | `feature/test` |
 | 222 | 2026-12-21 | Win10 白板退出崩溃修复：静态复审、归档与提交 | `7b860c4a`, `c0e7f647` | `bugfix/whiteboard` |

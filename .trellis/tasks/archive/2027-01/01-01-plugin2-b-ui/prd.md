@@ -6,7 +6,7 @@
 
 插件能读到 Inkeys 主栏、二级面板与翻页按钮的当前状态，能替用户点击或长按它们，能改主栏停靠与位置，能在状态变化时得到告知，并能在主栏旁发布由用户开关的状态指示器（胶囊）。
 
-## 现状（行号对应 `82e673736`，路径相对 `Inkeys/Inkeys/`）
+## 现状（行号对应 `ae9af0a51`，路径相对 `Inkeys/Inkeys/`）
 
 - 主栏按钮有稳定字符串 ID：`Inkeys.Bar.*`（`Other/Other.Config.cppm:159`），插件组件为“插件ID.本地ID”。“更多”、穿透、画布调试与主按钮没有 ID。
 - 主栏点击统一经过 `BarUISetClass::DispatchButtonAction`（`UI/Bar/Bar.Interaction.cpp:498`），会核对场景与策略禁用；“更多”与“清空”在它之前单独处理（同文件 7160 附近）。
@@ -105,5 +105,5 @@
 - AC7、AC8：`RunPluginUi`，含动画开关两种、移动途中与返回途中进入放映、换缩放、改界面尺寸。只覆盖单显示器。
 - AC9、AC11：`platform/plugin-ui-*`、`app/plugin-ui-service`、`app/plugin-ui-lifetime`。
 - AC10：`platform/plugin-indicators`、两份 Hello 自检；“重启后保持”只由配置读写用例覆盖。
-- AC12：`bar-multitarget-benchmark` 首例（600 帧，没有插件），改动前（`c8c5ca863`，固定工作树的现成产物）与改动后交替各 3 次：提交帧数都是 600，主栏耗时 P95 为 4.57～4.77 与 4.66～4.78 毫秒，绘制 P95 为 0.71～0.82 与 0.69～0.70 毫秒，没有差别。
+- AC12：`bar-multitarget-benchmark` 首例（600 帧，没有插件），改动前（`ef30eaff0`，固定工作树的现成产物）与改动后交替各 3 次：提交帧数都是 600，主栏耗时 P95 为 4.57～4.77 与 4.66～4.78 毫秒，绘制 P95 为 0.71～0.82 与 0.69～0.70 毫秒，没有差别。
 - AC14：两份 Hello 自检 `failures=0`；x64 Test、Win32 Release、ARM64 Release 编译通过；独立复审四轮，最后一轮没有必须修改的问题，见 `research/review.md`。

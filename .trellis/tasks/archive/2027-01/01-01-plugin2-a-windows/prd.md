@@ -6,7 +6,7 @@
 
 ## 已确认的事实
 
-行号对应提交 `e7cdea1a7`；除另注明外，路径相对 `Inkeys/Inkeys/`。
+行号对应提交 `0eb8fb5f3`；除另注明外，路径相对 `Inkeys/Inkeys/`。
 
 - F1 **归属链**：MagnifierHost → DrawpadPresentation → Drawpad → 四个翻页窗与主栏（`Window/Window.cpp` 87、4881 起）。根一般是 MagnifierHost，缺失时依次后退。
 - F2 **设置窗口有三种状态**（`Window/Window.cppm` 58 起 `SettingOwnerPolicy::Resolve`；由 `Inkeys/IdtState.cpp` 160–300 驱动，`Window/Window.cpp` 4531 起在设置线程执行）：

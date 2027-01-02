@@ -1497,8 +1497,8 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `dee1b17af` | fix(performance): correct geometry row, sample counting and pan load |
-| `346e4ceca` | docs(trellis): record performance dashboard counting and frame cost rules |
+| `4184d07e7` | fix(performance): correct geometry row, sample counting and pan load |
+| `357ef36ba` | docs(trellis): record performance dashboard counting and frame cost rules |
 
 ### Testing
 
@@ -1529,8 +1529,8 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `b574cef89` | feat(plugin): add inkeys.windows service for window layering |
-| `a36aed413` | fix(plugin): stop dragging from stuttering while windows are attached |
+| `84232b55c` | feat(plugin): add inkeys.windows service for window layering |
+| `3a12fc449` | fix(plugin): stop dragging from stuttering while windows are attached |
 
 ### Status
 
@@ -1552,7 +1552,7 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `376b72328` | feat(plugin): write plugin logs to the plugin's own folder |
+| `444f0c877` | feat(plugin): write plugin logs to the plugin's own folder |
 
 ### Status
 
@@ -1574,7 +1574,7 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `6d27592ea` | feat(plugin): let plugins read and operate the Inkeys interface |
+| `26fcb75ec` | feat(plugin): let plugins read and operate the Inkeys interface |
 
 ### Status
 

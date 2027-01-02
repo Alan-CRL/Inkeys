@@ -1,6 +1,6 @@
 # 破坏性更改核对（2027-01-02）
 
-比较对象：已发布的标签 `3.1.2` 与 `feature/plugin2`（`3f20e9740`）；SDK 仓库 `origin/main`（`f3b7ec9`）与本地 `main`（`507234f`）。
+比较对象：已发布的标签 `3.1.2` 与 `feature/plugin2`（`5a2be4e99`）；SDK 仓库 `origin/main`（`f3b7ec9`）与本地 `main`（`507234f`）。
 
 ## 结论
 
