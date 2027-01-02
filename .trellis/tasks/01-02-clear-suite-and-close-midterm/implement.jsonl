@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、标准流程与看板地址要求"}
+{"file": ".trellis/spec/native-desktop/shapes.md", "reason": "形状识别线程的优先级与停止约定"}
+{"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "编码、换行与 C++ 约定"}
+{"file": ".trellis/tasks/01-02-clear-suite-and-close-midterm/research/baseline.md", "reason": "失败基线与已查原因"}
+{"file": ".trellis/tasks/01-02-clear-suite-and-close-midterm/research/merge-dev.md", "reason": "合并预演、重叠点与要补的测试"}
