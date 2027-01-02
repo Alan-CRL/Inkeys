@@ -1617,3 +1617,43 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 ### Next Steps
 
 - 真实重启与放映中注销由 01-02-release-313-fixes 的 AC7、AC8 跟进
+
+
+## Session 234: 3.1.3 发版前补齐修复
+<!-- trellis-session: v=2 fp=88b022d2c63ce2cb -->
+
+**Date**: 2027-01-02
+**Task**: 3.1.3 发版前补齐修复
+**Branch**: `bugfix/chore`
+
+### Summary
+
+从 recovery/flod-before-reset 找回漏掉的关机保存墨迹修复；补上图形构造中撤销、重做快捷键的回执；超级置顶只接力一次。由用户开 PR 合入 dev。
+
+### Main Changes
+
+- feature/flod 前移到 279feddba，找回收纳对新测试平台的适配
+- gpt-6.3-astra 两轮只读复审，意见均已处理；最后两处小改动未再送审
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d231a8330` | fix(shutdown): arm exit supervision before logging the session end |
+| `d2f72a810` | fix(supertop): relay only once and turn the setting off on failure |
+| `21e91331e` | fix(input): always answer undo and redo shortcuts while building a shape |
+| `fa342fc73` | test(draw3): ignore loop numbers in one haptic trace and refresh the coverage map |
+
+### Testing
+
+- [OK] 最终代码连续两次全量 274 项通过、0 不稳定；2 个抢前台用例未跑
+- [OK] 重启与放映中注销由用户确认正常，开发机无对应日志
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- #305 需报告者补截图、main.json 和日志
+- 发版前改版本日期并打开 IDT_RELEASE

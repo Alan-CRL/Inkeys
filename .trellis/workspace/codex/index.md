@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 233
+- **Total Sessions**: 234
 - **Last Active**: 2027-01-02
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1619 | Active |
+| `journal-3.md` | ~1659 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 234 | 2027-01-02 | 3.1.3 发版前补齐修复 | `d231a8330`, `d2f72a810`, `21e91331e`, `fa342fc73` | `bugfix/chore` |
 | 233 | 2027-01-02 | 关机时自动保存墨迹并正常退出（补录） | `5aff1a262`, `870637e73` | `bugfix/chore` |
 | 232 | 2027-01-02 | 清零全量测试并结束中期重构 | `dbb895ace`, `e9552bc5a`, `6bbdf5e3b`, `9b2cd2d52`, `62f654725`, `a9e536ebc` | `bugfix/chore` |
 | 230 | 2027-01-02 | issue-304 长按后继续跟随 | `c8c5ca863` | `bugfix/chore` |
