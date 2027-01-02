@@ -416,7 +416,7 @@ namespace
 			}
 
 			// 放行一轮，等其回到停点、进入真实等待或退出。
-			bool GrantOne()
+			bool GrantOne(std::chrono::milliseconds timeout = 5000ms)
 			{
 				std::uint64_t parks = 0, seq = 0;
 				{
@@ -428,7 +428,7 @@ namespace
 					changed_.notify_all();
 				}
 				return WaitFor([&] { return parks_ > parks || (state_ == ThreadState::Waiting && waitSeq_ > seq) ||
-					state_ == ThreadState::Exited; });
+					state_ == ThreadState::Exited; }, timeout);
 			}
 
 			// 逐轮放行直到回执出现且其后完成 k 个触觉段（回执所在段计 1）。
@@ -799,7 +799,8 @@ namespace
 					controller = nullptr;
 					recorder.MarkExited();
 				});
-				if (!recorder.WaitFor([&] { return ready.load() || initFailed.load(); }, 10000ms) || initFailed)
+				// 启动含线程与图形设备的创建，不是被测内容；处理器占满时可能很慢，与下方退出同样放宽。
+				if (!recorder.WaitFor([&] { return ready.load() || initFailed.load(); }, 40000ms) || initFailed)
 				{
 					error = "draw thread initialization";
 					return false;
@@ -833,7 +834,9 @@ namespace
 					recorder.BeginStep("exit", orderly);
 					const auto exitStart = recorder.LineCount();
 					window.RequestExit();
-					if (orderly && !recorder.GrantOne() && error.empty()) error = "exit round did not complete";
+					// 退出要汇合识别线程，而线程结束需要系统的加载器锁。处理器占满时，显卡驱动的后台线程可能占着它几秒
+					// 到十几秒（实测最长 15 秒，与被测代码无关），所以只有这一步放宽；真正卡死仍会超时报错。
+					if (orderly && !recorder.GrantOne(40000ms) && error.empty()) error = "exit round did not complete";
 					(void)input.PublishControlWake();
 					recorder.SetFreeRun(true);
 					for (unsigned attempt = 0; !recorder.WaitExited(100ms); ++attempt)
