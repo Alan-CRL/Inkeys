@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 230
+- **Total Sessions**: 232
 - **Last Active**: 2027-01-02
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1547 | Active |
+| `journal-3.md` | ~1588 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 232 | 2027-01-02 | 清零全量测试并结束中期重构 | `dbb895ace`, `e9552bc5a`, `6bbdf5e3b`, `9b2cd2d52`, `62f654725`, `a9e536ebc` | `bugfix/chore` |
 | 230 | 2027-01-02 | issue-304 长按后继续跟随 | `c8c5ca863` | `bugfix/chore` |
 | 229 | 2027-01-01 | 放映画布穿透与放映窗口标题识别 | `41a08b639`, `87cd867d7` | `bugfix/chore` |
 | 226 | 2026-12-31 | Performance dashboard geometry row, counting and pan load | `dee1b17af`, `346e4ceca` | `dev` |
