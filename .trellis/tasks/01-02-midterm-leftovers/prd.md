@@ -45,6 +45,7 @@
 
 - [ ] F1 读入 UInk 文件时没有笔宽上限校验：宽度极大（如一亿）时足迹瓦片数量失控，可能耗尽内存。来源：`11-23-draw3-phase-c1-dirty-regions` 的 `implement.md`。
 - [ ] F2 形状编辑层接近静止时，纹理会由大变小。当时裁定先不改，备选是休眠满 300–500 毫秒再收。来源：`12-04-step3-layer-texture-size` 的 `handoff.md` §6。
+- [ ] F3 首次读取系统箭头图像失败时，要等 1 秒才重试，期间用自绘箭头（`Draw3.PenCursor.cpp` 的 `SystemArrowAtScale`）。2027-01-02 全量中出现一次，失败原因未查明；可考虑尚无图像时更快重试。
 
 ## Acceptance Criteria
 
