@@ -1674,3 +1674,44 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 - #305 需报告者补截图、main.json 和日志
 - 发版前改版本日期并打开 IDT_RELEASE
+
+
+## Session 235: 插件 SDK 0.2.1 发布准备与窗口层级修复
+<!-- trellis-session: v=2 fp=3053617b0b180273 -->
+
+**Date**: 2027-01-02
+**Task**: 插件 SDK 0.2.1 发布准备与窗口层级修复
+**Branch**: `dev`
+
+### Summary
+
+接口升到 0.2.1 并去掉清单的最低 Inkeys 版本，补齐官网插件文档；修复超级置顶下插件窗口挂不上、解除后不恢复、退出顺序，以及设置窗口改挂回滚后白板打不开。
+
+### Main Changes
+
+- SDK 0.2.1：自 3.1.2 以来只有新增；0.y 相同即兼容。SDK、官网、IslandCaller 与 SecRandom 的 README 同步更新，两个内置插件保持 1.0.1
+- 插件窗口跨窗口层挂接改为先换层再挂，由维护线程异步提交并跟踪；解除双向恢复；停止分两步
+- 设置窗口的通用回滚与正常改挂共用换层顺序，并恢复置顶
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a85b9917a` | Merge branch 'feature/plugin2' into dev |
+| `0f0620f74` | feat(plugin): raise the plugin interface to 0.2.1 and drop minHostVersion |
+| `5e01a77bb` | fix(plugin): attach plugin windows across window bands and restore them fully |
+| `7df99802f` | fix(window): roll back expired setting owner commands across window bands |
+
+### Testing
+
+- [OK] 正常全量 294 项通过；Win32、x64、ARM64 Release 编译通过；真机超级置顶开与关各 52 项符合，定点触发回滚 4 次全部恢复
+- [OK] 独立复审：窗口挂接三轮、设置窗口一轮，没有阻止发布的问题；用户用 x64 Release 实测确认
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 发布 3.1.3：更新日志与版本日期
+- 第 3 阶段：宿主托管的 UI3 插件窗口

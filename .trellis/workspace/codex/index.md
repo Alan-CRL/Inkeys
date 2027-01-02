@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 234
+- **Total Sessions**: 235
 - **Last Active**: 2027-01-02
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1676 | Active |
+| `journal-3.md` | ~1717 | Active |
 | `journal-2.md` | ~2054 | Archived |
 | `journal-1.md` | ~2615 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 235 | 2027-01-02 | 插件 SDK 0.2.1 发布准备与窗口层级修复 | `a85b9917a`, `0f0620f74`, `5e01a77bb`, `7df99802f` | `dev` |
 | 234 | 2027-01-02 | 3.1.3 发版前补齐修复 | `e41ec304f`, `a3dd693b2`, `11eca743f`, `68b8a95b3` | `bugfix/chore` |
 | 233 | 2027-01-02 | 关机时自动保存墨迹并正常退出（补录） | `6ca13a16d`, `827d504e4` | `bugfix/chore` |
 | 232 | 2027-01-02 | 清零全量测试并结束中期重构 | `6ba832cbd`, `c01b4dc39`, `98546e069`, `7f3f8f57c`, `4a3536c32`, `c179bbcbd` | `bugfix/chore` |
