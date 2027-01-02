@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,6 +39,9 @@ import Inkeys.Plugin.Settings;
 import Inkeys.Plugin.Policy;
 import Inkeys.Plugin.Builtin;
 import Inkeys.Plugin.Managed;
+import Inkeys.Plugin.LogFile;
+import Inkeys.Plugin.UiCenter;
+import Inkeys.Plugin.Indicators;
 
 namespace Inkeys::Plugin
 {
@@ -48,6 +52,31 @@ namespace Inkeys::Plugin
 		// 组件目录不引用接口头文件，环境编号各写了一份，这里保证两边一致。
 		static_assert(BarEnvironmentDesktop == INKEYS_BAR_ENVIRONMENT_DESKTOP
 			&& BarEnvironmentWhiteboard == INKEYS_BAR_ENVIRONMENT_WHITEBOARD);
+		// 日志文件模块同样不引用接口头文件，状态编号各写了一份。
+		static_assert(static_cast<std::uint32_t>(PluginLogState::Idle) == INKEYS_LOG_STATE_IDLE
+			&& static_cast<std::uint32_t>(PluginLogState::Writing) == INKEYS_LOG_STATE_WRITING
+			&& static_cast<std::uint32_t>(PluginLogState::Unavailable) == INKEYS_LOG_STATE_UNAVAILABLE
+			&& static_cast<std::uint32_t>(PluginLogState::Full) == INKEYS_LOG_STATE_FULL);
+		// 界面状态中心与指示器登记表同样不引用接口头文件，编号各写了一份。
+		static_assert(UiChangeScene == INKEYS_STATE_SCENE && UiChangeTool == INKEYS_STATE_TOOL && UiChangePresentation == INKEYS_STATE_PRESENTATION
+			&& UiChangeBar == INKEYS_STATE_BAR && UiChangeElements == INKEYS_STATE_UI && UiChangeAppearance == INKEYS_STATE_APPEARANCE
+			&& UiChangeAll == INKEYS_STATE_ALL);
+		static_assert(UiElementVisible == INKEYS_UI_VISIBLE && UiElementEnabled == INKEYS_UI_ENABLED && UiElementSelected == INKEYS_UI_SELECTED
+			&& UiElementLongPress == INKEYS_UI_LONG_PRESS && UiElementFixed == INKEYS_UI_FIXED);
+		static_assert(UiPanelMore == INKEYS_PANEL_MORE && UiPanelDraw == INKEYS_PANEL_DRAW && UiPanelGeometry == INKEYS_PANEL_GEOMETRY
+			&& UiPanelEraser == INKEYS_PANEL_ERASER && UiPanelRecall == INKEYS_PANEL_RECALL && UiPanelColorPicker == INKEYS_PANEL_COLOR_PICKER
+			&& UiPanelWhiteboardMenu == INKEYS_PANEL_WHITEBOARD_MENU);
+		static_assert(UiEnvironmentDesktop == INKEYS_BAR_ENVIRONMENT_DESKTOP && UiEnvironmentWhiteboard == INKEYS_BAR_ENVIRONMENT_WHITEBOARD);
+		static_assert(static_cast<std::uint32_t>(UiScene::Desktop) == INKEYS_SCENE_DESKTOP && static_cast<std::uint32_t>(UiScene::Presentation) == INKEYS_SCENE_PRESENTATION
+			&& static_cast<std::uint32_t>(UiScene::Whiteboard) == INKEYS_SCENE_WHITEBOARD);
+		static_assert(static_cast<std::uint32_t>(UiTool::Selection) == INKEYS_TOOL_SELECTION && static_cast<std::uint32_t>(UiTool::ClickThrough) == INKEYS_TOOL_CLICK_THROUGH
+			&& static_cast<std::uint32_t>(UiTool::HardPen) == INKEYS_TOOL_HARD_PEN && static_cast<std::uint32_t>(UiTool::SoftPen) == INKEYS_TOOL_SOFT_PEN
+			&& static_cast<std::uint32_t>(UiTool::Highlighter) == INKEYS_TOOL_HIGHLIGHTER && static_cast<std::uint32_t>(UiTool::Laser) == INKEYS_TOOL_LASER
+			&& static_cast<std::uint32_t>(UiTool::Shape) == INKEYS_TOOL_SHAPE && static_cast<std::uint32_t>(UiTool::Eraser) == INKEYS_TOOL_ERASER);
+		static_assert(static_cast<std::uint32_t>(UiBarPlacement::Floating) == INKEYS_BAR_FLOATING
+			&& static_cast<std::uint32_t>(UiBarPlacement::BottomDocked) == INKEYS_BAR_BOTTOM_DOCKED
+			&& static_cast<std::uint32_t>(UiBarPlacement::BottomCentered) == INKEYS_BAR_BOTTOM_CENTERED);
+		static_assert(IndicatorIconCount == INKEYS_INDICATOR_ICON_BOLT + 1);
 		// 版本结构已冻结（abi.h 里同样有断言）：宿主一侧也钉住尺寸与各字段偏移，接口头文件被误改时这里编译不过。
 		static_assert(sizeof(InkeysPluginAbiVersion) == 12 && offsetof(InkeysPluginAbiVersion, size) == 0
 			&& offsetof(InkeysPluginAbiVersion, major) == 4 && offsetof(InkeysPluginAbiVersion, minor) == 6
@@ -56,7 +85,8 @@ namespace Inkeys::Plugin
 		using Clock = std::chrono::steady_clock;
 
 		constexpr DWORD CppExceptionCode = 0xE06D7363;  // MSVC 的 C++ 异常
-		constexpr std::size_t MaxLogCharacters = 4000;
+		constexpr std::size_t MaxLogCharacters = 16000; // 插件一次写入的上限；托管异常的堆栈常有几千个字符
+		constexpr auto FailureReportInterval = std::chrono::seconds(60); // 同一插件的回调失败最多隔这么久记一条
 		constexpr std::uint32_t MinTimerIntervalMs = 10;
 		constexpr std::size_t MaxPlugins = 64;          // 归因表容量；超出的插件仍可运行，只是崩溃时无法按线程归因
 		constexpr std::size_t MaxIdBytes = 129;
@@ -228,10 +258,24 @@ namespace Inkeys::Plugin
 			Instance* owner = nullptr;
 		};
 
-		class LogService final : public ServiceBase<IInkeysLog>
+		// v1 与 v2 是同一个对象：IInkeysLog2 派生自 IInkeysLog。
+		class LogService final : public ServiceBase<IInkeysLog2>
 		{
 		public:
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+			{
+				if (object && IsEqualIID(iid, __uuidof(IInkeysLog)))
+				{
+					*object = static_cast<IInkeysLog*>(this);
+					return S_OK;
+				}
+				return ServiceBase<IInkeysLog2>::QueryInterface(iid, object);
+			}
 			HRESULT STDMETHODCALLTYPE Write(std::uint32_t level, const wchar_t* message) override;
+			HRESULT STDMETHODCALLTYPE Open() override;
+			HRESULT STDMETHODCALLTYPE GetState(std::uint32_t* state) override;
+			HRESULT STDMETHODCALLTYPE GetFilePath(IInkeysString** path) override;
+			HRESULT STDMETHODCALLTYPE GetDirectory(IInkeysString** path) override;
 		};
 		class PathsService final : public ServiceBase<IInkeysPaths>
 		{
@@ -282,6 +326,36 @@ namespace Inkeys::Plugin
 		public:
 			HRESULT STDMETHODCALLTYPE Deny(const wchar_t* featureId, const wchar_t* reason, IInkeysPolicyToken** token) override;
 		};
+		class WindowsService final : public ServiceBase<IInkeysWindows>
+		{
+		public:
+			HRESULT STDMETHODCALLTYPE GetWindows(IInkeysWindowList** list) override;
+			HRESULT STDMETHODCALLTYPE Attach(HWND window, const wchar_t* anchor, IInkeysWindowAttachment** attachment) override;
+			HRESULT STDMETHODCALLTYPE SetFreezeExcluded(HWND window, BOOL excluded) override;
+		};
+		class UiService final : public ServiceBase<IInkeysUi>
+		{
+		public:
+			HRESULT STDMETHODCALLTYPE GetElements(std::uint32_t environment, IInkeysUiElementList** list) override;
+			HRESULT STDMETHODCALLTYPE GetOpenPanels(std::uint32_t environment, std::uint32_t* panels) override;
+			HRESULT STDMETHODCALLTYPE Invoke(std::uint32_t environment, const wchar_t* id, std::uint32_t action, IInkeysUiResultSink* sink) override;
+			HRESULT STDMETHODCALLTYPE PlaceBar(const InkeysBarPlacement* placement, IInkeysUiResultSink* sink) override;
+		};
+		class StateService final : public ServiceBase<IInkeysState>
+		{
+		public:
+			HRESULT STDMETHODCALLTYPE GetScene(InkeysSceneState* value) override;
+			HRESULT STDMETHODCALLTYPE GetTool(InkeysToolState* value) override;
+			HRESULT STDMETHODCALLTYPE GetPresentation(InkeysPresentationState* value) override;
+			HRESULT STDMETHODCALLTYPE GetBar(InkeysBarState* value) override;
+			HRESULT STDMETHODCALLTYPE GetAppearance(InkeysAppearanceState* value) override;
+			HRESULT STDMETHODCALLTYPE Subscribe(std::uint32_t categories, IInkeysStateSink* sink) override;
+		};
+		class IndicatorsService final : public ServiceBase<IInkeysIndicators>
+		{
+		public:
+			HRESULT STDMETHODCALLTYPE Register(const InkeysIndicatorDesc* desc, IInkeysIndicator** indicator) override;
+		};
 		class HostObject final : public ServiceBase<IInkeysHost>
 		{
 		public:
@@ -328,7 +402,14 @@ namespace Inkeys::Plugin
 			std::vector<Timer> timers;
 			std::vector<IUnknown*> releases;     // 等待在工作线程上释放的插件对象（回调对象、事件接收对象）
 			std::uint64_t nextTimerId = 1;
-			bool acceptWork = false;             // 插件对象创建成功之后才接受投递
+			bool acceptWork = false;             // 插件对象创建成功之后才接受投递；停止受理一律经 StopAccepting
+			std::atomic<bool> actionsRevoked{ false }; // 停止受理的同时置位：它排队中的界面操作从此不再执行
+			// 调用方持有 mutex。
+			void StopAccepting() noexcept
+			{
+				acceptWork = false;
+				actionsRevoked.store(true, std::memory_order_release);
+			}
 			bool shutdownPosted = false;         // 退出回调已经入队（只入队一次）
 			std::atomic<bool> readyQueued{ false }; // 就绪回调已经入队（只入队一次）
 			std::atomic<bool> stopNotified{ false }; // “已停止”的通知已经发过（只发一次）
@@ -343,10 +424,25 @@ namespace Inkeys::Plugin
 			IInkeysPlugin* plugin = nullptr;
 			// 设置项事件的接收对象：已 AddRef，受 mutex 保护；只在工作线程上调用与释放（经 releases）。
 			IInkeysSettingsSink* settingsSink = nullptr;
+			// 状态变化的接收对象，规则同上。categories 是它订阅的类别，受 mutex 保护；
+			// pending 是还没告诉当前接收对象的类别，同样受 mutex 保护；替换订阅时清零。
+			IInkeysStateSink* stateSink = nullptr;
+			std::uint32_t stateCategories = 0;
+			std::uint32_t statePending = 0;
+			// 还没有回报的界面操作的结果对象：已 AddRef，受 mutex 保护，同一个对象可以有多份。
+			// 回报时取走；正常停止时在工作线程上释放，出错或被放弃时不再碰（接口规则 9、12）。
+			std::vector<IInkeysUiResultSink*> uiResults;
 			FaultSlot* slot = nullptr;
 			SessionSlot* sessionSlot = nullptr;
 			HANDLE startupDone = nullptr;        // 加载与启动回调结束（无论成败）
 			HANDLE shutdownDone = nullptr;       // 退出回调结束，或线程已不再运行
+			PluginLogFile logFile;               // 插件自己的日志文件，自带锁
+
+			// 回调返回失败的结果，只在工作线程上读写。宿主投递的事件在隔离之内执行，先把结果放在这里，出来后再记录。
+			HRESULT eventResult = S_OK;
+			const wchar_t* eventKind = L"";
+			std::optional<Clock::time_point> failureReported; // 上一次记录的时间
+			std::uint64_t failuresSkipped = 0;                // 那之后没有记录的次数
 
 			HostObject host;
 			LogService log;
@@ -356,6 +452,11 @@ namespace Inkeys::Plugin
 			BarService bar;
 			SettingsService settings;
 			PolicyService policy;
+			WindowsService windows;
+			UiService ui;
+			StateService uiState;
+			IndicatorsService indicators;
+			std::atomic<DWORD> workerThread{ 0 }; // 工作线程号，线程结束后清零
 		};
 
 		void SetOutcome(Instance& instance, RunState runState, std::uint32_t code, std::string detail = {})
@@ -445,10 +546,11 @@ namespace Inkeys::Plugin
 			const std::string detail = DescribeFault(instance, info);
 			{
 				std::scoped_lock lock(instance.mutex);
-				instance.acceptWork = false;
+				instance.StopAccepting();
 				instance.queue.clear();
 				instance.timers.clear();
 				instance.releases.clear();
+				instance.uiResults.clear();
 				instance.settingsSink = nullptr; // 不释放：此后不再调用它的任何代码
 			}
 			SetOutcome(instance, RunState::Quarantined, info.code, detail);
@@ -500,11 +602,11 @@ namespace Inkeys::Plugin
 			auto* call = static_cast<StageCall*>(context);
 			call->result = call->plugin->OnShutdown(call->value);
 		}
-		struct CallbackCall { IInkeysCallback* callback; bool invoke; bool release; };
+		struct CallbackCall { IInkeysCallback* callback; bool invoke; bool release; HRESULT result = S_OK; };
 		void CallbackThunk(void* context)
 		{
 			auto* call = static_cast<CallbackCall*>(context);
-			if (call->invoke) (void)call->callback->Invoke();
+			if (call->invoke) call->result = call->callback->Invoke();
 			// Invoke 可能拖到宿主结束退出等待之后才返回：此时这条线程已被放弃，不再调用插件的 Release（接口规则 9）。
 			if (call->release && !closed.load(std::memory_order_acquire)) call->callback->Release();
 		}
@@ -521,7 +623,7 @@ namespace Inkeys::Plugin
 		}
 
 		// 正常停止（退出回调返回、阶段回调返回失败）之后调用，此时 acceptWork 已为假、不再受理新的工作。
-		// 把宿主手里仍持有的插件对象在这条工作线程上释放掉：待释放队列、还没执行的回调、定时器的回调对象
+		// 把宿主手里仍持有的插件对象在这条工作线程上释放掉：待释放队列、还没执行的回调、定时器的回调对象、没有回报的结果对象
 		// （只 Release，不 Invoke）。出错隔离与退出超时不走这里，按接口规则 9 放弃。退出等待结束后不再继续。
 		void ReleasePendingAfterStop(Instance& instance) noexcept
 		{
@@ -548,6 +650,11 @@ namespace Inkeys::Plugin
 					{
 						released = instance.timers.back().callback;
 						instance.timers.pop_back();
+					}
+					else if (!instance.uiResults.empty())
+					{
+						released = instance.uiResults.back();
+						instance.uiResults.pop_back();
 					}
 					else return;
 				}
@@ -695,7 +802,7 @@ namespace Inkeys::Plugin
 			{
 				{
 					std::scoped_lock lock(instance.mutex);
-					instance.acceptWork = false;
+					instance.StopAccepting();
 				}
 				SetOutcome(instance, RunState::StartupFailed, static_cast<std::uint32_t>(startup.result));
 				Log(LogLevel::Error, L"插件 " + instance.wideId + L" 的启动回调返回失败");
@@ -708,6 +815,30 @@ namespace Inkeys::Plugin
 			SetOutcome(instance, RunState::Loaded, 0);
 			Log(LogLevel::Info, L"插件 " + instance.wideId + L" 已加载");
 			return true;
+		}
+
+		// 回调返回失败：插件照常运行，只在宿主日志里留一条。插件自己的日志里通常有更详细的说明（SDK 封装会写），
+		// 但插件可以不写日志，宿主这一条不依赖它。高频定时器可能每次都失败，所以限制频率。只在工作线程上调用。
+		void ReportCallbackResult(Instance& instance, const wchar_t* kind, HRESULT result) noexcept
+		{
+			if (SUCCEEDED(result)) return;
+			try
+			{
+				const auto now = Clock::now();
+				if (instance.failureReported && now - *instance.failureReported < FailureReportInterval)
+				{
+					++instance.failuresSkipped;
+					return;
+				}
+				wchar_t hex[16]{};
+				swprintf_s(hex, L"0x%08X", static_cast<unsigned>(result));
+				std::wstring line = L"插件 " + instance.wideId + L" 的" + kind + L"回调返回失败，错误码 " + hex;
+				if (instance.failuresSkipped) line += L"；此前另有 " + std::to_wstring(instance.failuresSkipped) + L" 次回调失败没有逐条记录";
+				instance.failureReported = now;
+				instance.failuresSkipped = 0;
+				Log(LogLevel::Warn, line);
+			}
+			catch (...) {}
 		}
 
 		// 工作线程主循环：依次处理待释放的回调、排队的待办、到期的定时器。
@@ -739,10 +870,13 @@ namespace Inkeys::Plugin
 					{
 						CallbackCall call{ item.callback, true, true };
 						if (!Guarded(instance, CallbackThunk, &call, &fault)) { Quarantine(instance, fault); return; }
+						ReportCallbackResult(instance, L"投递任务", call.result);
 					}
 					else if (item.kind == ItemKind::Event)
 					{
+						instance.eventResult = S_OK;
 						if (!Guarded(instance, EventThunk, &item.event, &fault)) { Quarantine(instance, fault); return; }
+						ReportCallbackResult(instance, instance.eventKind, instance.eventResult);
 					}
 					else if (item.kind == ItemKind::Stage)
 					{
@@ -753,7 +887,7 @@ namespace Inkeys::Plugin
 							// 接口约定：阶段回调返回失败表示插件无法继续工作，停止向它派发后续回调并标为出错。
 							{
 								std::scoped_lock relock(instance.mutex);
-								instance.acceptWork = false;
+								instance.StopAccepting();
 							}
 							SetOutcome(instance, RunState::StartupFailed, static_cast<std::uint32_t>(call.result));
 							Log(LogLevel::Error, L"插件 " + instance.wideId + L" 的阶段回调返回失败，已停止向它派发回调");
@@ -769,7 +903,7 @@ namespace Inkeys::Plugin
 						if (!completed) { Quarantine(instance, fault); return; }
 						{
 							std::scoped_lock relock(instance.mutex);
-							instance.acceptWork = false;
+							instance.StopAccepting();
 						}
 						SetOutcome(instance, RunState::Stopped, 0);
 						// 退出回调之后不再派发任何回调；此前交还给宿主待释放的对象（退出回调里取消的定时器、注销的组件等）
@@ -802,6 +936,7 @@ namespace Inkeys::Plugin
 					}
 					lock.unlock();
 					if (!Guarded(instance, CallbackThunk, &call, &fault)) { Quarantine(instance, fault); return; }
+					ReportCallbackResult(instance, L"定时器", call.result);
 					lock.lock();
 					continue;
 				}
@@ -840,7 +975,7 @@ namespace Inkeys::Plugin
 
 		std::uint32_t shutdownDeadlineMs = 0; // ShutdownRuntime 定下的、留给退出回调的毫秒数
 
-		// 撤掉插件在宿主一侧登记的东西（设置项事件的订阅、主栏组件、设置项的运行期状态、策略凭据）。
+		// 撤掉插件在宿主一侧登记的东西（设置项事件的订阅、主栏组件、设置项的运行期状态、策略凭据、窗口挂接与定格排除）。
 		// 幂等：重复调用无害，退出流程靠这一点在主线程上无条件再做一次。调用时不持有运行时的任何锁。
 		void RevokeHostRegistrations(Instance& instance) noexcept
 		{
@@ -849,8 +984,15 @@ namespace Inkeys::Plugin
 			{
 				std::scoped_lock lock(instance.mutex);
 				instance.settingsSink = nullptr;
+				instance.stateSink = nullptr;
+				instance.stateCategories = 0;
 			}
 			catch (...) {}
+			// 排队中的点击直接丢弃；已经改了的主栏位置保留，与用户拖动一样。
+			try { (void)GlobalUiCenter().RemovePlugin(instance.id); (void)GlobalIndicators().RemovePlugin(instance.id); }
+			catch (...) {}
+			if (state && state->options.windows.detachPlugin) state->options.windows.detachPlugin(instance.id);
+			if (state && state->options.windows.removeFreezeExcluded) state->options.windows.removeFreezeExcluded(instance.id);
 			if (state && state->options.pluginStopped) state->options.pluginStopped(instance.id);
 		}
 
@@ -892,11 +1034,14 @@ namespace Inkeys::Plugin
 					// “已隔离”与停止受理在同一把实例锁内发布，与工作线程的 SetOutcome、恢复受理互斥（见 SetOutcome）。
 					// 这一段只动运行时自己的内存，宿主已结束退出等待时也照做（实例永不析构）。
 					std::scoped_lock lock(target->mutex);
-					target->acceptWork = false;
+					target->StopAccepting();
 					target->queue.clear();
 					target->timers.clear();
 					target->releases.clear();
+					target->uiResults.clear();
 					target->settingsSink = nullptr;
+					target->stateSink = nullptr;
+					target->stateCategories = 0;
 					target->detail = detail;
 					target->code.store(0xE0434352, std::memory_order_release);
 					target->runState.store(RunState::Quarantined, std::memory_order_release);
@@ -919,12 +1064,14 @@ namespace Inkeys::Plugin
 			catch (...) { return 0; }
 		}
 
-		// 把宿主的事件放进插件的工作队列。只有正常运行中的插件才接受。
-		bool PostEventTo(Instance& instance, std::function<void()>&& event) noexcept
+		// 把宿主的事件放进插件的工作队列。只有正常运行中的插件才接受；whileStarting 表示启动回调还没返回时也接受，
+		// 排在启动回调之后执行，用于插件在启动回调里就可能发起或订阅的事。
+		bool PostEventTo(Instance& instance, std::function<void()>&& event, bool whileStarting = false) noexcept
 		{
 			if (!event) return false;
 			if (closed.load(std::memory_order_acquire) || shuttingDown.load(std::memory_order_acquire)) return false;
-			if (instance.runState.load(std::memory_order_acquire) != RunState::Loaded) return false;
+			const auto running = instance.runState.load(std::memory_order_acquire);
+			if (running != RunState::Loaded && !(whileStarting && running == RunState::Starting)) return false;
 			try
 			{
 				std::scoped_lock lock(instance.mutex);
@@ -941,9 +1088,17 @@ namespace Inkeys::Plugin
 
 		void ThreadMain(Instance* instance)
 		{
+			instance->workerThread.store(GetCurrentThreadId(), std::memory_order_release);
 			if (instance->slot) instance->slot->threadId.store(GetCurrentThreadId(), std::memory_order_release);
 			const bool running = Bootstrap(*instance);
 			SetEvent(instance->startupDone);
+			// 清理旧的插件日志要遍历目录，放在放行宿主之后，不占启动等待的时间。
+			if (!closed.load(std::memory_order_acquire) && state->options.logRetention)
+			{
+				const LogRetention retention = state->options.logRetention();
+				try { instance->logFile.Clean(retention.days, retention.maxMegabytes); }
+				catch (...) {}
+			}
 			// 宿主已结束退出等待（启动超时的线程到这时才加载完）：不再补排就绪、退出，也不进入工作循环。
 			if (running && !closed.load(std::memory_order_acquire))
 			{
@@ -954,6 +1109,7 @@ namespace Inkeys::Plugin
 			}
 			// 线程号可能被系统复用：线程结束前从归因表里抹掉，免得以后宿主线程的崩溃被算到这个插件头上。
 			if (instance->slot) instance->slot->threadId.store(0, std::memory_order_release);
+			instance->workerThread.store(0, std::memory_order_release);
 			// 走到这里插件已不再运行（正常停止、初始化失败或被隔离）。先通知清理、再放行等待退出的一方，
 			// 这样退出等待一结束，该插件登记的东西就已经撤掉。
 			// 宿主已经结束退出等待时不在这条被放弃的线程上通知：退出流程会在主线程上补。
@@ -1033,6 +1189,37 @@ namespace Inkeys::Plugin
 			return instance.developer && IsDebuggerPresent() ? INFINITE : timeoutMs;
 		}
 
+		// 把插件日志文件的变化记进宿主日志，并转成接口的返回值。
+		HRESULT ReportLogFile(Instance& instance, const PluginLogResult& result)
+		{
+			switch (result.event)
+			{
+			case PluginLogEvent::Opened:
+				Log(LogLevel::Info, L"插件 " + instance.wideId + L" 的日志写入 " + instance.logFile.FilePath());
+				break;
+			case PluginLogEvent::Failed:
+				Log(LogLevel::Warn, L"插件 " + instance.wideId + L" 的日志文件无法建立或写入，本次运行不再记录它的日志："
+					+ (result.error == ERROR_STOPPED_ON_SYMLINK ? std::wstring(L"Logs 目录是符号链接或目录联接")
+						: L"系统错误码 " + std::to_wstring(result.error)));
+				break;
+			case PluginLogEvent::Full:
+				Log(LogLevel::Warn, L"插件 " + instance.wideId + L" 的日志文件已达到大小上限，本次运行不再记录它的日志");
+				break;
+			default: break;
+			}
+			return result.error ? HRESULT_FROM_WIN32(result.error) : S_OK;
+		}
+
+		// 写在插件日志开头的说明。
+		std::string LogFileHeader(const LoadRequest& request)
+		{
+			const char* architecture = state->options.architecture == Architecture::Arm64 ? "arm64"
+				: state->options.architecture == Architecture::X86 ? "x86" : "x64";
+			return "plugin=" + request.id + " version=" + (request.version.empty() ? std::string("unknown") : request.version)
+				+ "\r\nhost=" + Narrow(state->options.hostVersionString) + " arch=" + architecture
+				+ " pid=" + std::to_string(GetCurrentProcessId());
+		}
+
 		// ---- 服务实现 ----
 		HRESULT STDMETHODCALLTYPE LogService::Write(std::uint32_t level, const wchar_t* message)
 		{
@@ -1041,14 +1228,58 @@ namespace Inkeys::Plugin
 			if (closed.load(std::memory_order_acquire)) return E_ABORT;
 			try
 			{
-				const std::size_t length = wcsnlen(message, MaxLogCharacters);
-				const std::wstring line = L"[" + owner->wideId + L"] " + std::wstring(message, length);
-				Log(static_cast<LogLevel>(level), line);
-				// 开发加载的插件：日志同时送到调试器，开发者在 Visual Studio 的输出窗口里就能看到。
-				if (owner->developer) OutputDebugStringW((line + L"\n").c_str());
+				std::size_t length = wcsnlen(message, MaxLogCharacters + 1);
+				const bool truncated = length > MaxLogCharacters;
+				if (truncated)
+				{
+					length = MaxLogCharacters;
+					if (IS_HIGH_SURROGATE(message[length - 1])) --length; // 不从一个字符中间截断
+				}
+				const std::wstring_view text(message, length);
+				// 开发加载的插件：日志同时送到调试器，开发者在 Visual Studio 的输出窗口里就能看到。不受日志等级影响。
+				if (owner->developer) OutputDebugStringW((L"[" + owner->wideId + L"] " + std::wstring(text) + L"\n").c_str());
+				if (state->options.logEnabled && !state->options.logEnabled(static_cast<LogLevel>(level))) return S_OK;
+				return ReportLogFile(*owner, owner->logFile.Write(level, text, truncated));
 			}
 			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE LogService::Open()
+		{
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try { return ReportLogFile(*owner, owner->logFile.Open()); }
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE LogService::GetState(std::uint32_t* state)
+		{
+			if (!state) return E_POINTER;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try { *state = static_cast<std::uint32_t>(owner->logFile.State()); }
+			catch (...) { return E_FAIL; }
 			return S_OK;
+		}
+
+		HRESULT STDMETHODCALLTYPE LogService::GetFilePath(IInkeysString** path)
+		{
+			if (!path) return E_POINTER;
+			*path = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				std::wstring file = owner->logFile.FilePath();
+				return file.empty() ? S_FALSE : ReturnString(path, std::move(file));
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE LogService::GetDirectory(IInkeysString** path)
+		{
+			if (!path) return E_POINTER;
+			*path = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try { return ReturnString(path, owner->logFile.Directory()); }
+			catch (...) { return E_OUTOFMEMORY; }
 		}
 
 		HRESULT STDMETHODCALLTYPE PathsService::GetPluginDirectory(IInkeysString** path)
@@ -1166,20 +1397,21 @@ namespace Inkeys::Plugin
 		};
 
 		// 目录里登记的点击处理函数：在触发点击的线程（界面交互线程）上执行，只做一次入队。
-		void PostBarClick(const std::shared_ptr<BarComponentState>& component, std::uint32_t environment) noexcept
+		bool PostBarClick(const std::shared_ptr<BarComponentState>& component, std::uint32_t environment) noexcept
 		{
 			try
 			{
-				// 插件已停止或正在退出时投递失败，点击静默丢弃。
-				(void)PostEventTo(*component->owner, [component, environment]
+				// 插件已停止或正在退出时投递失败：用户的点击静默丢弃，其他插件发起的点击得到“忙”。
+				return PostEventTo(*component->owner, [component, environment]
 				{
 					// 这里已在插件工作线程上。注销之后才轮到的点击不派发：接收对象可能已经在这条线程上释放了。
 					if (component->removed.load(std::memory_order_acquire)) return;
 					const InkeysBarClick click{ sizeof(InkeysBarClick), environment };
-					(void)component->sink->OnClick(&click);
+					component->owner->eventKind = L"主栏点击";
+					component->owner->eventResult = component->sink->OnClick(&click);
 				});
 			}
-			catch (...) {}
+			catch (...) { return false; }
 		}
 
 		// 交给插件的组件句柄。最后一次 Release 等同 Remove（接口规则 13）。
@@ -1341,7 +1573,7 @@ namespace Inkeys::Plugin
 				record->owner = owner;
 				record->id = MakeBarComponentId(owner->id, registration.localId);
 				record->sink = sink;
-				registration.click = [record](std::uint32_t environment) { PostBarClick(record, environment); };
+				registration.click = [record](std::uint32_t environment) { return PostBarClick(record, environment); };
 				auto handle = std::make_unique<BarComponentHandle>(record);
 
 				// 先持有接收对象的引用，再让目录看到这个组件：一旦登记，点击随时可能到来。
@@ -1583,8 +1815,8 @@ namespace Inkeys::Plugin
 			std::atomic<bool> revoked{ false };
 		};
 
-		// 插件停止后（已停止、已隔离、退出等待已结束）凭据随插件一起被收回，句柄方法一律失败。
-		bool PolicyOwnerStopped(Instance& owner)
+		// 插件停止后（已停止、已隔离、退出等待已结束）它登记的东西（策略凭据、窗口挂接）随之被收回，句柄方法一律失败。
+		bool RegistrationsClosed(Instance& owner)
 		{
 			if (closed.load(std::memory_order_acquire)) return true;
 			std::scoped_lock lock(owner.mutex);
@@ -1624,7 +1856,7 @@ namespace Inkeys::Plugin
 				if (closed.load(std::memory_order_acquire)) return E_ABORT;
 				try
 				{
-					if (PolicyOwnerStopped(*state_->owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+					if (RegistrationsClosed(*state_->owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
 					// 重复调用无害。
 					if (state_->revoked.exchange(true, std::memory_order_acq_rel)) return S_FALSE;
 					if (GlobalPolicyCenter().Revoke(state_->token))
@@ -1662,7 +1894,7 @@ namespace Inkeys::Plugin
 				if (std::all_of(text.begin(), text.end(), [](wchar_t c) { return c <= 0x20 || c == 0x7F || c == 0x3000 || iswspace(c); }))
 					return E_INVALIDARG;
 
-				if (PolicyOwnerStopped(*owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				if (RegistrationsClosed(*owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
 				auto state = std::make_shared<PolicyTokenState>();
 				state->owner = owner;
 				state->feature = Widen(feature);
@@ -1675,7 +1907,7 @@ namespace Inkeys::Plugin
 				if (result != PolicyResult::Ok) return E_INVALIDARG;
 				// 与停止通知的互斥：登记之后在插件的锁内再看一次。停止通知先置标志、再取这把锁、最后才收回凭据——
 				// 这里若还没看到标志，收回一定发生在这次登记之后，会把它一起收回；看到了就自己撤掉，不留残余。
-				if (PolicyOwnerStopped(*owner))
+				if (RegistrationsClosed(*owner))
 				{
 					(void)GlobalPolicyCenter().Revoke(state->token);
 					return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
@@ -1683,6 +1915,677 @@ namespace Inkeys::Plugin
 				*token = handle.release();
 				// 原因只记进日志，本任务不在界面显示（以后由消息气泡显示）。
 				try { Log(LogLevel::Info, L"插件 " + owner->wideId + L" 禁用了功能点 " + Widen(feature) + L"，原因：" + logReason); }
+				catch (...) {}
+				return S_OK;
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		// ---- 窗口层级（inkeys.windows）----
+		// 登记表在窗口服务里，这里只做参数检查、线程检查与插件生命周期的互斥。
+		class WindowListObject final : public IInkeysWindowList
+		{
+		public:
+			explicit WindowListObject(std::vector<HostWindow> windows) : windows_(std::move(windows)) {}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+			{
+				if (!object) return E_POINTER;
+				if (IsEqualIID(iid, __uuidof(IUnknown)) || IsEqualIID(iid, __uuidof(IInkeysWindowList)))
+				{
+					*object = static_cast<IInkeysWindowList*>(this);
+					AddRef();
+					return S_OK;
+				}
+				*object = nullptr;
+				return E_NOINTERFACE;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG remaining = --references_;
+				if (remaining == 0) delete this;
+				return remaining;
+			}
+			HRESULT STDMETHODCALLTYPE GetCount(std::uint32_t* count) override
+			{
+				if (!count) return E_POINTER;
+				*count = static_cast<std::uint32_t>(windows_.size());
+				return S_OK;
+			}
+			HRESULT STDMETHODCALLTYPE GetAt(std::uint32_t index, InkeysWindowInfo* info) override
+			{
+				if (!info) return E_POINTER;
+				if (info->size < sizeof(InkeysWindowInfo) || index >= windows_.size()) return E_INVALIDARG;
+				const HostWindow& window = windows_[index];
+				info->flags = window.flags;
+				info->hwnd = window.hwnd;
+				info->owner = window.owner;
+				info->bounds = window.bounds;
+				info->zOrder = index;
+				info->reserved = 0;
+				info->id = window.id.c_str();
+				info->title = window.title.c_str();
+				return S_OK;
+			}
+
+		private:
+			std::atomic<ULONG> references_{ 1 };
+			const std::vector<HostWindow> windows_;
+		};
+
+		struct WindowAttachmentState
+		{
+			Instance* owner = nullptr;
+			std::uint64_t token = 0;
+			std::atomic<bool> detached{ false };
+		};
+
+		[[nodiscard]] bool ParseWindowAnchor(const wchar_t* text, HostWindowAnchor& anchor) noexcept
+		{
+			if (wcscmp(text, INKEYS_WINDOW_ANCHOR_BAR) == 0) anchor = HostWindowAnchor::Bar;
+			else if (wcscmp(text, INKEYS_WINDOW_ANCHOR_CANVAS) == 0) anchor = HostWindowAnchor::Canvas;
+			else if (wcscmp(text, INKEYS_WINDOW_ANCHOR_DRAWING) == 0) anchor = HostWindowAnchor::Drawing;
+			else return false;
+			return true;
+		}
+
+		// 交给插件的挂接句柄。最后一次 Release 等同 Detach（接口规则 13）。
+		class WindowAttachmentHandle final : public IInkeysWindowAttachment
+		{
+		public:
+			explicit WindowAttachmentHandle(std::shared_ptr<WindowAttachmentState> state) : state_(std::move(state)) {}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+			{
+				if (!object) return E_POINTER;
+				if (IsEqualIID(iid, __uuidof(IUnknown)) || IsEqualIID(iid, __uuidof(IInkeysWindowAttachment)))
+				{
+					*object = static_cast<IInkeysWindowAttachment*>(this);
+					AddRef();
+					return S_OK;
+				}
+				*object = nullptr;
+				return E_NOINTERFACE;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG remaining = --references_;
+				if (remaining == 0)
+				{
+					(void)Detach();
+					delete this;
+				}
+				return remaining;
+			}
+			HRESULT STDMETHODCALLTYPE SetAnchor(const wchar_t* anchor) override
+			{
+				if (!anchor) return E_POINTER;
+				if (closed.load(std::memory_order_acquire)) return E_ABORT;
+				HostWindowAnchor parsed{};
+				if (!ParseWindowAnchor(anchor, parsed)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				if (RegistrationsClosed(*state_->owner) || state_->detached.load(std::memory_order_acquire))
+					return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				return state->options.windows.setAnchor(state_->token, parsed);
+			}
+			HRESULT STDMETHODCALLTYPE GetState(std::uint32_t* value) override
+			{
+				if (!value) return E_POINTER;
+				if (closed.load(std::memory_order_acquire)) return E_ABORT;
+				if (RegistrationsClosed(*state_->owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				*value = state_->detached.load(std::memory_order_acquire) ? INKEYS_ATTACH_ENDED : state->options.windows.state(state_->token);
+				return S_OK;
+			}
+			HRESULT STDMETHODCALLTYPE Detach() override
+			{
+				if (closed.load(std::memory_order_acquire)) return E_ABORT;
+				if (RegistrationsClosed(*state_->owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				// 重复调用无害。
+				if (state_->detached.exchange(true, std::memory_order_acq_rel)) return S_FALSE;
+				state->options.windows.detach(state_->token);
+				return S_OK;
+			}
+
+		private:
+			std::atomic<ULONG> references_{ 1 };
+			const std::shared_ptr<WindowAttachmentState> state_;
+		};
+
+		// 插件的工作线程不处理窗口消息，在上面创建的窗口一旦挂接就会拖住窗口线程。任何一个插件的工作线程都算。
+		[[nodiscard]] bool CreatedOnPluginWorker(HWND window)
+		{
+			const DWORD thread = GetWindowThreadProcessId(window, nullptr);
+			if (!thread) return false;
+			std::scoped_lock lock(state->mutex);
+			return std::any_of(state->instances.begin(), state->instances.end(), [thread](const auto& instance)
+				{ return instance->workerThread.load(std::memory_order_acquire) == thread; });
+		}
+
+		HRESULT STDMETHODCALLTYPE WindowsService::GetWindows(IInkeysWindowList** list)
+		{
+			if (!list) return E_POINTER;
+			*list = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try { *list = new WindowListObject(state->options.windows.list()); }
+			catch (...) { return E_OUTOFMEMORY; }
+			return S_OK;
+		}
+
+		HRESULT STDMETHODCALLTYPE WindowsService::Attach(HWND window, const wchar_t* anchor, IInkeysWindowAttachment** attachment)
+		{
+			if (!anchor || !attachment) return E_POINTER;
+			*attachment = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				HostWindowAnchor parsed{};
+				if (!ParseWindowAnchor(anchor, parsed)) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				// 宿主已开始退出时不再受理：插件在退出回调里往往不再处理窗口消息，此时已统一解除（见 ShutdownRuntime）。
+				const auto refused = [this] { return shuttingDown.load(std::memory_order_acquire) || RegistrationsClosed(*owner); };
+				if (refused()) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				if (CreatedOnPluginWorker(window)) return HRESULT_FROM_WIN32(ERROR_INVALID_THREAD_ID);
+				// 句柄先建好（分配失败时还没登记，不留残余）；凭据号随后写进共享的状态。
+				auto shared = std::make_shared<WindowAttachmentState>();
+				shared->owner = owner;
+				shared->detached.store(true, std::memory_order_release);
+				auto handle = std::make_unique<WindowAttachmentHandle>(shared);
+				const HRESULT result = state->options.windows.attach(owner->id, window, parsed, &shared->token);
+				if (FAILED(result)) return result;
+				// 与停止通知、退出流程的互斥同 PolicyService::Deny：它们先置标志再收回，这里登记之后再看一次标志。
+				if (refused())
+				{
+					state->options.windows.detach(shared->token);
+					return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				}
+				shared->detached.store(false, std::memory_order_release);
+				*attachment = handle.release();
+				return S_OK;
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE WindowsService::SetFreezeExcluded(HWND window, BOOL excluded)
+		{
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				if (RegistrationsClosed(*owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				const HRESULT result = state->options.windows.setFreezeExcluded(owner->id, window, excluded != FALSE);
+				if (SUCCEEDED(result) && excluded && RegistrationsClosed(*owner))
+				{
+					// 停止通知已经收回过一次，这次登记晚于它，自己撤掉。插件已停止，整体收回即可。
+					state->options.windows.removeFreezeExcluded(owner->id);
+					return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				}
+				return result;
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		// ---- 界面按钮与主栏位置（inkeys.ui）----
+		// 状态与动作队列都在 Inkeys.Plugin.UiCenter，这里只做参数检查、结果换算与回报。
+		HRESULT ToHresult(UiActionResult result) noexcept
+		{
+			switch (result)
+			{
+			case UiActionResult::Ok: return S_OK;
+			case UiActionResult::NotFound: return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+			case UiActionResult::NotSupported: return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+			case UiActionResult::Unavailable: return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+			case UiActionResult::Busy: return HRESULT_FROM_WIN32(ERROR_BUSY);
+			case UiActionResult::OutOfScreen: return E_BOUNDS;
+			case UiActionResult::LimitReached: return HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+			case UiActionResult::Ended: return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+			}
+			return E_FAIL;
+		}
+
+		class UiElementListObject final : public IInkeysUiElementList
+		{
+		public:
+			explicit UiElementListObject(std::shared_ptr<const UiElementSet> set)
+			{
+				if (!set) return;
+				entries_.reserve(set->elements.size());
+				for (const UiElement& element : set->elements)
+					entries_.push_back({ Widen(element.id), Widen(element.list), element.name, element.flags });
+			}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+			{
+				if (!object) return E_POINTER;
+				if (IsEqualIID(iid, __uuidof(IUnknown)) || IsEqualIID(iid, __uuidof(IInkeysUiElementList)))
+				{
+					*object = static_cast<IInkeysUiElementList*>(this);
+					AddRef();
+					return S_OK;
+				}
+				*object = nullptr;
+				return E_NOINTERFACE;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG remaining = --references_;
+				if (remaining == 0) delete this;
+				return remaining;
+			}
+			HRESULT STDMETHODCALLTYPE GetCount(std::uint32_t* count) override
+			{
+				if (!count) return E_POINTER;
+				*count = static_cast<std::uint32_t>(entries_.size());
+				return S_OK;
+			}
+			HRESULT STDMETHODCALLTYPE GetAt(std::uint32_t index, InkeysUiElementInfo* info) override
+			{
+				if (!info) return E_POINTER;
+				if (info->size < sizeof(InkeysUiElementInfo) || index >= entries_.size()) return E_INVALIDARG;
+				const Entry& entry = entries_[index];
+				info->flags = entry.flags;
+				info->id = entry.id.c_str();
+				info->list = entry.list.c_str();
+				info->name = entry.name.c_str();
+				return S_OK;
+			}
+			HRESULT STDMETHODCALLTYPE Find(const wchar_t* id, InkeysUiElementInfo* info) override
+			{
+				if (!id || !info) return E_POINTER;
+				if (info->size < sizeof(InkeysUiElementInfo)) return E_INVALIDARG;
+				for (std::uint32_t index = 0; index < entries_.size(); ++index)
+					if (entries_[index].id == id) return GetAt(index, info);
+				return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+			}
+
+		private:
+			struct Entry { std::wstring id, list, name; std::uint32_t flags; };
+			std::atomic<ULONG> references_{ 1 };
+			std::vector<Entry> entries_;
+		};
+
+		[[nodiscard]] std::shared_ptr<const UiElementSet> ElementsOf(const UiSnapshot& snapshot, std::uint32_t environment) noexcept
+		{
+			return environment == INKEYS_BAR_ENVIRONMENT_DESKTOP ? snapshot.desktop : snapshot.whiteboard;
+		}
+		[[nodiscard]] bool IsUiEnvironment(std::uint32_t environment) noexcept
+		{
+			return environment == INKEYS_BAR_ENVIRONMENT_DESKTOP || environment == INKEYS_BAR_ENVIRONMENT_WHITEBOARD;
+		}
+
+		HRESULT STDMETHODCALLTYPE UiService::GetElements(std::uint32_t environment, IInkeysUiElementList** list)
+		{
+			if (!list) return E_POINTER;
+			*list = nullptr;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			if (!IsUiEnvironment(environment)) return E_INVALIDARG;
+			try { *list = new UiElementListObject(ElementsOf(GlobalUiCenter().Snapshot(), environment)); }
+			catch (...) { return E_OUTOFMEMORY; }
+			return S_OK;
+		}
+
+		HRESULT STDMETHODCALLTYPE UiService::GetOpenPanels(std::uint32_t environment, std::uint32_t* panels)
+		{
+			if (!panels) return E_POINTER;
+			*panels = 0;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			if (!IsUiEnvironment(environment)) return E_INVALIDARG;
+			try { if (const auto set = ElementsOf(GlobalUiCenter().Snapshot(), environment)) *panels = set->openPanels; }
+			catch (...) { return E_OUTOFMEMORY; }
+			return S_OK;
+		}
+
+		// 取走一份结果对象的引用。取不到表示插件停止时已经收走，不能再碰它。
+		bool TakeUiResult(Instance& owner, IInkeysUiResultSink* sink) noexcept
+		{
+			std::scoped_lock lock(owner.mutex);
+			const auto found = std::find(owner.uiResults.begin(), owner.uiResults.end(), sink);
+			if (found == owner.uiResults.end()) return false;
+			owner.uiResults.erase(found);
+			return true;
+		}
+
+		// 在插件工作线程上、隔离之内执行。
+		void DeliverUiResult(Instance& owner, IInkeysUiResultSink* sink, HRESULT code)
+		{
+			if (!TakeUiResult(owner, sink)) return;
+			owner.eventKind = L"界面操作结果";
+			owner.eventResult = sink->OnResult(code);
+			// OnResult 可能拖到宿主结束退出等待之后，或期间插件的别的线程出错被隔离：此后不再调用它的 Release（接口规则 9）。
+			if (!closed.load(std::memory_order_acquire) && !owner.externalFault.load(std::memory_order_acquire)) sink->Release();
+		}
+
+		// 提交一个动作。结果对象先记在 uiResults 里：受理失败当场释放；受理后在插件工作线程上调用一次并释放；
+		// 没来得及回报就停止时，由停止流程按接口规则 9、12 处理。
+		HRESULT SubmitUiAction(Instance& owner, UiActionOwner target, UiAction action, IInkeysUiResultSink* sink)
+		{
+			if (RegistrationsClosed(owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+			action.pluginId = owner.id;
+			action.revoked = &owner.actionsRevoked; // 实例不析构，标志一直有效
+			if (sink)
+			{
+				action.complete = [instance = &owner, sink](UiActionResult result)
+				{
+					(void)PostEventTo(*instance, [instance, sink, code = ToHresult(result)] { DeliverUiResult(*instance, sink, code); }, true);
+				};
+				sink->AddRef();
+				HRESULT held = HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				try
+				{
+					std::scoped_lock lock(owner.mutex);
+					if (owner.acceptWork) { owner.uiResults.push_back(sink); held = S_OK; }
+				}
+				catch (...) { held = E_OUTOFMEMORY; }
+				if (FAILED(held)) { sink->Release(); return held; }
+			}
+			UiActionResult result = UiActionResult::LimitReached;
+			bool failed = false;
+			try { result = GlobalUiCenter().Submit(target, std::move(action)); }
+			catch (...) { failed = true; }
+			if (failed || result != UiActionResult::Ok)
+			{
+				if (sink && TakeUiResult(owner, sink)) sink->Release();
+				return failed ? E_OUTOFMEMORY : ToHresult(result);
+			}
+			return S_OK;
+		}
+
+		HRESULT STDMETHODCALLTYPE UiService::Invoke(std::uint32_t environment, const wchar_t* id, std::uint32_t action, IInkeysUiResultSink* sink)
+		{
+			if (!id) return E_POINTER;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			if (!IsUiEnvironment(environment) || (action != INKEYS_UI_ACTION_CLICK && action != INKEYS_UI_ACTION_LONG_PRESS)) return E_INVALIDARG;
+			try
+			{
+				const std::size_t length = wcsnlen(id, MaxPolicyFeatureLength + 1);
+				if (length == 0 || length > MaxPolicyFeatureLength) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				UiAction request;
+				request.element = Narrow(std::wstring_view(id, length));
+				request.kind = action == INKEYS_UI_ACTION_CLICK ? UiActionKind::Click : UiActionKind::LongPress;
+				// 按最近一次采样先判一遍，能当场知道的失败不排队；真正执行前还会用当时的状态再判。
+				// 灰显不在这里拒绝：采样可能比界面晚几十毫秒，刚变为可用的按钮不该因此失败。
+				const auto element = GlobalUiCenter().Find(environment, request.element);
+				if (!element) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+				if (request.kind == UiActionKind::LongPress && !(element->flags & UiElementLongPress)) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+				const auto target = ResolveUiActionOwner(environment, request.element);
+				return target ? SubmitUiAction(*owner, *target, std::move(request), sink) : E_INVALIDARG;
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE UiService::PlaceBar(const InkeysBarPlacement* placement, IInkeysUiResultSink* sink)
+		{
+			if (!placement) return E_POINTER;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			if (placement->size < sizeof(InkeysBarPlacement) || placement->placement < INKEYS_BAR_FLOATING
+				|| placement->placement > INKEYS_BAR_BOTTOM_CENTERED) return E_INVALIDARG;
+			try
+			{
+				if (GlobalUiCenter().BarDragging()) return HRESULT_FROM_WIN32(ERROR_BUSY);
+				const auto snapshot = GlobalUiCenter().Snapshot();
+				if (snapshot.ready && snapshot.scene.scene == UiScene::Whiteboard) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+				UiAction request;
+				request.kind = UiActionKind::PlaceBar;
+				request.placement = static_cast<UiBarPlacement>(placement->placement);
+				request.x = placement->x;
+				request.y = placement->y;
+				request.moveInside = placement->moveInside != FALSE;
+				return SubmitUiAction(*owner, UiActionOwner::BarPlacement, std::move(request), sink);
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		// ---- 状态与变化通知（inkeys.state）----
+		// 读取一份快照填进调用方的结构。还没有有效的值时给出默认值并返回 S_FALSE。
+		template <typename Value, typename Fill>
+		HRESULT ReadUiState(Value* value, Fill&& fill, bool UiSnapshot::* ready = &UiSnapshot::ready) noexcept
+		{
+			if (!value) return E_POINTER;
+			if (value->size < sizeof(Value)) return E_INVALIDARG;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				const auto snapshot = GlobalUiCenter().Snapshot();
+				fill(snapshot);
+				return snapshot.*ready ? S_OK : S_FALSE;
+			}
+			catch (...) { return E_OUTOFMEMORY; }
+		}
+
+		HRESULT STDMETHODCALLTYPE StateService::GetScene(InkeysSceneState* value)
+		{
+			return ReadUiState(value, [&](const UiSnapshot& snapshot)
+			{
+				value->scene = static_cast<std::uint32_t>(snapshot.scene.scene);
+				value->switching = snapshot.scene.switching;
+				value->whiteboardMinimized = snapshot.scene.whiteboardMinimized;
+			});
+		}
+		HRESULT STDMETHODCALLTYPE StateService::GetTool(InkeysToolState* value)
+		{
+			return ReadUiState(value, [&](const UiSnapshot& snapshot)
+			{
+				value->tool = static_cast<std::uint32_t>(snapshot.tool.tool);
+				value->color = snapshot.tool.color;
+				value->reserved = 0;
+				value->width = snapshot.tool.widthDip;
+			});
+		}
+		HRESULT STDMETHODCALLTYPE StateService::GetPresentation(InkeysPresentationState* value)
+		{
+			return ReadUiState(value, [&](const UiSnapshot& snapshot)
+			{
+				value->active = snapshot.presentation.active;
+				value->endPage = snapshot.presentation.endPage;
+				value->currentPage = snapshot.presentation.currentPage;
+				value->totalPage = snapshot.presentation.totalPage;
+			});
+		}
+		HRESULT STDMETHODCALLTYPE StateService::GetBar(InkeysBarState* value)
+		{
+			return ReadUiState(value, [&](const UiSnapshot& snapshot)
+			{
+				value->placement = static_cast<std::uint32_t>(snapshot.bar.placement);
+				value->folded = snapshot.bar.folded;
+				value->x = snapshot.bar.x;
+				value->y = snapshot.bar.y;
+				value->monitor = { snapshot.bar.monitor.left, snapshot.bar.monitor.top, snapshot.bar.monitor.right, snapshot.bar.monitor.bottom };
+			}, &UiSnapshot::barReady);
+		}
+		HRESULT STDMETHODCALLTYPE StateService::GetAppearance(InkeysAppearanceState* value)
+		{
+			return ReadUiState(value, [&](const UiSnapshot& snapshot)
+			{
+				value->dark = snapshot.appearance.dark;
+				value->animations = snapshot.appearance.animations;
+				value->reserved = 0;
+				value->scale = snapshot.appearance.scale;
+			});
+		}
+
+		HRESULT STDMETHODCALLTYPE StateService::Subscribe(std::uint32_t categories, IInkeysStateSink* sink)
+		{
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			if (categories & ~INKEYS_STATE_ALL) return E_INVALIDARG;
+			if (!categories) sink = nullptr;
+			// 替换接收对象的规则与设置项事件相同，见 SettingsService::Subscribe。
+			if (sink) sink->AddRef();
+			bool accepted = false;
+			bool failed = false;
+			try
+			{
+				std::scoped_lock lock(owner->mutex);
+				if (owner->acceptWork && !closed.load(std::memory_order_acquire))
+				{
+					if (owner->stateSink) owner->releases.push_back(owner->stateSink);
+					owner->stateSink = sink;
+					owner->stateCategories = sink ? categories : 0;
+					owner->statePending = 0; // 订阅之前的变化不补发：还在排队的那次通知到时取不到类别，自然作废
+					accepted = true;
+				}
+			}
+			catch (...) { failed = true; }
+			if (!accepted)
+			{
+				if (sink) sink->Release();
+				return failed ? E_OUTOFMEMORY : HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+			}
+			owner->wake.notify_one();
+			return S_OK;
+		}
+
+		// 状态中心报告变化：在发布状态的界面线程上执行，只置位并投递，不调用插件代码。
+		void NotifyStateChanged(std::uint32_t changes) noexcept
+		{
+			if (!state || closed.load(std::memory_order_acquire)) return;
+			try
+			{
+				std::scoped_lock lock(state->mutex);
+				for (const auto& entry : state->instances)
+				{
+					Instance* const instance = entry.get();
+					{
+						// 已经有一次没送达的通知时只合并类别，所以每个订阅最多排一条。
+						std::scoped_lock instanceLock(instance->mutex);
+						const std::uint32_t wanted = changes & instance->stateCategories;
+						if (!wanted || std::exchange(instance->statePending, instance->statePending | wanted)) continue;
+					}
+					const bool posted = PostEventTo(*instance, [instance]
+					{
+						IInkeysStateSink* sink = nullptr;
+						std::uint32_t categories = 0;
+						{
+							std::scoped_lock instanceLock(instance->mutex);
+							sink = instance->stateSink;
+							categories = std::exchange(instance->statePending, 0) & instance->stateCategories;
+						}
+						if (!sink || !categories) return; // 期间取消或改了订阅
+						instance->eventKind = L"状态变化";
+						instance->eventResult = sink->OnChanged(categories);
+					}, true);
+					if (!posted)
+					{
+						std::scoped_lock instanceLock(instance->mutex);
+						instance->statePending = 0;
+					}
+				}
+			}
+			catch (...) {}
+		}
+
+		// ---- 状态指示器（inkeys.indicators）----
+		class IndicatorHandle final : public IInkeysIndicator
+		{
+		public:
+			IndicatorHandle(Instance* owner, std::uint64_t key) : owner_(owner), key_(key) {}
+			HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
+			{
+				if (!object) return E_POINTER;
+				if (IsEqualIID(iid, __uuidof(IUnknown)) || IsEqualIID(iid, __uuidof(IInkeysIndicator)))
+				{
+					*object = static_cast<IInkeysIndicator*>(this);
+					AddRef();
+					return S_OK;
+				}
+				*object = nullptr;
+				return E_NOINTERFACE;
+			}
+			ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+			ULONG STDMETHODCALLTYPE Release() override
+			{
+				const ULONG remaining = --references_;
+				if (remaining == 0)
+				{
+					(void)Remove();
+					delete this;
+				}
+				return remaining;
+			}
+			HRESULT STDMETHODCALLTYPE Show(const wchar_t* text, std::uint32_t color) override
+			{
+				if (!text) return E_POINTER;
+				return Apply([&] { return GlobalIndicators().Show(key_, BoundedCopy(text, MaxIndicatorTextLength), color); });
+			}
+			HRESULT STDMETHODCALLTYPE SetProgress(double progress) override
+			{
+				return Apply([&] { return GlobalIndicators().SetProgress(key_, progress); });
+			}
+			HRESULT STDMETHODCALLTYPE Hide() override
+			{
+				const HRESULT result = Apply([&] { return GlobalIndicators().Hide(key_); }, true);
+				return result;
+			}
+			HRESULT STDMETHODCALLTYPE GetAllowed(BOOL* allowed) override
+			{
+				if (!allowed) return E_POINTER;
+				*allowed = FALSE;
+				return Apply([&] { *allowed = GlobalIndicators().Allowed(key_); return IndicatorResult::Ok; });
+			}
+			HRESULT STDMETHODCALLTYPE Remove() override
+			{
+				if (removed_.exchange(true, std::memory_order_acq_rel)) return S_FALSE;
+				return Apply([&] { return GlobalIndicators().Remove(key_); });
+			}
+
+		private:
+			template <typename Action>
+			HRESULT Apply(Action&& action, bool hide = false) noexcept
+			{
+				if (closed.load(std::memory_order_acquire)) return E_ABORT;
+				try
+				{
+					// 插件停止时登记表已经收回这一项，之后的调用会得到“没有”，不会重新显示出来。
+					if (RegistrationsClosed(*owner_)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+					switch (action())
+					{
+					case IndicatorResult::Ok: return S_OK;
+					case IndicatorResult::Blocked: return S_FALSE;
+					case IndicatorResult::NotShown: return hide ? S_FALSE : HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+					case IndicatorResult::LimitReached: return HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+					case IndicatorResult::NotFound: return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+					default: return E_INVALIDARG;
+					}
+				}
+				catch (...) { return E_OUTOFMEMORY; }
+			}
+			std::atomic<ULONG> references_{ 1 };
+			std::atomic<bool> removed_{ false };
+			Instance* const owner_;
+			const std::uint64_t key_;
+		};
+
+		HRESULT STDMETHODCALLTYPE IndicatorsService::Register(const InkeysIndicatorDesc* desc, IInkeysIndicator** indicator)
+		{
+			if (!desc || !indicator) return E_POINTER;
+			*indicator = nullptr;
+			if (desc->size < sizeof(InkeysIndicatorDesc) || !desc->localId || !desc->title) return E_INVALIDARG;
+			if (closed.load(std::memory_order_acquire)) return E_ABORT;
+			try
+			{
+				const std::size_t length = wcsnlen(desc->localId, MaxBarLocalIdLength + 1);
+				std::string localId;
+				for (std::size_t index = 0; index < length; ++index)
+				{
+					if (desc->localId[index] > 0x7F) return E_INVALIDARG;
+					localId.push_back(static_cast<char>(desc->localId[index]));
+				}
+				if (!IsValidBarLocalId(localId)) return E_INVALIDARG; // 与主栏组件的本地 ID 同一套规则
+				if (RegistrationsClosed(*owner)) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				std::uint64_t key = 0;
+				const auto result = GlobalIndicators().Register(owner->id, localId, BoundedCopy(desc->title, MaxIndicatorTextLength), desc->icon, &key);
+				if (result == IndicatorResult::AlreadyExists) return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+				if (result == IndicatorResult::LimitReached) return HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+				if (result != IndicatorResult::Ok) return E_INVALIDARG;
+				// 与停止通知的互斥同 PolicyService::Deny：登记之后再看一次标志。
+				if (RegistrationsClosed(*owner))
+				{
+					(void)GlobalIndicators().Remove(key);
+					return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+				}
+				auto* handle = new (std::nothrow) IndicatorHandle(owner, key);
+				if (!handle)
+				{
+					(void)GlobalIndicators().Remove(key);
+					return E_OUTOFMEMORY;
+				}
+				*indicator = handle;
+				try { Log(LogLevel::Info, L"插件 " + owner->wideId + L" 注册了状态指示器 " + Widen(localId)); }
 				catch (...) {}
 				return S_OK;
 			}
@@ -1739,7 +2642,8 @@ namespace Inkeys::Plugin
 			if (!name || !service) return E_POINTER;
 			*service = nullptr;
 			if (closed.load(std::memory_order_acquire)) return E_ABORT;
-			// 目前每个服务只有版本 1；以后新增版本时在这里按版本分支，旧版本继续保留。
+			// 新增版本时在这里按版本分支，旧版本继续保留。除日志服务外目前都只有版本 1。
+			if (version == INKEYS_SERVICE_LOG_VERSION_2 && wcscmp(name, INKEYS_SERVICE_LOG) == 0) return owner->log.QueryInterface(iid, service);
 			if (version != 1) return E_NOINTERFACE;
 			if (wcscmp(name, INKEYS_SERVICE_LOG) == 0) return owner->log.QueryInterface(iid, service);
 			if (wcscmp(name, INKEYS_SERVICE_PATHS) == 0) return owner->paths.QueryInterface(iid, service);
@@ -1748,6 +2652,16 @@ namespace Inkeys::Plugin
 			if (wcscmp(name, INKEYS_SERVICE_BAR) == 0) return owner->bar.QueryInterface(iid, service);
 			if (wcscmp(name, INKEYS_SERVICE_SETTINGS) == 0) return owner->settings.QueryInterface(iid, service);
 			if (wcscmp(name, INKEYS_SERVICE_POLICY) == 0) return owner->policy.QueryInterface(iid, service);
+			if (wcscmp(name, INKEYS_SERVICE_WINDOWS) == 0 && state->options.windows.list) return owner->windows.QueryInterface(iid, service);
+			if (wcscmp(name, INKEYS_SERVICE_INDICATORS) == 0) return owner->indicators.QueryInterface(iid, service);
+			// 有插件真正取得这两项服务，界面一侧才开始采样。
+			const bool ui = wcscmp(name, INKEYS_SERVICE_UI) == 0;
+			if (ui || wcscmp(name, INKEYS_SERVICE_STATE) == 0)
+			{
+				const HRESULT result = ui ? owner->ui.QueryInterface(iid, service) : owner->uiState.QueryInterface(iid, service);
+				if (SUCCEEDED(result)) try { GlobalUiCenter().Activate(); } catch (...) {}
+				return result;
+			}
 			return E_NOINTERFACE;
 		}
 		HRESULT STDMETHODCALLTYPE HostObject::GetPluginId(IInkeysString** id)
@@ -1802,8 +2716,8 @@ namespace Inkeys::Plugin
 						sink = target->settingsSink;
 					}
 					if (!sink) return; // 插件没有订阅，或已经取消
-					if (button) (void)sink->OnButton(wideId.c_str());
-					else (void)sink->OnChanged(wideId.c_str());
+					target->eventKind = button ? L"设置项按钮" : L"设置项改动";
+					target->eventResult = button ? sink->OnButton(wideId.c_str()) : sink->OnChanged(wideId.c_str());
 				});
 			}
 			catch (...) { return false; }
@@ -1821,6 +2735,7 @@ namespace Inkeys::Plugin
 		state = new RuntimeState();
 		state->options = options;
 		(void)ModuleRange(GetModuleHandleW(nullptr), state->hostBase, state->hostEnd);
+		GlobalUiCenter().SetChangeListener(NotifyStateChanged);
 
 		// 没有要加载的插件时不建立会话记录，启动路径上不产生任何文件操作。
 		if (!requests.empty()) OpenSession(options.root);
@@ -1836,6 +2751,7 @@ namespace Inkeys::Plugin
 			instance->developer = request.developer;
 			instance->builtin = request.builtin;
 			instance->managed = request.managed && !request.builtin;
+			instance->logFile.Configure({ request.directory, request.builtin != nullptr, LogFileHeader(request) });
 			instance->host.owner = instance.get();
 			instance->log.owner = instance.get();
 			instance->paths.owner = instance.get();
@@ -1844,6 +2760,10 @@ namespace Inkeys::Plugin
 			instance->bar.owner = instance.get();
 			instance->settings.owner = instance.get();
 			instance->policy.owner = instance.get();
+			instance->windows.owner = instance.get();
+			instance->ui.owner = instance.get();
+			instance->uiState.owner = instance.get();
+			instance->indicators.owner = instance.get();
 			instance->startupDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 			instance->shutdownDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
@@ -1908,6 +2828,10 @@ namespace Inkeys::Plugin
 		// 留给插件回调的时间略短于宿主等待的时间，给线程收尾留余量。
 		shutdownDeadlineMs = timeoutMs > 500 ? timeoutMs - 500 : timeoutMs;
 		shuttingDown.store(true, std::memory_order_release);
+		// 先解除全部窗口挂接，再通知退出：插件在退出回调里往往不再处理窗口消息，仍挂着会拖住窗口线程。
+		if (state->options.windows.detachPlugin)
+			try { for (Instance* instance : AllInstances()) state->options.windows.detachPlugin(instance->id); }
+			catch (...) {}
 
 		// 只等这里亲手排入了退出回调的插件。此刻还没加载完的插件之后会自己补排，但宿主不等它。
 		std::vector<Instance*> waiting;
@@ -1945,7 +2869,7 @@ namespace Inkeys::Plugin
 		{
 			for (Instance* instance : AllInstances())
 			{
-				{ std::scoped_lock lock(instance->mutex); }
+				{ std::scoped_lock lock(instance->mutex); instance->StopAccepting(); }
 				instance->stopNotified.store(true, std::memory_order_release);
 				RevokeHostRegistrations(*instance);
 			}
@@ -2086,6 +3010,60 @@ namespace Inkeys::Plugin
 			}
 			catch (...) {}
 		}
+		// 窗口层级自检：不启动真实的窗口服务，只记下示例插件调用了什么。
+		struct SelfTestWindows
+		{
+			std::mutex mutex;
+			HWND window = nullptr;
+			HostWindowAnchor anchor = HostWindowAnchor::Drawing;
+			bool attached = false, excluded = false, detachedPlugin = false;
+		};
+		SelfTestWindows selfTestWindows;
+		HostWindowFunctions SelfTestWindowFunctions()
+		{
+			HostWindowFunctions functions;
+			functions.list = []
+			{
+				return std::vector<HostWindow>{
+					{ L"selftest.top", L"Top", reinterpret_cast<HWND>(static_cast<std::uintptr_t>(1)), nullptr, { 1, 2, 3, 4 }, INKEYS_WINDOW_VISIBLE | INKEYS_WINDOW_TOPMOST },
+					{ L"selftest.bottom", L"Bottom", reinterpret_cast<HWND>(static_cast<std::uintptr_t>(2)), nullptr, { 5, 6, 7, 8 }, 0 } };
+			};
+			functions.attach = [](std::string_view, HWND window, HostWindowAnchor anchor, std::uint64_t* token) noexcept -> HRESULT
+			{
+				std::scoped_lock lock(selfTestWindows.mutex);
+				selfTestWindows.window = window;
+				selfTestWindows.anchor = anchor;
+				selfTestWindows.attached = true;
+				*token = 1;
+				return S_OK;
+			};
+			functions.setAnchor = [](std::uint64_t, HostWindowAnchor anchor) noexcept -> HRESULT
+			{
+				std::scoped_lock lock(selfTestWindows.mutex);
+				selfTestWindows.anchor = anchor;
+				return S_OK;
+			};
+			functions.state = [](std::uint64_t) noexcept -> std::uint32_t
+			{
+				std::scoped_lock lock(selfTestWindows.mutex);
+				return selfTestWindows.attached ? INKEYS_ATTACH_ACTIVE : INKEYS_ATTACH_ENDED;
+			};
+			functions.detach = [](std::uint64_t) noexcept { std::scoped_lock lock(selfTestWindows.mutex); selfTestWindows.attached = false; };
+			functions.detachPlugin = [](std::string_view) noexcept
+			{
+				std::scoped_lock lock(selfTestWindows.mutex);
+				selfTestWindows.attached = false;
+				selfTestWindows.detachedPlugin = true;
+			};
+			functions.setFreezeExcluded = [](std::string_view, HWND, bool excluded) noexcept -> HRESULT
+			{
+				std::scoped_lock lock(selfTestWindows.mutex);
+				selfTestWindows.excluded = excluded;
+				return S_OK;
+			};
+			functions.removeFreezeExcluded = [](std::string_view) noexcept { std::scoped_lock lock(selfTestWindows.mutex); selfTestWindows.excluded = false; };
+			return functions;
+		}
 		std::atomic<bool> selfTestEventRan{ false };
 		// 托管故障自检：记下运行期隔离触发的自动禁用（真实宿主里由胶合层改配置）。
 		std::mutex selfTestDisableMutex;
@@ -2167,6 +3145,7 @@ namespace Inkeys::Plugin
 		options.languageTag = SelfTestLanguage;
 		options.log = SelfTestLog;
 		options.pluginStopped = SelfTestStopped;
+		options.windows = SelfTestWindowFunctions();
 
 		// 设置项：自检要从默认值开始。目录里已有的取值文件先收起来，结束时原样放回，不污染下一次运行。
 		SettingsStore& settings = GlobalSettingsStore();
@@ -2188,6 +3167,40 @@ namespace Inkeys::Plugin
 				WideCharToMultiByte(CP_UTF8, 0, line.c_str(), -1, utf8, static_cast<int>(sizeof(utf8)) - 1, nullptr, nullptr);
 				std::printf("[PluginHost] log: %s\n", utf8);
 			}
+		};
+		// 插件写的日志在它自己的文件里，不经过宿主日志。
+		const auto instanceOf = [&entry]() -> Instance*
+		{
+			for (Instance* instance : AllInstances())
+				if (instance->id == entry->id && !instance->builtin) return instance;
+			return nullptr;
+		};
+		const auto pluginLog = [&instanceOf]() -> std::wstring
+		{
+			const Instance* instance = instanceOf();
+			const std::wstring file = instance ? instance->logFile.FilePath() : std::wstring();
+			const auto text = file.empty() ? std::nullopt : SelfTestReadFile(file);
+			return text ? Widen(*text) : std::wstring();
+		};
+		// 打印插件自己的日志，再把这次自检产生的文件删掉；目录里原有的东西不动。
+		const auto finishPluginLog = [&]
+		{
+			const std::wstring text = pluginLog();
+			for (std::size_t begin = 0; begin < text.size();)
+			{
+				const std::size_t end = (std::min)(text.find(L'\n', begin), text.size());
+				std::wstring line = text.substr(begin, end - begin);
+				if (!line.empty() && line.back() == L'\r') line.pop_back();
+				std::printf("[PluginHost] plugin log: %s\n", Narrow(line).c_str());
+				begin = end + 1;
+			}
+			Instance* const instance = instanceOf();
+			if (!instance) return;
+			const std::wstring file = instance->logFile.FilePath();
+			if (file.empty()) return;
+			instance->logFile.Close();
+			(void)DeleteFileW(file.c_str());
+			(void)RemoveDirectoryW((instance->directory / LogDirectoryName).c_str()); // 只有空目录才删得掉
 		};
 		const auto restoreValues = [&]
 		{
@@ -2217,6 +3230,7 @@ namespace Inkeys::Plugin
 				options.autoDisable = SelfTestAutoDisable;
 				LoadRequest request{ entry->id, entry->directory, entry->entryPath, false };
 				request.managed = true;
+				request.version = entry->manifest ? FormatVersion(entry->manifest->version) : std::string();
 				StartRuntime(options, { request });
 				NotifyReady(); // 示例的定时器在就绪回调里设定，fault-crash 在定时器回调里触发
 				if (crash)
@@ -2257,6 +3271,7 @@ namespace Inkeys::Plugin
 				}
 				restoreValues();
 				printLog();
+				finishPluginLog();
 				std::printf("[PluginHost] failures=%d\n", failures);
 				return failures;
 			}
@@ -2302,6 +3317,7 @@ namespace Inkeys::Plugin
 		{
 			LoadRequest request{ entry->id, entry->directory, entry->entryPath, true };
 			request.managed = managed;
+			request.version = entry->manifest ? FormatVersion(entry->manifest->version) : std::string();
 			requests.push_back(std::move(request));
 		}
 
@@ -2475,9 +3491,10 @@ namespace Inkeys::Plugin
 		};
 		const auto logged = [&](std::wstring_view fragment)
 		{
-			std::scoped_lock lock(selfTestLogMutex);
-			return std::count_if(lines.begin(), lines.end(),
-				[fragment](const std::wstring& line) { return line.find(fragment) != std::wstring::npos; });
+			const std::wstring text = pluginLog();
+			std::ptrdiff_t count = 0;
+			for (std::size_t at = text.find(fragment); at != std::wstring::npos; at = text.find(fragment, at + fragment.size())) ++count;
+			return count;
 		};
 		const bool declared = settings.View(entry->id, "zh-CN").Valid();
 		check(declared && settingValue("greeting-enabled") == SettingValue::Bool(true) && settingValue("count") == SettingValue::Int(3)
@@ -2522,15 +3539,95 @@ namespace Inkeys::Plugin
 				&& rereadTest != reread.end() && rereadTest->second == settingValue("last-test") && reread.size() == 2,
 				"changed values are written to Data\\settings.json, non-default items only, and can be read back");
 		}
+		// 窗口层级（inkeys.windows）。示例的约定：按钮项 window-demo 打开一个建在自己界面线程上的小窗口，
+		// 把窗口列表写进日志，挂到主栏并登记定格排除；点窗口上的按钮换点位、解除。
+		HWND demoWindow = nullptr;
+		if (declared)
+		{
+			const bool clicked = NotifySettingButton(entry->id, "window-demo");
+			const bool opened = waitFor([&]
+			{
+				std::scoped_lock lock(selfTestWindows.mutex);
+				demoWindow = selfTestWindows.window;
+				return selfTestWindows.attached && selfTestWindows.excluded && selfTestWindows.anchor == HostWindowAnchor::Bar;
+			});
+			check(clicked && opened && IsWindow(demoWindow) && !CreatedOnPluginWorker(demoWindow)
+				&& logged(L"selftest.top，可见，置顶") == 1 && logged(L"selftest.bottom，隐藏") == 1,
+				"the window demo opens on its own thread, lists the host windows, attaches to the bar and excludes itself from freeze");
+			const auto press = [&](int command) { return PostMessageW(demoWindow, WM_COMMAND, MAKEWPARAM(command, BN_CLICKED), 0) != FALSE; };
+			const auto anchored = [&](HostWindowAnchor anchor)
+			{
+				return waitFor([&] { std::scoped_lock lock(selfTestWindows.mutex); return selfTestWindows.attached && selfTestWindows.anchor == anchor; });
+			};
+			const bool moved = press(2) && anchored(HostWindowAnchor::Canvas) && press(3) && anchored(HostWindowAnchor::Drawing);
+			const bool detached = press(4) && waitFor([] { std::scoped_lock lock(selfTestWindows.mutex); return !selfTestWindows.attached; });
+			const bool again = press(1) && anchored(HostWindowAnchor::Bar);
+			check(moved && detached && again, "the demo switches anchors, detaches and attaches again through the window attachment handle");
+		}
+		// 界面操控（inkeys.ui、inkeys.state、inkeys.indicators）。示例的约定：ui-watch 订阅并记录状态变化；
+		// ui-click 点击设置项 ui-target 里写的按钮；indicator 显示带倒计时的指示器。自检在这里充当界面一侧。
+		if (declared)
+		{
+			UiCenter& center = GlobalUiCenter();
+			const auto change = [&](const char* item, SettingValue value)
+			{
+				return GlobalSettingsStore().Set(entry->id, item, value) == SettingsResult::Ok && NotifySettingChanged(entry->id, item);
+			};
+			center.OpenOwner(UiActionOwner::Desktop, {});
+			UiSample sample;
+			sample.desktop.elements.push_back({ "draw.colors/Color6", "draw.colors", L"", UiElementEnabled });
+			sample.presentation = { true, false, 3, 12 };
+			const bool watching = change("ui-watch", SettingValue::Bool(true)) && waitFor([&] { return center.Active(); });
+			(void)center.Publish(sample);
+			const bool noticed = waitFor([&] { return logged(L"放映第 3 / 12 页") == 1; });
+			sample.presentation.currentPage = 4;
+			(void)center.Publish(sample);
+			check(watching && noticed && waitFor([&] { return logged(L"放映第 4 / 12 页") == 1; }),
+				"the interface demo subscribes to state changes and reads the new values");
+			const bool pressed = NotifySettingButton(entry->id, "ui-click");
+			std::optional<UiAction> action;
+			const bool requested = waitFor([&] { return (action = center.Take(UiActionOwner::Desktop)).has_value(); });
+			if (action)
+			{
+				check(action->element == "draw.colors/Color6" && action->kind == UiActionKind::Click && action->pluginId == entry->id, "the click request names the button");
+				CompleteUiAction(*action, UiActionResult::Ok);
+				action.reset();
+			}
+			check(pressed && requested && waitFor([&] { return logged(L"点击 draw.colors/Color6：已执行") == 1; }), "the click result reaches the plugin");
+			const auto shown = [&]
+			{
+				for (const IndicatorInfo& item : GlobalIndicators().Snapshot()) if (item.pluginId == entry->id) return true;
+				return false;
+			};
+			// 用一份只记录的显示端代替主栏，核对真正要求显示的内容。
+			struct Display { std::mutex mutex; std::wstring text; double progress = -1.0; int retired = 0; };
+			static Display display;
+			GlobalIndicators().SetDisplay({
+				[](std::uint64_t, std::uint32_t, std::uint32_t, const std::wstring& text) { std::scoped_lock lock(display.mutex); display.text = text; },
+				[](std::uint64_t) { std::scoped_lock lock(display.mutex); ++display.retired; },
+				[](std::uint64_t, double progress) { std::scoped_lock lock(display.mutex); display.progress = progress; } });
+			check(change("indicator", SettingValue::Bool(true)) && waitFor(shown), "the demo registers a status indicator");
+			check(waitFor([&] { std::scoped_lock lock(display.mutex); return display.text.starts_with(L"还剩 ") && display.progress > 0.0; }),
+				"the status indicator shows its text and the countdown advances the progress ring");
+			check(change("indicator", SettingValue::Bool(false)) && waitFor([&] { std::scoped_lock lock(display.mutex); return !shown() && display.retired == 1; }),
+				"the demo removes its status indicator");
+			(void)change("indicator", SettingValue::Bool(true));
+			(void)change("ui-watch", SettingValue::Bool(false));
+		}
 		// 留出时间让就绪回调与至少一次定时器触发执行。
 		Sleep(3000);
-		std::size_t pluginLines = 0;
 		{
+			const Instance* instance = instanceOf();
+			const std::wstring text = pluginLog();
+			const auto pluginLines = std::count(text.begin(), text.end(), L'\n');
+			check(instance && instance->logFile.State() == PluginLogState::Writing && pluginLines >= 4 + 3
+				&& logged(L"日志文件 = " + instance->logFile.FilePath()) == 1,
+				"plugin writes its own log file from startup, ready and timer callbacks and can query its path");
 			std::scoped_lock lock(selfTestLogMutex);
-			const std::wstring prefix = L"[" + Widen(entry->id) + L"] ";
-			for (const auto& line : lines) if (line.rfind(prefix, 0) == 0) ++pluginLines;
+			check(std::none_of(lines.begin(), lines.end(), [&](const std::wstring& line)
+				{ return line.find(L"设置项已改动") != std::wstring::npos || line.find(L"count = 3") != std::wstring::npos; }),
+				"lines written by the plugin do not reach the host log");
 		}
-		check(pluginLines >= 3, "plugin writes log lines from startup, ready and timer callbacks");
 		if (declared)
 			check(logged(L"设置项已改动：greeting-enabled") == 1 && logged(L"设置项已改动：last-test") == 0,
 				"the plugin is notified once per user change and not for values it writes itself");
@@ -2538,8 +3635,16 @@ namespace Inkeys::Plugin
 		snapshot = RuntimeSnapshot();
 		check(statusOf(entry->id, false) && statusOf(entry->id, false)->state == RunState::Stopped,
 			"shutdown callback completes within the limit");
+		if (demoWindow)
+		{
+			std::scoped_lock lock(selfTestWindows.mutex);
+			check(selfTestWindows.detachedPlugin && !selfTestWindows.attached && !selfTestWindows.excluded && !IsWindow(demoWindow),
+				"window attachments and freeze exclusions are released on shutdown and the demo closes its own window");
+		}
 		check(ownedComponents().empty() && !PostEvent(entry->id, [] {}),
 			"bar components are removed when the plugin stops and events are refused afterwards");
+		check(GlobalIndicators().Snapshot().empty(), "status indicators are removed when the plugin stops");
+		GlobalIndicators().SetDisplay({});
 		{
 			const auto entries = policy.Snapshot();
 			const bool none = std::none_of(entries.begin(), entries.end(),
@@ -2561,6 +3666,7 @@ namespace Inkeys::Plugin
 		}
 		restoreValues();
 		printLog();
+		finishPluginLog();
 		std::printf("[PluginHost] failures=%d\n", failures);
 		return failures;
 	}

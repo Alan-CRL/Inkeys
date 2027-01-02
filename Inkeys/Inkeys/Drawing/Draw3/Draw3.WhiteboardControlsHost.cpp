@@ -163,6 +163,17 @@ namespace Inkeys::Drawing::Draw3
 			else if (input->PageMenuReady(menuRequest) && !BarUISetClass::HasExternalMenu(panels))
 				pages.OpenMenu();
 		}
+		bool pluginOwner = false; // 已登记为白板翻页的动作执行者
+		std::optional<std::pair<std::uint64_t, bool>> pluginPublished;
+		void ClosePluginOwner()
+		{
+			pluginOwner = false;
+			pluginPublished.reset();
+			auto& center = Inkeys::Plugin::GlobalUiCenter();
+			center.CloseOwner(Inkeys::Plugin::UiActionOwner::WhiteboardPager);
+			(void)center.PublishWhiteboardPager({});
+		}
+		~State() { if (pluginOwner) ClosePluginOwner(); }
 		std::uint64_t acceptedPageGeneration = 0;
 		std::uint32_t rgb = 0, acceptedPanels = 0, candidatePanels = 0;
 		std::uint64_t generation = 0;
@@ -558,6 +569,7 @@ namespace Inkeys::Drawing::Draw3
 			s.ResetDeadlines();
 			Discard();
 			s.DismissMenu();
+			if (s.pluginOwner) s.ClosePluginOwner();
 			s.settleAnimations = true;
 			s.lightClient.reset();
 			s.dirty = true;
@@ -1158,6 +1170,53 @@ namespace Inkeys::Drawing::Draw3
 	bool WhiteboardControlsHost::TestBarPoint(unsigned id, POINT& client) const
 	{
 		return state_->owner->TestExternalButtonPoint(id, client);
+	}
+
+	void WhiteboardControlsHost::RunPluginActions()
+	{
+		namespace Plugin = Inkeys::Plugin;
+		auto& center = Plugin::GlobalUiCenter();
+		if (!center.Active()) return;
+		auto& s = *state_;
+		const bool open = !s.frozen && s.InputReady(); // 首帧就绪前、旧输入注销期间都不执行
+		if (open != s.pluginOwner)
+		{
+			s.pluginOwner = open;
+			if (open) center.OpenOwner(Plugin::UiActionOwner::WhiteboardPager, s.wake);
+			else s.ClosePluginOwner();
+		}
+		if (!open) return;
+		(void)center.Expire(Plugin::UiActionOwner::WhiteboardPager, Clock::now());
+		const bool usable = Bar::PluginUiUsable(true);
+		// 用户正按着主栏或翻页时留在队列里，等松手或到期。一轮只执行一个；上一次翻页还没完成时也等，
+		// 翻页请求是一个标志，连着置两次只会翻一页。完成后由工作区线程唤醒（WakeOwner）。
+		const bool held = std::any_of(s.presses.begin(), s.presses.end(), [](const auto& press) { return press.has_value(); })
+			|| (usable && WhiteboardPageTurnPending());
+		if (auto action = held ? std::nullopt : center.Take(Plugin::UiActionOwner::WhiteboardPager))
+		{
+			using Result = Plugin::UiActionResult;
+			const auto set = s.pages.PluginElements(usable);
+			const auto found = std::find_if(set.elements.begin(), set.elements.end(), [&](const auto& element) { return element.id == action->element; });
+			auto result = Result::NotFound;
+			if (found != set.elements.end())
+			{
+				if (action->kind != Plugin::UiActionKind::Click) result = Result::NotSupported;
+				else if (!(found->flags & Plugin::UiElementEnabled)) result = Result::Unavailable;
+				else
+				{
+					if (s.MenuSuperseded()) s.DismissMenu();
+					result = s.pages.InvokePlugin(action->element, s.callbacks) ? Result::Ok : Result::Unavailable;
+					s.wake();
+				}
+			}
+			Plugin::CompleteUiAction(*action, result);
+			center.WakeOwner(Plugin::UiActionOwner::WhiteboardPager);
+		}
+		// 绘制线程每轮都会来，只在翻页状态有变化时重新列出。
+		const std::pair published{ s.pages.Revision(), usable };
+		if (s.pluginPublished == published) return;
+		s.pluginPublished = published;
+		(void)center.PublishWhiteboardPager(s.pages.PluginElements(usable));
 	}
 
 	void WhiteboardControlsHost::InvokePage(unsigned side, std::uint32_t button)

@@ -41,6 +41,9 @@
     <ClCompile Include="bar.test.cpp" />
     <ClCompile Include="draw3.test.cpp" />
     <ClCompile Include="launch.test.cpp" />
+    <ClCompile Include="plugin_log.test.cpp" />
+    <ClCompile Include="plugin_ui.test.cpp" />
+    <ClCompile Include="plugin_windows.test.cpp" />
     <ClCompile Include="setting.test.cpp" />
     <ClCompile Include="setting_owner_whiteboard.test.cpp" />
     <ClCompile Include="startup.test.cpp" />

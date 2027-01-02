@@ -147,6 +147,7 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.MainContent.cppm" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.ContentInstance.cpp" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.MainContent.cpp" />
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PluginUi.cpp" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.ShapeEditor.cpp" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.ConstructionPrompt.cpp" />
     <ClCompile Include="Inkeys\UI\Bar\Bar.cpp" />

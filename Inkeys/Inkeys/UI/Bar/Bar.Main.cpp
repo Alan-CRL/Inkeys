@@ -486,6 +486,7 @@ void BarUISetClass::SyncHostedStyle() noexcept
 
 void BarUISetClass::UpdateRendering(bool updateState)
 {
+	if (policy.actionsLive) Inkeys::Plugin::GlobalUiCenter().MarkDirty();
 	// 停放期间保留桌面实例的交互几何，回到桌面/PPT 时再投影当前共享工具。
 	if (policy.workspaceTrim == Inkeys::UI::Bar::BarWorkspaceTrim::Workspace && whiteboardActive.load(std::memory_order_acquire))
 	{
@@ -809,10 +810,10 @@ namespace Inkeys::UI::Bar
 		endShowDispatcher.Set(std::move(callback));
 	}
 
-	void RequestEndShow()
+	bool RequestEndShow()
 	{
 		// 回调只投递原 PPT 业务队列，不能在 Bar 输入线程持锁执行。
-		(void)endShowDispatcher.Dispatch();
+		return endShowDispatcher.Dispatch();
 	}
 
 	void CompleteEndShowRequest() noexcept

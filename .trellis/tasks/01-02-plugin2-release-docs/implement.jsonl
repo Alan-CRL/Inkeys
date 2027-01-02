@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/native-desktop/plugin-host.md", "reason": "插件宿主契约：接口、清单、服务、日志、自检"}
+{"file": ".trellis/tasks/01-02-plugin2-release-docs/research/breaking-change-audit.md", "reason": "破坏性更改核对与版本结论"}
+{"file": ".trellis/spec/native-desktop/configuration-i18n-and-assets.md", "reason": "删除 i18n 键与重新生成键头文件的流程"}
+{"file": ".trellis/tasks/archive/2027-01/01-01-plugin2-a-windows/prd.md", "reason": "窗口服务的需求与裁定，写文档时参考"}
+{"file": ".trellis/tasks/archive/2027-01/01-01-plugin2-a2-log/prd.md", "reason": "插件日志的需求与裁定，写文档时参考"}
+{"file": ".trellis/tasks/archive/2027-01/01-01-plugin2-b-ui/prd.md", "reason": "界面、状态与指示器的需求与裁定，写文档时参考"}
+{"file": ".trellis/spec/native-desktop/testing.md", "reason": "测试入口、构建与标签"}

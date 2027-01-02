@@ -37414,6 +37414,8 @@ namespace Inkeys::Drawing::Draw3
 						controlsHost->Prepare(layer, client, configuration_.dpiScale, page, total, whiteboardLoadPending(),
 							theme.backgroundRgb, int(theme.pattern), publishedWhiteboardUnsaved, whiteboardGeneration, nowMs,
 							presentation_.SceneTarget().transform.clientOriginOnScreen);
+					// 放在翻页状态更新之后：按本轮的页码与切换状态判断能不能点。
+					controlsHost->RunPluginActions();
 				}
 			};
 			stageControls(layerNowMs);

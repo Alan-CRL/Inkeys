@@ -428,6 +428,9 @@ namespace Inkeys::UI::Setting::Design
 		// 状态指示器：总开关 + 放映模式/超级置顶/新版本；总开关关闭时隐藏勾选但保留值。
 		bool statusIndicator = true;
 		std::array<bool, 3> statusIndicatorTypes{ true, true, true };
+		// 插件注册的指示器，没有时不显示这一组。
+		struct PluginIndicator { std::string id, label; bool enabled = true, changed = false; };
+		std::vector<PluginIndicator> pluginIndicators;
 		// 场景进入策略：掩码 bit0 底栏、bit1 底栏折叠、bit2 悬浮窗、bit3 悬浮窗折叠；方向 0 不改变、1 向右、2 向左。
 		int pptDockMask = 1, pptDockDirection = 0;
 		// 日志与配置·日志：输出等级 0 调试..4 关闭；清理时长单位天，大小上限单位 MB。

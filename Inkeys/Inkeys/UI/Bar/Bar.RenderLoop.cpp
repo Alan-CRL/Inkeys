@@ -90,6 +90,7 @@ import Inkeys.UI.Bar.I18nFormat;
 import Inkeys.UI.Bar.PresentationSource;
 import Inkeys.UI.Bar.LogoAppearance;
 import Inkeys.Plugin.Policy;
+import Inkeys.Plugin.UiCenter;
 
 using namespace Inkeys::UI::UI3;
 
@@ -1082,6 +1083,10 @@ struct BarRenderLoopState
 	double desktopScreenX = 0.0, desktopScreenY = 0.0;
 	HMONITOR desktopMonitor = nullptr;
 	bool desktopRestorePending = false;
+	// 插件请求的底栏吸附位置（主按钮中心的屏幕 X），由下一次放置消费。
+	std::optional<double> pluginDockCenterX;
+	// 正在播放的位置动画来自插件的移动：目标等同用户拖动后的位置，进入放映时要记为新的桌面位置。
+	bool pluginPlacementAnimation = false;
 	bool whiteboardDockAnimationActive = false;
 	bool taskbarDockAnimationActive = false;
 	bool taskbarDockRetargetPending = false;
@@ -2917,6 +2922,7 @@ private:
 	void ApplyDisplayTransition(
 		BarRenderLoopState& state, const BarRenderFrameSnapshot& frame);
 	void RefreshLocalizedText(BarRenderLoopState& state);
+	Inkeys::Plugin::UiActionResult ApplyPluginPlacement(BarRenderLoopState& state, const Inkeys::Plugin::UiAction& action);
 	void SubmitTargetsAndLayout(
 		BarRenderLoopState& state, BarRenderFrameSnapshot& frame);
 	bool AdvanceAnimationsAndDeriveLayout(
@@ -3521,6 +3527,7 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 	state.barStyle.zoom = currentZoom;
 		if (state.whiteboardDockAnimationActive && !state.displayTransitionActive)
 			state.whiteboardDockAnimationActive = false;
+		if (!state.whiteboardDockAnimationActive && !state.pptDockPlacementPending) state.pluginPlacementAnimation = false;
 		if (!state.whiteboardDockAnimationActive && !state.pptDockPlacementPending) state.workspaceEntryRootTween = false;
 		if (state.taskbarDockAnimationActive && state.displayCenterY.IsSame())
 			state.taskbarDockAnimationActive = false;
@@ -3551,6 +3558,77 @@ void BarRenderLoopCoordinator::ApplyDisplayTransition(
 		state.displayCenterX.SetDirect(mainButton->x.val * currentZoom);
 		state.displayCenterY.SetDirect(mainButton->y.val * currentZoom);
 	}
+}
+
+// 插件移动主栏。调用方已按场景切换的协议取得与拖动互斥的所有权，这里的写法也与场景切换相同：
+// 先定形态，再给出目标位置，由显示过渡或底栏放置播放动画。位置不写配置，也不改进入放映前记下的桌面位置。
+Inkeys::Plugin::UiActionResult BarRenderLoopCoordinator::ApplyPluginPlacement(BarRenderLoopState& state, const Inkeys::Plugin::UiAction& action)
+{
+	using namespace Inkeys::UI::Bar;
+	using Result = Inkeys::Plugin::UiActionResult;
+	using Placement = Inkeys::Plugin::UiBarPlacement;
+	if (!PluginUiUsable(false))
+		return GetWorkspaceSceneSnapshot().committed == WorkspaceScene::Whiteboard ? Result::NotSupported : Result::Unavailable;
+	// 场景切换的放置还没完成，或者本帧稍后就要换屏、改界面尺寸：此时的坐标与大小随时会变，按旧值算出的位置是错的。
+	if (state.desktopRestorePending || state.pptDockPlacementPending || state.whiteboardDockPlacementPending
+		|| !state.displayTransitionInitialized || owner_.PendingDisplaySnapshot().serial != state.observedDisplaySerial
+		|| NormalizeBarSizeMode(state.barStyle.requestedSizeMode.load(memory_order_acquire)) != state.sizeMode
+		|| state.sizeScaleTransitionPending || state.sizeScaleBlendActive
+		|| !state.displayUiBaseScale.IsSame()) return Result::Busy; // 换到不同缩放的屏幕后，倍率还在变
+	const bool centered = action.placement == Placement::BottomCentered;
+	// 居中是主按钮与展开主栏的整体居中，收起时不存在这种形态。
+	if (centered && state.barState.fold) return Result::NotSupported;
+
+	const auto main = state.superellipseMap[BarUISetSuperellipseEnum::MainButton];
+	const double zoom = max(0.01, static_cast<double>(state.barStyle.zoom));
+	const double stroke = main && main->ft.has_value() ? max(0.0, static_cast<double>(main->ft.value().tar)) : 0.0;
+	const double half = (state.mainButtonBaseSize + stroke) * zoom / 2.0;
+	const RECT& screen = state.activeMonitorBounds;
+	const auto fit = [&](double value, double low, double high) { return high >= low ? clamp(value, low, high) : (low + high) / 2.0; };
+	const double x = fit(action.x, screen.left + half, screen.right - half);
+	const double y = fit(action.y, screen.top + half, screen.bottom - half);
+	// 坐标是整数像素，半个主按钮未必是：相差不到一个像素不算超出。
+	const bool inside = centered || (abs(x - action.x) < 1.0 && (action.placement != Placement::Floating || abs(y - action.y) < 1.0));
+	if (!inside && !action.moveInside) return Result::OutOfScreen;
+
+	const bool docked = action.placement != Placement::Floating;
+	const bool alreadyCentered = owner_.bottomDockMode.load(memory_order_relaxed) == BarBottomDockMode::BottomDocked
+		&& owner_.bottomDockCenterMode.load(memory_order_relaxed) == BarBottomDockCenterMode::Centered && !state.barState.fold;
+	state.releasedWindowSurface.Reset();
+	if (state.taskbarDockAnimationActive) state.displayCenterY.SetDirect(state.displayCenterY.val);
+	state.taskbarDockAnimationActive = state.taskbarDockRetargetPending = false;
+	owner_.BeginBottomDockTransition();
+	owner_.bottomDockMode.store(docked ? BarBottomDockMode::BottomDocked : BarBottomDockMode::Floating, memory_order_relaxed);
+	owner_.bottomDockCenterMode.store(centered ? BarBottomDockCenterMode::Centered : BarBottomDockCenterMode::Free, memory_order_relaxed);
+	owner_.bottomDockPhase.store(BarBottomDockPhase::Stable, memory_order_relaxed);
+	owner_.bottomDockCenterPhase.store(BarBottomDockPhase::Stable, memory_order_relaxed);
+	owner_.bottomDockElasticOffsetDip.store(0.0, memory_order_relaxed);
+	owner_.bottomDockCenterElasticOffsetDip.store(0.0, memory_order_relaxed);
+	owner_.bottomDockRecoveryActive.store(false, memory_order_relaxed);
+	(void)owner_.FinishBottomDockTransition(true);
+	state.workspaceEntryRootTween = false;
+	state.pluginPlacementAnimation = true;
+	if (docked)
+	{
+		// 底栏的最终位置要等本帧主栏宽度算出后才知道，交给场景进入时的同一段放置。
+		if (!centered) state.pluginDockCenterX = x;
+		state.workspaceEntryRootTween = centered && !alreadyCentered;
+		state.pptDockPlacementPending = true;
+	}
+	else
+	{
+		state.displayCenterX.SetTar(x - state.monitorOrigin.x, 0.4);
+		state.displayCenterY.SetTar(y - state.monitorOrigin.y, 0.4);
+		state.displayTransitionActive = state.whiteboardDockAnimationActive = true;
+	}
+	state.bottomDockSpring = {};
+	state.bottomDockCenterSpring = {};
+	state.bottomDockCaptureBottomSpring = {};
+	state.bottomDockCenterCaptureFarEdgeSpring = {};
+	state.bottomDockProgrammaticHandoff = true;
+	state.surface.RequireFull(0, { true, false });
+	state.presentDecision.RequireVisualRetry();
+	return Result::Ok;
 }
 
 void BarRenderLoopCoordinator::RefreshLocalizedText(BarRenderLoopState& state)
@@ -4666,8 +4744,9 @@ if (stateMode.StateModeSelect == StateModeSelectEnum::IdtPen)
 
 			if (whiteboardDockPlacement && frame.bottomDockCenterMode == BarBottomDockCenterMode::Free)
 				screenCenterX = ClampBarBottomDockMainCenterScreenX(
-					state.monitorOrigin.x + state.displayCenterX.val, state.activeMonitorBounds,
+					state.pluginDockCenterX.value_or(state.monitorOrigin.x + state.displayCenterX.val), state.activeMonitorBounds,
 					mainButton->GetW() / 2.0 + mainFrameHalfDip, placementZoom);
+			state.pluginDockCenterX.reset();
 			if (whiteboardDockPlacement)
 			{
 				// 白板入口只在首次就位时播放 0.4s 动画，后续靠近底部仍交给原吸附状态机。
@@ -11755,6 +11834,7 @@ BarRenderLoopCoordinator::RenderFrame(
 		owner_.directWindowDragPhase.store(
 			BarDirectWindowDragPhase::Idle, memory_order_release);
 	}
+	auto& pluginCenter = Inkeys::Plugin::GlobalUiCenter();
 	BarDirectWindowDragPhase expectedScenePhase = BarDirectWindowDragPhase::Idle;
 	if (owner_.policy.dockable && owner_.policy.layoutMode == Inkeys::UI::Bar::BarLayoutMode::Free
 		&& state.initialBottomDockPlacementApplied && !releaseInputFlush
@@ -11777,22 +11857,25 @@ BarRenderLoopCoordinator::RenderFrame(
 				state.displayCenterY.SetDirect(state.displayCenterY.val);
 			state.taskbarDockAnimationActive = false;
 			state.taskbarDockRetargetPending = false;
-			// 返回动画未完成又进入工作区时，仍保留首次进入前的桌面基线。
-			if (transition == BarWorkspaceTransition::Enter && !state.whiteboardDockAnimationActive)
+			// 返回动画未完成又进入工作区时，仍保留首次进入前的桌面基线。插件的移动不是返回动画：它的目标就是新的桌面位置。
+			if (transition == BarWorkspaceTransition::Enter && (!state.whiteboardDockAnimationActive || state.pluginPlacementAnimation))
 			{
+				const auto baseline = [&](const auto& center) { return static_cast<double>(state.pluginPlacementAnimation ? center.tar : center.val); };
 				state.desktopDockMode = owner_.bottomDockMode.load(memory_order_acquire);
 				state.desktopCenterMode = owner_.bottomDockCenterMode.load(memory_order_acquire);
 				state.desktopFold = state.barState.fold;
 				state.desktopSide = state.barState.widgetPosition.mainBar;
 				state.desktopPrimarySide = state.barState.widgetPosition.primaryBar;
-				state.desktopScreenX = state.monitorOrigin.x + state.displayCenterX.val;
-				state.desktopScreenY = state.monitorOrigin.y + state.displayCenterY.val;
+				state.desktopScreenX = state.pluginDockCenterX.value_or(state.monitorOrigin.x + baseline(state.displayCenterX));
+				state.desktopScreenY = state.monitorOrigin.y + baseline(state.displayCenterY);
 				state.desktopMonitor = MonitorFromPoint(POINT{ static_cast<LONG>(state.desktopScreenX),
 					static_cast<LONG>(state.desktopScreenY) }, MONITOR_DEFAULTTONEAREST);
 			}
 			state.pptDockPlacementPending = false;
 			state.whiteboardDockPlacementPending = false;
 			state.workspaceEntryRootTween = false;
+			state.pluginPlacementAnimation = false;
+			state.pluginDockCenterX.reset();
 			if (transition == BarWorkspaceTransition::Leave)
 			{
 				owner_.BeginBottomDockTransition();
@@ -11852,8 +11935,19 @@ BarRenderLoopCoordinator::RenderFrame(
 			state.surface.RequireFull(0, { true, false }); // 原：未分类，开帧时才整块
 			state.presentDecision.RequireVisualRetry();
 		}
+		// 一帧只放置一次：底栏的最终位置要到本帧布局时才定下来，后一个请求留给下一帧。
+		if (auto action = pluginCenter.Take(Inkeys::Plugin::UiActionOwner::BarPlacement))
+		{
+			Inkeys::Plugin::CompleteUiAction(*action, ApplyPluginPlacement(state, *action));
+			if (pluginCenter.HasActions(Inkeys::Plugin::UiActionOwner::BarPlacement)) owner_.UpdateRendering(false);
+		}
 		owner_.directWindowDragPhase.store(BarDirectWindowDragPhase::Idle, memory_order_release);
 	}
+	// 用户正在拖动：插件的移动请求直接失败，不等松手。
+	else if (owner_.policy.dockable && (owner_.bottomDockDragActive.load(memory_order_acquire)
+		|| owner_.directWindowDragPhase.load(memory_order_acquire) == BarDirectWindowDragPhase::Dragging))
+		while (auto action = pluginCenter.Take(Inkeys::Plugin::UiActionOwner::BarPlacement))
+			Inkeys::Plugin::CompleteUiAction(*action, Inkeys::Plugin::UiActionResult::Busy);
 	// 底栏形态、抓取点和直移必须整帧共用同一偶数 serial，
 	// 显示过渡、布局和 ULW 不能各自读取不同时刻的原子值。
 	for (;;)

@@ -161,7 +161,11 @@ namespace Inkeys::UI::Setting::Design
 		bool* changed;
 	};
 	void CheckboxGroup(const char* id, const char* title, const char* glyph,
-		std::initializer_list<CheckboxSpec> items);
+		std::span<const CheckboxSpec> items);
+	inline void CheckboxGroup(const char* id, const char* title, const char* glyph, std::initializer_list<CheckboxSpec> items)
+	{
+		CheckboxGroup(id, title, glyph, std::span<const CheckboxSpec>(items.begin(), items.size()));
+	}
 	void Details(const char* id, const char* title, const char* description);
 	void Details(const char* id, const char* title, const std::function<void()>& content);
 	void SetStateLabels(const char* onText, const char* offText);

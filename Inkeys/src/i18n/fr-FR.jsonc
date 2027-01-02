@@ -1526,6 +1526,11 @@
           "MinHost": "Version minimale d’Inkeys",
           "Capabilities": "Capacités demandées",
           "Folder": "Emplacement",
+          "LogFolder":
+          {
+            "N": "Ouvrir le dossier des journaux",
+            "E": "Ouvre dans l’Explorateur de fichiers le dossier qui contient les journaux de cette extension. Le dossier est vide si l’extension n’a jamais écrit de journal."
+          },
           "PackageTitle": "Installation de l’extension",
           "PackageNotInstalled": "Inkeys contient une copie installable de cette extension. Installez-la pour pouvoir l’activer.",
           "PackageInstalled": "La désinstallation supprime les fichiers programme de l’extension ; vous pouvez choisir de conserver ou non ses données utilisateur. La mise à niveau ou la rétrogradation remplace la version locale par celle incluse dans Inkeys et conserve les données utilisateur.",

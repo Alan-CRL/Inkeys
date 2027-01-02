@@ -340,6 +340,8 @@ std::uint64_t PptNavigationWorkspaceEpoch() noexcept;
 std::uint64_t PptSceneWorkspaceEpoch() noexcept;
 void RequestWhiteboardPreviousPage() noexcept;
 void RequestWhiteboardNextPage() noexcept;
+// 已经请求的白板翻页还没有完成。
+bool WhiteboardPageTurnPending() noexcept;
 void RequestWhiteboardTheme(unsigned int rgb, int pattern, std::uint64_t generation, int currentPage) noexcept;
 
 // 离屏 fixture 只布置真实协调结果/工具记忆；Host 或窗口 owner 已运行时拒绝使用。

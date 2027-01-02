@@ -74,6 +74,7 @@ std::wstring Directory();
 - 阈值：Critical 永远写入；`Off` 只关闭普通分级日志，会话头、`session.config`、Critical 与已开启通道仍写入。9 个调试开关（`Experimental.Inkeys3.ConsoleOutput.*`，需重启）与非 Release 的 `INKEYS_DRAW3_WIN7_DIAGNOSTICS` 合成通道掩码，通道记录不受阈值过滤。
 - 启动顺序：`Start` 早于读配置（之前的日志进入缓冲不丢）；清理必须等 `ApplyConfig` 取得真实 `Application.Logging` 参数后由写线程执行，否则用户的“永不清理”会被默认 7 天误删。
 - 清理：只匹配本规范文件名；排除当前文件；先删超过天数（0=永不）的，再按最旧优先删到目录总量不超过上限（0=无限制）；删除失败只记 Debug。
+- 命名、占用与清理的规则在 `Log/Log.Files.h`，插件自己的日志文件也用它（见 `plugin-host.md` 3.9.2）。插件写的内容不进主日志，主日志里的 `Plugin` 模块只有宿主产生的记录。
 - 退出：`FlushAndStop` 在所有业务线程 join、COM 清理之后调用；PptCOM 回调在释放 PptCOM 前撤销。`[ShutdownTrace]`（`ShutdownProgressTrace.h`）与退出时 `[PptWait]` 发生在日志停止之后且受“Arm 之前不做诊断 I/O”约束，保持直写 stderr。
 - `Draw3::DiagnosticOutput`：`Session::Start(Mode)` 必须显式选择模式。产品为 `Mode::Log`（直接 `Log::TryWrite`，不建队列/线程）；`runDraw3SelfTest`、`app/draw3-diagnostic-output`、`[Draw3.*.TestIo]` 使用 `Mode::StdStream`，保留原队列与字节协议。`Stream::Error`→Warn、`Stream::Output`→Debug，可用 `Target{stream, Channel, Module}` 或预设覆盖。
 

@@ -1526,6 +1526,11 @@
           "MinHost": "En düşük Inkeys sürümü",
           "Capabilities": "İstenen yetenekler",
           "Folder": "Konum",
+          "LogFolder":
+          {
+            "N": "Günlük klasörünü aç",
+            "E": "Bu eklentinin günlüklerinin bulunduğu klasörü Dosya Gezgini'nde açar. Eklenti hiç günlük yazmadıysa klasör boştur."
+          },
           "PackageTitle": "Eklenti kurulumu",
           "PackageNotInstalled": "Inkeys bu eklentinin kurulabilir bir kopyasını içerir. Yükledikten sonra açabilirsiniz.",
           "PackageInstalled": "Kaldırma, eklentinin program dosyalarını siler; kullanıcı verilerinin saklanıp saklanmayacağını seçebilirsiniz. Yükseltme veya düşürme, yerel sürümü Inkeys ile gelen sürümle değiştirir ve kullanıcı verilerini korur.",

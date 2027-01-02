@@ -101,10 +101,12 @@ namespace
 		};
 		static_assert(filterRoles.size() == 9);
 
-		const auto& service = Inkeys::Window::GetService();
-		std::array<HWND, filterRoles.size()> candidates{};
-		for (std::size_t index = 0; index < filterRoles.size(); ++index)
-			candidates[index] = service.Handle(filterRoles[index]);
+		auto& service = Inkeys::Window::GetService();
+		// 固定角色之后追加插件登记的窗口；失效、重复的由下面统一剔除。
+		std::vector<HWND> candidates;
+		for (const auto role : filterRoles) candidates.push_back(service.Handle(role));
+		const auto external = service.FreezeExcludedWindows();
+		candidates.insert(candidates.end(), external.begin(), external.end());
 
 		return Inkeys::UI::Freeze::MagnifierInternal::BuildFilterList<HWND>(
 			candidates, GetCurrentProcessId(),

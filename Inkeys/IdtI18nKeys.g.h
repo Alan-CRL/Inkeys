@@ -1529,6 +1529,11 @@ inline constexpr struct I18nKeyRoot
                     const char* MinHost = "SettingsUI/PlugIn/ThirdParty/Detail/MinHost";
                     const char* Capabilities = "SettingsUI/PlugIn/ThirdParty/Detail/Capabilities";
                     const char* Folder = "SettingsUI/PlugIn/ThirdParty/Detail/Folder";
+                    struct Node__SettingsUI__PlugIn__ThirdParty__Detail__LogFolder
+                    {
+                        const char* N = "SettingsUI/PlugIn/ThirdParty/Detail/LogFolder/N";
+                        const char* E = "SettingsUI/PlugIn/ThirdParty/Detail/LogFolder/E";
+                    } LogFolder{};
                     const char* PackageTitle = "SettingsUI/PlugIn/ThirdParty/Detail/PackageTitle";
                     const char* PackageNotInstalled = "SettingsUI/PlugIn/ThirdParty/Detail/PackageNotInstalled";
                     const char* PackageInstalled = "SettingsUI/PlugIn/ThirdParty/Detail/PackageInstalled";

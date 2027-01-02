@@ -21,6 +21,7 @@
 #include "Window.DiagnosticSnapshot.h"
 #include "../../resource.h"
 #include "Window.CanvasPolicy.h"
+#include "Window.ExternalHost.h"
 #include "Window.MessageDispatch.h"
 
 #include <algorithm>
@@ -376,6 +377,71 @@ namespace Inkeys::Window
 			for (const auto role : order)
 				if (Handle(role)) return role;
 			return WindowRole::Count;
+		}
+
+		[[nodiscard]] std::vector<ManagedWindowInfo> ManagedWindows() const
+		{
+			struct Named { WindowRole role; const wchar_t* id; };
+			constexpr std::array names{
+				Named{ WindowRole::MagnifierHost, L"magnifier" }, Named{ WindowRole::DrawpadPresentation, L"canvas.presentation" },
+				Named{ WindowRole::Drawpad, L"canvas" }, Named{ WindowRole::PptBottomLeft, L"pager.bottom.left" },
+				Named{ WindowRole::PptBottomRight, L"pager.bottom.right" }, Named{ WindowRole::PptMiddleLeft, L"pager.middle.left" },
+				Named{ WindowRole::PptMiddleRight, L"pager.middle.right" }, Named{ WindowRole::Bar, L"bar" },
+				Named{ WindowRole::Setting, L"settings" }, Named{ WindowRole::Whiteboard, L"whiteboard" } };
+			std::vector<HWND> order;
+			// 先取整份快照再查位置；逐个 GetWindow 遍历会被并发的层级变化带偏。
+			(void)EnumWindows([](HWND hwnd, LPARAM parameter) -> BOOL
+				{
+					DWORD process = 0;
+					if (GetWindowThreadProcessId(hwnd, &process) && process == GetCurrentProcessId())
+						reinterpret_cast<std::vector<HWND>*>(parameter)->push_back(hwnd);
+					return TRUE;
+				}, reinterpret_cast<LPARAM>(&order));
+			std::vector<std::pair<std::size_t, ManagedWindowInfo>> found;
+			for (const auto& [role, id] : names)
+			{
+				ManagedWindowInfo info;
+				info.hwnd = Handle(role);
+				if (!info.hwnd || !IsWindow(info.hwnd) || !GetWindowRect(info.hwnd, &info.bounds)) continue;
+				info.id = id;
+				// 直接读窗口文字，不发 WM_GETTEXT：调用方可能正是窗口线程要等待的那条线程。
+				wchar_t title[256]{};
+				info.title.assign(title, static_cast<std::size_t>((std::max)(0, InternalGetWindowText(info.hwnd, title, 256))));
+				info.owner = GetWindow(info.hwnd, GW_OWNER);
+				info.visible = IsWindowVisible(info.hwnd) != FALSE;
+				info.topmost = (GetWindowLongPtrW(info.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+				info.minimized = IsIconic(info.hwnd) != FALSE;
+				found.emplace_back(static_cast<std::size_t>(std::find(order.begin(), order.end(), info.hwnd) - order.begin()), std::move(info));
+			}
+			std::stable_sort(found.begin(), found.end(), [](const auto& left, const auto& right) { return left.first < right.first; });
+			std::vector<ManagedWindowInfo> windows;
+			windows.reserve(found.size());
+			for (auto& item : found)
+			{
+				item.second.zOrder = static_cast<std::uint32_t>(windows.size());
+				windows.push_back(std::move(item.second));
+			}
+			return windows;
+		}
+
+		[[nodiscard]] bool IsManagedWindow(HWND hwnd) const noexcept
+		{
+			for (const auto& record : records_) if (record.hwnd.load(std::memory_order_acquire) == hwnd) return true;
+			return candidateRecord_.hwnd.load(std::memory_order_acquire) == hwnd;
+		}
+
+		[[nodiscard]] Detail::ExternalWindowHost& ExternalWindows() noexcept { return external_; }
+
+		[[nodiscard]] ExternalResult AttachExternalWindow(std::string_view plugin, HWND hwnd, ExternalAnchor anchor, std::uint64_t& token)
+		{
+			token = 0;
+			if (IsManagedWindow(hwnd)) return ExternalResult::InvalidWindow;
+			if (shutdownRequested_.load(std::memory_order_acquire)) return ExternalResult::Stopped;
+			return external_.Attach(plugin, hwnd, anchor, token);
+		}
+		[[nodiscard]] ExternalResult SetFreezeExcluded(std::string_view plugin, HWND hwnd, bool excluded)
+		{
+			return IsManagedWindow(hwnd) ? ExternalResult::InvalidWindow : external_.SetFreezeExcluded(plugin, hwnd, excluded);
 		}
 
 		[[nodiscard]] CommandReceipt RequestEnvironmentWindowSnapshot(std::shared_ptr<EnvironmentWindowSnapshot> snapshot)
@@ -1377,6 +1443,8 @@ namespace Inkeys::Window
 
 		void StopUnlocked() noexcept
 		{
+			// 先解除全部插件窗口：窗口线程销毁自己的窗口时，不能再有插件窗口挂在上面。
+			external_.Stop();
 			if (!running_.exchange(false, std::memory_order_acq_rel) &&
 				!overlayThread_.joinable() && !settingThread_.joinable() &&
 				!overlayEvent_ && !settingEvent_)
@@ -1996,6 +2064,8 @@ namespace Inkeys::Window
 					return false;
 				}
 			}
+			if (spec.role == WindowRole::Bar) external_.PublishBar(hwnd);
+			else if (spec.role == WindowRole::Drawpad) external_.PublishCanvas(hwnd);
 			logCreation(ERROR_SUCCESS);
 			return true;
 		}
@@ -2047,6 +2117,9 @@ namespace Inkeys::Window
 					Handle(WindowRole::Drawpad),
 					Handle(WindowRole::DrawpadPresentation));
 			CleanupCanvasPolicy(record);
+			// 插件窗口先解除，理由见 ExternalWindowHost::Retire。
+			external_.Retire(hwnd);
+			if (IsSetting(role)) external_.PublishSettingOwner(nullptr);
 			if (hwnd && IsWindow(hwnd) && !DestroyWindow(hwnd) && role == WindowRole::Whiteboard)
 			{
 				const DWORD error = GetLastError();
@@ -2797,6 +2870,8 @@ namespace Inkeys::Window
 			const auto generation = root ? records_[RoleIndex(role)].generation.load(std::memory_order_acquire) : 0;
 			const HWND band = RootRaiseBand(environment, OverlayTopmost());
 
+			// 白板期间不抬根，插件窗口仍要在这里排好；单独调整它们不会带出隐藏的桌面组。
+			const ExternalWindowHost::Scope externalScope(external_, true);
 			RootRaiseOutcome outcome{RootRaiseState::Executed, ERROR_SUCCESS, root};
 			if (topmostRefreshSuspended_.load(std::memory_order_acquire))
 				outcome.state = RootRaiseState::Suspended;
@@ -2808,15 +2883,16 @@ namespace Inkeys::Window
 				outcome.state = RootRaiseState::Stale;
 			else
 			{
+				const bool externalChanged = external_.TakeRelinked();
 				const std::uint32_t rejoined = RejoinStrayedMembers(root, band);
 				// 只抬根，保留 Win32 对 owned 窗口的联动。错误码在窗口线程立即锁存。
 				SetLastError(0);
 				BOOL executed = SetWindowPos(root, band,
 					0, 0, 0, 0, RootRaiseFlags);
 				DWORD error = GetLastError();
-				// 有成员切换过带或 Setting 刚改挂时，对根补一次相同调用，让系统规整 owned 窗口顺序；
+				// 有成员切换过带、Setting 或插件窗口刚改挂时，对根补一次相同调用，让系统规整 owned 窗口顺序；
 				// 不读回层级（原因见 RootRaiseNeedsSettle）。
-				if (executed && RootRaiseNeedsSettle(rejoined != 0, trigger == RootRaiseTrigger::Setting))
+				if (executed && RootRaiseNeedsSettle(rejoined != 0, externalChanged || trigger == RootRaiseTrigger::Setting))
 				{
 					SetLastError(0);
 					executed = SetWindowPos(root, band, 0, 0, 0, 0, RootRaiseFlags);
@@ -2832,6 +2908,29 @@ namespace Inkeys::Window
 			}
 			RecordRootRaise(role, environment, trigger, generation, band, txId, outcome);
 			return outcome;
+		}
+
+		// 不会带动 owned 窗口的命令：实测挂着的插件窗口停住时照样立即返回（只移动、显隐、改样式，或不涉及窗口）。
+		// 其余命令一律先探测。新增命令默认受保护，确认安全的高频命令才加进来。
+		[[nodiscard]] static bool LeavesOwnerGroupAlone(CommandType type) noexcept
+		{
+			switch (type)
+			{
+			case CommandType::Hide: case CommandType::HideAll: case CommandType::SetBounds: case CommandType::ApplyCandidate:
+			case CommandType::SetClickThrough: case CommandType::SetExtendedStyleFlags: case CommandType::SetDrawpadSurfaceVisibility:
+			case CommandType::CancelPointerCapture: case CommandType::PromotePpt:
+			case CommandType::BindMessages: case CommandType::UnbindMessages:
+			case CommandType::CaptureDiagnosticSnapshot: case CommandType::CaptureEnvironmentSnapshot:
+				return true;
+			default: return false;
+			}
+		}
+
+		// “绘制”点位跟随设置窗口的实际 owner。必须先于改挂命令的回执：后续步骤（如关闭白板）依赖新的归属。
+		void SyncExternalDrawingAnchor() noexcept
+		{
+			const HWND setting = Handle(WindowRole::Setting);
+			external_.PublishSettingOwner(setting ? GetWindow(setting, GW_OWNER) : nullptr);
 		}
 
 		void RecordRootRaise(WindowRole role, Detail::RootRaiseEnvironment environment,
@@ -3606,6 +3705,7 @@ namespace Inkeys::Window
 					SetLastError(ERROR_SUCCESS);
 					if (IsTopmostRaiseSuspended(type)) return true;
 					if (!SetWindowLongPtrW(native.hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(native.owner)) && GetLastError()) restored = false;
+					if (IsSetting(native.role)) SyncExternalDrawingAnchor();
 				}
 				if (actual != style)
 				{
@@ -4272,6 +4372,8 @@ namespace Inkeys::Window
 						command.drawpadVisibility != DrawpadSurfaceVisibility::Hidden))
 					return false;
 			}
+			std::optional<Detail::ExternalWindowHost::Scope> externalScope;
+			if (!LeavesOwnerGroupAlone(command.type)) externalScope.emplace(external_, !IsSetting(command.role));
 			// 这些事务可能需要处理一组 HWND，不能被单角色 HWND 前置检查短路。
 			if (command.type == CommandType::WorkspaceRootRaise)
 			{
@@ -4600,6 +4702,7 @@ namespace Inkeys::Window
 					const DWORD failure = error;
 					if (moveTo(previousOwner, previousOwner ? topmost(previousOwner) : previousTopmost)) error = failure;
 				}
+				SyncExternalDrawingAnchor();
 				if (!succeeded && !commandFailureActive_[static_cast<std::size_t>(command.type)][RoleIndex(command.role)])
 					LogSettingOwnerFailure(hwnd, desiredOwner, error);
 #if INKEYS_TESTING
@@ -5091,6 +5194,12 @@ namespace Inkeys::Window
 			std::atomic_bool drawpadSelectionNonFullscreen_ = false; // ULW 单窗口选择态由 Drawpad 承担穿透。
 			std::atomic_bool canvasPolicyRefreshRequested_ = false;
 			bool canvasPolicyRefreshPending_ = false; // 仅 overlay owner thread 使用。
+			// 最后声明、最先析构：它的回调要用到上面的成员。
+			Detail::ExternalWindowHost external_{ {
+				.suspended = [this] { return topmostRefreshSuspended_.load(std::memory_order_acquire); },
+				.overlayTopmost = [this] { return OverlayTopmost(); },
+				.bar = [this] { return Handle(WindowRole::Bar); },
+				.requestRaise = [this] { (void)RequestTopmostRefreshAsync(RootRaiseTrigger::Diagnostic); } } };
 		};
 
 	thread_local bool Service::Impl::workspaceObserverExecuting_ = false;
@@ -5270,6 +5379,16 @@ namespace Inkeys::Window
 	}
 	std::optional<WindowDiagnosticSnapshot> Service::CaptureDiagnosticSnapshot() { return impl_->CaptureDiagnosticSnapshot(); }
 	std::wstring Service::Title(WindowRole role) const { return impl_->Title(role); }
+	std::vector<ManagedWindowInfo> Service::ManagedWindows() const { return impl_->ManagedWindows(); }
+	ExternalResult Service::AttachExternalWindow(std::string_view plugin, HWND hwnd, ExternalAnchor anchor, std::uint64_t& token)
+	{ return impl_->AttachExternalWindow(plugin, hwnd, anchor, token); }
+	ExternalResult Service::SetExternalWindowAnchor(std::uint64_t token, ExternalAnchor anchor) { return impl_->ExternalWindows().SetAnchor(token, anchor); }
+	ExternalState Service::ExternalWindowState(std::uint64_t token) { return impl_->ExternalWindows().State(token); }
+	void Service::DetachExternalWindow(std::uint64_t token) noexcept { impl_->ExternalWindows().Detach(token); }
+	void Service::DetachExternalWindows(std::string_view plugin) noexcept { impl_->ExternalWindows().DetachPlugin(plugin); }
+	ExternalResult Service::SetFreezeExcluded(std::string_view plugin, HWND hwnd, bool excluded) { return impl_->SetFreezeExcluded(plugin, hwnd, excluded); }
+	void Service::RemoveFreezeExcluded(std::string_view plugin) noexcept { impl_->ExternalWindows().RemoveFreezeExcluded(plugin); }
+	std::vector<HWND> Service::FreezeExcludedWindows() { return impl_->ExternalWindows().FreezeExcluded(); }
 
 	HWND Service::LastFocusWindow() noexcept
 	{

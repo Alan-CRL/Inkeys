@@ -15,7 +15,7 @@ using namespace Inkeys::UI::Bar;
 // 主栏与属性面板的产品场景自检。各项共用进程级的主栏实例与渲染管线，所以各占一个进程（alone）。
 INKEYS_SHARDED_SUITE("bar-eraser-offscreen", "[warp][bar][eraser][alone]", 3, [] { return RunEraserAttributeOffscreenTest(); });
 INKEYS_SHARDED_SUITE("bar-workspace-centering", "[warp][bar][alone]", 3, [] { return RunUi3WorkspaceCenteringTest(); });
-INKEYS_SHARDED_SUITE("bar-bottom-dock-transition", "[warp][bar][alone]", 4, [] { return RunUi3BottomDockTransitionTest(); });
+INKEYS_SHARDED_SUITE("bar-bottom-dock-transition", "[warp][bar][alone]", 5, [] { return RunUi3BottomDockTransitionTest(); });
 INKEYS_SUITE("bar-input-worker", "[window][bar][alone]", [] { return RunSharedInteractionWorkerTests(); });
 INKEYS_SHARDED_SUITE("bar-idle-capacity", "[warp][bar][alone]", 5, [] { return RunIdleBackingResourceLifecycleTest(); });
 INKEYS_SHARDED_SUITE("bar-shape-editor", "[warp][bar][shape][alone]", 8, [] { return RunShapeEditorOffscreenTest(); });

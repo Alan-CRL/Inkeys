@@ -1526,6 +1526,11 @@
           "MinHost": "Versi Inkeys minimum",
           "Capabilities": "Kemampuan yang diminta",
           "Folder": "Lokasi",
+          "LogFolder":
+          {
+            "N": "Buka folder log",
+            "E": "Membuka folder berisi log plugin ini di File Explorer. Folder kosong jika plugin belum pernah menulis log."
+          },
           "PackageTitle": "Pemasangan plugin",
           "PackageNotInstalled": "Inkeys menyertakan salinan plugin ini yang dapat dipasang. Pasang untuk dapat mengaktifkannya.",
           "PackageInstalled": "Mencopot pemasangan akan menghapus file program plugin, dan Anda dapat memilih apakah data pengguna disimpan. Meningkatkan atau menurunkan versi akan mengganti versi lokal dengan versi yang disertakan Inkeys dan mempertahankan data pengguna.",

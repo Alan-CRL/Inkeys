@@ -5,8 +5,6 @@
 
 ---
 
-
-
 ## Session 168: 白板桌面快捷方式与启动转发验收收尾
 <!-- trellis-session: v=2 fp=4d09a645942ead56 -->
 
@@ -38,7 +36,6 @@
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 169: PPT闲置淡化、底栏主栏与设置内联动画收尾
 <!-- trellis-session: v=2 fp=328f5ee3857566ea -->
@@ -73,7 +70,6 @@
 
 [OK] **Completed**
 
-
 ## Session 170: 光标细边与共享下拉边界修复收尾
 <!-- trellis-session: v=2 fp=67c21815631a34a7 -->
 
@@ -105,7 +101,6 @@
 
 [OK] **Completed**
 
-
 ## Session 178: 图形整改：规划、编辑性能与图标（检查点）
 <!-- trellis-session: v=2 fp=d5a9916fb0dc3706 -->
 
@@ -134,6 +129,7 @@
 ### Testing
 
 - [OK] [OK] Debug|ARM64 构建；12 项离屏/无头回归 exit 0；4K/2000 笔基准焦点层每帧约 26-39ms
+
 ## Session 181: Canvas debug overlay, visual mode and per-device stroke reconnect
 <!-- trellis-session: v=2 fp=9617f1f5915e6606 -->
 
@@ -144,6 +140,7 @@
 ### Summary
 
 Added the Draw3 canvas debug plate (FPS, load, 60s chart, aligned contact table with source/path/id/phase/seq/altitude/azimuth/speed/latency) and a visual debug mode exclusive with the other tools; the switch is runtime-only. Added touch / pen-tail checkboxes for interrupted stroke reconnect and reworded its description in all locales.
+
 ## Session 172: 内存采样与首批低风险优化
 <!-- trellis-session: v=2 fp=d9bcd7710a8ffc83 -->
 
@@ -168,6 +165,7 @@ Added the Draw3 canvas debug plate (FPS, load, 60s chart, aligned contact table 
 - [OK] InkeysRepo.sln before/after Debug|ARM64与共享inkStrokeModelerTest.sln均退出0。
 - [OK] 10项相关回归最终全通过；UInk首次缺少测试目录，补目录后仅重跑该项通过；66条history语义记录一致。
 - [OK] 双设备/后端、L0/L1/L2与流畅度静态审查通过；4次60秒采样与EXE/PDB匹配已保存。
+
 ## Session 176: 调试等待操作延迟开关
 <!-- trellis-session: v=2 fp=358bcd06943bea4a -->
 
@@ -191,7 +189,6 @@ Added the Draw3 canvas debug plate (FPS, load, 60s chart, aligned contact table 
 
 - 读 .trellis/tasks/11-05-shape-ux-rework/handoff.md，start edit-interaction
 - 高风险按需纹理、Freeze/Setting资源恢复、历史回收与进一步legacy去重尚未实施，等待用户确认；WPR补采需Windows管理员权限。
-
 
 ## Session 173: 静止内存第二批2–5资源回收
 <!-- trellis-session: v=2 fp=91b5bceaac311c90 -->
@@ -226,7 +223,6 @@ Setting PNG配方、Laser选中/退出纹理、辅助ULW owner隐藏回执、Fre
 
 - 候选1保存峰值去重与6历史缓存页策略按用户要求后续评估；未commit/push。
 
-
 ## Session 174: 候选1保存快照释放调查
 <!-- trellis-session: v=2 fp=90e132b3a33366f2 -->
 
@@ -260,7 +256,6 @@ Setting PNG配方、Laser选中/退出纹理、辅助ULW owner隐藏回执、Fre
 ### Next Steps
 
 - 建议候选1去重/COW继续后置；候选6按用户要求不修改，本轮测试/文档未commit或push。
-
 
 ## Session 175: 内存优化任务完成归档
 <!-- trellis-session: v=2 fp=99b58d623a7a2a1d -->
@@ -317,7 +312,6 @@ One 500ms-gated indicator now drives status word, dimming and a non-linear inner
 
 - None; user verified visually and approved.
 
-
 ## Session 184: 白板拖动收尾：移除旧曲线并保留当前手感
 <!-- trellis-session: v=2 fp=42b39d3c73dc8a80 -->
 
@@ -332,6 +326,7 @@ One 500ms-gated indicator now drives status word, dimming and a non-linear inner
 ### Main Changes
 
 - 三个源/测试文件净删547行；同步产品规范与未来路线图交接，两个拖动任务均completed。
+
 ## Session 177: 重启与设置退出修复验收归档
 <!-- trellis-session: v=2 fp=b75a4b2e55903361 -->
 
@@ -377,7 +372,6 @@ One 500ms-gated indicator now drives status word, dimming and a non-linear inner
 - 尺度适配另建独立Trellis任务；先重新评审归档尺度研究与当前四类输入合同。
 - PTP/双输入后端按归档用户路线图推进，本轮不启用；受限环境C1902、默认输出链接LNK1104及成功验证产物路径已记录。
 
-
 ## Session 186: Close whiteboard input inertia task
 <!-- trellis-session: v=2 fp=96abd9031793a232 -->
 
@@ -389,7 +383,6 @@ One 500ms-gated indicator now drives status word, dimming and a non-linear inner
 
 User final device test accepted. Touch release decisions, bounded fallback, cursor and input-device handling verified; archived task. Full-suite version reuse and final targeted checks recorded.
 - 需要继续时从归档follow-up.md恢复：先区分系统ExitTime与观测延迟，再调查main后、PPT及窗口/Draw3长尾；C10 foreign-session reader已有单独未定位失败，Win7/UAC/跨架构不宣称通过。
-
 
 ## Session 180: 完善设置绘制光标样式与透明度
 <!-- trellis-session: v=2 fp=8a89c5244b2e7f82 -->
@@ -413,7 +406,6 @@ User final device test accepted. Touch release decisions, bounded fallback, curs
 
 [OK] **Completed**
 
-
 ## Session 182: 位置设置页与 PPT/白板进入自动居中底栏
 <!-- trellis-session: v=2 fp=a413d270b49c1963 -->
 
@@ -435,7 +427,6 @@ User final device test accepted. Touch release decisions, bounded fallback, curs
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 183: 手掌橡皮第一阶段：RTS坐标、面积与定尺修复
 <!-- trellis-session: v=2 fp=67516a5e42478450 -->
@@ -470,7 +461,6 @@ User final device test accepted. Touch release decisions, bounded fallback, curs
 ### Next Steps
 
 - 在Surface、异常设备、多屏和Win7 SP1 + KB2670838 x86/x64上进行实机验收；尚未授权GUI/Computer Use。
-
 
 ## Session 185: PptCOM联动阻塞调查、回退与归档
 <!-- trellis-session: v=2 fp=f245934587134035 -->
@@ -511,7 +501,6 @@ User final device test accepted. Touch release decisions, bounded fallback, curs
 - 未来采用多线程动态绑定：旧Unadvise/Release被闸门阻塞时，新绑定仍可Active，且旧回调/命令/页码不污染新session；本轮未实现。
 - 同步清理阻塞仍待后续架构处理；两次结束放映后未响应需对应现场，不能视作已修复。
 
-
 ## Session 187: 形状第十一轮收尾与合并 dev 前审阅
 <!-- trellis-session: v=2 fp=4bd19ade8d5c25b9 -->
 
@@ -551,7 +540,6 @@ User final device test accepted. Touch release decisions, bounded fallback, curs
 
 - 由用户开启 feature/shape -> dev PR
 
-
 ## Session 188: 设置项分类树重构
 <!-- trellis-session: v=2 fp=602f713557f79d38 -->
 
@@ -562,6 +550,7 @@ User final device test accepted. Touch release decisions, bounded fallback, curs
 ### Summary
 
 将设置页重构为表驱动导航树：新增窗口与显示器、按键与快捷键、日志与配置页，绘制拆为绘制效果与交互与手势，通用页聚焦基本/外观，设置项迁移不改配置键；20 语言 i18n、Headless 测试与规范同步，人工验证通过。
+
 ## Session 189: 白板工作区切换超时放宽与进展归零
 <!-- trellis-session: v=2 fp=0b0145b4488dd285 -->
 
@@ -588,7 +577,6 @@ User final device test accepted. Touch release decisions, bounded fallback, curs
 
 [OK] **Completed**
 
-
 ## Session 190: Legacy config migration and project cleanup
 <!-- trellis-session: v=2 fp=eb7abd2a1159e83b -->
 
@@ -612,7 +600,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 191: PR #274 审阅修正：去除旧配置兼容与统一保存入口
 <!-- trellis-session: v=2 fp=2f6b1a05d7935215 -->
@@ -640,7 +627,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 [OK] **Completed**
 
-
 ## Session 192: Inkeys3 中期重构第0步：统一日志系统重构
 <!-- trellis-session: v=2 fp=4c7d9659d55521e9 -->
 
@@ -663,7 +649,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 [OK] **Completed**
 
-
 ## Session 194: 阶段 D：Win7Dwm 手动呈现与回退诊断
 <!-- trellis-session: v=2 fp=0b15ba4ec8d8a7f4 -->
 
@@ -685,7 +670,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 [OK] **Completed**
 
-
 ## Session 196: 阶段 E：桌面合成时机对齐
 <!-- trellis-session: v=2 fp=cbf2af125ee24bea -->
 
@@ -706,7 +690,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 199: C1.6 教学安全模式与崩溃自动恢复墨迹
 <!-- trellis-session: v=2 fp=7dd09fdbbf742e54 -->
@@ -732,7 +715,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 [OK] **Completed**
 
-
 ## Session 193: UI3 自动脏区提交与任务归档
 <!-- trellis-session: v=2 fp=40e90cbfc6042ae8 -->
 
@@ -754,7 +736,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 195: 脏区调试帧率显示改造
 <!-- trellis-session: v=2 fp=0735f61107fc7f9a -->
@@ -778,7 +759,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 [OK] **Completed**
 
-
 ## Session 197: 修复主栏宽度意外拉伸/压缩
 <!-- trellis-session: v=2 fp=b749601a594c456b -->
 
@@ -800,7 +780,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 198: UI3 小尺寸界面模式实机反馈修正与收尾
 <!-- trellis-session: v=2 fp=2d0f41c2148b31e3 -->
@@ -824,7 +803,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 [OK] **Completed**
 
-
 ## Session 200: 合并 refactoring/drawpad-ui 到 refactoring/draw
 <!-- trellis-session: v=2 fp=e9224f8a6d6165c5 -->
 
@@ -846,7 +824,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 201: 直线拉直：实现、审核、实机与归档
 <!-- trellis-session: v=2 fp=d7918626444254a3 -->
@@ -870,7 +847,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 [OK] **Completed**
 
-
 ## Session 202: 识别线程优先级、接触暂停与平移不作废
 <!-- trellis-session: v=2 fp=897b1c1589c3e7f2 -->
 
@@ -892,7 +868,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 203: 停留纠正
 <!-- trellis-session: v=2 fp=fa229781aa10562d -->
@@ -929,7 +904,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 - 阈值按实机日志再微调（可选）；均未 push
 
-
 ## Session 204: 形状纠正收尾：停留门槛减半、全分支审查与回找连通性
 <!-- trellis-session: v=2 fp=5dd65fd890290c7c -->
 
@@ -950,7 +924,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 205: PPT 翻页打断放映动画：改回直连翻页
 <!-- trellis-session: v=2 fp=118d70f87a6b7c38 -->
@@ -975,7 +948,6 @@ Migrated live deploy.json/pptcom_configuration.json fields into Inkeys::Config w
 
 [OK] **Completed**
 
-
 ## Session 206: PPT long-press self-release fix
 <!-- trellis-session: v=2 fp=1542f4a239de4d8f -->
 
@@ -999,7 +971,6 @@ Fixed the PPT page-control long-press self-release: Draw3's routine Recovering o
 
 [OK] **Completed**
 
-
 ## Session 207: PPT long-press View.Next stall A/B/v2 experiment
 <!-- trellis-session: v=2 fp=f0a29c62f1354cc6 -->
 
@@ -1022,7 +993,6 @@ Three device runs on a 30+ step animation slide located the occasional 0.2-1.1 s
 
 [OK] **Completed**
 
-
 ## Session 208: PPT long-press: owner yields the View; device options
 <!-- trellis-session: v=2 fp=69adca9b64fce184 -->
 
@@ -1033,6 +1003,7 @@ Three device runs on a 30+ step animation slide located the occasional 0.2-1.1 s
 ### Summary
 
 Removed long-press View.Next stalls (owner yields View, post-Next page reads, single pending slot); added per-device long-press options; archived the task; deferred races recorded in 12-17-pptcom-exit-generation-races
+
 ## Session 209: UI3 主栏更多动效和设置预览缩放
 <!-- trellis-session: v=2 fp=47a1dd56fab2d497 -->
 
@@ -1064,7 +1035,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 [OK] **Completed**
 
-
 ## Session 210: 手掌橡皮触摸面积测试与反馈
 <!-- trellis-session: v=2 fp=794c2710a8ca65e0 -->
 
@@ -1095,7 +1065,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Next Steps
 
 - Fix the three deferred PptCOM races with the next PptCOM improvement
-
 
 ## Session 211: 白板控件层置顶与脏区合成
 <!-- trellis-session: v=2 fp=1f6c56793e816508 -->
@@ -1143,7 +1112,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 [OK] **Completed**
 
-
 ## Session 213: 合并 refactoring/draw2 到 refactoring/draw
 <!-- trellis-session: v=2 fp=edf990c25096637f -->
 
@@ -1175,7 +1143,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 [OK] **Completed**
 
-
 ## Session 214: 优化软件版本概览与更新进度展示
 <!-- trellis-session: v=2 fp=fe2934636416ad42 -->
 
@@ -1201,7 +1168,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 [OK] **Completed**
 
-
 ## Session 215: 智能绘图子页与识别图解
 <!-- trellis-session: v=2 fp=15ef6042d218abaf -->
 
@@ -1222,7 +1188,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 216: 设置页多语言搜索与结果定位
 <!-- trellis-session: v=2 fp=5ca965955af9726f -->
@@ -1249,7 +1214,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 [OK] **Completed**
 
-
 ## Session 217: 设置关联跳转与组件和预设交互引导
 <!-- trellis-session: v=2 fp=4f04079899feb06a -->
 
@@ -1270,7 +1234,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 218: Draw3 远控急弯向心尖角修复与验收
 <!-- trellis-session: v=2 fp=681a0bd1ebaeadfc -->
@@ -1297,7 +1260,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 [OK] **Completed**
 
-
 ## Session 219: 白板持久化与主栏容量修复验收
 <!-- trellis-session: v=2 fp=b930f38c47a90ba3 -->
 
@@ -1319,7 +1281,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 220: 修复放映结束页控制与长按页码闪烁
 <!-- trellis-session: v=2 fp=e8c19882b9bef50e -->
@@ -1355,7 +1316,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 
 - 找到原 Win7 机器后再实测注册异常场景。
 
-
 ## Session 221: 完成形状编辑与色板修复
 <!-- trellis-session: v=2 fp=adb688532d1dab6c -->
 
@@ -1377,7 +1337,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 ### Status
 
 [OK] **Completed**
-
 
 ## Session 222: Win10 白板退出崩溃修复：静态复审、归档与提交
 <!-- trellis-session: v=2 fp=3b74b35b92842af9 -->
@@ -1416,7 +1375,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 - Win10 22H2 实机验证白板往返与双指手势
 - CheckPenDwellAndResume 既有抬笔断言失败另行处理
 - 未来：运行期从 WM_POINTER 回退 RTS（Win10 及以下放弃触控板）
-
 
 ## Session 223: 测试架构重建：验收、收尾与归档
 <!-- trellis-session: v=2 fp=9cd021388a4a70df -->
@@ -1458,7 +1416,6 @@ Removed long-press View.Next stalls (owner yields View, post-Next page reads, si
 - 用 platform/window 与 platform/window-foreground 定位窗口置顶未生效（12-23-overlay-topmost-not-applied）
 - 集成时：推送后 CI 三架构、Win7 实机、x64 内存检查、锁屏补跑全流程
 
-
 ## Session 224: Fix dead PPT page controls in draw mode
 <!-- trellis-session: v=2 fp=6821eb9fbd01d413 -->
 
@@ -1481,17 +1438,6 @@ Root cause: attaching the settings window to the canvas fails with error 87 on s
 
 [OK] **Completed**
 
-
-## Session 229: 放映画布穿透与放映窗口标题识别
-<!-- trellis-session: v=2 fp=f8ccb16bc2b3b975 -->
-
-**Date**: 2027-01-01
-**Task**: 放映画布穿透与放映窗口标题识别
-**Branch**: `bugfix/chore`
-
-### Summary
-
-句柄缺失时放映画布仍可书写；COM 读不到句柄时按标题识别 PowerPoint 与 WPS 放映窗口，按文稿名与放映字样分四级优先。WPS 2013 绑到第二个 COM 对象时读不到页码、放映字样依赖界面语言，均记入 com-contract.md 留待 COM 重构。未确认：WPS 2013 焦点交还；四级优先级后的真实书写复测。
 ## Session 226: Performance dashboard geometry row, counting and pan load
 <!-- trellis-session: v=2 fp=92f342c83e3aa57a -->
 
@@ -1521,6 +1467,59 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 [OK] **Completed**
 
+## Session 227: 插件第 1 阶段：窗口层级服务
+<!-- trellis-session: v=2 fp=6c881a40f8a64142 -->
+
+**Date**: 2027-01-01
+**Task**: 插件第 1 阶段：窗口层级服务
+**Branch**: `feature/plugin2`
+
+### Summary
+
+新增 inkeys.windows 服务：插件可列出 Inkeys 窗口、把自己的窗口挂到主栏/画布/绘制点位、登记定格排除；SDK 提交 78aa2a5。实机反馈的换点位无反应与拖动卡顿已修，插件窗口逻辑重构进 ExternalWindowHost。四轮 gpt-6.3-astra 独立复审。遗留事项记在父任务 01-01-plugin2-framework 的 stage-notes.md；第 2 阶段用户要求先不规划。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `84232b55c` | feat(plugin): add inkeys.windows service for window layering |
+| `3a12fc449` | fix(plugin): stop dragging from stuttering while windows are attached |
+
+### Status
+
+[OK] **Completed**
+
+## Session 228: 插件自己的日志文件（第 1.5 阶段）
+<!-- trellis-session: v=2 fp=430b90b940f6c9d8 -->
+
+**Date**: 2027-01-01
+**Task**: 插件自己的日志文件（第 1.5 阶段）
+**Branch**: `feature/plugin2`
+
+### Summary
+
+插件经 inkeys.log 写的日志改写到插件目录下的 Logs，主日志只留宿主记录；新增 inkeys.log v2（Open、状态、路径查询）与属性页打开日志文件夹按钮；SDK 提交 58bad7f。独立复审与实机确认通过，未推送。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `444f0c877` | feat(plugin): write plugin logs to the plugin's own folder |
+
+### Status
+
+[OK] **Completed**
+
+## Session 229: 放映画布穿透与放映窗口标题识别
+<!-- trellis-session: v=2 fp=f8ccb16bc2b3b975 -->
+
+**Date**: 2027-01-01
+**Task**: 放映画布穿透与放映窗口标题识别
+**Branch**: `bugfix/chore`
+
+### Summary
+
+句柄缺失时放映画布仍可书写；COM 读不到句柄时按标题识别 PowerPoint 与 WPS 放映窗口，按文稿名与放映字样分四级优先。WPS 2013 绑到第二个 COM 对象时读不到页码、放映字样依赖界面语言，均记入 com-contract.md 留待 COM 重构。未确认：WPS 2013 焦点交还；四级优先级后的真实书写复测。
 
 ## Session 230: issue-304 长按后继续跟随
 <!-- trellis-session: v=2 fp=f01bbdbfa431f3e7 -->
@@ -1546,6 +1545,26 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 - None - task complete
 
+## Session 231: 插件界面读取与操控（第 2 阶段）
+<!-- trellis-session: v=2 fp=875a3047f18e441b -->
+
+**Date**: 2027-01-02
+**Task**: 插件界面读取与操控（第 2 阶段）
+**Branch**: `feature/plugin2`
+
+### Summary
+
+新增 inkeys.ui、inkeys.state、inkeys.indicators 三项服务：插件可列出并点击按钮、移动主栏、接收状态变化、显示状态指示器。独立复审四轮后无待修问题，用户确认后提交；SDK 仓库提交 507234f，均未推送。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `26fcb75ec` | feat(plugin): let plugins read and operate the Inkeys interface |
+
+### Status
+
+[OK] **Completed**
 
 ## Session 232: 清零全量测试并结束中期重构
 <!-- trellis-session: v=2 fp=d5c56e702a7753cf -->
@@ -1587,7 +1606,6 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 - 遗留事项见 01-02-midterm-leftovers；PptCOM 竞态见 12-17-pptcom-exit-generation-races
 
-
 ## Session 233: 关机时自动保存墨迹并正常退出（补录）
 <!-- trellis-session: v=2 fp=fdc730e417e2c61d -->
 
@@ -1617,7 +1635,6 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 ### Next Steps
 
 - 真实重启与放映中注销由 01-02-release-313-fixes 的 AC7、AC8 跟进
-
 
 ## Session 234: 3.1.3 发版前补齐修复
 <!-- trellis-session: v=2 fp=88b022d2c63ce2cb -->

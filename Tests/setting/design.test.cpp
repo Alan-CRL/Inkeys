@@ -7565,6 +7565,9 @@ namespace
 								changed |= Design::ButtonRow("##detail-folder", "所在目录",
 									plugin.bundled ? "D:\\Inkeys\\Inkeys\\Plugin\\hickorytrail.islandcaller" : "D:\\Inkeys\\Inkeys\\Plugin\\example.hello",
 									"", "打开");
+							if (plugin.installed)
+								changed |= Design::ButtonRow("##detail-log-folder", "打开日志文件夹",
+									"在资源管理器中打开存放此插件日志的文件夹。没有写过日志的插件，文件夹是空的。", "\uf42e", "打开");
 						}
 						ImGui::EndChild(); ImGui::End();
 					}, 6);

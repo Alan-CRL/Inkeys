@@ -515,6 +515,9 @@
     <ClCompile Include="Inkeys\UI\Bar\Bar.MainContent.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\UI\Bar\Bar.PluginUi.cpp">
+      <Filter>Modules\Inkeys\UI\Bar</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\UI\Bar\Bar.ShapeEditor.cpp">
       <Filter>Modules\Inkeys\UI\Bar</Filter>
     </ClCompile>

@@ -306,6 +306,19 @@ Wrong：用成功计数或 worker 已处理来推定 Controller 已收到终态�
 
 Wrong：根置顶后枚举桌面窗口并逐个补抬覆盖层。Correct：按当前环境只调用根窗口（带切换或 Setting 改挂时对根补一次），保留 Windows 的 owner 联动。
 
+## 插件窗口与覆盖层（2027-01-01）
+
+来源：任务 `01-01-plugin2-a-windows`。接口与点位规则见 [plugin-host.md](plugin-host.md) 的 3.9.1，这里只写窗口线程一侧的约束。
+
+- **分工**：全部逻辑在 `Window/Window.ExternalHost.h` 的 `ExternalWindowHost`（登记表在 `Window.External.h`）。`Window.cpp` 只通知目标建好、撤下、设置窗口改挂，并在动 owner 组之前建一个 `Scope`。插件窗口的位置只由覆盖层窗口线程调整；维护线程只探测、判断、提出请求。唯一例外是解除之后取消置顶，由调用方线程异步提交。
+- **动 owner 组之前必须先探测**。挂着的插件窗口若停止响应，抬根、`SW_SHOWNA`、新建可见的同级弹窗、销毁可见的 owner 都会等到它恢复；`SWP_ASYNCWINDOWPOS`、拆开输入队列与事后解除都救不回来。`Scope` 开始时探测，总计不超过约 100 毫秒，没响应的先解除。`Execute` 对所有命令默认建 `Scope`，`LeavesOwnerGroupAlone` 只列实测不会被卡住的高频命令；新增命令不用登记，加进例外清单前要先实测。
+- **挂接、换点位、场景切换后都要排一次位置**，在 `Scope` 最外层结束时进行，也就是抬根之后。不能只靠抬根：它保留同级窗口原来的先后，已置顶的窗口从主栏换到画布会留在主栏之上。也不能由别的线程异步提交：抬根先记下次序再等插件窗口响应，期间的调整会被旧次序盖回去，窗口就停在错误位置。每次排好写一条 `[ExternalWindow] … placed anchor=…`。
+- **每次挂上都要拆开输入队列**（`ExternalWindowOps::SplitInput`）。系统会把 owner 与 owned 窗口的线程连到同一条队列，实测拖动时三分之一的鼠标移动 100 毫秒内没跟上，拆开后恢复正常，归属与层级不变。登记表的 `Apply` 是改归属的唯一入口，不要在别处改插件窗口的 owner。
+- **维护线程**第一次挂接时启动，每 500 毫秒检查一次：没响应的解除，恢复的挂回，掉出置顶层的请窗口线程重排。
+- **白板期间**仍不抬桌面根，固定点位的窗口照样在 `Scope` 结束时单独排好，用 `SWP_NOOWNERZORDER`，不会带出隐藏的桌面组。
+- **销毁 Inkeys 窗口之前先解除**（`DestroyWindowFor` 里的 `Retire`）。别的线程上的 owned 窗口不会被系统连带销毁，但不先解除，两个线程的输入队列会一直连着。
+- **定格排除列表**：固定 9 个角色之后追加 `FreezeExcludedWindows()`，`static_assert` 仍只约束固定角色。
+
 ## 场景准入与白板交接（2026-10-24）
 
 ### Scope / Trigger
@@ -414,7 +427,7 @@ PageControl 的 render callback 不使用上述同步命令等待合同；通过
 - **定格功能保留**：开关逻辑、与 PPT／白板的联动（进入时关闭并标记不可用）不变；定格画面由放大镜窗口显示，`MagnifierThread` 仍是唯一的更新与显示协调入口。进入白板的环境切换事务在隐藏桌面组之前，若定格开启先用 `DeactivateIfRevision` 关闭，返回桌面时放大镜宿主按已隐藏处理。
 - **启动**：启动不再等待或显示旧窗口。里程碑 `FreezeFirstFrameCommitted` 已删除，它的 25 单位并入 `Draw3FirstFrameCommitted`（45 → 70）。权重表共 40 项，`static_assert(NominalTotal() == 1000)`；`InitialTopmostRefresh` 仍为 0。
 - **故障槽**：旧表面连续失败不再有专属的 fatal 原因；其余原因保持已有崩溃报告里的编号（`ThreadHang` 仍为 6）。
-- **放大镜排除表**：9 项——MagnifierHost、DrawpadPresentation、Drawpad、四个分页窗、Bar、Setting，数量由 `static_assert` 锁定。
+- **放大镜排除表**：9 项——MagnifierHost、DrawpadPresentation、Drawpad、四个分页窗、Bar、Setting，数量由 `static_assert` 锁定。其后追加插件登记的窗口，见“插件窗口与覆盖层”。
 - **诊断**：`[WindowSnapshot]` 的角色表去掉 Freeze 字段，包含 Whiteboard。
 - **白板 UI 模块**：`Whiteboard.cpp` 保留页快照、主题、翻页状态、布局通知与 PageControl 生命周期，不再绘制画布背景。
 

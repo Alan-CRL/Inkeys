@@ -124,6 +124,7 @@
 	<ClCompile Include="uink_v11_draw3_tests.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DiagnosticOutput.cpp" Link="draw3\Draw3.DiagnosticOutput.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
 	<ClCompile Include="..\Inkeys\Inkeys\Log\Log.cpp" Link="log\Log.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+	<ClCompile Include="..\Inkeys\Inkeys\Log\Log.Files.cpp" Link="log\Log.Files.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.Presentation.cpp" Link="draw3\Draw3.Presentation.cpp" />
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cpp"><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
 	<ClCompile Include="..\Inkeys\Inkeys\Drawing\Draw3\Draw3.DesktopInkSnapshots.cppm"><CompileAs>CompileAsCppModule</CompileAs></ClCompile>

@@ -1526,6 +1526,11 @@
           "MinHost": "最低 Inkeys 版本",
           "Capabilities": "申请的能力",
           "Folder": "所在目录",
+          "LogFolder":
+          {
+            "N": "打开日志文件夹",
+            "E": "在资源管理器中打开存放此插件日志的文件夹。没有写过日志的插件，文件夹是空的。"
+          },
           "PackageTitle": "插件安装",
           "PackageNotInstalled": "Inkeys 自带此插件的安装版，安装后即可启用。",
           "PackageInstalled": "卸载会删除插件的程序文件，可以选择是否保留用户数据；升级或降级会用 Inkeys 自带的版本替换本地版本，用户数据保留。",

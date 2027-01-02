@@ -4,6 +4,7 @@
 #include "../../IdtI18n.h"
 #include "../../IdtStart.h"
 #include "../Log/Log.h"
+#include "abi.h"
 
 #include <shellapi.h>
 
@@ -33,6 +34,9 @@ import Inkeys.Plugin.BarCatalog;
 import Inkeys.Plugin.Settings;
 import Inkeys.Plugin.Policy;
 import Inkeys.Plugin.Builtin;
+import Inkeys.Plugin.LogFile;
+import Inkeys.Plugin.Indicators;
+import Inkeys.Window;
 
 namespace Inkeys::Plugin::Host
 {
@@ -140,17 +144,30 @@ namespace Inkeys::Plugin::Host
 			return I18n::locale().code;
 		}
 
-		void WriteLog(LogLevel level, std::wstring_view text) noexcept
+		Inkeys::Log::Level MapLevel(LogLevel level) noexcept
 		{
-			Inkeys::Log::Level mapped = Inkeys::Log::Level::Info;
 			switch (level)
 			{
-			case LogLevel::Debug: mapped = Inkeys::Log::Level::Debug; break;
-			case LogLevel::Warn: mapped = Inkeys::Log::Level::Warn; break;
-			case LogLevel::Error: mapped = Inkeys::Log::Level::Error; break;
-			default: break;
+			case LogLevel::Debug: return Inkeys::Log::Level::Debug;
+			case LogLevel::Warn: return Inkeys::Log::Level::Warn;
+			case LogLevel::Error: return Inkeys::Log::Level::Error;
+			default: return Inkeys::Log::Level::Info;
 			}
-			Inkeys::Log::Write(mapped, Inkeys::Log::Module::Plugin, text);
+		}
+		void WriteLog(LogLevel level, std::wstring_view text) noexcept
+		{
+			Inkeys::Log::Write(MapLevel(level), Inkeys::Log::Module::Plugin, text);
+		}
+		// 插件自己的日志文件沿用设置里的日志等级（立即生效）与清理规则（下次加载时生效）。
+		bool PluginLogEnabled(LogLevel level) noexcept { return Inkeys::Log::Enabled(MapLevel(level)); }
+		LogRetention PluginLogRetention() noexcept
+		{
+			const auto& logging = Inkeys::config.Application.Logging;
+			return { logging.RetentionDays.load(), logging.MaxSizeMB.load() };
+		}
+		std::string ManifestVersionText(const CatalogEntry& entry)
+		{
+			return entry.manifest ? FormatVersion(entry.manifest->version) : std::string();
 		}
 
 		// 把运行时与配置的现状合成一份给设置页的视图。调用方须持有 hostMutex。
@@ -338,6 +355,34 @@ namespace Inkeys::Plugin::Host
 
 		// 插件不再运行（已停止、已隔离、加载或启动失败）时的清理。可能在该插件的工作线程上，
 		// 也可能在退出流程的主线程上执行；这里只动纯数据的目录，不写日志、不碰界面。
+		// 窗口层级：接口头文件与窗口服务各写了一份编号，这里保证两边一致。
+		using Inkeys::Window::ExternalAnchor;
+		using Inkeys::Window::ExternalResult;
+		using Inkeys::Window::ExternalState;
+		static_assert(static_cast<std::uint32_t>(ExternalState::Active) == INKEYS_ATTACH_ACTIVE
+			&& static_cast<std::uint32_t>(ExternalState::Free) == INKEYS_ATTACH_FREE
+			&& static_cast<std::uint32_t>(ExternalState::Suspended) == INKEYS_ATTACH_SUSPENDED
+			&& static_cast<std::uint32_t>(ExternalState::Ended) == INKEYS_ATTACH_ENDED);
+
+		[[nodiscard]] HRESULT WindowResult(ExternalResult result) noexcept
+		{
+			switch (result)
+			{
+			case ExternalResult::Ok: return S_OK;
+			case ExternalResult::AlreadyAttached: return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+			case ExternalResult::LimitReached: return HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_QUOTA);
+			// 凭据对应的登记已经没有了（窗口已销毁或已解除），或窗口服务正在停止。
+			case ExternalResult::NotFound:
+			case ExternalResult::Stopped: return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
+			default: return E_INVALIDARG;
+			}
+		}
+		[[nodiscard]] ExternalAnchor WindowAnchor(HostWindowAnchor anchor) noexcept
+		{
+			return anchor == HostWindowAnchor::Bar ? ExternalAnchor::Bar
+				: anchor == HostWindowAnchor::Canvas ? ExternalAnchor::Canvas : ExternalAnchor::Drawing;
+		}
+
 		void PluginStopped(std::string_view pluginId) noexcept
 		{
 			try
@@ -940,6 +985,7 @@ namespace Inkeys::Plugin::Host
 			if (entry == builtins.end() || !plugin) continue;
 			LoadRequest request{ entry->id, entry->directory, {}, false };
 			request.builtin = plugin;
+			request.version = ManifestVersionText(*entry);
 			requests.push_back(std::move(request));
 		}
 		for (const std::string& id : plan.thirdParty)
@@ -948,6 +994,7 @@ namespace Inkeys::Plugin::Host
 			if (entry == found.end() || !entry->hasCode || entry->entryPath.empty()) continue;
 			LoadRequest request{ entry->id, entry->directory, entry->entryPath, false };
 			request.managed = entry->manifest && entry->manifest->entryType == EntryType::Dotnet;
+			request.version = ManifestVersionText(*entry);
 			requests.push_back(std::move(request));
 		}
 		std::optional<CatalogEntry> developer;
@@ -973,6 +1020,7 @@ namespace Inkeys::Plugin::Host
 				std::erase_if(requests, [&](const LoadRequest& request) { return request.id == developer->id && !request.builtin; });
 				LoadRequest request{ developer->id, developer->directory, developer->entryPath, true };
 				request.managed = developer->manifest && developer->manifest->entryType == EntryType::Dotnet;
+				request.version = ManifestVersionText(*developer);
 				requests.push_back(std::move(request));
 			}
 		}
@@ -988,8 +1036,16 @@ namespace Inkeys::Plugin::Host
 		options.osBuild = static_cast<std::uint32_t>(system.buildNumber);
 		options.languageTag = CurrentLanguage;
 		options.log = WriteLog;
+		options.logEnabled = PluginLogEnabled;
+		options.logRetention = PluginLogRetention;
 		options.autoDisable = AutoDisable;
 		options.pluginStopped = PluginStopped;
+		options.windows = WindowFunctions();
+		// 用户关掉的状态指示器：插件在启动回调里就可能发布，必须先于运行时启动读入。
+		{
+			const auto disabled = Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator.DisabledPlugins.Snapshot();
+			GlobalIndicators().SetDisabledIds({ disabled.begin(), disabled.end() });
+		}
 
 		// 五、读入设置项的声明与取值。要加载的插件在启动回调里就会读设置，所以必须先于运行时启动。
 		// 启动路径上只读本次要加载的那些；其余插件等用户打开插件页时由后台扫描读入。
@@ -1045,6 +1101,60 @@ namespace Inkeys::Plugin::Host
 	void Shutdown() noexcept
 	{
 		if (runtimeStarted.load(std::memory_order_acquire)) ShutdownRuntime(ShutdownTimeoutMs);
+	}
+
+	std::wstring PreparePluginLogDirectory(const ViewItem& item) noexcept
+	{
+		try
+		{
+			if (!item.installed || item.directory.empty()) return {};
+			const fs::path directory(item.directory);
+			if (const DWORD error = Inkeys::Plugin::PreparePluginLogDirectory(directory, item.builtin))
+			{
+				Inkeys::Log::Warn(Inkeys::Log::Module::Plugin, "插件 {} 的日志文件夹无法打开，系统错误码 {}", item.id, error);
+				return {};
+			}
+			return (directory / LogDirectoryName).wstring();
+		}
+		catch (...) { return {}; }
+	}
+
+	HostWindowFunctions WindowFunctions() noexcept
+	{
+		HostWindowFunctions functions;
+		functions.list = []
+		{
+			std::vector<HostWindow> windows;
+			for (auto& window : Inkeys::Window::GetService().ManagedWindows())
+				windows.push_back({ std::move(window.id), std::move(window.title), window.hwnd, window.owner, window.bounds,
+					(window.visible ? INKEYS_WINDOW_VISIBLE : 0u) | (window.topmost ? INKEYS_WINDOW_TOPMOST : 0u)
+						| (window.minimized ? INKEYS_WINDOW_MINIMIZED : 0u) });
+			return windows;
+		};
+		functions.attach = [](std::string_view pluginId, HWND window, HostWindowAnchor anchor, std::uint64_t* token) noexcept -> HRESULT
+		{
+			try { return WindowResult(Inkeys::Window::GetService().AttachExternalWindow(pluginId, window, WindowAnchor(anchor), *token)); }
+			catch (...) { return E_OUTOFMEMORY; }
+		};
+		functions.setAnchor = [](std::uint64_t token, HostWindowAnchor anchor) noexcept -> HRESULT
+		{
+			try { return WindowResult(Inkeys::Window::GetService().SetExternalWindowAnchor(token, WindowAnchor(anchor))); }
+			catch (...) { return E_FAIL; }
+		};
+		functions.state = [](std::uint64_t token) noexcept -> std::uint32_t
+		{
+			try { return static_cast<std::uint32_t>(Inkeys::Window::GetService().ExternalWindowState(token)); }
+			catch (...) { return INKEYS_ATTACH_ENDED; }
+		};
+		functions.detach = [](std::uint64_t token) noexcept { Inkeys::Window::GetService().DetachExternalWindow(token); };
+		functions.detachPlugin = [](std::string_view pluginId) noexcept { Inkeys::Window::GetService().DetachExternalWindows(pluginId); };
+		functions.setFreezeExcluded = [](std::string_view pluginId, HWND window, bool excluded) noexcept -> HRESULT
+		{
+			try { return WindowResult(Inkeys::Window::GetService().SetFreezeExcluded(pluginId, window, excluded)); }
+			catch (...) { return E_OUTOFMEMORY; }
+		};
+		functions.removeFreezeExcluded = [](std::string_view pluginId) noexcept { Inkeys::Window::GetService().RemoveFreezeExcluded(pluginId); };
+		return functions;
 	}
 
 	std::shared_ptr<const View> Snapshot()

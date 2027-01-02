@@ -32,6 +32,7 @@ import Inkeys.UI.UI3.Material;
 import Inkeys.UI.UI3.Superellipse;
 import Inkeys.UI.Bar.BottomDock;
 import Inkeys.UI.Bar.StatusIndicatorModel;
+import Inkeys.Plugin.Indicators;
 import Inkeys.UI.UI3.Interaction;
 
 using namespace Inkeys::UI::UI3;
@@ -163,7 +164,11 @@ namespace Inkeys::UI::Bar
 	void PublishStatusIndicatorProgress(std::uint64_t key,float progress,bool complete)
 	{ Command c;c.kind=CommandKind::Progress;c.key=key;c.progress=progress;c.complete=complete;Queue(std::move(c)); }
 	void SetStatusIndicatorOptions(bool enable,bool ppt,bool superTop,bool newVersion)
-	{ Command c;c.kind=CommandKind::Options;c.options={enable,ppt,superTop,newVersion};Queue(std::move(c)); }
+	{
+		// 插件据此知道自己的指示器现在能不能显示。
+		Inkeys::Plugin::GlobalIndicators().SetMasterEnabled(enable);
+		Command c;c.kind=CommandKind::Options;c.options={enable,ppt,superTop,newVersion};Queue(std::move(c));
+	}
 	void PublishSuperTopStatusIndicator()
 	{
 		StatusIndicatorSpec spec;spec.key=StatusIndicatorSources::SuperTopKey;spec.kind=StatusIndicatorKind::SuperTop;
@@ -178,6 +183,17 @@ namespace Inkeys::UI::Bar
 		PublishStatusIndicator(spec);
 	}
 	void RetirePptStatusIndicator(std::uint64_t session) { RetireStatusIndicator(StatusIndicatorSources::PptKey(session)); }
+	void PublishPluginStatusIndicator(std::uint64_t key,std::uint32_t icon,std::uint32_t accentArgb,const std::wstring& text)
+	{
+		// 图标编号与接口头文件一致，顺序就是枚举顺序（超出范围的已由登记表拒绝）。
+		static_assert(static_cast<unsigned>(StatusIndicatorIcon::Slideshow)==0&&static_cast<unsigned>(StatusIndicatorIcon::Pin)==1
+			&&static_cast<unsigned>(StatusIndicatorIcon::NewVersion)==2&&static_cast<unsigned>(StatusIndicatorIcon::Star)==3
+			&&static_cast<unsigned>(StatusIndicatorIcon::Bell)==4&&static_cast<unsigned>(StatusIndicatorIcon::Info)==5
+			&&static_cast<unsigned>(StatusIndicatorIcon::Bolt)==6);
+		StatusIndicatorSpec spec;spec.key=key;spec.kind=StatusIndicatorKind::Plugin;
+		spec.icon=static_cast<StatusIndicatorIcon>(icon);spec.accentArgb=accentArgb;spec.text=text;
+		PublishStatusIndicator(spec);
+	}
 	void DebugAddRandomStatusIndicator() { Command c;c.kind=CommandKind::Add;Queue(std::move(c)); }
 	void DebugRemoveStatusIndicator() { Command c;c.kind=CommandKind::Remove;Queue(std::move(c)); }
 	std::size_t StatusIndicatorCount() noexcept { return countSnapshot.load(std::memory_order_acquire); }

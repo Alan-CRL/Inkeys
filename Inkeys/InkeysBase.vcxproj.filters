@@ -164,6 +164,12 @@
     <ClCompile Include="Inkeys\Plugin\Plugin.Guard.cpp">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.LogFile.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.LogFile.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
     <ClCompile Include="Inkeys\Plugin\Plugin.BarCatalog.cppm">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
@@ -180,6 +186,18 @@
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Plugin\Plugin.Policy.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.UiCenter.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.UiCenter.cpp">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Indicators.cppm">
+      <Filter>Modules\Inkeys\Plugin</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Plugin\Plugin.Indicators.cpp">
       <Filter>Modules\Inkeys\Plugin</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\UI\StartupPreview\StartupPreview.State.cppm">
@@ -240,6 +258,9 @@
       <Filter>Modules\Inkeys\Conv</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Log\Log.cpp">
+      <Filter>Modules\Inkeys\Log</Filter>
+    </ClCompile>
+    <ClCompile Include="Inkeys\Log\Log.Files.cpp">
       <Filter>Modules\Inkeys\Log</Filter>
     </ClCompile>
     <ClCompile Include="Inkeys\Helper\FailedCleanupDeadline.cpp">
@@ -742,6 +763,9 @@
     <ClInclude Include="Inkeys\Log\Log.h">
       <Filter>Modules\Inkeys\Log</Filter>
     </ClInclude>
+    <ClInclude Include="Inkeys\Log\Log.Files.h">
+      <Filter>Modules\Inkeys\Log</Filter>
+    </ClInclude>
     <ClInclude Include="Inkeys\Message\Message.Legacy.hpp">
       <Filter>Modules\Inkeys\Message</Filter>
     </ClInclude>
@@ -824,6 +848,12 @@
       <Filter>Modules\Inkeys\Window</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Window\Window.DiagnosticSnapshot.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.External.h">
+      <Filter>Modules\Inkeys\Window</Filter>
+    </ClInclude>
+    <ClInclude Include="Inkeys\Window\Window.ExternalHost.h">
       <Filter>Modules\Inkeys\Window</Filter>
     </ClInclude>
     <ClInclude Include="Inkeys\Window\Window.MessageDispatch.h">

@@ -38,6 +38,8 @@ export namespace Inkeys::Plugin::Host
 	void NotifyReady() noexcept;
 	// 宿主退出：限时通知各插件。
 	void Shutdown() noexcept;
+	// 插件窗口层级服务（inkeys.windows）接到窗口服务的那一组函数。
+	[[nodiscard]] HostWindowFunctions WindowFunctions() noexcept;
 
 	// ---- 给设置页的只读视图 ----
 	enum class ItemState : std::uint8_t
@@ -119,6 +121,10 @@ export namespace Inkeys::Plugin::Host
 	void ClickPluginSettingButton(const std::string& pluginId, const std::string& itemId);
 	// 把某个插件的取值写盘。要写磁盘，只能在后台线程调用；失败时写一条日志并返回假。
 	bool FlushPluginSettings(const std::string& pluginId) noexcept;
+
+	// 插件属性页的“打开日志文件夹”：确认 <插件目录>\Logs 可以安全使用，不存在就建立，返回它的路径（末尾不带反斜杠）。
+	// 做不到时写一条警告并返回空串。只碰一级目录，点击时在渲染线程上调用。
+	[[nodiscard]] std::wstring PreparePluginLogDirectory(const ViewItem& item) noexcept;
 
 	// ---- 内置第三方插件的安装、升级/降级与卸载（设置页用）----
 	// 点击时先在渲染线程上调用 BeginPackageOperation 把条目标为“进行中”（不读写磁盘）；已在进行或不是内置第三方插件时返回假。

@@ -822,6 +822,8 @@ GROUP(UI, \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, PptSlideshow, true) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, SuperTop, true) \
 					X(ConfigUploadMode::NoUpload, "NaN", IdtAtomic<bool>, NewVersion, true) \
+					/* 用户关掉的插件指示器，每项为“插件ID.本地ID”；没列出的都开着。 */ \
+					X(ConfigUploadMode::NoUpload, "NaN", ConfigSequence<std::string>, DisabledPlugins, std::vector<std::string>{}) \
 				) \
 			) \
 		) \

@@ -65,6 +65,8 @@ namespace Inkeys::Drawing::Draw3
 		bool MenuVisible() const;
 		void DismissPageMenu();
 		void InvokePage(unsigned side, std::uint32_t button);
+		// 插件界面服务：发布白板翻页的按钮，并执行排队中的点击。绘制线程每轮调用，没有插件使用时只做一次原子读。
+		void RunPluginActions();
 		void SetThemeAction(std::function<void(std::uint32_t,int,std::uint64_t,int)> theme);
 		// 白板翻页在绘制线程激活时发布按钮震动；由所有者注入绘制线程可直接调用的发布入口（不经产品生命周期锁）。
 		void SetHapticClickPublisher(std::function<bool(const std::shared_ptr<Haptics::ClickSource>&)> publish);

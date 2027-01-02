@@ -1526,6 +1526,11 @@
           "MinHost": "Minimalna wersja Inkeys",
           "Capabilities": "Żądane możliwości",
           "Folder": "Lokalizacja",
+          "LogFolder":
+          {
+            "N": "Otwórz folder dzienników",
+            "E": "Otwiera w Eksploratorze plików folder z dziennikami tej wtyczki. Folder jest pusty, jeśli wtyczka nigdy nie zapisała dziennika."
+          },
           "PackageTitle": "Instalacja wtyczki",
           "PackageNotInstalled": "Inkeys zawiera kopię instalacyjną tej wtyczki. Po instalacji można ją włączyć.",
           "PackageInstalled": "Odinstalowanie usuwa pliki programu wtyczki; możesz wybrać, czy zachować dane użytkownika. Aktualizacja lub obniżenie wersji zastępuje wersję lokalną wersją dołączoną do Inkeys i zachowuje dane użytkownika.",

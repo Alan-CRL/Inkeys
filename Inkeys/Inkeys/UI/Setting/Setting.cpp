@@ -92,6 +92,8 @@ import Inkeys.Window;
 import Inkeys.UI.MessageBox;
 import Inkeys.UI.StartupPlacement;
 import Inkeys.Plugin.BarCatalog;
+import Inkeys.Plugin.Host;
+import Inkeys.Plugin.Indicators;
 import Inkeys.Drawing.Draw3.contact_measurement;
 #include "Setting.ComponentEditor.h"
 #include "Setting.Plugins.h"
@@ -4551,6 +4553,17 @@ SettingSessionCoroutine RunSettingSession()
 						draft.statusIndicator = status.Enable;
 						draft.statusIndicatorTypes = { static_cast<bool>(status.PptSlideshow),
 							static_cast<bool>(status.SuperTop), static_cast<bool>(status.NewVersion) };
+						draft.pluginIndicators.clear();
+						const auto plugins = Inkeys::Plugin::Host::Snapshot();
+						for (const auto& indicator : Inkeys::Plugin::GlobalIndicators().Snapshot())
+						{
+							// 名称由插件提供，后面带上插件名，免得不同插件的同名项分不清。
+							std::string owner = indicator.pluginId;
+							if (plugins)
+								for (const auto& plugin : plugins->items)
+									if (plugin.id == indicator.pluginId && !plugin.name.empty()) { owner = plugin.name; break; }
+							draft.pluginIndicators.push_back({ indicator.id, utf16ToUtf8(indicator.title) + " · " + owner, indicator.enabled });
+						}
 						using Inkeys::UI::Bar::NormalizeBarWorkspaceAutoDockMask;
 						const auto& workspace = Inkeys::config.UI.Bar.Workspace;
 						draft.pptDockMask = NormalizeBarWorkspaceAutoDockMask(workspace.Ppt.AutoDockMask.load());
@@ -5093,6 +5106,14 @@ SettingSessionCoroutine RunSettingSession()
 							}
 						}
 					}
+					for (const auto& item : draft.pluginIndicators)
+						if (item.changed)
+						{
+							Inkeys::Plugin::GlobalIndicators().SetEnabled(item.id, item.enabled);
+							const auto disabled = Inkeys::Plugin::GlobalIndicators().DisabledIds();
+							Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator.DisabledPlugins.Replace({ disabled.begin(), disabled.end() });
+							QueueConfigWrite();
+						}
 					if (events.statusIndicatorChanged || std::ranges::any_of(events.statusIndicatorTypesChanged, std::identity{}))
 					{
 						auto& status = Inkeys::config.Experimental.Inkeys3.UI3.StatusIndicator;

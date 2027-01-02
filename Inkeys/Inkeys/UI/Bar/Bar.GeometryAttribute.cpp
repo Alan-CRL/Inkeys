@@ -1934,6 +1934,169 @@ bool BarGeometryAttributePanel::Execute(BarUISetClass& owner, int item, std::uin
 		|| StateModeTransitionRevision() == revision + 1;
 	return true;
 }
+namespace
+{
+	// 插件看到的按钮 ID：列表与键。图形的键就是目录里的 key，面板各页各成一个列表。
+	std::pair<std::string_view, std::string> GeometryPluginKey(int item)
+	{
+		constexpr std::array<std::string_view, 3> pages{ "Regular", "Solid", "CoordinateFunction" };
+		constexpr std::array<std::string_view, 3> pageLists{ "geometry.regular", "geometry.solid", "geometry.coordinateFunction" };
+		constexpr std::array<std::string_view, 3> auxiliaries{ "AuxiliaryCenter", "AuxiliaryFoci", "AuxiliaryDiagonals" };
+		constexpr std::array<std::string_view, 3> constraints{ "TriangleFree", "TriangleIsosceles", "TriangleEquilateral" };
+		constexpr std::array<std::string_view, 3> styles{ "Outline", "Fill", "OutlineFill" };
+		constexpr std::array<std::string_view, 4> patterns{ "Solid", "Dashed", "Dotted", "DashDot" };
+		constexpr std::array<std::string_view, 3> widths{ "Fine", "Medium", "Coarse" };
+		static_assert(static_cast<int>(PlanarConstraint::Free) == 0 && static_cast<int>(PlanarConstraint::Isosceles) == 1
+			&& static_cast<int>(PlanarConstraint::Equilateral) == 2);
+		if (item < CategoryCount) return { pageLists[static_cast<int>(ShapeCategoryCatalog()[item].category)], std::string(GeometryCategoryKeys[item]) };
+		if (item == CircleCenter) return { "geometry.options", "CircleCenter" };
+		if (item == CircleBox) return { "geometry.options", "CircleBounds" };
+		if (item < AuxBegin) return { "geometry.options", "Sides" + std::to_string(item - SidesBegin + 3) };
+		if (item < GeometryTriangleModeBegin) return { "geometry.options", std::string(auxiliaries[item - AuxBegin]) };
+		if (item < GeometryTrapezoidMode) return { "geometry.options", std::string(constraints[item - GeometryTriangleModeBegin]) };
+		if (item == GeometryTrapezoidMode) return { "geometry.options", "Regularize" };
+		if (item < PatternBegin) return { "geometry.styles", std::string(styles[item - StyleBegin]) };
+		if (item < ThicknessBegin) return { "geometry.patterns", std::string(patterns[item - PatternBegin]) };
+		if (item < CloseButton) return { "geometry.thickness", std::string(widths[item - ThicknessBegin]) };
+		if (item == CloseButton) return { "geometry", "Close" };
+		if (item < SegmentEnd) return { "geometry.pages", std::string(pages[item - SegmentBegin]) };
+		if (item == ColorButton) return { "geometry.palette", "Open" };
+		if (item < CustomColor) return { "geometry.palette", "Color" + std::to_string(item - SwatchBegin + 1) };
+		if (item == CustomColor) return { "geometry.palette", "Custom" };
+		return { "geometry.palette", "Close" };
+	}
+	int GeometryItemForPluginId(std::string_view id)
+	{
+		for (int item = 0; item < GeometryControlCount; ++item)
+		{
+			const auto [list, key] = GeometryPluginKey(item);
+			if (id.size() == list.size() + 1 + key.size() && id.starts_with(list) && id[list.size()] == '/' && id.ends_with(key)) return item;
+		}
+		return -1;
+	}
+}
+void BarGeometryAttributePanel::AppendPluginElements(BarUISetClass& owner, const StateModeClass& state, bool shapeTool, bool usable,
+	Inkeys::Plugin::UiElementSet& set) const
+{
+	const bool open = owner.barState.geometryAttribute && shapeTool && !owner.barState.fold;
+	const bool palette = open && paletteOpen_;
+	if (open) set.openPanels |= Inkeys::Plugin::UiPanelGeometry;
+	const auto tool = GetShapeToolSpec(state);
+	const auto fill = GetShapeFillMode(state);
+	const auto auxiliary = GetShapeAuxiliary(state);
+	const auto pattern = GetShapeStyle(state).linePattern;
+	const auto page = static_cast<ShapeToolbarCategory>(categoryRequest_.load());
+	const COLORREF color = GetPenColor(state) & 0x00FFFFFF;
+	// 参数行、样式行随当前图形出现，条件与 ResolveGeometryRows 相同。
+	const bool circle = tool.preset == PresetKind::Circle, polygon = GetToolCapabilities(tool.preset).regularSides;
+	const bool triangle = tool.preset == PresetKind::Triangle;
+	const bool rightSolid = tool.preset == PresetKind::Prism || tool.preset == PresetKind::Pyramid;
+	const bool trapezoid = tool.preset == PresetKind::Trapezoid || rightSolid;
+	const bool showStyle = !OpenPreset(tool.preset), showStroke = !showStyle || fill != draw3::shapes::FillMode::Fill;
+	const int sidesCount = rightSolid ? 6 : GeometrySidesCount;
+	// 参数行只在正显示当前图形所在的那一页时出现。
+	bool toolInPage = false;
+	for (const auto& category : ShapeCategoryCatalog()) toolInPage |= category.preset == tool.preset && category.category == page;
+	const auto add = [&](int item)
+	{
+		bool visible = open, enabled = usable && shapeTool, selected = false;
+		std::uint32_t extra = Inkeys::Plugin::UiElementFixed;
+		if (item < CategoryCount)
+		{
+			const auto& category = ShapeCategoryCatalog()[item];
+			visible &= category.category == page;
+			enabled &= category.preset.has_value(); // 还没有实现的图形显示为灰色
+			selected = category.preset == tool.preset;
+			if (category.preset && !IsAlwaysPinnedShapePreset(*category.preset)) extra |= Inkeys::Plugin::UiElementLongPress;
+		}
+		else if (item < StyleBegin)
+		{
+			const bool auxiliaryOption = item >= AuxBegin && item < GeometryTriangleModeBegin;
+			const bool available = item == CircleCenter || item == CircleBox ? circle
+				: item < AuxBegin ? polygon && item - SidesBegin < sidesCount
+				: auxiliaryOption ? showStroke && (SupportedAuxiliary(tool.preset) & AuxiliaryBits[item - AuxBegin]) != Auxiliary::None
+				: item < GeometryTrapezoidMode ? triangle : trapezoid;
+			visible &= available && toolInPage;
+			enabled &= available;
+			selected = available && (item == CircleCenter ? tool.creationMode == CreationMode::CenterRadius
+				: item == CircleBox ? tool.creationMode == CreationMode::Drag
+				: item < AuxBegin ? tool.sides == static_cast<unsigned>(item - SidesBegin + 3)
+				: auxiliaryOption ? (auxiliary & AuxiliaryBits[item - AuxBegin]) != Auxiliary::None
+				: item == GeometryTrapezoidMode ? (rightSolid ? tool.rightSolid : tool.constraint == PlanarConstraint::Isosceles)
+				: tool.constraint == static_cast<PlanarConstraint>(item - GeometryTriangleModeBegin));
+		}
+		else if (item < PatternBegin)
+		{
+			// 面板上只有描边与填充两个按钮，第三种样式没有按钮。
+			if (item >= StyleBegin + 2) return;
+			visible &= showStyle; enabled &= showStyle;
+			selected = showStyle && (static_cast<int>(fill) == item - StyleBegin || fill == draw3::shapes::FillMode::OutlineAndFill);
+		}
+		else if (item < CloseButton)
+		{
+			visible &= showStroke; enabled &= showStroke;
+			selected = item < ThicknessBegin ? static_cast<int>(pattern) == item - PatternBegin
+				: IsBarThicknessPresetSelected(PenModeSelectEnum::IdtPenSoftPen, item - ThicknessBegin, owner.barStyle.dpiZoom, state);
+		}
+		// 其余只用来切页、开合下一层或关闭，要求所在的层已经展开；调色层里的预设色除外。
+		else if (item >= SwatchBegin && item < CustomColor)
+		{
+			visible = palette;
+			selected = color == (GetPresetColor(static_cast<BarThemePresetColorEnum>(item - SwatchBegin)) & 0x00FFFFFF);
+		}
+		else if (item == CustomColor || item == PaletteClose)
+		{
+			visible = palette; enabled &= palette;
+			selected = item == CustomColor && !IsBarPresetColor(color);
+		}
+		else
+		{
+			enabled &= open;
+			selected = item == ColorButton ? palette : item != CloseButton && GeometryPages[item - SegmentBegin].category == page;
+		}
+		const auto [list, key] = GeometryPluginKey(item);
+		AddPluginElement(set, list, key, GeometryConstraintLabel(item, tool, rightSolid), visible, enabled, selected, extra);
+	};
+	// 图形与页签按用户排好的顺序，其余按面板上的顺序。
+	const auto order = owner.barButtonSet.ReadPanelLayout();
+	const auto& layout = order ? *order : Inkeys::config.GetPanelLayout();
+	for (const auto& pageKey : layout[PanelListId::GeometryPages])
+		for (int tab = 0; tab < GeometrySegmentCount; ++tab)
+			if (GeometryPages[tab].key == std::string_view(pageKey)) add(SegmentBegin + tab);
+	for (const auto& entry : GeometryPages)
+		for (const auto& key : layout[entry.list])
+			if (const int item = GeometryItemForKey(entry.list, key); item >= 0) add(item);
+	for (int item = CategoryCount; item < SegmentBegin; ++item) add(item);
+	for (int item = SegmentEnd; item < GeometryControlCount; ++item) add(item);
+}
+bool BarGeometryAttributePanel::ExecutePlugin(BarUISetClass& owner, std::string_view id, bool longPress)
+{
+	const int item = GeometryItemForPluginId(id);
+	if (item < 0 || !owner.CanExecuteInputAction("geometry-plugin")) return false;
+	const auto revision = StateModeTransitionRevision();
+	if (longPress)
+	{
+		const auto preset = item < CategoryCount ? ShapeCategoryCatalog()[item].preset : std::nullopt;
+		if (!preset) return false;
+		const bool changed = ToggleShapeToolPinIfRevision(*preset, revision);
+		owner.UpdateRendering();
+		return changed || StateModeTransitionRevision() == revision + 1;
+	}
+	// 图形不要求停在它所在的那一页，直接选用；其他按钮与指针走同一个入口。
+	bool accepted = false;
+	if (item < CategoryCount)
+	{
+		const auto preset = ShapeCategoryCatalog()[item].preset;
+		accepted = preset && (SetShapeToolPresetIfRevision(*preset, revision) || StateModeTransitionRevision() == revision + 1);
+	}
+	else
+	{
+		std::scoped_lock lock(presentationMutex_, owner.barButtonSet.layoutCommitMutex);
+		(void)Execute(owner, item, revision, presented_.category, &accepted);
+	}
+	owner.UpdateRendering();
+	return accepted;
+}
 bool BarGeometryAttributePanel::Pointer(BarUISetClass& owner, const ExMessage& message, bool cancelled, bool contactPointer, bool* accepted)
 {
 	if (accepted) *accepted = false;

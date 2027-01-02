@@ -410,7 +410,7 @@ namespace
 		BarRegistration first = Registration("t.a", "call", L"Title");
 		first.label = L"L";
 		first.description = L"D";
-		first.click = [&](std::uint32_t environment) { ++clicks; lastEnvironment = environment; };
+		first.click = [&](std::uint32_t environment) { ++clicks; lastEnvironment = environment; return true; };
 		std::uint64_t token = 0;
 		Check(catalog.Register(first, &token) == BarCatalogResult::Ok && token != 0
 			&& catalog.StructureRevision() == 1 && catalog.StateRevision() == 0, "registration succeeds and bumps the structure revision");
@@ -471,7 +471,7 @@ namespace
 
 		// 处理函数在锁外调用，所以它可以回头再改目录。
 		BarRegistration reentrant = Registration("t.b", "reentrant");
-		reentrant.click = [&catalog](std::uint32_t) { (void)catalog.SetSelected("t.b.reentrant", true); };
+		reentrant.click = [&catalog](std::uint32_t) { (void)catalog.SetSelected("t.b.reentrant", true); return true; };
 		Check(catalog.Register(reentrant) == BarCatalogResult::Ok && catalog.Click("t.b.reentrant", BarEnvironmentDesktop)
 			&& catalog.Find("t.b.reentrant")->selected, "click handler runs outside the lock and may call back into the catalog");
 		// 没有处理函数的组件：点击算触发了，只是没人接。

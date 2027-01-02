@@ -17,9 +17,13 @@
 | `Inkeys.Plugin.Catalog` | `ScanPlugins`、`InspectPluginDirectory`、`PlanLoad`、`ApplyStagedUpdate`、`MarkIncompleteUpdates`、`CheckContainedPath`、`ReadPeArchitecture` | 否 |
 | `Inkeys.Plugin.Guard` | `EvaluateGuard`、`ApplyAutoDisable`、`ClearDisableRecord`、`Encode/DecodeDisableRecord` | 否 |
 | `Inkeys.Plugin.Policy` | 策略中心 `PolicyCenter`（`GlobalPolicyCenter`）：`Deny`、`Revoke`、`RemovePlugin`、`Snapshot`、`IsDenied`、`DeniedBarButtons`、`AnnotationEntryDenied`、`Revision`、`SetChangeListener`；`IsKnownPolicyFeature` 与功能点常量 | 否 |
+| `Inkeys.Plugin.UiCenter` | 界面状态中心 `UiCenter`（`GlobalUiCenter`）：快照的发布与比较、动作队列、执行者上下线；见 3.9.3 | 否 |
+| `Inkeys.Plugin.Indicators` | 插件状态指示器登记表 `IndicatorCatalog`（`GlobalIndicators`）；见 3.9.4 | 否 |
+| `Bar.PluginUi.cpp` | 界面一侧：列出按钮（`BarUISetClass::PluginElements`）、采样（`SamplePluginUi`） | 是 |
 | `Inkeys.Plugin.Builtin` | 内置插件表 `BuiltinPlugins`、`FindBuiltinPlugin`、`ReadBuiltinManifest`、`ReadBuiltinFile`、`InspectBuiltinPlugins`；内置第三方插件表 `BundledPlugins`、`FindBundledPlugin`、`ReadBundledManifest`、`WriteBundledPackage`（读 exe 的 RCDATA 资源） | 否 |
 | `Inkeys.Plugin.Managed` | `EnsureRuntime`、`RuntimeStarted`、`GetFunction`（按需启动 .NET 10、释放并初始化引导程序集、从托管程序集取入口函数） | 否（只读 exe 资源与插件根目录） |
 | `Inkeys/PluginBootstrap/`（C#，`net10.0`） | 引导程序集 `Inkeys.PluginBootstrap.dll`：`Bootstrap.Initialize`（设置全进程未处理异常处理器并回调宿主） | — |
+| `Inkeys.Plugin.LogFile` | `PluginLogFile`（建立、写入、状态、清理）、`PreparePluginLogDirectory` | 否 |
 | `Inkeys.Plugin.Runtime` | `StartRuntime`、`NotifyReady`、`ShutdownRuntime`、`RuntimeSnapshot`、`TakePreviousSession`、`RecordFaultFromCrash`、`RunRuntimeSelfTest` | 否（宿主能力经 `RuntimeOptions` 的函数指针注入） |
 | `Inkeys.Plugin.Host` | `Initialize`、`NotifyReady`、`Shutdown`、`Snapshot`、`RequestRescan`、`SetModuleEnabled`、`SetPluginEnabled`、`ReadCommandLine` | 是（配置、日志、多语言、`pluginPath`、`editionDate`） |
 | `Setting.Plugins.h/.cpp` | 设置页“第三方插件”一节与详情子页 | 只经 `Inkeys.Plugin.Host` |
@@ -196,6 +200,66 @@
 - 已知取舍：“橡皮面板清空后回到画笔或形状”属于批注工具之间切换，被禁时清空照常执行、工具留在橡皮；三态互斥使被 `bar.button` 禁用的当前工具按钮只显示为禁用。
 - 已知窗口（2026-12-14 复审确认，不改代码）：PPT 自动接管先查一次 `IsAnnotationEntryDenied`，随后才让 PowerPoint 退出原生批注（COM 调用），最后在状态锁内由 `ChangeStateModeToPptAnnotation` 再判一次。插件恰好在这几毫秒的 COM 调用期间 `Deny` 时，PowerPoint 已退出原生批注、Inkeys 又拒绝进入，用户需要自己重新选笔。PptCOM 没有“恢复原生批注工具”的接口（只有 `GetSlideShowAnnotationTool` 与 `ExitSlideShowAnnotationTool`），所以不做补偿；锁内的最终检查保留。同样的窗口在接管前状态修订号变化、放映场次变化时本来就存在。
 
+### 3.9.1 窗口层级（`inkeys.windows` v1）
+
+源任务：`.trellis/tasks/01-01-plugin2-a-windows`，实测依据在它的 `research/cross-thread-owner.md`。
+
+- **分层**：登记表是 `Window/Window.External.h` 的 `ExternalWindowRegistry`（纯逻辑）；窗口服务经 `Window.ExternalHost.h` 的 `ExternalWindowHost` 持有它，负责探测与层级；运行时经 `RuntimeOptions::windows` 访问，不依赖 `Inkeys.Window`；接线在 `Host::WindowFunctions()`。
+- **服务方法不等待任何窗口线程**：owner 在调用方线程当场改好，层级随后由窗口线程调整。新增方法也要遵守，否则会与“窗口线程正向调用方的窗口发消息”互相等死。
+- **点位**：`bar`、`canvas` 的 owner 恒为当前主栏、画布，进出白板不变；`drawing` 跟随设置窗口的实际 owner，在 `SetSettingOwnedByDrawpad` 命令回报之前同步，不另写场景判断。
+- **拒绝工作线程上的窗口**：插件工作线程不处理窗口消息，挂上会拖住窗口线程。`CreatedOnPluginWorker` 检查全部插件的工作线程，返回 `ERROR_INVALID_THREAD_ID`。
+- **停止与退出**：登记后再看一次停止标志，写法同 `PolicyService::Deny`。`RevokeHostRegistrations` 收回挂接与定格排除；`ShutdownRuntime` 在投递退出回调之前先解除全部挂接，退出期间 `Attach` 返回 `ERROR_INVALID_STATE`。插件的窗口从不由宿主销毁。
+- **定格排除**与挂接是两张互不相关的表，挂接不会自动登记；上限都是每插件 16 个，各自计算。
+- **句柄复用**：登记时给窗口打标记（`Inkeys.ExternalWindow` 属性），之后每次操作都核对，避免误动系统重新分配给别人的句柄。
+- **测试**：`platform/external-window*`（登记表、固定点位、“绘制”点位、生命周期与停住）、`app/plugin-windows`（运行时到窗口服务的完整链路）、`app.exe --tool plugin`（两份 Hello 示例的 `window-demo` 按钮）。隐藏桌面上的插件侧线程要先调用 `ImmDisableIME(0)`，否则系统加载输入法偶尔会永久卡住。
+
+### 3.9.2 插件日志（`inkeys.log` v1、v2）
+
+源任务：`.trellis/tasks/archive/2027-01/01-01-plugin2-a2-log`。
+
+- **两条路分开**：插件经 `inkeys.log` 写的内容只进 `<插件目录>\Logs\`；运行时内部的 `Log()` 只写宿主自己产生的记录，进 Inkeys 主日志。不要把插件写的内容再送进 `options.log`。
+- **何时建立文件**：只有 `Write`（等级通过时）与 v2 的 `Open`（不看等级）。取得服务、查询、清理都不建立文件或目录。SDK 封装在插件创建时就取得服务，所以“取得服务”不能当作“要写日志”。
+- **由调用线程直接 `WriteFile`**，不经缓冲与写线程：崩溃时已写的行仍在文件里，慢磁盘只拖慢插件自己。宿主线程不得经这里写日志。持文件锁时不调用宿主日志，结果经 `PluginLogResult` 交出，由 `ReportLogFile` 在锁外记录。
+- **停用是一次性的**：建立或写入失败、到达 32 MB 后，本次运行不再尝试，主日志各记一条。
+- **命名与清理**与主日志共用 `Log/Log.Files.h`，改规则时两边一起变。沿用设置里的等级（立即生效）、保留天数与大小上限（每个插件分别计算，加载后在插件工作线程上清理一次，放在 `startupDone` 之后）。
+- **文件不共享删除**：同一程序目录同时运行的另一个实例清理旧日志时，删不掉正在写的这一份。
+- **目录安全**：建立与清理之前都经 `CheckContainedPath`；插件目录已不在时不重新建出来（内置插件除外，它的目录按需建立）。
+- **回调失败由宿主记录**：投递任务、定时器、主栏点击、设置事件返回失败时，`ReportCallbackResult` 在主日志记一条，每个插件每分钟最多一条，不停用插件。新增由插件实现的回调时，也要把返回值交给它。
+- **v2 的布局**：C++ 的 `IInkeysLog2` 派生自 `IInkeysLog`；C# 声明里把 v1 的方法直接列在最前，不用接口继承（源生成器会生成没有注释的公开成员，触发 CS1591）。
+- **生命周期**：更新不动 `Logs\`；卸载时随插件删除，保留数据时也删。
+- **测试**：`platform/plugin-log-*`、`platform/log-file-cleaning`（文件规则），`app/plugin-log-service`（运行时完整链路），`app.exe --tool plugin`（两份 Hello）。
+
+### 3.9.3 界面按钮、主栏位置与状态通知（`inkeys.ui` v1、`inkeys.state` v1）
+
+源任务：`.trellis/tasks/01-01-plugin2-b-ui`。按钮 ID 清单在 SDK 的 `README.md`，改动按钮时两边一起改。
+
+- **分层**：`UiCenter` 只存快照与动作队列，不认识界面；界面一侧发布快照、取出动作；运行时只做参数检查、结果换算与回报。插件线程从不取界面的锁，界面线程从不等插件。
+- **按需采样**：有插件真正取得这两项服务之一才 `Activate`；之前 `MarkDirty` 只有一次原子读。所以 SDK 封装用到时才取服务，不在插件启动时统一取。
+- **谁采样**：桌面主栏的交互线程统一采样（场景、工具、放映、外观、两套主栏的按钮），由 `TickMainInteractionInput` 每轮调用。界面各处只需在状态变化后 `MarkDirty`；连续变化最快每 40 毫秒采一次，没有标记时每秒兜底核对一次。例外是白板翻页：它的状态归绘制线程，由 `WhiteboardControlsHost::RunPluginActions` 自己发布。
+- **唯一判断**：能不能点只由 `PluginElements` 现算，插件读到的与执行前核对的是同一个函数。新增面板按钮时在那里列出，并在同一面板的 `ExecutePlugin`（绘制面板在 `PerformPluginAction`）里执行，不要另写一份可用条件。
+- **执行者**：`UiActionOwner` 四个。桌面与白板主栏在交互会话的顶层循环执行（`RunPluginActions`，与快捷键同一处），`MainInteractionAwaitContext::idle` 表示停在顶层，只有这时动作才会叫醒协程。**停在顶层不等于没有手势**：图形、橡皮、撤回、指示器面板的手势逐条消息处理，按住期间协程也会回到顶层，所以 `PluginActionsPending` 还要求没有按着的接触（`BarPointerSessionActive`）。白板翻页在绘制线程执行，放在翻页状态更新之后，有任何一处按着（主栏或翻页）时不取，一轮只执行一个；上一次翻页没换完（`WhiteboardPageTurnPending`）时也不取，翻页请求只是一个标志，连置两次只翻一页。白板可能早已休眠，交互线程对每个白板实例第一次采样时叫醒绘制线程一次。移动主栏在桌面主栏的渲染帧首执行，一帧只放置一次。
+- **等待**：手势进行中点击留在队列，满 2 秒以“忙”结束；到期由桌面主栏的交互线程统一处理，包括白板翻页的队列；`Take` 取出前也核对期限，因为消息泵先续接协程、后处理到期。移动主栏不等：提交时看 `BarDragging`，帧首再看一次拖动所有权。
+- **动作与指针共用**：绘制面板的动作是 `ApplyPenTool`、`SelectLaserPen`、`TogglePenTypeMenu`、`ActivateThicknessAdjust`、`ToggleDrawColorPicker`，主按钮是 `ToggleMainFold`。改行为时改这些函数，不要在鼠标处理里另写。插件路径不触发按压外观、笔的震动，也不把焦点还给放映窗口。
+- **如实回报**：开合类按钮受双击保护合并时返回“忙”。按钮的处理函数没有受理时调用 `RefuseClick`（清空与撤回送不进绘制队列、插件组件已注销、白板开关被双击保护合并等），`DispatchButtonAction` 的返回值不变，只有插件路径看 `ClickRefused`。执行函数返回假时再看一次按钮：已经不能点的报“不可用”，其余报“忙”。新增按钮处理函数时，不受理的分支都要调用它。
+- **放映翻页的可用性**：画布恢复各阶段能按哪几个由 `ResolvePptRecoveryInteractive` 一处决定，界面灰显与插件查询共用；改灰显规则时只改它。
+- **主栏位置**：`ApplyPluginPlacement` 与场景切换的写法相同（先定形态，再交给显示过渡或底栏放置），不写配置。它借用了场景动画的标志 `whiteboardDockAnimationActive`，所以另置 `pluginPlacementAnimation`：插件的移动还没播完就进入放映时，要把它的**目标**记为新的桌面位置，不能当成“返回动画未完成”而沿用旧位置。显示器切换、界面尺寸正要变化，或倍率还在过渡时返回“忙”。居中只在展开时存在。坐标限制在主栏所在的显示器内。
+- **通知合并**：每个插件一组待通知位，已有一条没送达时只合并类别，所以每个插件最多排一条。替换订阅时清掉待通知位，新的接收对象收不到订阅之前的变化。返回值交给 `ReportCallbackResult`。
+- **启动期间**：插件在启动回调里就可能点击或订阅，结果与通知用 `PostEventTo(..., whileStarting = true)` 排在启动回调之后，不能丢。
+- **结果对象**：受理后记在 `Instance::uiResults`，回报时取走。正常停止时没回报的只释放、不调用；`OnResult` 返回后若宿主已结束退出等待或插件已被隔离，不再 `Release`。
+- **主栏位置的有效性**：`UiSnapshot::barReady` 与 `ready` 分开，主栏第一次停稳之前 `GetBar` 返回 `S_FALSE`，停稳后必有一次 `INKEYS_STATE_BAR` 通知。
+- **白板最小化**：此时已提交的工作区是桌面或放映，只能看 `committedMinimized`，不能再要求 `committed == Whiteboard`。
+- **停止**：`RevokeHostRegistrations` 清掉订阅与排队中的动作（不回报结果），主栏位置保留。与提交交错由动作携带的 `revoked`（`Instance::actionsRevoked`）挡住：它与 `acceptWork = false` 同时置位（停止受理一律经 `StopAccepting`），不等停止通知；入队与取出都在动作锁内核对。执行者退出（`CloseOwner`）会等在途的唤醒结束，返回后唤醒函数引用的对象才可以销毁。
+- **测试**：`platform/plugin-ui-*`（中心）、`app/plugin-ui-service`、`app/plugin-ui-lifetime`（运行时链路与启停边界）、`app/bar-bottom-dock-transition`（真实主栏上的逐个点击、按住时等待、三种点位、移动途中进入放映、同帧改尺寸）、`app/bar-eraser-offscreen`（放映恢复各阶段与白板菜单）。
+
+### 3.9.4 状态指示器（`inkeys.indicators` v1）
+
+- 登记表保存“谁注册了什么、要显示什么、用户关掉了哪些”；主栏的指示器模型只认键值，插件的一律是 `StatusIndicatorKind::Plugin`（常驻、不会被淘汰）。
+- 用户逐个关闭由登记表撤下与补发，总开关由主栏模型自己隐藏；两处都会让 `Show` 返回 `S_FALSE`。
+- 插件的启动回调早于主栏：接上显示（`SetDisplay`）时补发已经要求显示的。
+- 配置 `Experimental.Inkeys3.UI3.StatusIndicator.DisabledPlugins` 只存用户关掉的完整 ID；插件卸载后保留，重新安装时沿用。
+- 上限：每个插件 4 个，所有插件同时显示 16 个（主栏总共容纳 25 个）。
+- **测试**：`platform/plugin-indicators`、`app/plugin-ui-service`。
+
 ### 3.10 托管插件（.NET 10）
 
 源任务：`.trellis/tasks/12-12-plugin-c-dotnet-sdk`（`design.md` 第 1–4 节）。托管插件在宿主眼里与原生插件相同：入口函数交出 `IInkeysPlugin*`，之后全部经 `abi.h` 往来；运行时、服务、主栏、设置、策略都不区分。
@@ -287,6 +351,10 @@
 | 插件停止（含出错隔离、启动失败）时仍持有凭据 | 宿主收回全部凭据，功能点随之恢复；之后句柄方法返回 `ERROR_INVALID_STATE`（退出等待结束后 `E_ABORT`） |
 | 新增顶层工具的写入点 | 必须调用 `AnnotationEntryDeniedLocked` 或在 3.9 的表里写明放行理由，并在 `app/bar-state-mode` 的 `plugin-annotation-entry-policy` 阶段补断言 |
 | 改了会话记录的布局 | 只追加字段；必须改动已有字段时提升 `SessionVersion`（旧文件会被当作损坏而忽略） |
+| 插件点击的按钮灰显、被禁用、工具不符、不在当前环境、场景正在切换 | 什么都不改，`ERROR_INVALID_STATE` |
+| 插件移动主栏时坐标超出屏幕 | 要求移回时落在屏幕内；否则 `E_BOUNDS`，主栏不动 |
+| 白板关闭或宿主退出时还有排队中的动作 | 以 `ERROR_OPERATION_ABORTED` 结束；插件已停止的直接丢弃 |
+| 插件的 `Logs` 是符号链接或目录联接、被同名文件占住、无法写入 | 不写到插件目录之外；主日志一条警告，该插件本次不再写日志，照常运行 |
 
 ## 5. Good / Base / Bad Cases
 

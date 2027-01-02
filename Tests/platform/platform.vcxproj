@@ -34,6 +34,7 @@
     <ClCompile Include="config_metadata.test.cpp" />
     <ClCompile Include="display.test.cpp" />
     <ClCompile Include="drag_session.test.cpp" />
+    <ClCompile Include="external_window.test.cpp" />
     <ClCompile Include="fatal_watchdog.test.cpp" />
     <ClCompile Include="freeze_state.test.cpp" />
     <ClCompile Include="keyboard_shortcut_config.test.cpp" />
@@ -43,6 +44,8 @@
     <ClCompile Include="message_box.test.cpp" />
     <ClCompile Include="mouse_hook_transport.test.cpp" />
     <ClCompile Include="plugin.test.cpp" />
+    <ClCompile Include="plugin_log.test.cpp" />
+    <ClCompile Include="plugin_ui_center.test.cpp" />
     <ClCompile Include="present_decision.test.cpp" />
     <ClCompile Include="render_scheduler.test.cpp" />
     <ClCompile Include="session_end_guard.test.cpp" />
