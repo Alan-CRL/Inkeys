@@ -1333,7 +1333,9 @@
         "EmptyHint": "Po kilku pociągnięciach zobaczysz tu, jak łatwo to urządzenie rysuje płótno.",
         "PreviousTag": "Przed zmianą ustawień",
         "PausedTag": "Zapis wstrzymany",
-        "NoDimensionData": "Brak danych",
+        "SampleDeficitFormat": "Nie zmierzono (brakuje {0})",
+        "GeometryCorrection": "Korekta geometrii",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Ok. {0} FPS",
         "Level":
         {

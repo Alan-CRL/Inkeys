@@ -51,6 +51,10 @@ namespace
 	{
 		Tally tally;
 		for (std::uint64_t i = 0; i < frames; ++i) tally.Add(mask, RenderedFrame(costMs, targetMs));
+		// 合成夹具把每个帧视为一个独立有效操作，生产路径则在笔/手势完成时单独登记。
+		tally.counters[0].samples = frames;
+		for (std::size_t i = 0; i < kDimensionCount; ++i)
+			if ((mask & DimensionBit(static_cast<Dimension>(i))) != 0) tally.counters[i + 1].samples = frames;
 		return tally;
 	}
 
@@ -67,6 +71,7 @@ namespace
 		const double count = static_cast<double>(frames);
 		Counter counter;
 		counter.frames = frames;
+		counter.samples = frames;
 		counter.costMs = avgCostMs * count;
 		counter.timedFrames = frames;
 		counter.displayedFrames = static_cast<std::uint64_t>(displayedRatio * count);
@@ -79,7 +84,7 @@ namespace
 
 	bool SameCounter(const Counter& a, const Counter& b)
 	{
-		return a.frames == b.frames && a.timedFrames == b.timedFrames && a.displayedFrames == b.displayedFrames &&
+		return a.frames == b.frames && a.samples == b.samples && a.timedFrames == b.timedFrames && a.displayedFrames == b.displayedFrames &&
 			a.missed == b.missed && a.computeFrames == b.computeFrames && Near(a.costMs, b.costMs, 1e-9) &&
 			Near(a.intervalMs, b.intervalMs, 1e-9) &&
 			Near(a.computeIntervalMs, b.computeIntervalMs, 1e-9);
@@ -349,7 +354,7 @@ int RunDraw3DevicePerformanceTests()
 		const Signature previous = DCompSignature(60);
 		expect(BuildReport(store, &current).source == ReportSource::None, "empty store");
 		MergeTally(store, previous, MakeDate(2026, 11, 1), 100,
-			MakeCounters(DimensionBit(Dimension::Laser), 100, 5.0, 1000.0 / 60.0));
+			MakeCounters(DimensionBit(Dimension::Writing) | DimensionBit(Dimension::Laser), 100, 5.0, 1000.0 / 60.0));
 		Report report = BuildReport(store, &current);
 		expect(report.source == ReportSource::PreviousSignature && report.signature.frameRate == 60,
 			"falls back to previous signature");
@@ -373,6 +378,72 @@ int RunDraw3DevicePerformanceTests()
 			report.dimensions[static_cast<int>(Dimension::Laser)].available == false, "dimension figures");
 		expect(report.overall.lowSample, "400 frames is low sample");
 		expect(!report.dimensions[0].lowSample && report.dimensions[5].lowSample, "dimension sample threshold");
+	}
+
+	// 几何纠正使用独立的有效样本和时间基准，纯几何段没有渲染帧也必须保留。
+	{
+		Store store;
+		const Signature signature = DCompSignature();
+		GeometryTally geometry;
+		geometry.liftSamples = 2; geometry.liftMs = 2000.0;
+		geometry.computeSamples = 2; geometry.computeMs = 600.0;
+		expect(MergeTally(store, signature, MakeDate(2026, 11, 6), 600, Counters{}, {}, geometry),
+			"geometry-only tally is merged");
+		const Report report = BuildReport(store, &signature);
+		expect(report.geometryLift.available && Near(report.geometryLift.averageMs, 1000.0) &&
+			Near(report.geometryLift.percent, 100.0), "lift geometry baseline");
+		expect(report.geometryCompute.available && Near(report.geometryCompute.averageMs, 300.0) &&
+			Near(report.geometryCompute.percent, 100.0), "compute geometry baseline");
+	}
+
+	// 漫游帧：120 帧下画一帧 2 ms，另有 3 ms 等显示、4 ms 提前准备，负载仍是 24%，不能算成 100% 以上。
+	{
+		expect(Near(FrameCostMs(9.0, 3.0, 4.0), 2.0) && Near(FrameCostMs(2.0, 3.0, 0.0), 0.0), "waits and spare work are not cost");
+		Tally pan;
+		for (int i = 0; i < 200; ++i)
+			pan.Add(DimensionBit(Dimension::Pan), RenderedFrame(FrameCostMs(9.0, 3.0, 4.0), 1000.0 / 120.0));
+		const Figure smooth = MakeFigure(pan.counters[1 + static_cast<int>(Dimension::Pan)], 120, kLowSampleDimensionFrames);
+		expect(Near(smooth.loadPercent, 24.0), "a smooth pan reports only its own drawing cost");
+		// 真的跟不上：耗时不含等待，但循环只有 60 帧，仍按缺口报超载。
+		Tally slow;
+		for (int i = 0; i < 200; ++i)
+		{
+			FrameSample sample = RenderedFrame(2.0, 1000.0 / 120.0);
+			sample.intervalMs = 1000.0 / 60.0;
+			slow.Add(DimensionBit(Dimension::Pan), sample);
+		}
+		const Figure overloaded = MakeFigure(slow.counters[1 + static_cast<int>(Dimension::Pan)], 120, kLowSampleDimensionFrames);
+		expect(Near(overloaded.loadPercent, 200.0), "a loop that cannot keep up is still overloaded");
+	}
+
+	// 样本门槛：总体只看画笔笔数，逐笔递减；其他工具不能解锁。
+	{
+		Store store;
+		const Signature signature = DCompSignature();
+		Tally strokes;
+		strokes.Add(DimensionBit(Dimension::Writing), RenderedFrame(2.0, 1000.0 / 120.0));
+		strokes.AddOperationSample(DimensionBit(Dimension::Writing));
+		MergeTally(store, signature, MakeDate(2026, 11, 6), 600, strokes.counters);
+		Report report = BuildReport(store, &signature);
+		expect(report.source == ReportSource::None && report.overallRemainingSamples == 39, "one stroke leaves 39");
+		Tally eraser;
+		eraser.Add(DimensionBit(Dimension::Eraser), RenderedFrame(2.0, 1000.0 / 120.0));
+		for (int i = 0; i < 50; ++i) eraser.AddOperationSample(DimensionBit(Dimension::Eraser));
+		MergeTally(store, signature, MakeDate(2026, 11, 6), 601, eraser.counters);
+		report = BuildReport(store, &signature);
+		expect(!report.overall.available && report.overallRemainingSamples == 39 &&
+			report.dimensions[static_cast<int>(Dimension::Eraser)].available, "other tools never unlock the overall figure");
+		for (int i = 0; i < 39; ++i) MergeTally(store, signature, MakeDate(2026, 11, 6), 602, strokes.counters);
+		report = BuildReport(store, &signature);
+		expect(report.source == ReportSource::CurrentSignature && report.overall.available && report.overallRemainingSamples == 0,
+			"forty strokes unlock the overall figure");
+		// 画笔笔数够了但一帧都没计入：总体不能只靠其他工具的帧得出。
+		Store frameless;
+		Tally pens;
+		for (int i = 0; i < 40; ++i) pens.AddOperationSample(DimensionBit(Dimension::Writing));
+		MergeTally(frameless, signature, MakeDate(2026, 11, 6), 600, pens.counters);
+		MergeTally(frameless, signature, MakeDate(2026, 11, 6), 601, eraser.counters);
+		expect(!BuildReport(frameless, &signature).overall.available, "overall needs rendered pen frames");
 	}
 
 	// 加载合并：文件数据与启动后内存数据相加。

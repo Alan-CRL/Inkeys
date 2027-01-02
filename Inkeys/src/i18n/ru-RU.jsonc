@@ -1333,7 +1333,9 @@
         "EmptyHint": "Сделайте несколько штрихов, и здесь появится оценка того, насколько легко устройство отрисовывает холст.",
         "PreviousTag": "До изменения настроек",
         "PausedTag": "Запись приостановлена",
-        "NoDimensionData": "Нет данных",
+        "SampleDeficitFormat": "Не измерено (ещё {0})",
+        "GeometryCorrection": "Коррекция геометрии",
+        "GeometryLatencyFormat": "{0} с",
         "DimensionFpsFormat": "Около {0} FPS",
         "Level":
         {

@@ -1333,7 +1333,9 @@
         "EmptyHint": "画几笔后，这里会显示这台设备绘制画布的轻松程度。",
         "PreviousTag": "设置变更前",
         "PausedTag": "记录已暂停",
-        "NoDimensionData": "暂无数据",
+        "SampleDeficitFormat": "未测量（还差 {0} 次）",
+        "GeometryCorrection": "几何纠正",
+        "GeometryLatencyFormat": "{0}s",
         "DimensionFpsFormat": "约 {0} FPS",
         "Level":
         {

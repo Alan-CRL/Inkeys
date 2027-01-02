@@ -12,7 +12,7 @@ import types
 import unittest
 from unittest import mock
 
-from . import affected, baseline, build, clean, execute, main, schedule, store
+from . import affected, baseline, build, clean, execute, main, projects, schedule, store
 from .catalog import Case
 from .store import CRASHED, ENVIRONMENT, FAILED, FLAKY, PASSED, SKIPPED, TIMEOUT, WAITING
 
@@ -173,6 +173,43 @@ class Selection(Folder):
         for name in ("Tests/draw3/data/x.txt", "Inkeys/new.cpp", "Inkeys/InkeysBase.vcxproj"):
             self.assertTrue(affected.classify(self.folder, graph, [name])[2], name)
         self.assertEqual(affected.classify(self.folder, graph, ["Tests/visual/bar/a.png"])[1], {"*visual"})
+
+
+class Listing(Folder):
+    PROJECT = '<Project>\r\n  <ItemGroup>\r\n    <ClCompile Include="stubs.cpp" />\r\n  </ItemGroup>\r\n  <Import Project="..\\Tests.targets" />\r\n</Project>\r\n'
+
+    def project(self):
+        with open(os.path.join(self.folder, "Tests", "bar", "bar.vcxproj"), "rb") as stream:
+            return stream.read().decode("utf-8")
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.folder, "Tests", "bar"))
+        for name, text in (("bar.vcxproj", self.PROJECT), ("b.test.cpp", ""), ("a.test.cpp", ""), ("help.h", "")):
+            with open(os.path.join(self.folder, "Tests", "bar", name), "wb") as stream:
+                stream.write(text.encode("utf-8"))
+
+    def test_lists_follow_the_folder(self):
+        self.assertEqual(len(projects.sync(self.folder)), 1)
+        text = self.project()
+        self.assertLess(text.index('"a.test.cpp"'), text.index('"b.test.cpp"'))
+        self.assertIn('<ClInclude Include="help.h" />', text)
+        self.assertIn('"stubs.cpp"', text)
+        self.assertNotIn("\n", text.replace("\r\n", ""))
+        self.assertEqual(projects.sync(self.folder), [])
+        for name in ("a.test.cpp", "b.test.cpp", "help.h"):
+            os.remove(os.path.join(self.folder, "Tests", "bar", name))
+        projects.sync(self.folder)
+        self.assertEqual(self.project(), self.PROJECT)
+
+    def test_only_list_changes_are_ignored(self):
+        committed = types.SimpleNamespace(returncode=0, stdout=self.PROJECT)
+        with mock.patch.object(projects.subprocess, "run", return_value=committed):
+            projects.sync(self.folder)
+            self.assertTrue(projects.only_lists(self.folder, "Tests/bar/bar.vcxproj", "HEAD"))
+            self.write("Tests/bar/bar.vcxproj", self.project().replace("\r\n", "\n").replace("stubs.cpp", "other.cpp"))
+            self.assertFalse(projects.only_lists(self.folder, "Tests/bar/bar.vcxproj", "HEAD"))
+            self.assertFalse(projects.only_lists(self.folder, "Inkeys/InkeysBase.vcxproj", "HEAD"))
 
 
 class Plan(unittest.TestCase):

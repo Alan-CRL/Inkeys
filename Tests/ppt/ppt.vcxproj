@@ -26,5 +26,9 @@
     <ProjectGuid>{5B1D7C20-9E34-4F6A-8C07-1E2A3B4C5D14}</ProjectGuid>
   </PropertyGroup>
   <Import Project="..\Tests.props" />
+  <ItemGroup Label="TestFiles">
+    <ClCompile Include="session.test.cpp" />
+    <ClCompile Include="ui.test.cpp" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>

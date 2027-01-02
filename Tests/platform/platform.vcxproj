@@ -30,5 +30,29 @@
     <ResourceCompile Include="message_box.rc" />
     <ResourceCompile Include="whiteboard_cursor.rc" />
   </ItemGroup>
+  <ItemGroup Label="TestFiles">
+    <ClCompile Include="config_metadata.test.cpp" />
+    <ClCompile Include="display.test.cpp" />
+    <ClCompile Include="drag_session.test.cpp" />
+    <ClCompile Include="fatal_watchdog.test.cpp" />
+    <ClCompile Include="freeze_state.test.cpp" />
+    <ClCompile Include="keyboard_shortcut_config.test.cpp" />
+    <ClCompile Include="keyboard_shortcut_input.test.cpp" />
+    <ClCompile Include="magnifier_coordinator.test.cpp" />
+    <ClCompile Include="message.test.cpp" />
+    <ClCompile Include="message_box.test.cpp" />
+    <ClCompile Include="mouse_hook_transport.test.cpp" />
+    <ClCompile Include="plugin.test.cpp" />
+    <ClCompile Include="present_decision.test.cpp" />
+    <ClCompile Include="render_scheduler.test.cpp" />
+    <ClCompile Include="startup_preview_state.test.cpp" />
+    <ClCompile Include="startup_progress.test.cpp" />
+    <ClCompile Include="surface.test.cpp" />
+    <ClCompile Include="toggle_click_coalescer.test.cpp" />
+    <ClCompile Include="update_security.test.cpp" />
+    <ClCompile Include="wake_signal.test.cpp" />
+    <ClCompile Include="window.test.cpp" />
+    <ClCompile Include="window_geometry.test.cpp" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>

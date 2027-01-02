@@ -26,5 +26,25 @@
     <ProjectGuid>{5B1D7C20-9E34-4F6A-8C07-1E2A3B4C5D13}</ProjectGuid>
   </PropertyGroup>
   <Import Project="..\Tests.props" />
+  <ItemGroup Label="TestFiles">
+    <ClCompile Include="bridge.test.cpp" />
+    <ClCompile Include="canvas_debug.test.cpp" />
+    <ClCompile Include="canvas_pan.test.cpp" />
+    <ClCompile Include="composition_clock.test.cpp" />
+    <ClCompile Include="contact.test.cpp" />
+    <ClCompile Include="device_performance.test.cpp" />
+    <ClCompile Include="dirty_region.test.cpp" />
+    <ClCompile Include="environment.test.cpp" />
+    <ClCompile Include="frame_latency_gate.test.cpp" />
+    <ClCompile Include="haptic.test.cpp" />
+    <ClCompile Include="mouse_input.test.cpp" />
+    <ClCompile Include="palm_eraser.test.cpp" />
+    <ClCompile Include="rts_startup.test.cpp" />
+    <ClCompile Include="shape_recognition.test.cpp" />
+    <ClCompile Include="spatial_index.test.cpp" />
+    <ClCompile Include="speed_eraser.test.cpp" />
+    <ClCompile Include="ulw_readback_pacing.test.cpp" />
+    <ClInclude Include="haptic_backend.inl" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>

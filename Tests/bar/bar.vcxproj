@@ -26,5 +26,24 @@
     <ProjectGuid>{5B1D7C20-9E34-4F6A-8C07-1E2A3B4C5D12}</ProjectGuid>
   </PropertyGroup>
   <Import Project="..\Tests.props" />
+  <ItemGroup Label="TestFiles">
+    <ClCompile Include="auto_collapse.test.cpp" />
+    <ClCompile Include="auto_collapse_interaction.test.cpp" />
+    <ClCompile Include="bottom_dock.test.cpp" />
+    <ClCompile Include="display_transition.test.cpp" />
+    <ClCompile Include="eraser_attribute.test.cpp" />
+    <ClCompile Include="layout_model.test.cpp" />
+    <ClCompile Include="logo.test.cpp" />
+    <ClCompile Include="page_control.test.cpp" />
+    <ClCompile Include="panel_layout_model.test.cpp" />
+    <ClCompile Include="pen_width.test.cpp" />
+    <ClCompile Include="presentation_alpha.test.cpp" />
+    <ClCompile Include="presentation_descriptor.test.cpp" />
+    <ClCompile Include="recall_attribute.test.cpp" />
+    <ClCompile Include="status_indicator.test.cpp" />
+    <ClCompile Include="theme.test.cpp" />
+    <ClCompile Include="ui_pointer.test.cpp" />
+    <ClCompile Include="whiteboard_ui.test.cpp" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>

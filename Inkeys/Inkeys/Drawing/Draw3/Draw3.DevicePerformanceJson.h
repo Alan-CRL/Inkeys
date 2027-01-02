@@ -23,8 +23,7 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 
 	namespace Detail
 	{
-		// 计数器按字段顺序写成数组：[frames, costMs, timedFrames, displayedFrames, intervalMs,
-		// missed, computeFrames, computeIntervalMs]。
+		// 计数器按字段顺序写成数组，末尾为有效笔/手势样本数。
 		inline Json::Value CounterToJson(const Counter& counter)
 		{
 			Json::Value value(Json::arrayValue);
@@ -36,12 +35,13 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 			value.append(Json::Value(static_cast<Json::UInt64>(counter.missed)));
 			value.append(Json::Value(static_cast<Json::UInt64>(counter.computeFrames)));
 			value.append(Json::Value(counter.computeIntervalMs));
+			value.append(Json::Value(static_cast<Json::UInt64>(counter.samples)));
 			return value;
 		}
 
 		inline bool CounterFromJson(const Json::Value& value, Counter& out)
 		{
-			if (!value.isArray() || value.size() != 8) return false;
+			if (!value.isArray() || (value.size() != 8 && value.size() != 9)) return false;
 			for (const Json::ArrayIndex i : { 0u, 2u, 3u, 5u, 6u })
 				if (!value[i].isUInt64()) return false;
 			for (const Json::ArrayIndex i : { 1u, 4u, 7u })
@@ -55,6 +55,11 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 			counter.missed = value[5u].asUInt64();
 			counter.computeFrames = value[6u].asUInt64();
 			counter.computeIntervalMs = value[7u].asDouble();
+			if (value.size() == 9)
+			{
+				if (!value[8u].isUInt64()) return false;
+				counter.samples = value[8u].asUInt64();
+			}
 			for (const double ms : { counter.costMs, counter.intervalMs, counter.computeIntervalMs })
 				if (!std::isfinite(ms) || ms < 0.0) return false;
 			if (counter.timedFrames > counter.frames || counter.displayedFrames > counter.timedFrames ||
@@ -63,6 +68,30 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 			if (counter.timedFrames == 0 && counter.intervalMs != 0.0) return false;
 			if (counter.computeFrames == 0 && counter.computeIntervalMs != 0.0) return false;
 			out = counter;
+			return true;
+		}
+
+		inline Json::Value GeometryToJson(const GeometryTally& value)
+		{
+			Json::Value result(Json::objectValue);
+			result["liftSamples"] = Json::Value(static_cast<Json::UInt64>(value.liftSamples));
+			result["liftMs"] = value.liftMs;
+			result["computeSamples"] = Json::Value(static_cast<Json::UInt64>(value.computeSamples));
+			result["computeMs"] = value.computeMs;
+			return result;
+		}
+
+		inline bool GeometryFromJson(const Json::Value& value, GeometryTally& out)
+		{
+			if (!value.isObject()) return false;
+			if (!value["liftSamples"].isUInt64() || !value["liftMs"].isNumeric() ||
+				!value["computeSamples"].isUInt64() || !value["computeMs"].isNumeric()) return false;
+			GeometryTally geometry;
+			geometry.liftSamples = value["liftSamples"].asUInt64(); geometry.liftMs = value["liftMs"].asDouble();
+			geometry.computeSamples = value["computeSamples"].asUInt64(); geometry.computeMs = value["computeMs"].asDouble();
+			if (!std::isfinite(geometry.liftMs) || geometry.liftMs < 0.0 || !std::isfinite(geometry.computeMs) || geometry.computeMs < 0.0 ||
+				(geometry.liftSamples == 0 && geometry.liftMs != 0.0) || (geometry.computeSamples == 0 && geometry.computeMs != 0.0)) return false;
+			out = geometry;
 			return true;
 		}
 
@@ -152,6 +181,7 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 				bucket["date"] = static_cast<int>(day.date);
 				bucket["updated"] = static_cast<Json::Int64>(day.updatedUnixSeconds);
 				bucket["display"] = Detail::DisplayToJson(day.display);
+				bucket["geometry"] = Detail::GeometryToJson(day.geometry);
 				for (std::size_t i = 0; i < kCounterCount; ++i)
 					bucket[kCounterNames[i]] = Detail::CounterToJson(day.counters[i]);
 				days.append(bucket);
@@ -228,6 +258,8 @@ namespace Inkeys::Drawing::Draw3::DevicePerformance
 					day.date = bucket["date"].asInt();
 					day.updatedUnixSeconds = bucket["updated"].asInt64();
 					valid = IsValidDate(day.date) && Detail::DisplayFromJson(bucket["display"], day.display);
+					// 几何字段是新增可选字段，旧账本按零样本读取。
+					if (valid && bucket.isMember("geometry")) valid = Detail::GeometryFromJson(bucket["geometry"], day.geometry);
 				}
 				for (std::size_t i = 0; valid && i < kCounterCount; ++i)
 				{

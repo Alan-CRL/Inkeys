@@ -10,8 +10,6 @@
     <InkeysNethostArch Condition="'$(Platform)'=='ARM64'">arm64</InkeysNethostArch>
   </PropertyGroup>
   <ItemGroup Condition="'$(InkeysTestLibrary)'!='true'">
-    <!-- 新增用例只需新建文件，不用改工程。 -->
-    <ClCompile Include="$(MSBuildProjectDirectory)\**\*.test.cpp" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)support\TestSupport.vcxproj">
       <Project>{5B1D7C20-9E34-4F6A-8C07-1E2A3B4C5D01}</Project>
     </ProjectReference>
@@ -36,4 +34,12 @@
     </Link>
   </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- VS 不支持条目通配符，测试文件逐个列在各工程里，由运行器自动对齐。直接编译时在这里拦下没有列出的文件，避免用例悄悄漏掉。 -->
+  <Target Name="CheckTestFiles" BeforeTargets="PrepareForBuild" Condition="'$(InkeysTestLibrary)'!='true'">
+    <ItemGroup>
+      <_TestFile Include="$(MSBuildProjectDirectory)\**\*.test.cpp" />
+      <_UnlistedTestFile Include="@(_TestFile)" Exclude="@(ClCompile->'%(FullPath)')" />
+    </ItemGroup>
+    <Error Condition="'@(_UnlistedTestFile)'!=''" Text="这些测试文件还没有列入工程：@(_UnlistedTestFile)。运行 python Tests/run.py --list 会自动补上。" />
+  </Target>
 </Project>

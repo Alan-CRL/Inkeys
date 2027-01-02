@@ -159,8 +159,8 @@ export namespace Inkeys::Drawing::Draw3
 		double waitedMs = 0.0;
 		// 本次等待是否真的超时；等待失败导致的熔断不算超时。
 		bool timedOut = false;
-		// waitedMs 中的纯显示节拍等待：开始等待时上一帧 GPU 工作已完成，等的只是 DWM 消费/垂直同步。
-		// 设备性能统计无限制渲染帧率时扣除；上一帧 GPU 仍在执行时整段等待都算等 GPU，不计入。
+		// waitedMs 中等交换链空位的部分（waitable 等待），设备性能统计无限制渲染帧率时扣除。
+		// 不区分等 GPU 还是等显示：真跟不上时帧循环会变慢，由计算帧率的缺口体现。ULW 的 Map 等待不计入这里。
 		double pacingWaitMs = 0.0;
 	};
 

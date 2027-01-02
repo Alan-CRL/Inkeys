@@ -45,5 +45,16 @@
       <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup Label="TestFiles">
+    <ClInclude Include="Artifacts.h" />
+    <ClInclude Include="Coverage.h" />
+    <ClInclude Include="CrashHook.h" />
+    <ClInclude Include="Events.h" />
+    <ClInclude Include="Fixture.h" />
+    <ClInclude Include="Record.h" />
+    <ClInclude Include="SessionLog.h" />
+    <ClInclude Include="Shard.h" />
+    <ClInclude Include="Visual.h" />
+  </ItemGroup>
   <Import Project="..\Tests.targets" />
 </Project>

@@ -1333,7 +1333,9 @@
         "EmptyHint": "몇 번 그려 보면 이 기기가 캔버스를 얼마나 여유 있게 그리는지 여기에 표시됩니다.",
         "PreviousTag": "설정 변경 전",
         "PausedTag": "기록 일시 중지됨",
-        "NoDimensionData": "데이터 없음",
+        "SampleDeficitFormat": "측정 안 됨({0}회 더 필요)",
+        "GeometryCorrection": "도형 보정",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "약 {0} FPS",
         "Level":
         {

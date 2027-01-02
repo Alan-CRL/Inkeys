@@ -1333,7 +1333,9 @@
         "EmptyHint": "Draw a few strokes and this area will show how easily this device handles the canvas.",
         "PreviousTag": "Before settings change",
         "PausedTag": "Recording paused",
-        "NoDimensionData": "No data yet",
+        "SampleDeficitFormat": "Not measured ({0} more needed)",
+        "GeometryCorrection": "Geometry correction",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "About {0} FPS",
         "Level":
         {

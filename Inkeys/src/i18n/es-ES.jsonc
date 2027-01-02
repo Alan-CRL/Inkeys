@@ -1333,7 +1333,9 @@
         "EmptyHint": "Tras unos trazos, aquí verás con qué facilidad este dispositivo dibuja el lienzo.",
         "PreviousTag": "Antes del cambio",
         "PausedTag": "Registro en pausa",
-        "NoDimensionData": "Sin datos",
+        "SampleDeficitFormat": "Sin medir (faltan {0})",
+        "GeometryCorrection": "Corrección geométrica",
+        "GeometryLatencyFormat": "{0} s",
         "DimensionFpsFormat": "Aprox. {0} FPS",
         "Level":
         {
