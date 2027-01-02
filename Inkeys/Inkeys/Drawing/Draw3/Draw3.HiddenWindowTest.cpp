@@ -9181,6 +9181,50 @@ namespace Inkeys::Drawing::Draw3
 				}
 				Check(strokes == 1, "stroke held past the model budget still reconnects as one stroke", failures);
 			}
+			// 停留纠正把手绘换成直线后继续按住到超出补点上限，直线终点仍要跟随笔尖。
+			// 终点有原始输入兜底，这里只验证用户看到的结果；模型时钟是否接续由 RunIdleModelGapProductionProbe 覆盖。
+			// 同时核对性能统计：纠正只计一次计算样本，按住的时间不算抬笔延迟。
+			{
+				Bridge::ProductState state;
+				state.tool = Bridge::Tool::Pen; state.selectionMode = false; state.autoSaveEnabled = false;
+				state.dwellCorrection = true;
+				PublishProductState(state);
+				Check(WaitUntil([]
+				{
+					const auto host = ProductHost().RuntimeSnapshot();
+					return !host.selectionMode && host.appliedTool == Bridge::Tool::Pen;
+				}), "dwell hold tool is applied", failures);
+				ProductHost().SetDevicePerformanceRecording(true);
+				ProductHost().ClearDevicePerformance();
+				post(HiddenTestContactPhase::Down, 40, 60);
+				for (int step = 1; step <= 18; ++step) { std::this_thread::sleep_for(10ms); post(HiddenTestContactPhase::Move, 40 + step * 10, 60); }
+				std::this_thread::sleep_for(6500ms); // 停留 1 秒触发纠正，之后仍超过该帧率的补点上限。
+				for (int step = 1; step <= 20; ++step) { post(HiddenTestContactPhase::Move, 220, 60 + step * 5); std::this_thread::sleep_for(10ms); }
+				post(HiddenTestContactPhase::Up, 220, 160);
+				const auto endpointNear = [](float x, float y)
+				{
+					const auto shape = ProductShapeUiSnapshot();
+					return shape && shape->object && !shape->drawingPreview && std::any_of(shape->handles.begin(), shape->handles.end(),
+						[&](const auto& handle) { return std::hypot(handle.position.x - x, handle.position.y - y) <= 6.0f; });
+				};
+				if (!Check(WaitUntil([&] { return endpointNear(220.0f, 160.0f); }),
+					"line corrected during a long hold follows the pen to the lift point", failures))
+				{
+					const auto shape = ProductShapeUiSnapshot();
+					std::fprintf(stderr, "[IdleHold] object=%d preview=%d handles=", int(shape && shape->object), int(shape && shape->drawingPreview));
+					if (shape) for (const auto& handle : shape->handles) std::fprintf(stderr, "(%.1f,%.1f)", handle.position.x, handle.position.y);
+					std::fprintf(stderr, "\n");
+				}
+				Check(endpointNear(40.0f, 60.0f), "corrected line keeps its start point", failures);
+				DevicePerformance::Report report;
+				Check(WaitUntil([&]
+				{
+					(void)ProductHost().DevicePerformanceSnapshot(report.revision, report);
+					return report.geometryCompute.samples != 0;
+				}), "dwell correction reaches the performance ledger", failures);
+				Check(report.geometryCompute.samples == 1, "dwell correction records exactly one compute sample", failures);
+				Check(report.geometryLift.samples == 0, "holding the pen is not counted as lift latency", failures);
+			}
 		}
 		catch (...) { Check(false, "idle hold hidden test exception", failures); }
 		if (failures == 0) Report("PASS", "long hold, resume and reconnect on the real drawing thread");
