@@ -1507,10 +1507,10 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `41a08b639` | fix(ppt): allow ink when the slideshow window handle is unavailable |
-| `87cd867d7` | fix(ppt): find the slideshow window by title when COM has no handle |
-| `dee1b17af` | fix(performance): correct geometry row, sample counting and pan load |
-| `346e4ceca` | docs(trellis): record performance dashboard counting and frame cost rules |
+| `386f898c8` | fix(ppt): allow ink when the slideshow window handle is unavailable |
+| `bed5e2a7c` | fix(ppt): find the slideshow window by title when COM has no handle |
+| `4184d07e7` | fix(performance): correct geometry row, sample counting and pan load |
+| `357ef36ba` | docs(trellis): record performance dashboard counting and frame cost rules |
 
 ### Testing
 
@@ -1537,7 +1537,7 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `c8c5ca863` | fix(draw3): keep strokes following after a long stationary hold |
+| `ef30eaff0` | fix(draw3): keep strokes following after a long stationary hold |
 
 ### Status
 
@@ -1568,12 +1568,12 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `dbb895ace` | Merge branch 'dev' into bugfix/chore |
-| `e9552bc5a` | test(draw3): cover dwell correction during a long hold |
-| `6bbdf5e3b` | fix(draw3): raise recognition threads on stop so exit is not delayed |
-| `9b2cd2d52` | test(draw3): keep layer and haptic tests stable under full load |
-| `62f654725` | test(modeler): fix aliased scratch buffer and GPU rounding tolerance |
-| `a9e536ebc` | test: remove two timing dependencies and refresh the coverage map |
+| `6ba832cbd` | Merge branch 'dev' into bugfix/chore |
+| `c01b4dc39` | test(draw3): cover dwell correction during a long hold |
+| `98546e069` | fix(draw3): raise recognition threads on stop so exit is not delayed |
+| `7f3f8f57c` | test(draw3): keep layer and haptic tests stable under full load |
+| `4a3536c32` | test(modeler): fix aliased scratch buffer and GPU rounding tolerance |
+| `c179bbcbd` | test: remove two timing dependencies and refresh the coverage map |
 
 ### Testing
 
@@ -1603,8 +1603,8 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `5aff1a262` | fix(shutdown): save ink and exit normally when Windows ends the session |
-| `870637e73` | docs(trellis): record the shutdown ink saving task and its reviews |
+| `6ca13a16d` | fix(shutdown): save ink and exit normally when Windows ends the session |
+| `827d504e4` | docs(trellis): record the shutdown ink saving task and its reviews |
 
 ### Testing
 
@@ -1639,10 +1639,10 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 
 | Hash | Message |
 |------|---------|
-| `d231a8330` | fix(shutdown): arm exit supervision before logging the session end |
-| `d2f72a810` | fix(supertop): relay only once and turn the setting off on failure |
-| `21e91331e` | fix(input): always answer undo and redo shortcuts while building a shape |
-| `fa342fc73` | test(draw3): ignore loop numbers in one haptic trace and refresh the coverage map |
+| `e41ec304f` | fix(shutdown): arm exit supervision before logging the session end |
+| `a3dd693b2` | fix(supertop): relay only once and turn the setting off on failure |
+| `11eca743f` | fix(input): always answer undo and redo shortcuts while building a shape |
+| `68b8a95b3` | test(draw3): ignore loop numbers in one haptic trace and refresh the coverage map |
 
 ### Testing
 

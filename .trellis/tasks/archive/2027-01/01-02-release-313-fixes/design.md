@@ -5,7 +5,7 @@
 - 整体带入，不改逻辑：独立线程上的隐藏顶层窗口接收 `WM_ENDSESSION`，发起正常退出，`wWinMain` 收尾后放行。上限沿用现有 15 秒强制结束。
 - 试算结果：只有 `Tests/coverage-map.json` 冲突。取当前分支版本，最后用一次完整覆盖率运行重新生成。
 - `dev` 现在显式列出测试文件并按文件夹分组，因此 `session_end_guard.test.cpp` 要登记到 `Tests/platform/platform.vcxproj`，`Helper.SessionEndGuard.cppm` 核对 `InkeysBase.vcxproj(.filters)` 的分组。
-- 与 `6bbdf5e3b`（停止时提高识别线程优先级）的关系：后者缩短退出时间，对 15 秒上限有利，没有代码交叉。
+- 与 `98546e069`（停止时提高识别线程优先级）的关系：后者缩短退出时间，对 15 秒上限有利，没有代码交叉。
 
 ## R2 快捷键回执
 

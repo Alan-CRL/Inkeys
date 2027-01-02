@@ -31,12 +31,12 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
-| 234 | 2027-01-02 | 3.1.3 发版前补齐修复 | `d231a8330`, `d2f72a810`, `21e91331e`, `fa342fc73` | `bugfix/chore` |
-| 233 | 2027-01-02 | 关机时自动保存墨迹并正常退出（补录） | `5aff1a262`, `870637e73` | `bugfix/chore` |
-| 232 | 2027-01-02 | 清零全量测试并结束中期重构 | `dbb895ace`, `e9552bc5a`, `6bbdf5e3b`, `9b2cd2d52`, `62f654725`, `a9e536ebc` | `bugfix/chore` |
-| 230 | 2027-01-02 | issue-304 长按后继续跟随 | `c8c5ca863` | `bugfix/chore` |
-| 229 | 2027-01-01 | 放映画布穿透与放映窗口标题识别 | `41a08b639`, `87cd867d7` | `bugfix/chore` |
-| 226 | 2026-12-31 | Performance dashboard geometry row, counting and pan load | `dee1b17af`, `346e4ceca` | `dev` |
+| 234 | 2027-01-02 | 3.1.3 发版前补齐修复 | `e41ec304f`, `a3dd693b2`, `11eca743f`, `68b8a95b3` | `bugfix/chore` |
+| 233 | 2027-01-02 | 关机时自动保存墨迹并正常退出（补录） | `6ca13a16d`, `827d504e4` | `bugfix/chore` |
+| 232 | 2027-01-02 | 清零全量测试并结束中期重构 | `6ba832cbd`, `c01b4dc39`, `98546e069`, `7f3f8f57c`, `4a3536c32`, `c179bbcbd` | `bugfix/chore` |
+| 230 | 2027-01-02 | issue-304 长按后继续跟随 | `ef30eaff0` | `bugfix/chore` |
+| 229 | 2027-01-01 | 放映画布穿透与放映窗口标题识别 | `386f898c8`, `bed5e2a7c` | `bugfix/chore` |
+| 226 | 2026-12-31 | Performance dashboard geometry row, counting and pan load | `4184d07e7`, `357ef36ba` | `dev` |
 | 224 | 2026-12-24 | Fix dead PPT page controls in draw mode | `e4c6d74de`, `779d67a33` | `feature/test` |
 | 223 | 2026-12-23 | 测试架构重建：验收、收尾与归档 | `877d9f5a`, `17ef1283`, `f7fdd8dc`, `357ffbc7` | `feature/test` |
 | 222 | 2026-12-21 | Win10 白板退出崩溃修复：静态复审、归档与提交 | `7b860c4a`, `c0e7f647` | `bugfix/whiteboard` |

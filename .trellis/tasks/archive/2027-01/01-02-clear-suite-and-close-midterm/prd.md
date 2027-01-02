@@ -4,7 +4,7 @@
 
 把 `dev` 合入 `bugfix/chore` 并补齐测试；`python Tests/run.py --all` 没有失败和不稳定项；中期重构任务树归档，剩余事项收进一个遗留任务。
 
-## 基线（2027-01-02，`403dbac1c`，x64，RTX 2060）
+## 基线（2027-01-02，`a78739db5`，x64，RTX 2060）
 
 全量 273 项：247 通过、23 失败、1 不稳定、2 个抢前台用例另跑均通过。证据见 `research/baseline.md`。
 
@@ -17,8 +17,8 @@
 
 ## Requirements
 
-- R0 合入 `dev` 最新提交（规划时为本地 `e7cdea1a7`，比 `origin/dev` 多 8 个；开工时重新取最新）。解决冲突，两边行为都保留，补上合并后的交叉测试。详见 `research/merge-dev.md`。
-- R1 20 个 `setting/design-locale-*`：随 R0 带入 `b23f578c0`（容差 1 → 1.5 px），不另写。
+- R0 合入 `dev` 最新提交（规划时为本地 `0eb8fb5f3`，比 `origin/dev` 多 8 个；开工时重新取最新）。解决冲突，两边行为都保留，补上合并后的交叉测试。详见 `research/merge-dev.md`。
+- R1 20 个 `setting/design-locale-*`：随 R0 带入 `e4fa7cf33`（容差 1 → 1.5 px），不另写。
 - R2 `modeler/thin-stroke`：容差覆盖实测的硬件舍入误差，仍能发现真实的形状错误。
 - R3 `modeler/contact`：查清演示工程定稿宽度与尾段不一致的原因后修正，不影响产品代码。
 - R4 `app/draw3-haptic-trace`、`app/draw3-layers`：先证实满载时在等什么，再修。不得只靠放宽时限或重跑。若涉及产品退出或休眠，修产品。
