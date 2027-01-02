@@ -1545,3 +1545,44 @@ Localized and realigned the geometry correction row (seconds plus percentage), l
 ### Next Steps
 
 - None - task complete
+
+
+## Session 232: 清零全量测试并结束中期重构
+<!-- trellis-session: v=2 fp=d5c56e702a7753cf -->
+
+**Date**: 2027-01-02
+**Task**: 清零全量测试并结束中期重构
+**Branch**: `bugfix/chore`
+
+### Summary
+
+合入 dev 并补交叉用例；全量由 23 失败、1 不稳定清到 0；修复处理器满载时退出等待识别线程的问题；归档中期重构等 22 个任务，剩余事项收进 01-02-midterm-leftovers。
+
+### Main Changes
+
+- 识别线程的优先级只由绘制线程设置，停止时提升到绘制线程的工作优先级；满载下停止耗时 95% 分位由 2576 毫秒降到 14 毫秒
+- 修正测试缓冲区共用、显卡舍入容差、冻结时钟、隐藏桌面激活超时、系统箭头未就绪等测试问题
+- ccs-xxy-api/gpt-6.3-astra 三轮只读复审，意见均已处理；最后两处测试改动未经复审
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `dbb895ace` | Merge branch 'dev' into bugfix/chore |
+| `e9552bc5a` | test(draw3): cover dwell correction during a long hold |
+| `6bbdf5e3b` | fix(draw3): raise recognition threads on stop so exit is not delayed |
+| `9b2cd2d52` | test(draw3): keep layer and haptic tests stable under full load |
+| `62f654725` | test(modeler): fix aliased scratch buffer and GPU rounding tolerance |
+| `a9e536ebc` | test: remove two timing dependencies and refresh the coverage map |
+
+### Testing
+
+- [OK] [OK] 连续两次全量 271 通过、0 失败、0 不稳定；2 个抢前台用例通过；draw3-haptic-trace 与 draw3-layers 满载各 5/5
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 遗留事项见 01-02-midterm-leftovers；PptCOM 竞态见 12-17-pptcom-exit-generation-races
