@@ -3088,6 +3088,35 @@ namespace
 			worker.reset();
 			if (!Expect(true, "stopping joins the worker thread")) ++failures;
 		}
+		{
+			// 优先级随任务档位切换；停止后提升到绘制线程的工作优先级，否则处理器占满时退出要等它几秒。
+			ShapeRecognitionWorker worker(options);
+			const auto priority = [&] { return worker.ThreadPriorityForTesting(); };
+			const auto submit = [&](RecognitionPriority level, std::uint64_t origin)
+			{
+				RecognitionScheduler scheduler;
+				for (std::size_t i = 0; i < edges.size(); ++i) scheduler.AcceptRecord(record(edges[i], origin + i, origin + 1 + i), 0);
+				std::optional<RecognitionJob> job = scheduler.NextJob(kShapeOnly, true, 0);
+				if (!job) return false;
+				job->priority = level;
+				return worker.SubmitJob(std::move(*job));
+			};
+			if (!Expect(priority() == THREAD_PRIORITY_BELOW_NORMAL, "a new recognition worker runs below normal priority")) ++failures;
+			if (!Expect(submit(RecognitionPriority::Standard, 700) && priority() == THREAD_PRIORITY_NORMAL && waitResult(worker),
+				"a standard job runs at normal priority")) ++failures;
+			if (!Expect(submit(RecognitionPriority::Low, 800) && priority() == THREAD_PRIORITY_BELOW_NORMAL,
+				"a low priority job lowers the worker again")) ++failures;
+			worker.RequestStop(); // 低优先级任务可能还在计算
+			if (!Expect(priority() == THREAD_PRIORITY_ABOVE_NORMAL, "stopping raises the worker to the drawing thread priority")) ++failures;
+			// 先等在途任务交回终态，否则拒收可能只是因为线程还忙，测不到停止判断。
+			// 停止时交回未开始的任务不发唤醒，这里直接轮询。
+			bool returned = false;
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+			while (!(returned = worker.TakeResult().has_value()) && std::chrono::steady_clock::now() < deadline)
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			if (!Expect(returned && !submit(RecognitionPriority::Low, 900) && priority() == THREAD_PRIORITY_ABOVE_NORMAL,
+				"a job rejected after stopping does not lower the worker")) ++failures;
+		}
 		return failures;
 	}
 }
