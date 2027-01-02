@@ -3,4 +3,4 @@
 {"file": ".trellis/spec/native-desktop/draw3-integration.md", "reason": "画布命令循环与停止约定"}
 {"file": ".trellis/spec/native-desktop/uink-storage.md", "reason": "会话结束标记与恢复规则"}
 {"file": ".trellis/spec/native-desktop/cpp-conventions.md", "reason": "编码、换行与 C++ 约定"}
-{"file": ".trellis/tasks/01-02-release-313-fixes/research/recovery-audit.md", "reason": "各提交去向"}
+{"file": ".trellis/tasks/archive/2027-01/01-02-release-313-fixes/research/recovery-audit.md", "reason": "各提交去向"}
